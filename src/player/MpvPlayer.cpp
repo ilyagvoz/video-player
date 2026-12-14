@@ -183,6 +183,9 @@ constexpr int kDownloadStallMs = 30000;
 // its sound), once the file is whole, or, once the download stops, with
 // what came.
 constexpr double kDownloadResumeSeconds = 4;
+// Read on from there, playback has moved on this far from where it waited
+// once it says it waits no more (applyTimePos()).
+constexpr double kPlaysOnFromEdgeSeconds = 0.25;
 
 // kDownloadStallMs, or a test's (setDownloadStallForTests()).
 int downloadStallMs()
@@ -688,6 +691,11 @@ bool MpvPlayer::watchesCutGrowthForTests() const
 bool MpvPlayer::holdsAtDownloadEdgeForTests() const
 {
     return m_edgeHeld;
+}
+
+void MpvPlayer::readOnFromHereForTests()
+{
+    readOnFromHere();
 }
 
 void MpvPlayer::holdReadAnswersForTests(bool hold)
@@ -1331,6 +1339,12 @@ bool MpvPlayer::showsMovingPicture() const
 
 void MpvPlayer::seekTo(double seconds, bool exact)
 {
+    // The read on's own seek (readOnFromHere()), or another that takes the
+    // place of one still waiting (behind a keyframe seek, below): that one
+    // is decided as any seek is (sendSeek()), and the read on's drop goes
+    // with it (m_dropWithNextSeek): mpv's reader reads on from where it
+    // lands.
+    m_readOnIsNext = std::exchange(m_askingReadOn, false);
     if (!std::isfinite(seconds))
         return;
     // A seek is cut to the length (below). Past the length the player has
@@ -1431,6 +1445,7 @@ void MpvPlayer::endFirstPictureWait(bool shown)
                 kFirstPictureWaitMaxMs);
     m_seekPending = false;
     m_seeking = false;
+    m_askingReadOn = m_readOnIsNext;   // the waiting seek, a read on or not
     seekTo(m_pendingTarget, m_pendingExact);
     if (!m_seeking)
         emit positionChanged(position());   // not made (the file can't be seeked in)
@@ -1481,14 +1496,22 @@ void MpvPlayer::startSeek(double target, bool exact)
     // again as it grows), so the read on was refused here at every look,
     // and a slow MP3 or AVI download waited at its edge until it was whole,
     // or, stopped part-way, ended there with more of it on disk (tst_player
-    // soundDownloadWaitingAtItsEdgePlaysOnAsItComes). A read on is made only
+    // downloadWaitsAtItsEdgeAndPlaysOnAsItComes). A read on is made only
     // short of a held end: never once the file is at its end (m_atEnd,
-    // readOnIfMpvHeldAnOldEnd()).
-    if (!m_seeking && !m_dropWithNextSeek && m_duration > 0 && !m_durationEstimated && target >= m_duration
-        && mpvHoldsTheEnd()) {
+    // readOnIfMpvHeldAnOldEnd()). But a read on waits behind a keyframe
+    // seek (seekTo()), and the file may reach its own end meanwhile, held
+    // there (the last of a list, whole by then): then the guard holds as
+    // for any seek, also for a seek of the person's that took the read on's
+    // place, and the read on is let go (tst_player
+    // aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd). Short of that end,
+    // at the end of what came, such a seek goes, and reads on.
+    if (!m_seeking && !(m_dropWithNextSeek && !m_atEnd) && m_duration > 0 && !m_durationEstimated
+        && target >= m_duration && mpvHoldsTheEnd()) {
         qCDebug(lcSeek, "[%05lld] seek to %.3f s not made: mpv holds the file at its end", seekLogClock(), target);
         m_seekWatchdog->stop();
         m_lastSeekWasKeyframe = false;   // nothing to finish (finishSeek())
+        m_readOnIsNext = false;
+        m_dropWithNextSeek = false;
         return;
     }
     sendSeek(target, exact);
@@ -1520,11 +1543,19 @@ void MpvPlayer::sendSeek(double target, bool exact)
     m_seekAfterReadOn = -1;
     m_seekNotRunYet = false;
     const bool readOnMade = std::exchange(m_seekReadOnMade, false);
+    const bool readOnsDrop = std::exchange(m_dropWithNextSeek, false);
     SeekReadOn readOn;
-    if (std::exchange(m_dropWithNextSeek, false))
+    if (std::exchange(m_readOnIsNext, false)) {
         readOn.drop = true;   // a read on (readOnFromHere()): decided there
-    else if (!readOnMade)
-        readOn = readOnForASeek(target);
+    } else {
+        // Another seek, one of the person's that took the place of a read
+        // on waiting behind a keyframe seek: decided as for any seek (a
+        // step back first, past what mpv read in an MP4), and it drops
+        // what mpv read ahead all the same, for the read on.
+        if (!readOnMade)
+            readOn = readOnForASeek(target);
+        readOn.drop = readOn.drop || readOnsDrop;
+    }
     if (readOn.first >= 0) {
         m_seekAfterReadOn = target;
         target = readOn.first;
@@ -2240,6 +2271,8 @@ void MpvPlayer::onDownloadEdge()
 
 void MpvPlayer::sayWaitingForDownload(bool waiting)
 {
+    if (waiting)
+        m_waitingSaidAt = position();
     if (std::exchange(m_saidWaiting, waiting) != waiting)
         emit waitingForDownloadChanged(waiting);
 }
@@ -2248,9 +2281,9 @@ void MpvPlayer::leaveDownloadEdge(bool fileGone)
 {
     const bool waited = std::exchange(m_waitingAtEdge, false);
     holdAtDownloadEdge(false);
+    sayWaitingForDownload(false);   // also once read on, before it moved on
     if (!waited)
         return;
-    sayWaitingForDownload(false);
     // Held as at any end (setHoldAtEnd()): mpv already says it is at its
     // end, and says so no more; it pauses there now.
     if (m_holdAtEnd && !m_atEnd && !fileGone) {
@@ -2278,9 +2311,19 @@ void MpvPlayer::readOnIfMpvHeldAnOldEnd(qint64 bytes)
             return;
         const QVariantMap state = value.toMap();
         // Still reading: it reads what has come as it gets there (mpv's
-        // reader waits a little at the end of a file that grows).
-        if (!state.value(QStringLiteral("eof")).toBool())
+        // reader waits a little at the end of a file that grows), all that
+        // is there by now before it meets an end: counted as read on. Else
+        // a download that stopped while mpv's reader still followed it was
+        // read on once more as it stalled (afterGrowthLook()), for nothing
+        // new, and mpv took 5-12 s over that seek at the end of a file it
+        // had seen grow (its reader waits 2 s each time it meets that end):
+        // a stalled download ended that long after the stall, the picture
+        // and time standing still (tst_player grownWhilePlayingIsNotCutShort,
+        // 8 s before the wait at the edge, 21 s with it, 8 s again).
+        if (!state.value(QStringLiteral("eof")).toBool()) {
+            m_readOnBytes = bytes;
             return;
+        }
         // Read to its old end: once whole, now (the looks end here); else
         // as playback nears that end, so that a download that comes in
         // ahead of playback is read on only now and then, not at each look.
@@ -2303,6 +2346,7 @@ void MpvPlayer::readOnFromHere()
     // playing file whose read-ahead is dropped at the end mpv met ends
     // unless a seek waits by then.
     m_dropWithNextSeek = true;
+    m_askingReadOn = true;
     seekTo(seekBase(), true);
 }
 
@@ -2565,6 +2609,7 @@ void MpvPlayer::resetSeeking()
     m_seekAfterReadOn = -1;
     m_seekReadOnMade = false;
     m_dropWithNextSeek = false;
+    m_readOnIsNext = false;
     m_seekNotRunYet = false;
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
@@ -2579,6 +2624,10 @@ void MpvPlayer::applyTimePos(double v)
     if (v == m_position)
         return;
     m_position = v;
+    // Read on from the end of what had come of a download (onDownloadEdge()):
+    // it plays again, or a seek has taken it elsewhere.
+    if (m_saidWaiting && !m_waitingAtEdge && std::abs(position() - m_waitingSaidAt) > kPlaysOnFromEdgeSeconds)
+        sayWaitingForDownload(false);
     // An estimated length that playback passes was too short; so was the
     // length of a file found cut short, which has grown since (a download
     // still being written; lookForCutGrowth() says how far).
@@ -3272,8 +3321,15 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             if (m_waitingAtEdge || !m_holdAtEnd)
                 break;
         }
-        if (!v && std::exchange(m_waitingAtEdge, false))
-            sayWaitingForDownload(false);   // read on: it plays again
+        // Read on: it plays again once more has been read, and says so as
+        // playback moves on from there (applyTimePos()). Until then the
+        // picture and time stand still, as they did waiting: mpv may take
+        // seconds over the read at the end of a file it has seen grow (its
+        // reader waits 2 s each time it meets that end), and over a read
+        // on as the download stopped (afterGrowthLook()) that finds nothing
+        // new, before it ends there. Paused, it waits for no download.
+        if (!v && std::exchange(m_waitingAtEdge, false) && m_paused)
+            sayWaitingForDownload(false);
         if (v != m_atEnd) {
             // Held there already (m_endBySeek): said once.
             const bool wasAtEnd = isAtEnd();

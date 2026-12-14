@@ -96,7 +96,8 @@ public:
     bool isAtEnd() const { return m_atEnd || m_endBySeek; }
     /// Playback has caught up with a file still being written (a download,
     /// a copy), seen to grow, and waits at the end of what has come, for
-    /// more: not at its end (onDownloadEdge()).
+    /// more: not at its end (onDownloadEdge()). Read on from there, until
+    /// playback moves on, or the file ends.
     bool isWaitingForDownload() const { return m_saidWaiting; }
     /// Seconds, 0 if unknown. Where the file's own header is wrong, the
     /// length counted from its frames (VBR MP3 without a length header) or
@@ -243,8 +244,11 @@ public:
     /// Tests: mpv is to hold the file playing at the end of what has come of
     /// it, a download still being written (holdAtDownloadEdge()).
     bool holdsAtDownloadEdgeForTests() const;
-    /// Test builds only: the nine functions above (holdReadAnswersForTests()
-    /// to holdsAtDownloadEdgeForTests()) are compiled only into
+    /// Tests: mpv reads on from where it plays, as when a file still being
+    /// written has grown past where mpv read it to (readOnFromHere()).
+    void readOnFromHereForTests();
+    /// Test builds only: the ten functions above (holdReadAnswersForTests()
+    /// to readOnFromHereForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -654,6 +658,8 @@ private:
     double m_seekAfterReadOn = -1;   // where the seek running goes once it lands (< 0: nowhere)
     bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
     bool m_dropWithNextSeek = false; // readOnFromHere(): the next seek goes with a drop
+    bool m_askingReadOn = false;     // readOnFromHere() calls seekTo()
+    bool m_readOnIsNext = false;     // the seek asked last is a read on's own (seekTo(), startSeek())
     bool m_seekNotRunYet = false;    // one sent after a drop: taken, not run yet (MPV_EVENT_SEEK)
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
@@ -721,6 +727,7 @@ private:
     bool m_edgeHeld = false;              // holdAtDownloadEdge(), for the file playing
     bool m_waitingAtEdge = false;         // ... and playback waits there (onDownloadEdge())
     bool m_saidWaiting = false;           // ... and says so (sayWaitingForDownload())
+    double m_waitingSaidAt = 0;           // ... where playback stood then
     qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
     qint64 m_grownTo = 0;                 // the biggest a look found the file (afterGrowthLook())
     QElapsedTimer m_grewClock;            // since a look found it bigger (invalid: none has)

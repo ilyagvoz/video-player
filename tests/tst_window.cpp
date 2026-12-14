@@ -3222,7 +3222,7 @@ private slots:
 
     // Playback that has caught up with a file still being written waits
     // there for more (MpvPlayer::isWaitingForDownload(): tst_player
-    // downloadThatFallsBehindWaitsAtItsEdge), its picture and time standing
+    // downloadWaitsAtItsEdgeAndPlaysOnAsItComes), its picture and time standing
     // still: the bar says so for as long as it waits, also once a briefer
     // message over it (the volume) has gone, and no more once it plays on,
     // also where that briefer one still shows.

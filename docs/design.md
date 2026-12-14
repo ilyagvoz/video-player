@@ -358,14 +358,18 @@ more have come (by the length counted for a Matroska or MP4 film, by the
 bytes a second its header states for an MP3 or AVI), or the file is whole
 (`MpvPlayer::onDownloadEdge()`, `afterGrowthLook()`). One that hasn't
 grown for 30 s ends there, told as cut short, or, the last of a list, is
-held there as at any end; one never seen to grow ends at the next look,
-within a second; one cut short long before it opened ends at once, as
-mpv ends it (tst_player `downloadThatFallsBehindWaitsAtItsEdge`). The
-read on there is a seek to where playback waits, which mpv holds as an
-end; a song's or an AVI's length is where playback is by then, so it
-gets past the refusal of a seek to the end of a file mpv holds at its
-end (`MpvPlayer::startSeek()`; tst_player
-`soundDownloadWaitingAtItsEdgePlaysOnAsItComes`). An
+held there as at any end, after playing what came since mpv last read it,
+if anything (what mpv's reader still followed as it came counts as read):
+the message stays until playback moves on from there, or it ends. One
+never seen to grow ends at the next look, within a second; one cut short
+long before it opened ends at once, as mpv ends it (tst_player
+`downloadWaitsAtItsEdgeAndPlaysOnAsItComes`). The read on there is a seek
+to where playback waits, which mpv holds as an end; a song's or an AVI's
+length is where playback is by then, so it gets past the refusal of a
+seek to the end of a file mpv holds at its end (`MpvPlayer::startSeek()`),
+short of the file's own end: one of the person's that took the read on's
+place, as the file reached that end, is refused as any other there
+(tst_player `aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd`). An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is

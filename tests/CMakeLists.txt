@@ -107,9 +107,10 @@ function(vp_add_test name)
     # window tests below). In three, CI's shares took 52-64 s on 14
     # December 2026 and one was stopped at 60 s; four would be 46-50 s
     # beside a full run here. In five they took 37-40 s there (27-29 s
-    # alone); the growing-download tests (14 December 2026, about 35 s
-    # more, real time at a download's edge) took a share to 59 s beside
-    # the window tests here. Seven, room for the tests still to come. A
+    # alone); the growing-download tests (14 December 2026, real time at a
+    # download's edge, about 56 s more at first, 23 s once their rows ran
+    # side by side) took a share to 59 s beside the window tests here.
+    # Seven, room for the tests still to come. A
     # new function counts as the program's average until
     # tests/shard-seconds.txt has its time.
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
