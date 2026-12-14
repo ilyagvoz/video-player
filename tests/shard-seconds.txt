@@ -251,6 +251,7 @@ tst_window dragInPanelMakesAFileTheNextOne 0.70
 tst_window loadingNeverResizesTheWindow 0.70
 tst_window macWindowKeysActOnTheWindowInFront 0.69
 tst_window systemMediaKeysWithNothingToPlayOpenNoDialog 0.67
+tst_window systemMediaKeysTellThePanelOfAListChange 0.66
 tst_window addToPlaylistWindowAddsAfterWhatIsThere 0.63
 tst_window undoStaysWhileOtherMessagesShow 0.62
 tst_window manyFilesInTheListAlreadyAreNotListedTwice 0.59

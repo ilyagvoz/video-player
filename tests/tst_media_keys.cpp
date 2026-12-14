@@ -16,7 +16,11 @@
 #include "ui/MediaKeys.h"
 
 #include <QApplication>
+#include <QFile>
+#include <QHash>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QWidget>
 
@@ -75,18 +79,20 @@ bool underWine()
 }
 #endif
 
-/// Hears the player's PropertiesChanged on the bus (MPRIS). Made on every
-/// system: moc doesn't know which this is.
+/// Hears the player's PropertiesChanged and Seeked on the bus (MPRIS).
+/// Made on every system: moc doesn't know which this is.
 class PropertiesHeard : public QObject
 {
     Q_OBJECT
 public:
     QList<QVariantMap> changes;
+    QList<qlonglong> seeks;   // microseconds
 public slots:
     void changed(const QString &, const QVariantMap &properties, const QStringList &)
     {
         changes.append(properties);
     }
+    void seeked(qlonglong position) { seeks.append(position); }
 };
 
 } // namespace
@@ -96,6 +102,58 @@ class TestMediaKeys : public QObject
     Q_OBJECT
 private slots:
     void initTestCase() { qRegisterMetaType<mediakeys::Command>(); }
+
+    // With no session bus to be found (none named, none in the runtime
+    // folder: a bare X session, ssh, a system service), the player leaves
+    // D-Bus alone: Qt's first use of the session bus would start one
+    // (dbus-launch, over X11), holding up the window's thread and leaving a
+    // bus behind. Qt keeps its session connection, made or failed, for the
+    // whole run: one that a look at the bus made here, with no bus to find,
+    // would stay broken once the bus is named again. Runs first in
+    // tst_media_keys_dbus, before anything else here uses the bus.
+    void noSessionBusLeavesDBusAlone()
+    {
+#ifdef VP_TEST_MPRIS
+        if (!qEnvironmentVariableIsSet("VP_DBUS_TEST"))
+            QSKIP("runs in tst_media_keys_dbus, on a session bus of its own");
+        mediakeys::setBackendFactoryForTests({});
+        QTemporaryDir runtime;   // an empty runtime folder: no "bus" in it
+        QVERIFY(runtime.isValid());
+        QStringList names = {QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), QStringLiteral("XDG_RUNTIME_DIR"),
+                             QStringLiteral("DISPLAY"), QStringLiteral("WAYLAND_DISPLAY")};
+        QHash<QString, QByteArray> saved;
+        for (const QString &name : names) {
+            if (qEnvironmentVariableIsSet(qPrintable(name)))
+                saved.insert(name, qgetenv(qPrintable(name)));
+            qunsetenv(qPrintable(name));
+        }
+        const auto restoreEnv = [&] {
+            for (const QString &name : names) {
+                if (saved.contains(name))
+                    qputenv(qPrintable(name), saved.value(name));
+                else
+                    qunsetenv(qPrintable(name));
+            }
+        };
+        auto restore = qScopeGuard(restoreEnv);
+        QVERIFY(saved.contains(QStringLiteral("DBUS_SESSION_BUS_ADDRESS")));
+        qputenv("XDG_RUNTIME_DIR", QFile::encodeName(runtime.path()));
+        {
+            MediaKeys keys(nullptr);
+            keys.setNowPlaying(playing(QStringLiteral("Film.mp4")));
+            QVERIFY(!keys.backend());
+        }
+        restore.dismiss();
+        restoreEnv();
+        // The bus is named again: Qt reaches it, as it does only if nothing
+        // asked for it while there was none.
+        QVERIFY2(QDBusConnection::sessionBus().isConnected(),
+                 qPrintable(QStringLiteral("the session bus was looked for with none to find: ")
+                            + QDBusConnection::sessionBus().lastError().message()));
+#else
+        QSKIP("MPRIS (Linux) only");
+#endif
+    }
 
     void init()
     {
@@ -361,6 +419,18 @@ private slots:
         const qlonglong later = get(player, QStringLiteral("Position")).toLongLong();
         QVERIFY2(later >= at + 300000, qPrintable(QStringLiteral("%1 then %2").arg(at).arg(later)));
 
+        // A jump in the file (a seek) is one the panel can't guess from its
+        // own clock: it hears Seeked, with where the file is now.
+        PropertiesHeard heard;
+        QVERIFY(desktop.connect(service, path, player, QStringLiteral("Seeked"), &heard, SLOT(seeked(qlonglong))));
+        NowPlaying seeked = playing(QStringLiteral("Film.mp4"));
+        seeked.position = 20;
+        keys->setNowPlaying(seeked);
+        QTRY_COMPARE(heard.seeks.size(), 1);
+        QVERIFY2(heard.seeks.first() >= 20000000 && heard.seeks.first() < 21000000,
+                 qPrintable(QString::number(heard.seeks.first())));
+        QVERIFY(get(player, QStringLiteral("Position")).toLongLong() >= 20000000);
+
         // The desktop's media keys (and playerctl) call these.
         for (const char *method : {"Next", "Previous", "PlayPause", "Pause", "Play", "Stop"}) {
             const QDBusMessage reply = ask(QDBusMessage::createMethodCall(service, path, player, QString::fromLatin1(method)));
@@ -370,8 +440,9 @@ private slots:
         QCOMPARE(commands(asked), QList<Command>({Command::Next, Command::Previous, Command::PlayPause, Command::Pause,
                                                   Command::Play, Command::Pause}));
 
-        // A change is told to the panel as it happens.
-        PropertiesHeard heard;
+        // A change is told to the panel as it happens, each property that
+        // changed in the news itself: the panel shows what it hears, it
+        // doesn't ask again.
         QVERIFY(desktop.connect(service, path, QStringLiteral("org.freedesktop.DBus.Properties"),
                                 QStringLiteral("PropertiesChanged"), &heard,
                                 SLOT(changed(QString, QVariantMap, QStringList))));
@@ -383,8 +454,15 @@ private slots:
         const qlonglong paused = get(player, QStringLiteral("Position")).toLongLong();
         QTest::qWait(300);
         QCOMPARE(get(player, QStringLiteral("Position")).toLongLong(), paused);
-        QCOMPARE(heard.changes.last().value(QStringLiteral("PlaybackStatus")).toString(), QStringLiteral("Paused"));
-        QCOMPARE(heard.changes.last().value(QStringLiteral("CanGoNext")).toBool(), false);
+        const QVariantMap news = heard.changes.last();
+        QCOMPARE(news.value(QStringLiteral("PlaybackStatus")).toString(), QStringLiteral("Paused"));
+        QVERIFY2(news.contains(QStringLiteral("CanGoNext")), qPrintable(news.keys().join(QLatin1Char(' '))));
+        QCOMPARE(news.value(QStringLiteral("CanGoNext")).toBool(), false);
+        QVERIFY2(news.contains(QStringLiteral("Metadata")), qPrintable(news.keys().join(QLatin1Char(' '))));
+        QCOMPARE(qdbus_cast<QVariantMap>(news.value(QStringLiteral("Metadata")).value<QDBusArgument>())
+                     .value(QStringLiteral("xesam:title")).toString(),
+                 QStringLiteral("Last.flac"));
+        QCOMPARE(heard.seeks.size(), 1);   // a new file is no seek
         QCOMPARE(metadata().value(QStringLiteral("xesam:title")).toString(), QStringLiteral("Last.flac"));
         QCOMPARE(get(player, QStringLiteral("CanGoNext")).toBool(), false);
 

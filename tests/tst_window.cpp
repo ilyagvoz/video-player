@@ -2476,6 +2476,43 @@ private slots:
         QVERIFY(player->isIdle());
     }
 
+    void systemMediaKeysTellThePanelOfAListChange()
+    {
+        // The last file plays, and the person adds another (a drop, Add):
+        // the system's panel turns its Next on, with no key pressed and no
+        // new file started. Paused, so that no tick of the clock brings the
+        // news: only the list's change can.
+        using mediakeys::Command;
+        m_window->openFiles({data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25 && !player->isPaused(), 10000);
+        QTRY_VERIFY(m_media->current);
+        const auto shown = [this] { return m_media->shown.isEmpty() ? mediakeys::NowPlaying() : m_media->shown.last(); };
+        QTRY_COMPARE(shown().title, QStringLiteral("clip_30s.mp4"));
+        QVERIFY(!shown().hasNext);
+        m_media->current->press(Command::Pause);
+        QTRY_VERIFY(player->isPaused());
+        QTRY_VERIFY(!shown().playing);
+        QTest::qWait(300);   // the screen let sleep: its news is in too
+        const int told = m_media->shown.size();
+
+        // Smaller than the file that plays, so it goes in after it.
+        m_window->addFiles({data("clip_160x90.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTRY_VERIFY(shown().hasNext);
+        QVERIFY(m_media->shown.size() > told);
+        QCOMPARE(shown().title, QStringLiteral("clip_30s.mp4"));
+        QVERIFY(!shown().playing);
+        QVERIFY(player->isPaused());
+
+        // And off again when it goes.
+        m_window->playlist()->remove({1});
+        QTRY_COMPARE(m_window->playlist()->count(), 1);
+        QTRY_VERIFY(!shown().hasNext);
+        QVERIFY(player->isPaused());
+    }
+
     void hintsNeverStartALineWithADot()
     {
         // The everyday walk: the playlist's hint wrapped as "Drop files or
