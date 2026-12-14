@@ -1025,6 +1025,71 @@ constexpr int kNotMediaLookMs = 50;
 #endif
 
 
+// TEMPORARY PROBE (to be removed before merge): how long a small file's
+// sync to disk takes on this machine while the tests run, from a thread of
+// its own, every 200 ms: the window's thread made such syncs before the
+// shader cache was turned off.
+namespace syncprobe {
+struct Sample { double atS; double ms; };
+inline std::vector<Sample> &samples() { static std::vector<Sample> s; return s; }
+inline std::atomic<bool> &running() { static std::atomic<bool> r{false}; return r; }
+inline std::thread &thread() { static std::thread t; return t; }
+inline void start()
+{
+#ifdef Q_OS_LINUX
+    const QByteArray dir = (QDir::homePath() + QStringLiteral("/.qttest/cache/sync-probe")).toLocal8Bit();
+    QDir().mkpath(QString::fromLocal8Bit(dir));
+    running() = true;
+    thread() = std::thread([dir] {
+        QElapsedTimer since;
+        since.start();
+        char block[4096];
+        std::memset(block, 'p', sizeof block);
+        for (int i = 0; running(); ++i) {
+            const QByteArray file = dir + "/" + QByteArray::number(i);
+            const int fd = ::open(file.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            if (fd >= 0) {
+                (void)::write(fd, block, sizeof block);
+                QElapsedTimer t;
+                t.start();
+                ::syscall(SYS_fsync, fd);
+                const double ms = t.nsecsElapsed() / 1e6;
+                ::close(fd);
+                ::unlink(file.constData());
+                samples().push_back({since.elapsed() / 1000.0, ms});
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    });
+#endif
+}
+inline QString stop()
+{
+    running() = false;
+    if (thread().joinable())
+        thread().join();
+    std::vector<Sample> s = samples();
+    if (s.empty())
+        return QStringLiteral("no samples");
+    std::vector<Sample> byMs = s;
+    std::sort(byMs.begin(), byMs.end(), [](const Sample &a, const Sample &b) { return a.ms < b.ms; });
+    const auto at = [&](double q) { return byMs[std::min(byMs.size() - 1, std::size_t(q * byMs.size()))].ms; };
+    int over50 = 0, over100 = 0, over200 = 0;
+    for (const Sample &x : s) {
+        over50 += x.ms > 50;
+        over100 += x.ms > 100;
+        over200 += x.ms > 200;
+    }
+    QStringList worst;
+    for (auto it = byMs.rbegin(); it != byMs.rend() && worst.size() < 5; ++it)
+        worst << QStringLiteral("%1 ms at %2 s").arg(it->ms, 0, 'f', 1).arg(it->atS, 0, 'f', 1);
+    return QStringLiteral("%1 syncs, median %2 ms, 90th %3 ms, 99th %4 ms; over 50 ms: %5, over 100 ms: %6, over "
+                          "200 ms: %7; slowest: %8")
+        .arg(s.size()).arg(at(0.5), 0, 'f', 1).arg(at(0.9), 0, 'f', 1).arg(at(0.99), 0, 'f', 1)
+        .arg(over50).arg(over100).arg(over200).arg(worst.join(QStringLiteral(", ")));
+}
+} // namespace syncprobe
+
 struct Times
 {
     qint64 call = -1;        // the open or drop call itself
@@ -1050,6 +1115,9 @@ class TestBigFolder : public QObject
 private slots:
     void cleanupTestCase()
     {
+        // TEMPORARY PROBE: the CI step prints lines with "slow drive" in them.
+        qInfo("disk syncs of a small file meanwhile (a probe, not a slow drive): %s",
+              qPrintable(syncprobe::stop()));
         ownsettings::remove();
     }
 
@@ -1063,6 +1131,7 @@ private slots:
 #endif
         // Settings of this process alone, in a test folder (OwnSettings.h).
         ownsettings::use(QStringLiteral("tst_big_folder"));
+        syncprobe::start();   // TEMPORARY PROBE
 
         // The software OpenGL of the tests (Mesa's llvmpipe) draws on the
         // thread that asks it to, not on threads of its own: so drawing is
