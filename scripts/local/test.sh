@@ -158,7 +158,12 @@ if ((side_by_side)); then
         if [[ $t == *:* ]]; then
             functions+=("$t")
         else
-            if ! ctest --test-dir "$build" -N -R "^$t(_[0-9]+of[0-9]+)?\$" | grep -q 'Test *#'; then
+            # ctest's list is read whole before grep sees it: piped into
+            # grep -q, which stops at the first match, ctest could be cut
+            # off writing the rest, and pipefail then called the test
+            # missing now and then.
+            listed=$(ctest --test-dir "$build" -N -R "^$t(_[0-9]+of[0-9]+)?\$") || listed=
+            if ! grep -q 'Test *#' <<<"$listed"; then
                 echo "No test named $t in $build (see tests/CMakeLists.txt)" >&2
                 exit 2
             fi
