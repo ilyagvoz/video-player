@@ -200,7 +200,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
    `format-results-linux` artifact (with logs, the window pictures, the
    decoded frames, and pictures of the whole screen as extra evidence).
    `summarize.py` can join the results of several systems into one table.
-   Any failure fails the workflow. CI plays the clips in four lanes at
+   Any failure fails the workflow. CI plays the clips in ten lanes at
    once (`play_lanes.py`), each on its own virtual display, joins the
    results, and fails unless every clip has exactly one result. A clip
    that takes more than 5× its length plus 5 s is flagged "slow" (not a
