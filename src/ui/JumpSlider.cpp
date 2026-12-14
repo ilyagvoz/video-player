@@ -3,9 +3,12 @@
 #include <QApplication>
 #include <QMouseEvent>
 #include <QMoveEvent>
+#include <QPaintEvent>
+#include <QRegion>
 #include <QResizeEvent>
 #include <QStyle>
 #include <QStyleOptionSlider>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -52,6 +55,39 @@ int JumpSlider::handleCentreAt(int value) const
     const int span = across ? groove.width() - handle.width() : groove.height() - handle.height();
     const int start = across ? groove.x() + handle.width() / 2 : groove.y() + handle.height() / 2;
     return start + QStyle::sliderPositionFromValue(minimum(), maximum(), value, std::max(0, span), opt.upsideDown);
+}
+
+void JumpSlider::sliderChange(SliderChange change)
+{
+    if (change == SliderValueChange) {
+        if (handleCentreAt(value()) == m_paintedHandle)
+            return;   // nothing on screen changes
+        const qint64 since = m_sincePaint.isValid() ? m_sincePaint.elapsed() : m_minRepaintMs;
+        if (m_minRepaintMs > 0 && !isSliderDown() && since < m_minRepaintMs) {
+            if (!m_repaintLater) {
+                m_repaintLater = new QTimer(this);
+                m_repaintLater->setSingleShot(true);
+                connect(m_repaintLater, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+            }
+            if (!m_repaintLater->isActive())
+                m_repaintLater->start(int(m_minRepaintMs - since));
+            return;
+        }
+    }
+    QSlider::sliderChange(change);
+}
+
+void JumpSlider::paintEvent(QPaintEvent *event)
+{
+    // Only a drawing of all of it puts the handle where the level is: one of
+    // a part (the hover's, around the handle) may leave it where it was.
+    if ((QRegion(rect()) - event->region()).isEmpty()) {
+        m_paintedHandle = handleCentreAt(value());
+        m_sincePaint.restart();
+        if (m_repaintLater)
+            m_repaintLater->stop();
+    }
+    QSlider::paintEvent(event);
 }
 
 qreal JumpSlider::along(const QPointF &global) const

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QSlider>
+
+class QTimer;
 
 /// A slider where a click jumps straight to the clicked value, and the
 /// handle is then under the pointer, so a drag from there goes on smoothly.
@@ -25,6 +28,13 @@
 /// the hold ends once the mouse is seen anywhere in the app with its button
 /// up: a plain QSlider stayed held until the next press on it, the seek bar
 /// seeking wherever the pointer went meanwhile.
+///
+/// A new level that leaves the handle on the pixel where it is drawn is not
+/// drawn again, and one that moves it can wait a little to be drawn
+/// (setMinRepaintInterval()): the seek bar gets a new level with every frame
+/// of the video (up to 120 a second), and each drawing of it is a pass over
+/// the whole window and a new copy of the controls over the picture
+/// (MpvVideoWidget).
 class JumpSlider : public QSlider
 {
     Q_OBJECT
@@ -35,6 +45,10 @@ public:
     /// Slider value under the coordinate `pos` of this widget along its
     /// length: x for a horizontal slider, y for a vertical one.
     int valueAt(int pos) const;
+
+    /// A new level that moves the handle is drawn at most this often (in
+    /// ms; 0, the default: at once), unless the hand holds the handle.
+    void setMinRepaintInterval(int ms) { m_minRepaintMs = ms; }
 
 protected:
     /// The handle is held by this class rather than by QSlider (a style
@@ -49,6 +63,8 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void moveEvent(QMoveEvent *event) override;
+    void sliderChange(SliderChange change) override;
+    void paintEvent(QPaintEvent *event) override;
 
 private:
     /// Where along its length the handle's middle is at `value`.
@@ -73,4 +89,8 @@ private:
     double m_valuePerPixel = 0;   // a pixel's worth when pressed, signed
     bool m_ownDrag = false;   // held by this class, not QSlider (mousePressEvent())
     int m_pressOffset = 0;    // the hand's distance from the handle's middle at the press
+    int m_paintedHandle = -1; // where the handle's middle was when last drawn
+    int m_minRepaintMs = 0;   // setMinRepaintInterval()
+    QElapsedTimer m_sincePaint;
+    QTimer *m_repaintLater = nullptr;
 };

@@ -7,12 +7,39 @@
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
 
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QDropEvent>
+#include <QGraphicsOpacityEffect>
 #include <QMetaObject>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QOpenGLTextureBlitter>
+#include <QPainter>
 #include <QResizeEvent>
+#include <QTimer>
+#include <QWheelEvent>
+#include <QWindow>
+#include <QtMath>
 
 namespace {
+
+// A widget's effect turned off or on, with no repaint of the widgets around
+// it (QGraphicsEffect::setEnabled() repaints the whole parent): only for a
+// copy, which turns it back before Qt draws again. It drops the picture the
+// effect kept too.
+void setEffectQuietly(QWidget *w, bool on)
+{
+    QWidget *parent = w->parentWidget();
+    const bool held = parent && parent->testAttribute(Qt::WA_UpdatesDisabled);
+    if (parent)
+        parent->setAttribute(Qt::WA_UpdatesDisabled, true);
+    w->graphicsEffect()->setEnabled(on);
+    if (parent)
+        parent->setAttribute(Qt::WA_UpdatesDisabled, held);
+}
 
 void *getProcAddress(void * /*ctx*/, const char *name)
 {
@@ -22,11 +49,194 @@ void *getProcAddress(void * /*ctx*/, const char *name)
     return reinterpret_cast<void *>(glctx->getProcAddress(QByteArray(name)));
 }
 
+/// How long nothing must be drawn over the picture before mpv draws
+/// directly: the controls' fade and a quick show again don't flip the way to
+/// the screen back and forth.
+constexpr int kDirectDelayMs = 250;
+
+/// How long a change over the picture waits for the next frame to show it
+/// on, while a video plays, before the picture is drawn again for it: longer
+/// than a frame of a video at 10 fps and up, so those never draw a frame
+/// twice for it (a heavy video late with its frames least of all).
+constexpr int kPresentWaitMs = 120;
+
+/// Whether the native window mpv draws into asks the system to let the mouse
+/// through it to the widgets under it (Qt::WindowTransparentForInput).
+/// Qt's macOS code passes clicks and the wheel through such a window, but
+/// drops every move over it: QNSView's mouseMovedImpl returns early for a
+/// view that is transparent for input, and the window's content view, which
+/// would otherwise take the move, finds the native window the one under the
+/// pointer (QCocoaWindow::childWindowAt() doesn't look at the flag) and
+/// drops it too (Qt 6.4 to 6.10). The controls and the pointer would then
+/// never come back over a playing picture. So on macOS the native window
+/// takes the mouse itself, from the start, and hands it on to the video
+/// widget, which shows the controls over a picture drawn in the window.
+/// Windows hands the mouse of such a window to its parent
+/// (qwindowscontext.cpp, qwindowspointerhandler.cpp), and X11 gives it an
+/// empty input shape: there it goes through. VP_VIDEO_DIRECT=forward
+/// makes any system take the macOS way (tests run it on Linux).
+bool askInputThroughNativeWindow()
+{
+#ifdef Q_OS_MACOS
+    return false;
+#else
+    return qgetenv("VP_VIDEO_DIRECT") != "forward";
+#endif
+}
+
 } // namespace
+
+/// The native window mpv draws into directly. It sits exactly over the video
+/// widget, takes no keyboard focus (the keys stay with the window's widgets)
+/// and, where the system lets it, lets the mouse through to the widgets
+/// under it, so the window behaves as if it weren't there. Where the system
+/// hands it mouse events anyway, or it doesn't ask to let them through
+/// (macOS: askInputThroughNativeWindow()), it passes them, the wheel, the
+/// right-click menu and drags on to the video widget, and the video widget
+/// lays no widgets over it.
+class MpvVideoWidget::DirectWindow : public QWindow
+{
+public:
+    explicit DirectWindow(MpvVideoWidget *video)
+        : m_video(video)
+    {
+        setObjectName(QStringLiteral("DirectVideoWindow"));
+        setSurfaceType(QSurface::OpenGLSurface);
+        setFlag(Qt::WindowDoesNotAcceptFocus);
+        // Not where the system would drop the mouse's moves over it
+        // (macOS): it takes the mouse, and hands it on, below.
+        if (video->m_askInputThrough)
+            setFlag(Qt::WindowTransparentForInput);
+    }
+
+protected:
+    void exposeEvent(QExposeEvent *) override
+    {
+        if (isExposed())
+            m_video->renderDirect();
+    }
+
+    bool event(QEvent *e) override
+    {
+        switch (e->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::MouseMove: {
+            m_video->inputNotPassedThrough();
+            auto *me = static_cast<QMouseEvent *>(e);
+            const QPointF local = me->position();
+            QMouseEvent fwd(me->type(), local, m_video->mapTo(m_video->window(), local),
+                            me->globalPosition(), me->button(), me->buttons(), me->modifiers(),
+                            me->pointingDevice());
+            QApplication::sendEvent(m_video, &fwd);
+            // QWindow's own handling makes the right button's context menu
+            // event (as Qt does for the widgets' window), which comes back
+            // here and goes on to the widgets as well.
+            QWindow::event(e);
+            e->setAccepted(fwd.isAccepted());
+            return true;
+        }
+        case QEvent::Wheel: {
+            // Qt hands a wheel event that it didn't get from the system to
+            // its receiver alone, so pass it up the widgets here, as Qt
+            // does with the system's own.
+            m_video->inputNotPassedThrough();
+            auto *we = static_cast<QWheelEvent *>(e);
+            bool accepted = false;
+            for (QWidget *w = m_video; w; w = w->parentWidget()) {
+                QWheelEvent fwd(m_video->mapTo(w, we->position()), we->globalPosition(), we->pixelDelta(),
+                                we->angleDelta(), we->buttons(), we->modifiers(), we->phase(), we->inverted(),
+                                we->source(), we->pointingDevice());
+                fwd.setAccepted(false);
+                QApplication::sendEvent(w, &fwd);
+                if (fwd.isAccepted()) {
+                    accepted = true;
+                    break;
+                }
+                if (w->isWindow())
+                    break;
+            }
+            e->setAccepted(accepted);
+            return true;
+        }
+        case QEvent::ContextMenu: {
+            auto *ce = static_cast<QContextMenuEvent *>(e);
+            QContextMenuEvent fwd(ce->reason(), ce->pos(), ce->globalPos(), ce->modifiers());
+            QApplication::sendEvent(m_video, &fwd);
+            e->setAccepted(fwd.isAccepted());
+            return true;
+        }
+#if QT_CONFIG(draganddrop)
+        case QEvent::DragEnter:
+        case QEvent::DragMove:
+        case QEvent::Drop:
+        case QEvent::DragLeave:
+            forwardDrag(e);
+            return true;
+#endif
+        default:
+            break;
+        }
+        return QWindow::event(e);
+    }
+
+private:
+#if QT_CONFIG(draganddrop)
+    /// To the first widget under the picture that takes drops, as Qt finds
+    /// one for a drag over the widgets themselves. (Where the system hands
+    /// drags to the window under the pointer, as macOS does.)
+    void forwardDrag(QEvent *e)
+    {
+        QWidget *target = m_video;
+        while (target && !target->acceptDrops() && !target->isWindow())
+            target = target->parentWidget();
+        if (!target || !target->acceptDrops()) {
+            e->ignore();
+            return;
+        }
+        if (e->type() == QEvent::DragLeave) {
+            QDragLeaveEvent fwd;
+            QApplication::sendEvent(target, &fwd);
+            return;
+        }
+        auto *de = static_cast<QDropEvent *>(e);
+        const QPointF pos = m_video->mapTo(target, de->position());
+        if (e->type() == QEvent::Drop) {
+            QDropEvent fwd(pos, de->possibleActions(), de->mimeData(), de->buttons(), de->modifiers());
+            QApplication::sendEvent(target, &fwd);
+            de->setDropAction(fwd.dropAction());
+            de->setAccepted(fwd.isAccepted());
+            return;
+        }
+        auto *me = static_cast<QDragMoveEvent *>(e);
+        if (e->type() == QEvent::DragEnter) {
+            QDragEnterEvent fwd(pos.toPoint(), me->possibleActions(), me->mimeData(), me->buttons(), me->modifiers());
+            QApplication::sendEvent(target, &fwd);
+            me->setDropAction(fwd.dropAction());
+            me->setAccepted(fwd.isAccepted());
+        } else {
+            QDragMoveEvent fwd(pos.toPoint(), me->possibleActions(), me->mimeData(), me->buttons(), me->modifiers());
+            QApplication::sendEvent(target, &fwd);
+            me->setDropAction(fwd.dropAction());
+            me->setAccepted(fwd.isAccepted());
+        }
+    }
+#endif
+
+    MpvVideoWidget *m_video;
+};
 
 MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     : QOpenGLWidget(parent)
     , m_player(player)
+    , m_directAllowed(qgetenv("VP_VIDEO_DIRECT") != "0")
+    , m_overlaysAllowed(qgetenv("VP_VIDEO_DIRECT") != "bare")
+    , m_askInputThrough(askInputThroughNativeWindow())
+    // A native window that doesn't ask gets the mouse: the controls go
+    // over a picture drawn in the window from the start, never over the
+    // native window, where they would get no mouse.
+    , m_inputNotPassed(!m_askInputThrough)
 {
     Q_ASSERT(player && player->mode() == MpvPlayer::Mode::Render);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -38,9 +248,31 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     setUpdateBehavior(QOpenGLWidget::PartialUpdate);
 
     // mpv stops drawing when there is no video (nothing loaded, or an audio
-    // file); repaint then so the last picture does not linger.
-    connect(player, &MpvPlayer::videoSizeChanged, this, qOverload<>(&QWidget::update));
-    connect(player, &MpvPlayer::idleChanged, this, qOverload<>(&QWidget::update));
+    // file); repaint then so the last picture does not linger. Whether mpv
+    // can draw directly depends on there being a picture too.
+    connect(player, &MpvPlayer::videoSizeChanged, this, [this] {
+        redraw();
+        scheduleDirectCheck();
+    });
+    connect(player, &MpvPlayer::idleChanged, this, [this] {
+        redraw();
+        scheduleDirectCheck();
+    });
+
+    m_enterTimer = new QTimer(this);
+    m_enterTimer->setSingleShot(true);
+    m_enterTimer->setInterval(kDirectDelayMs);
+    connect(m_enterTimer, &QTimer::timeout, this, [this] {
+        if (directPossible())
+            enterDirect();
+    });
+    m_presentTimer = new QTimer(this);
+    m_presentTimer->setSingleShot(true);
+    connect(m_presentTimer, &QTimer::timeout, this, [this] {
+        if (!m_overlayShown)
+            renderDirect();
+    });
+    watchSiblings();
 }
 
 MpvVideoWidget::~MpvVideoWidget()
@@ -52,7 +284,17 @@ MpvVideoWidget::~MpvVideoWidget()
     // below anyway.
     if (QOpenGLContext *ctx = context())
         disconnect(ctx, nullptr, this, nullptr);
+    if (QWidget *p = parentWidget())
+        p->removeEventFilter(this);
+    // The native window goes first: nothing may draw into it once the
+    // render context is gone (its container is the parent's child, and
+    // would outlive this widget).
+    m_direct = false;
+    delete m_directContainer;
+    m_directContainer = nullptr;
+    m_directWindow = nullptr;
     makeCurrent();
+    freeOverlayGl();
     destroyRenderContext();
     doneCurrent();
 }
@@ -95,11 +337,17 @@ void MpvVideoWidget::initializeGL()
     }
     m_failed = false;
 
-    // Called from mpv's render thread whenever a new frame is due.
+    // Called from mpv's render thread whenever a new frame is due. One
+    // redraw at a time is on its way: it draws the newest frame.
     mpv_render_context_set_update_callback(m_ctx, [](void *ctx) {
         auto *self = static_cast<MpvVideoWidget *>(ctx);
         self->m_framesAsked.fetch_add(1);
-        QMetaObject::invokeMethod(self, [self] { self->update(); }, Qt::QueuedConnection);
+        if (!self->m_redrawPosted.exchange(true)) {
+            QMetaObject::invokeMethod(self, [self] {
+                self->m_redrawPosted = false;
+                self->redraw();
+            }, Qt::QueuedConnection);
+        }
     }, this);
 
     connect(context(), &QOpenGLContext::aboutToBeDestroyed,
@@ -107,6 +355,7 @@ void MpvVideoWidget::initializeGL()
 
     startuptrace::mark("video surface ready");
     emit ready();
+    scheduleDirectCheck();
 }
 
 void MpvVideoWidget::paintGL()
@@ -198,7 +447,11 @@ void MpvVideoWidget::failIfNoContext()
 // only happens if the widget is moved to another top-level window.
 void MpvVideoWidget::onContextAboutToBeDestroyed()
 {
+    // The native window draws with this context: not any more.
+    m_enterTimer->stop();
+    leaveDirect(false);
     makeCurrent();
+    freeOverlayGl();
     destroyRenderContext();
     doneCurrent();
 }
@@ -210,4 +463,504 @@ void MpvVideoWidget::destroyRenderContext()
     mpv_render_context_set_update_callback(m_ctx, nullptr, nullptr);
     mpv_render_context_free(m_ctx);
     m_ctx = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Drawing directly into a native window
+
+void MpvVideoWidget::redraw()
+{
+    if (m_direct)
+        renderDirect();
+    else
+        update();
+}
+
+void MpvVideoWidget::renderDirect()
+{
+    if (!m_direct || !m_ctx || !m_directWindow || !m_directWindow->isExposed())
+        return;
+    QOpenGLContext *ctx = context();
+    // The widget's own context, made current on the native window: mpv's
+    // render context belongs to it, with its textures and shaders.
+    if (!ctx || !ctx->makeCurrent(m_directWindow)) {
+        qWarning("Video: could not draw into the video's own window; drawing in the window as before");
+        m_directBroken = true;
+        leaveDirect(false);
+        return;
+    }
+    const quint64 asked = m_framesAsked.load();
+    const qreal dpr = m_directWindow->devicePixelRatio();
+    mpv_opengl_fbo fbo{};
+    fbo.fbo = int(ctx->defaultFramebufferObject());
+    fbo.w = qRound(m_directWindow->width() * dpr);
+    fbo.h = qRound(m_directWindow->height() * dpr);
+    int flipY = 1;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+        {MPV_RENDER_PARAM_FLIP_Y, &flipY},
+        {MPV_RENDER_PARAM_INVALID, nullptr},
+    };
+    mpv_render_context_render(m_ctx, params);
+    m_framesAnswered = asked;
+    const bool picture = !m_player->isIdle() && m_player->videoSize().isValid();
+    if (picture) {
+        startuptrace::pictureDrawn();
+    } else {
+        // As paintGL(): black, so no picture lingers (only for a moment: no
+        // picture is no reason to draw directly).
+        QOpenGLFunctions *f = ctx->functions();
+        f->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
+        f->glDisable(GL_SCISSOR_TEST);
+        f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        f->glClearColor(0.f, 0.f, 0.f, 1.f);
+        f->glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (!m_overlay.isNull())
+        drawOverlay(ctx, fbo.w, fbo.h);
+    m_overlayShown = true;
+    ctx->swapBuffers(m_directWindow);
+    // A frame on screen, as after Qt puts the window together: whoever
+    // counts frames by this signal counts these too.
+    emit frameSwapped();
+}
+
+bool MpvVideoWidget::coveredBySibling() const
+{
+    const QWidget *p = parentWidget();
+    if (!p)
+        return false;
+    const QRect mine = geometry();
+    for (QObject *o : p->children()) {
+        auto *w = qobject_cast<QWidget *>(o);
+        if (!w || w == this || w == m_directContainer || w->isWindow())
+            continue;
+        if (w->isVisible() && w->geometry().intersects(mine))
+            return true;
+    }
+    return false;
+}
+
+bool MpvVideoWidget::directPossible() const
+{
+    if (!m_directAllowed || m_directBroken || !m_ctx || !context())
+        return false;
+    if (!isVisible() || width() <= 0 || height() <= 0)
+        return false;
+    if (m_player->isIdle() || !m_player->videoSize().isValid())
+        return false;
+    return overlaysOnTop() || !coveredBySibling();
+}
+
+bool MpvVideoWidget::overlaysOnTop() const
+{
+    return m_overlaysAllowed && !m_inputNotPassed;
+}
+
+void MpvVideoWidget::inputNotPassedThrough()
+{
+    if (m_inputNotPassed || !m_overlaysAllowed)
+        return;
+    m_inputNotPassed = true;
+    qInfo("Video: the system gives the mouse to the video's own window; "
+          "the controls show over a picture drawn in the window");
+    // The widgets over the picture would get no mouse: away from the
+    // native window while there are any.
+    m_overlay = QImage();
+    if (m_direct && coveredBySibling()) {
+        m_enterTimer->stop();
+        leaveDirect();
+    }
+}
+
+void MpvVideoWidget::scheduleDirectCheck()
+{
+    if (m_checkPosted)
+        return;
+    m_checkPosted = true;
+    QMetaObject::invokeMethod(this, [this] {
+        m_checkPosted = false;
+        updateDirect();
+    }, Qt::QueuedConnection);
+}
+
+void MpvVideoWidget::updateDirect()
+{
+    if (directPossible()) {
+        if (!m_direct && !m_enterTimer->isActive())
+            m_enterTimer->start();
+    } else {
+        m_enterTimer->stop();
+        if (m_direct)
+            leaveDirect();
+    }
+}
+
+void MpvVideoWidget::placeDirectWindow()
+{
+    if (m_directContainer)
+        m_directContainer->setGeometry(geometry());
+}
+
+void MpvVideoWidget::enterDirect()
+{
+    if (m_direct)
+        return;
+    if (!m_directContainer) {
+        m_directWindow = new DirectWindow(this);
+        m_directWindow->setFormat(context()->format());
+        m_directContainer = QWidget::createWindowContainer(m_directWindow, parentWidget());
+        m_directContainer->setObjectName(QStringLiteral("DirectVideo"));
+        // Drags over the picture go to the widgets under it, as without it.
+        m_directContainer->setAcceptDrops(false);
+        m_directContainer->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_directContainer->setFocusPolicy(Qt::NoFocus);
+        m_directContainer->hide();
+    }
+    // Just above this widget among the widgets beside it, under those over
+    // the picture: on screen a native window is above them all anyway, but
+    // Qt goes on painting them (and copying them, updateOverlay()) only
+    // while nothing it counts above them covers them.
+    {
+        const QObjectList siblings = parentWidget()->children();
+        for (qsizetype i = siblings.indexOf(this) + 1; i < siblings.size(); ++i) {
+            auto *w = qobject_cast<QWidget *>(siblings.at(i));
+            if (w && w != m_directContainer && !w->isWindow()) {
+                m_directContainer->stackUnder(w);
+                break;
+            }
+        }
+    }
+    placeDirectWindow();
+    m_directWindow->setCursor(cursor());
+    m_direct = true;
+    updateOverlay();
+    m_directContainer->show();
+    renderDirect();   // if not exposed yet, its expose event draws
+    emit directChanged(true);
+}
+
+void MpvVideoWidget::leaveDirect(bool drawHereFirst)
+{
+    if (!m_direct)
+        return;
+    m_direct = false;
+    m_overlay = QImage();
+    m_presentTimer->stop();
+    // This widget still holds the picture from before the switch: draw the
+    // current frame here first, and only then take the native window away,
+    // so no old picture shows for a moment.
+    if (drawHereFirst && m_ctx && isVisible())
+        repaint();
+    else
+        update();
+    if (m_directContainer)
+        m_directContainer->hide();
+    emit directChanged(false);
+}
+
+void MpvVideoWidget::watchSiblings()
+{
+    QWidget *p = parentWidget();
+    if (!p)
+        return;
+    p->installEventFilter(this);
+    for (QObject *o : p->children())
+        if (o != this)
+            watchTree(o);
+}
+
+void MpvVideoWidget::watchTree(QObject *o)
+{
+    if (!o->isWidgetType() || o == m_directContainer)
+        return;
+    o->installEventFilter(this);   // once, however often it is called
+    for (QObject *child : o->children())
+        watchTree(child);
+}
+
+bool MpvVideoWidget::event(QEvent *e)
+{
+    switch (e->type()) {
+    case QEvent::Move:
+    case QEvent::Resize:
+        placeDirectWindow();
+        scheduleDirectCheck();
+        break;
+    case QEvent::Show:
+    case QEvent::Hide:
+    case QEvent::ZOrderChange:
+        scheduleDirectCheck();
+        break;
+    case QEvent::CursorChange:
+        if (m_directWindow)
+            m_directWindow->setCursor(cursor());
+        break;
+    case QEvent::ParentAboutToChange:
+        if (QWidget *p = parentWidget())
+            p->removeEventFilter(this);
+        m_enterTimer->stop();
+        leaveDirect(false);
+        delete m_directContainer;
+        m_directContainer = nullptr;
+        m_directWindow = nullptr;
+        break;
+    case QEvent::ParentChange:
+        watchSiblings();
+        scheduleDirectCheck();
+        break;
+    default:
+        break;
+    }
+    return QOpenGLWidget::event(e);
+}
+
+bool MpvVideoWidget::eventFilter(QObject *watched, QEvent *e)
+{
+    if (watched == parentWidget()) {
+        switch (e->type()) {
+        case QEvent::ChildAdded:
+            if (QObject *child = static_cast<QChildEvent *>(e)->child(); child != this)
+                watchTree(child);
+            scheduleDirectCheck();
+            scheduleOverlayUpdate();
+            break;
+        case QEvent::ChildRemoved:
+            scheduleDirectCheck();
+            scheduleOverlayUpdate();
+            break;
+        case QEvent::CursorChange:
+            if (m_directWindow)
+                m_directWindow->setCursor(cursor());
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+    if (watched == m_directContainer)
+        return false;
+    // A widget beside this one, or one inside it.
+    const bool sibling = watched->parent() == parentWidget();
+    switch (e->type()) {
+    case QEvent::Paint:
+        // Qt drew it anew, under the native window: copy it for there (if
+        // it is over the picture: not the playlist beside it).
+        if (m_direct && !m_copyingOverlay && !m_overlayPosted) {
+            QObject *top = watched;
+            while (top->parent() && top->parent() != parentWidget())
+                top = top->parent();
+            if (top->isWidgetType() && static_cast<QWidget *>(top)->geometry().intersects(geometry()))
+                scheduleOverlayUpdate();
+        }
+        break;
+    case QEvent::ChildAdded:
+        watchTree(static_cast<QChildEvent *>(e)->child());
+        break;
+    case QEvent::Show:
+        if (sibling && m_direct && !overlaysOnTop()) {
+            // A widget over the picture is about to be drawn, and it can't
+            // be laid over the native window: away from it now, before the
+            // window is put together with the widget.
+            auto *w = static_cast<QWidget *>(watched);
+            if (!w->isWindow() && w->geometry().intersects(geometry())) {
+                m_enterTimer->stop();
+                leaveDirect();
+                break;
+            }
+        }
+        if (sibling)
+            scheduleDirectCheck();
+        scheduleOverlayUpdate();
+        break;
+    case QEvent::Hide:
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::ZOrderChange:
+        if (sibling)
+            scheduleDirectCheck();
+        scheduleOverlayUpdate();
+        break;
+    default:
+        break;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// The widgets over the picture, laid over it in the native window
+
+QList<QWidget *> MpvVideoWidget::overlays() const
+{
+    QList<QWidget *> out;
+    const QWidget *p = parentWidget();
+    if (!p)
+        return out;
+    const QRect mine = geometry();
+    const QObjectList siblings = p->children();
+    for (qsizetype i = siblings.indexOf(const_cast<MpvVideoWidget *>(this)) + 1; i < siblings.size(); ++i) {
+        auto *w = qobject_cast<QWidget *>(siblings.at(i));
+        if (w && w != m_directContainer && !w->isWindow() && w->isVisible() && w->geometry().intersects(mine))
+            out.append(w);
+    }
+    return out;
+}
+
+void MpvVideoWidget::scheduleOverlayUpdate()
+{
+    if (!m_direct || !overlaysOnTop() || m_overlayPosted)
+        return;
+    m_overlayPosted = true;
+    QMetaObject::invokeMethod(this, [this] { updateOverlay(); }, Qt::QueuedConnection);
+}
+
+void MpvVideoWidget::updateOverlay()
+{
+    m_overlayPosted = false;
+    if (!m_direct || !overlaysOnTop()) {
+        m_overlay = QImage();
+        return;
+    }
+    const QList<QWidget *> over = overlays();
+    const QRect mine = geometry();
+    QRect box;
+    for (const QWidget *w : over)
+        box |= w->geometry() & mine;
+    if (box.isEmpty()) {
+        if (!m_overlay.isNull()) {
+            m_overlay = QImage();
+            presentSoon();
+        }
+        return;
+    }
+    const qreal dpr = devicePixelRatioF();
+    QImage image(qCeil(box.width() * dpr), qCeil(box.height() * dpr), QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
+    image.fill(Qt::transparent);
+    // Each as Qt draws it in the window, bottom one first. Their paint
+    // events meanwhile are this copy's, not Qt's.
+    m_copyingOverlay = true;
+    for (QWidget *w : over) {
+        auto *fade = qobject_cast<QGraphicsOpacityEffect *>(w->graphicsEffect());
+        if (!fade || !fade->isEnabled()) {
+            w->render(&image, w->pos() - box.topLeft(), QRegion(), QWidget::DrawChildren);
+            continue;
+        }
+        // A fade (the controls' opacity effect): copied without it and laid
+        // on here. Through the effect, a copy showed the picture the effect
+        // kept from the window (drawn elsewhere: nothing in the copy) until
+        // something inside changed; paused, nothing does, and the controls
+        // never came over the picture. A step of the fade is no paint event
+        // either: each is copied as it comes.
+        connect(fade, &QGraphicsOpacityEffect::opacityChanged, this,
+                &MpvVideoWidget::scheduleOverlayUpdate, Qt::UniqueConnection);
+        if (fade->opacity() <= 0.0)
+            continue;
+        QImage layer(qCeil(w->width() * dpr), qCeil(w->height() * dpr), QImage::Format_ARGB32_Premultiplied);
+        layer.setDevicePixelRatio(dpr);
+        layer.fill(Qt::transparent);
+        setEffectQuietly(w, false);
+        w->render(&layer, QPoint(), QRegion(), QWidget::DrawChildren);
+        setEffectQuietly(w, true);
+        QPainter painter(&image);
+        painter.setOpacity(fade->opacity());
+        painter.drawImage(w->pos() - box.topLeft(), layer);
+    }
+    m_copyingOverlay = false;
+    m_overlay = std::move(image);
+    m_overlayRect = box.translated(-mine.topLeft());
+    m_overlayUploaded = false;
+    presentSoon();
+}
+
+void MpvVideoWidget::presentSoon()
+{
+    m_overlayShown = false;
+    if (!m_direct)
+        return;
+    // Playing, the next frame shows it; paused, or on a slow video, the
+    // picture is drawn again for it.
+    const bool waitForFrame = !m_player->isPaused() && !m_player->isIdle();
+    if (!waitForFrame) {
+        m_presentTimer->start(0);
+    } else if (!m_presentTimer->isActive()) {
+        m_presentTimer->start(kPresentWaitMs);
+    }
+}
+
+void MpvVideoWidget::drawOverlay(QOpenGLContext *ctx, int fbWidth, int fbHeight)
+{
+    QOpenGLFunctions *f = ctx->functions();
+    if (!m_blitter) {
+        m_blitter = std::make_unique<QOpenGLTextureBlitter>();
+        if (!m_blitter->create()) {
+            qWarning("Video: could not draw the controls over the video's own window; drawing in the window as before");
+            m_blitter.reset();
+            m_overlay = QImage();
+            m_directBroken = true;
+            scheduleDirectCheck();
+            return;
+        }
+    }
+    if (!m_overlayTexture) {
+        f->glGenTextures(1, &m_overlayTexture);
+        m_overlayUploaded = false;
+    }
+    // On the unit the blitter reads, whichever mpv left active.
+    f->glActiveTexture(GL_TEXTURE0);
+    f->glBindTexture(GL_TEXTURE_2D, m_overlayTexture);
+    if (!m_overlayUploaded) {
+        const QImage rgba = m_overlay.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+#ifdef GL_PIXEL_UNPACK_BUFFER
+        // From memory, not from a pixel buffer of mpv's left bound.
+        if (ctx->isOpenGLES() ? ctx->format().majorVersion() >= 3 : ctx->format().version() >= qMakePair(2, 1))
+            f->glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+#endif
+        f->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+#ifdef GL_UNPACK_ROW_LENGTH
+        if (!ctx->isOpenGLES() || ctx->format().majorVersion() >= 3)
+            f->glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#endif
+        f->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rgba.width(), rgba.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                        rgba.constBits());
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        f->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        m_overlayUploaded = true;
+    }
+    // Over mpv's frame, whatever state mpv left: the whole window, blended
+    // (the copy's colours are premultiplied by its alpha).
+    f->glBindFramebuffer(GL_FRAMEBUFFER, ctx->defaultFramebufferObject());
+    f->glViewport(0, 0, fbWidth, fbHeight);
+    f->glDisable(GL_SCISSOR_TEST);
+    f->glDisable(GL_DEPTH_TEST);
+    f->glDisable(GL_STENCIL_TEST);
+    f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    f->glEnable(GL_BLEND);
+    f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    const qreal dpr = qreal(fbWidth) / qMax(1, width());
+    const QRectF target(m_overlayRect.x() * dpr, m_overlayRect.y() * dpr,
+                        m_overlayRect.width() * dpr, m_overlayRect.height() * dpr);
+    m_blitter->bind();
+    m_blitter->blit(m_overlayTexture, QOpenGLTextureBlitter::targetTransform(target, QRect(0, 0, fbWidth, fbHeight)),
+                    QOpenGLTextureBlitter::OriginTopLeft);
+    m_blitter->release();
+    f->glDisable(GL_BLEND);
+    f->glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void MpvVideoWidget::freeOverlayGl()
+{
+    // With this widget's context current.
+    if (m_blitter) {
+        m_blitter->destroy();
+        m_blitter.reset();
+    }
+    if (m_overlayTexture) {
+        if (QOpenGLContext *ctx = QOpenGLContext::currentContext())
+            ctx->functions()->glDeleteTextures(1, &m_overlayTexture);
+        m_overlayTexture = 0;
+    }
+    m_overlayUploaded = false;
 }
