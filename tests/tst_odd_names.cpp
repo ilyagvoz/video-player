@@ -164,6 +164,8 @@ class TestOddNames : public QObject
         e.insert(QStringLiteral("VP_INSTANCE_KEY"), key);
         e.insert(QStringLiteral("VP_PLAIN_OPEN"), QStringLiteral("1"));
         e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_root.filePath(QStringLiteral("app-settings")));
+        // The system's media keys and panel stay the person's (main.cpp).
+        e.insert(QStringLiteral("VP_NO_SYSTEM_MEDIA_KEYS"), QStringLiteral("1"));
         return e;
     }
 

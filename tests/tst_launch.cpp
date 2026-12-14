@@ -9,7 +9,9 @@
 // xvfb-run). Each test uses its own VP_INSTANCE_KEY, so it never reaches a
 // player the person has open, and VP_SETTINGS_DIR, so it never changes the
 // window size, place or volume that the person's own player remembers (the
-// last test checks that, on every system).
+// last test checks that, on every system), and VP_NO_SYSTEM_MEDIA_KEYS, so
+// it never takes the keyboard's media keys or the system's panel of what
+// plays from the app the person listens with.
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -78,6 +80,8 @@ class TestLaunch : public QObject
         e.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
         e.insert(QStringLiteral("XDG_CONFIG_HOME"), m_home.path());
         e.insert(QStringLiteral("VP_SETTINGS_DIR"), m_settings.path());
+        // The system's media keys and panel stay the person's (main.cpp).
+        e.insert(QStringLiteral("VP_NO_SYSTEM_MEDIA_KEYS"), QStringLiteral("1"));
         return e;
     }
 
@@ -200,6 +204,8 @@ private slots:
         const QString log = QString::fromUtf8(app->readAll());
         QVERIFY2(app->exitStatus() == QProcess::NormalExit && app->exitCode() == 0, qPrintable(log));
         QCOMPARE(played(log), QStringList{data("tone.mp3")});
+        // ... and left the system's media keys and panel to the person.
+        QVERIFY2(log.contains(QStringLiteral("Media keys: the system's are left alone")), qPrintable(log));
     }
 
     // A start while the app is open: its files go to the open window, which
