@@ -4016,27 +4016,229 @@ private slots:
         QVERIFY(before > 29.0);
     }
 
-    // An MP4 whose edit list does more than skip the first frames (here the
-    // video starts 5 s into the film, after an empty edit) has frames whose
-    // time in the film isn't their time in the track: it is left to mpv,
-    // cut short or not, rather than given a length 5 s short.
-    void cutShortFileWithEditsIsLeftToMpv()
+    // An MP4 whose track is shown a while after the film starts: an empty
+    // edit, then the track (an edit list of two edits). FFmpeg writes one
+    // when it copies a film with B-frames from Matroska (`ffmpeg -i x.mkv
+    // -c copy x.mp4`: the video's first picture comes 46 ms in here), and
+    // for a track that starts late (the video 5 s late here). Cut short,
+    // it has the length of what is there in the film's time, the empty
+    // edit counted: where mpv stops playing it (its last frame's start,
+    // plus a frame, 0.1 s). Cut by a byte, it lasts as long as mpv plays
+    // the whole file: 30.046 s and 35 s (mpv 0.37 says the second lasts
+    // 30.046 s as it opens, but plays it to 35 s).
+    void cutShortMp4WithALeadingEmptyEditIsCounted_data()
     {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<double>("part");
+        QTest::addColumn<double>("seconds");
+        QTest::newRow("copied from mkv, a quarter") << "clip_30s_sound_remuxed.mp4" << 0.25 << 5.446;
+        QTest::newRow("copied from mkv, half") << "clip_30s_sound_remuxed.mp4" << 0.5 << 13.846;
+        QTest::newRow("copied from mkv, 90 %") << "clip_30s_sound_remuxed.mp4" << 0.9 << 26.746;
+        QTest::newRow("copied from mkv, a byte short") << "clip_30s_sound_remuxed.mp4" << -1.0 << 30.046;
+        QTest::newRow("video 5 s late, a quarter") << "clip_30s_sound_late.mp4" << 0.25 << 8.1;
+        QTest::newRow("video 5 s late, half") << "clip_30s_sound_late.mp4" << 0.5 << 16.1;
+        // (mpv plays this one to 29.0 s: the picture just before the cut,
+        // which a B-frame cut through follows, doesn't show. So too in a
+        // file with no edits: the latest whole frame is counted.)
+        QTest::newRow("video 5 s late, 90 %") << "clip_30s_sound_late.mp4" << 0.9 << 29.1;
+        QTest::newRow("video 5 s late, a byte short") << "clip_30s_sound_late.mp4" << -1.0 << 35.0;
+    }
+
+    void cutShortMp4WithALeadingEmptyEditIsCounted()
+    {
+        QFETCH(QString, file);
+        QFETCH(double, part);
+        QFETCH(double, seconds);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        QFile in(media("clip_30s_sound_late.mp4"));
+        QFile in(media(qPrintable(file)));
         QVERIFY(in.open(QIODevice::ReadOnly));
         const QByteArray whole = in.readAll();
-        const QString path = dir.filePath(QStringLiteral("late.mp4"));
+        const QString path = dir.filePath(file);
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            const qsizetype bytes = part < 0 ? whole.size() - 1 : qsizetype(whole.size() * part);
+            QCOMPARE(out.write(whole.left(bytes)), bytes);
+        }
+        const std::optional<double> found = medialength::scanCutShort(path);
+        QVERIFY(found);
+        QVERIFY2(std::abs(*found - seconds) < 0.02, qPrintable(QString::number(*found, 'f', 3)));
+        // Whole, it is left to mpv.
+        QVERIFY(!medialength::scanCutShort(media(qPrintable(file))));
+    }
+
+    // Any other edit list shows frames at times that can't be told from
+    // where they lie in the file, or that mpv doesn't show as the list
+    // says: such a file is left to mpv, cut short or not, rather than given
+    // a wrong length. The video's list of clip_30s_sound_late.mp4 (an
+    // empty edit of 5 s, then the track from its start), changed. Two
+    // empty edits, 2 s and 3 s, then the track: mpv (FFmpeg's reader with
+    // advanced_editlist off) counts only the first, and shows the track
+    // from its media time 0, so its pictures from 2.2 s to 32.1 s, not
+    // from 5 s to 34.9 s as the list says.
+    void cutShortMp4WithOtherEditsIsLeftToMpv_data()
+    {
+        QTest::addColumn<QString>("change");
+        QTest::newRow("as it is: counted") << "none";
+        QTest::newRow("two stretches of the track") << "twoStretches";
+        QTest::newRow("the empty edit after the track") << "emptyAfter";
+        QTest::newRow("the track at half speed") << "halfSpeed";
+        QTest::newRow("only the empty edit") << "onlyEmpty";
+        QTest::newRow("two empty edits, then the track") << "twoEmpty";
+    }
+
+    void cutShortMp4WithOtherEditsIsLeftToMpv()
+    {
+        QFETCH(QString, change);
+        QFile in(media("clip_30s_sound_late.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QByteArray bytes = in.readAll();
+        // The first edit list is the video's: its two edits, 12 bytes each
+        // (duration, media time, speed), past the box's header, version
+        // and flags, and count.
+        const qsizetype elst = bytes.indexOf("elst");
+        QVERIFY(elst > 0);
+        const qsizetype count = elst + 8, first = elst + 12, second = elst + 24;
+        auto be32At = [&](qsizetype at) {
+            return quint32(uchar(bytes[at])) << 24 | quint32(uchar(bytes[at + 1])) << 16
+                   | quint32(uchar(bytes[at + 2])) << 8 | quint32(uchar(bytes[at + 3]));
+        };
+        auto setBe32 = [&](qsizetype at, quint32 v) {
+            for (int i = 0; i < 4; ++i)
+                bytes[at + i] = char(v >> (24 - 8 * i));
+        };
+        QCOMPARE(be32At(count), 2u);
+        QCOMPARE(be32At(first + 4), 0xFFFFFFFFu);   // empty
+        QCOMPARE(be32At(second + 4), 2048u);        // the track, from its first picture shown
+        if (change == u"twoStretches") {
+            setBe32(first + 4, 0);
+        } else if (change == u"emptyAfter") {
+            const QByteArray empty = bytes.mid(first, 12);
+            bytes.replace(first, 12, bytes.mid(second, 12));
+            bytes.replace(second, 12, empty);
+        } else if (change == u"halfSpeed") {
+            setBe32(second + 8, 0x00008000);
+        } else if (change == u"onlyEmpty") {
+            setBe32(count, 1);
+        } else if (change == u"twoEmpty") {
+            // An edit of 12 bytes put in first: each box it is in, and
+            // each chunk's place in the file (the frames come after the
+            // tables), 12 bytes on.
+            QByteArray empty(12, '\0');
+            bytes.insert(first, empty);
+            setBe32(first, 2000);
+            setBe32(first + 4, 0xFFFFFFFF);
+            setBe32(first + 8, 0x00010000);
+            setBe32(count, 3);
+            setBe32(second, 3000);   // the 5 s empty edit, now second: 3 s
+            const qsizetype moov = bytes.indexOf("moov") - 4;
+            for (const qsizetype box : {moov, bytes.lastIndexOf("trak", elst) - 4,
+                                        bytes.lastIndexOf("edts", elst) - 4, elst - 4})
+                setBe32(box, be32At(box) + 12);
+            const qsizetype moovEnd = moov + be32At(moov);
+            for (qsizetype stco = bytes.indexOf("stco", moov); stco > 0 && stco < moovEnd;
+                 stco = bytes.indexOf("stco", stco + 4)) {
+                for (quint32 i = 0; i < be32At(stco + 8); ++i)
+                    setBe32(stco + 12 + 4 * i, be32At(stco + 12 + 4 * i) + 12);
+            }
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("edited.mp4"));
         for (const double part : {0.25, 0.5, 0.9}) {
             QFile out(path);
             QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
-            const qsizetype bytes = qsizetype(whole.size() * part);
-            QCOMPARE(out.write(whole.left(bytes)), bytes);
+            const qsizetype n = qsizetype(bytes.size() * part);
+            QCOMPARE(out.write(bytes.left(n)), n);
             out.close();
+            QCOMPARE(medialength::statesMoreThanIsThere(path), std::optional<bool>(true));   // its boxes hold
             const std::optional<double> found = medialength::scanCutShort(path);
-            QVERIFY2(!found, qPrintable(QStringLiteral("%1: %2 s").arg(part).arg(found.value_or(0))));
+            if (change == u"none")
+                QVERIFY2(found && *found > 5, qPrintable(QStringLiteral("%1: %2 s").arg(part).arg(found.value_or(0))));
+            else
+                QVERIFY2(!found, qPrintable(QStringLiteral("%1: %2 s").arg(part).arg(found.value_or(0))));
         }
+    }
+
+    // A download of an MP4 copied from Matroska (its video's edit list: an
+    // empty edit, then the track), still being written as it plays, with
+    // mpv's cache on (a network drive): found cut short as it opens, like
+    // any MP4, and played on as it grows, a part at a time while playback
+    // follows, to its own end, with nothing said about it being cut short.
+    // (Before such edit lists were followed, it kept the length it states,
+    // and ended where playback caught up with mpv's first read.)
+    void cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows()
+    {
+        QFile in(media("clip_30s_sound_remuxed.mp4"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        constexpr double kStated = 30.046;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("download copied.mp4"));
+        qsizetype written = 0;
+        const auto writeUpTo = [&](qsizetype bytes) {
+            QFile out(path);
+            if (!out.open(written ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                || out.write(all.mid(written, bytes - written)) != bytes - written)
+                return false;
+            written = bytes;
+            return true;
+        };
+        QVERIFY(writeUpTo(all.size() / 2));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        double furthest = 0;
+        connect(&player, &MpvPlayer::positionChanged, &player, [&](double at) { furthest = std::max(furthest, at); });
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // Found cut short: the length of the half that is there (where mpv
+        // stops playing that half: 13.75 s, plus a frame), not the 30 s it
+        // states.
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 13.846) < 0.02,
+                                  qPrintable(QString::number(player.duration(), 'f', 3)), kTimeoutMs);
+        player.seek(10.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        // mpv has read all there is, and holds that end.
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
+        int readOns = 0;
+        connect(&player, &MpvPlayer::playbackRestarted, &player, [&] { ++readOns; });
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        player.play();
+        // The rest comes an eighth at a time, each once playback is within
+        // 10 s of the end of what is there (2.5 s at this speed): never all
+        // at once. While some is still to come its length grows with it.
+        double length = player.duration();
+        for (const int eighths : {5, 6, 7, 8}) {
+            QTRY_VERIFY2_WITH_TIMEOUT(furthest > length - 10,
+                                      qPrintable(QStringLiteral("at %1 s of %2 s").arg(furthest).arg(length)),
+                                      kTimeoutMs);
+            QVERIFY(ended.isEmpty());
+            QVERIFY(writeUpTo(all.size() * eighths / 8));
+            if (eighths < 8) {
+                QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > length + 2 && player.duration() < kStated - 1,
+                                          qPrintable(QString::number(player.duration())), kTimeoutMs);
+                length = player.duration();
+            }
+        }
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(furthest > kStated - 0.5, qPrintable(QString::number(furthest)));
+        QVERIFY2(std::abs(player.duration() - kStated) < 0.15, qPrintable(QString::number(player.duration())));
+        QCOMPARE(incomplete.count(), 0);
+        QVERIFY(readOns > 0);
     }
 
     // The player: such a file has the length of what is there, a seek near
@@ -4636,6 +4838,248 @@ private slots:
         QCOMPARE(ended.size(), 1);
         QVERIFY(heldAtItsEnd.isEmpty());
         QVERIFY(!player.isSeeking());
+    }
+
+    // A download to a network drive (mpv's cache on) that comes in bursts,
+    // seconds apart, a few seconds ahead of playback, plays whole, with
+    // nothing skipped, and mpv reads on once at most. Once it is seen to
+    // grow, mpv reads it only a little ahead of where it plays
+    // (limitReadAhead()), and a jump while its reader holds the end it met
+    // drops what mpv read ahead with it, also a jump in what mpv holds
+    // (readOnForASeek()). Before, mpv's cache read on to the end of each
+    // burst, where the part still being written was, waited there 2 s and
+    // took that part for all there was: a Matroska film then skipped the
+    // rest of that part (mpv took it for damage, "Corrupt file detected"),
+    // and an MP4 was read on again at each burst, each time with a gap in
+    // its sound. And a jump in what mpv held had its reader go on from the
+    // end it met, part way into a cluster, and skip the rest of it. A skip
+    // shows as a jump in its time past the time that passed, or as such a
+    // resync while no seek runs (one while a seek runs is dropped with what
+    // was read ahead: the seek reads from where it lands). (Side by side,
+    // as above.)
+    void downloadInBurstsPlaysWholeAndReadsOnOnce()
+    {
+        struct Case {
+            const char *file = nullptr;
+            QString path;
+            QByteArray all;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
+            int readOns = 0;        // seeks that landed since the jump near the end of what was there
+            int resyncs = 0;        // mpv's Matroska reader skipped on to the next cluster, no seek running
+            double counted = 0;     // the length of what was there as it opened
+            double furthest = 0;
+            double speed = 1;
+            double lastAt = -1;     // playing: where it was last said to be, and when
+            qint64 lastWall = 0;
+            double skipped = 0;     // the most its time moved on at once past the time that passed
+            double skippedAt = 0;
+        };
+        Case cases[2];
+        cases[0].file = "clip_30s_sound.mkv";
+        cases[1].file = "clip_30s_sound.mp4";
+        constexpr double kStated = 30.0;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [](Case &c, qsizetype from, qsizetype to) {
+            QFile out(c.path);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(c.all.mid(from, to - from)) == to - from;
+        };
+        const auto cacheState = [](Case &c) {
+            return c.player->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+        };
+        const auto setSpeed = [](Case &c, double speed) {
+            c.speed = speed;   // before mpv's first time at that speed
+            c.lastAt = -1;
+            c.player->setMpvProperty(QStringLiteral("speed"), speed);
+        };
+        QElapsedTimer clock;
+        clock.start();
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            c.path = dir.filePath(QStringLiteral("download %1 %2").arg(&c - cases).arg(QLatin1String(c.file)));
+            QVERIFY(write(c, 0, c.all.size() * 3 / 5));
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            // What it skipped, it took for damage. (It may play on through
+            // such a gap, picture and sound held, so the time doesn't
+            // always jump.)
+            connect(c.player.get(), &MpvPlayer::logMessage, c.player.get(), [&c](const QString &, const QString &text) {
+                if (text.contains(QLatin1String("Corrupt file detected")) && !c.player->isSeeking())
+                    ++c.resyncs;
+            });
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.incomplete = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileIncomplete);
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            // Counted: what is there, about three fifths (the Matroska
+            // file's cut just past the start of a 2 s cluster).
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < kStated * 0.7,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            c.counted = c.player->duration();
+            // mpv's cache has read all there is, as the file opened.
+            QTRY_VERIFY_WITH_TIMEOUT(cacheState(c).value(QStringLiteral("eof")).toBool(), kTimeoutMs);
+        }
+        // A first burst, to two thirds, seen at the next look at the file.
+        // Playback is far from the end mpv met (at the start): mpv still
+        // holds it.
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() * 3 / 5, c.all.size() * 2 / 3));
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > c.counted + 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            // A jump in what mpv holds, near its end: what comes next is a
+            // few seconds ahead.
+            c.player->seek(std::floor(c.counted) - 5);
+            QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
+            connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(), [&c] { ++c.readOns; });
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c, &clock](double at) {
+                c.furthest = std::max(c.furthest, at);
+                const qint64 now = clock.elapsed();
+                if (c.player->isPaused() || c.player->isSeeking()) {
+                    c.lastAt = -1;
+                    return;
+                }
+                if (c.lastAt >= 0 && at - c.lastAt - (now - c.lastWall) / 1000.0 * c.speed > c.skipped) {
+                    c.skipped = at - c.lastAt - (now - c.lastWall) / 1000.0 * c.speed;
+                    c.skippedAt = c.lastAt;
+                }
+                c.lastAt = at;
+                c.lastWall = now;
+            });
+        }
+        // It plays, and the next burst comes seconds later (longer than
+        // mpv's reader waits at the end of a file that grows): all but its
+        // last second or two.
+        for (Case &c : cases)
+            c.player->play();
+        QTest::qWait(2500);
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() * 2 / 3, c.all.size() * 14 / 15));
+        // Nothing more for longer than mpv's reader waits at the end of a
+        // file that grows (2 s), also where the next look at the file had
+        // it read on (a second later at most); then the rest.
+        QTest::qWait(4000);
+        for (Case &c : cases)
+            QVERIFY(write(c, c.all.size() * 14 / 15, c.all.size()));
+        // Whole, mpv reads it as far ahead as any file: on to its end, long
+        // before playback gets there.
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - kStated) < 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            double at = 0;
+            const auto readToItsEnd = [&] {
+                return cacheState(c).value(QStringLiteral("cache-end")).toDouble() > kStated - 0.5;
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty() || (readToItsEnd() && (at = c.player->position(), true)),
+                                      qPrintable(QStringLiteral("%1 at %2, read on %3 times, %4 resyncs")
+                                                     .arg(c.path)
+                                                     .arg(c.player->position())
+                                                     .arg(c.readOns)
+                                                     .arg(c.resyncs)),
+                                      kTimeoutMs);
+            QVERIFY2(c.ended->isEmpty(), qPrintable(QStringLiteral("%1 ended at %2").arg(c.path).arg(c.furthest)));
+            QVERIFY2(at < kStated - 5, qPrintable(QStringLiteral("%1: read to its end at %2").arg(c.path).arg(at)));
+            setSpeed(c, 4.0);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(), qPrintable(c.path), kTimeoutMs);
+            qInfo("%s: read on %d times; %d resyncs; played to %.2f; skipped %.2f s at most, at %.2f",
+                  qPrintable(c.path), c.readOns, c.resyncs, c.furthest, c.skipped, c.skippedAt);
+            QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QVERIFY2(c.furthest > kStated - 0.5,
+                     qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
+            QVERIFY2(c.incomplete->isEmpty(), qPrintable(c.path));
+            QVERIFY2(c.resyncs == 0, qPrintable(QStringLiteral("%1: %2 resyncs").arg(c.path).arg(c.resyncs)));
+            QVERIFY2(c.skipped < 0.5,
+                     qPrintable(QStringLiteral("%1 skipped %2 s at %3").arg(c.path).arg(c.skipped).arg(c.skippedAt)));
+            QVERIFY2(c.readOns <= 1, qPrintable(QStringLiteral("%1 read on %2 times").arg(c.path).arg(c.readOns)));
+        }
+    }
+
+    // A download's 2 s read-ahead (limitReadAhead()) is that file's alone:
+    // the next file is read as far ahead as any. Also where a look at the
+    // download first sees it grow just as the next file is asked for: its
+    // limit, sent after the load and before mpv starts the next file (here
+    // in that very gap: from inside the look's answer, once mpv plays the
+    // next file), reached that one, and stayed until it ended.
+    void nextFileReadsAheadAsAnyAfterADownloadsLimit_data()
+    {
+        QTest::addColumn<bool>("limitAsTheNextStarts");
+        QTest::newRow("limited, then the next file") << false;
+        QTest::newRow("limited as the next file starts") << true;
+    }
+    void nextFileReadsAheadAsAnyAfterADownloadsLimit()
+    {
+        QFETCH(bool, limitAsTheNextStarts);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_30s_sound.mkv"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        const QString download = dir.filePath(QStringLiteral("download.mkv"));
+        const QString next = dir.filePath(QStringLiteral("next.mp4"));
+        QVERIFY(QFile::copy(media("clip_30s_sound.mp4"), next));
+        const auto write = [&](qsizetype from, qsizetype to) {
+            QFile out(download);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(all.mid(from, to - from)) == to - from;
+        };
+        QVERIFY(write(0, all.size() * 3 / 5));
+        MpvPlayer p(MpvPlayer::Mode::Headless);
+        showLog(p);
+        p.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        p.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        p.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+        QSignalSpy loaded(&p, &MpvPlayer::fileLoaded);
+        p.pause();
+        p.load(download);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(p.duration() > 0 && p.duration() < 21, qPrintable(QString::number(p.duration())),
+                                  kTimeoutMs);
+        const double counted = p.duration();
+        const double asAny = p.getMpvProperty(QStringLiteral("cache-secs")).toDouble();
+        QVERIFY2(asAny > 10, qPrintable(QString::number(asAny)));
+        const auto cacheSecs = [&p] { return p.getMpvProperty(QStringLiteral("cache-secs")).toDouble(); };
+        // The next look sees it grow: it lasts longer (said in the look's
+        // answer, before the limit is sent).
+        bool nextStarted = false;
+        if (limitAsTheNextStarts) {
+            connect(&p, &MpvPlayer::durationChanged, &p, [&](double seconds) {
+                if (nextStarted || seconds <= counted + 0.5)
+                    return;
+                nextStarted = true;
+                p.load(next);
+                QElapsedTimer waited;
+                waited.start();
+                while (!p.getMpvProperty(QStringLiteral("path")).toString().endsWith(QLatin1String("next.mp4"))
+                       && waited.elapsed() < kTimeoutMs)
+                    QThread::msleep(5);
+            });
+        }
+        QVERIFY(write(all.size() * 3 / 5, all.size() * 2 / 3));
+        if (limitAsTheNextStarts) {
+            QTRY_VERIFY_WITH_TIMEOUT(nextStarted, kTimeoutMs);
+        } else {
+            QTRY_VERIFY2_WITH_TIMEOUT(cacheSecs() < 3, qPrintable(QString::number(cacheSecs())), kTimeoutMs);
+            p.load(next);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.size() == 2 && p.currentFile() == next, kTimeoutMs);
+        QCOMPARE(p.getMpvProperty(QStringLiteral("path")).toString(), next);
+        // Said once mpv has taken all sent before (a read waits its turn).
+        QTRY_COMPARE_WITH_TIMEOUT(cacheSecs(), asAny, kTimeoutMs);
+        QTest::qWait(300);
+        QCOMPARE(cacheSecs(), asAny);
     }
 
     // A Matroska download looked at again as it grows goes on from the

@@ -68,12 +68,14 @@ tst_player seekIntoWhatCameSinceMpvReadPlaysOn 18.54
 tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 16.50
 tst_player aStopOrUnholdQueuedBeforeADropDropsNothing 2.50
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.47
+tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 11.35
 tst_player cutShortFileThatGrowsGetsItsLength 8.83
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 8.04
 tst_player grownWhilePlayingIsNotCutShort 8.02
 tst_player pausedSongJumpsAddUp 7.38
 tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 5.72
 tst_player saysWhenASongIsCutShort 5.30
+tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 5.30
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
 tst_player cutShortFileSeeksWithinWhatIsThere 3.89
@@ -85,6 +87,7 @@ tst_player ra144VideoKeepsItsSoundAfterASkip 3.29
 tst_player headerIsNotReadOnTheWindowsThread 3.24
 tst_player heldJumpEndsWithTheFile 3.14
 tst_player seekAsAFileOpensLandsThere 2.97
+tst_player nextFileReadsAheadAsAnyAfterADownloadsLimit 2.88
 tst_player cutShortFileGrowsAsPlaybackPassesIt 2.83
 tst_player rawMotionJpegEstimateIsPutRight 2.75
 tst_player cutShortFileThatGrowsKeepsItsLengthWhenALookFails 2.65
@@ -172,7 +175,8 @@ tst_player reportsFailureForNonMedia 0.03
 tst_player untaggedHdrColoursDontOutliveAStop 0.03
 tst_player motionJpegCountOfAFileStillBeingWritten 0.02
 tst_player untaggedHdrColoursForTheirFileAlone 0.02
-tst_player cutShortFileWithEditsIsLeftToMpv 0.01
+tst_player cutShortMp4WithALeadingEmptyEditIsCounted 0.01
+tst_player cutShortMp4WithOtherEditsIsLeftToMpv 0.01
 tst_player cutShortMatroskaGrowsPastWhatIsBetweenClusters 0.01
 tst_player cutShortMp4WithEveryFrameIsLeftToMpv 0.01
 tst_player motionJpegPicturesAreCounted 0.01
