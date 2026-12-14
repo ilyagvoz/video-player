@@ -79,7 +79,16 @@ std::optional<double> scanAvi(const QString &path, const std::function<bool()> &
 /// than any real file's (a crafted one). Asks `goOn` at each MB looked
 /// back through, each 4096 Matroska elements and each 64K MP4 frames
 /// counted, and stops (nothing) when it says no. Call it off the GUI thread.
-std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {});
+///
+/// `clusterHint`, for a file looked at again as it grows (a download still
+/// being written): where a Matroska file's clusters last counted start, set
+/// by a look that found a length, and given to the next look at the same
+/// file, which then reads forward from there, a header a cluster, rather
+/// than megabytes back from the end. -1, or a place where no cluster
+/// starts, searches back as at first. MP4 needs none (its tables say where
+/// each frame is).
+std::optional<double> scanCutShort(const QString &path, const std::function<bool()> &goOn = {},
+                                   qint64 *clusterHint = nullptr);
 
 /// Whether a Matroska / WebM or MP4 / MOV file states more than it holds:
 /// its Segment, or a top-level box, ends past the file's end. Nothing if

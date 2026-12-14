@@ -223,8 +223,11 @@ public:
     /// answer, so a test can tell whether the window waits for that look.
     /// 0 (the default) waits for nothing.
     static void setFileLookDelayForTests(int ms);
-    /// Test builds only: the five functions above (holdReadAnswersForTests()
-    /// to setFileLookDelayForTests()) are compiled only into
+    /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
+    /// the next look is due or runs.
+    bool watchesCutGrowthForTests() const;
+    /// Test builds only: the six functions above (holdReadAnswersForTests()
+    /// to watchesCutGrowthForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -601,6 +604,7 @@ private:
     double m_cutShortStated = -1;
     QTimer *m_cutGrowthTimer = nullptr;   // lookForCutGrowth()
     qint64 m_cutLookBytes = 0;            // its size when last looked at
+    qint64 m_cutLookHint = -1;            // where its clusters last counted start (scanCutShort())
     quint64 m_cutLookRunningFor = 0;      // the file generation whose look runs; 0: none
     bool m_durationEstimated = false;
     qint64 m_fileBytes = 0;

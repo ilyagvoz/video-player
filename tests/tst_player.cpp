@@ -3797,10 +3797,12 @@ private slots:
             QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - threeQuarters) < 0.15,
                                       qPrintable(QString::number(player.duration())), kTimeoutMs);
         }
-        // Whole: its own length.
+        // Whole: its own length, and it is looked at no more.
+        QVERIFY(player.watchesCutGrowthForTests());
         QVERIFY(writeUpTo(whole.size()));
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.15,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(!player.watchesCutGrowthForTests());
         player.seek(29.3);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.position() - 29.3) < 0.15, qPrintable(QString::number(player.position())));
@@ -4041,6 +4043,141 @@ private slots:
         found = scanOf(frameCut);
         QVERIFY(found);
         QVERIFY2(*found > 29.0 && *found <= 30.0, qPrintable(QString::number(*found)));
+    }
+
+    // A download still being written is looked at again each second. A
+    // look at a Matroska file given where the last one's clusters were
+    // goes forward from there, a header a cluster: the same length as a
+    // look from scratch at every size, and only a few KB read, where the
+    // search back from the end read megabytes each time.
+    void cutShortMatroskaLookedAtAgainReadsWhatIsNew_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::newRow("cues last") << "clip_30s_sound.mkv";
+        QTest::newRow("cues first") << "clip_30s_sound_cues_first.mkv";
+    }
+
+    void cutShortMatroskaLookedAtAgainReadsWhatIsNew()
+    {
+        QFETCH(QString, file);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media(qPrintable(file)));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray whole = in.readAll();
+        const QString path = dir.filePath(QStringLiteral("growing.mkv"));
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        qint64 hint = -1;
+        int hinted = 0;
+        for (qsizetype bytes = 509; bytes < whole.size(); bytes += 509) {
+            QVERIFY(out.seek(out.size()));
+            QVERIFY(out.write(whole.mid(out.size(), bytes - out.size())) > 0);
+            QVERIFY(out.flush());
+            const std::optional<double> fresh = medialength::scanCutShort(path);
+            const qint64 before = hint;
+            const std::optional<double> again = medialength::scanCutShort(path, {}, &hint);
+            QVERIFY2(fresh == again, qPrintable(QStringLiteral("%1 bytes: %2 s fresh, %3 s from %4")
+                                                    .arg(bytes)
+                                                    .arg(fresh.value_or(-1))
+                                                    .arg(again.value_or(-1))
+                                                    .arg(before)));
+            if (before >= 0 && again)
+                ++hinted;
+        }
+        QVERIFY2(hinted > 100, qPrintable(QString::number(hinted)));
+
+        // A big file (1 MB frames, a cluster each): what a look given the
+        // place reads, by the system's count of this process's reads.
+        const auto ebmlSize = [](quint64 v) {
+            QByteArray b(8, '\0');
+            b[0] = char(0x01);
+            for (int i = 1; i < 8; ++i)
+                b[i] = char((v >> (8 * (7 - i))) & 0xff);
+            return b;
+        };
+        const auto cluster = [&](quint32 ms) {
+            QByteArray block = QByteArray::fromHex("8100008000");   // track 1, time 0, a keyframe
+            block.resize(4 + (1 << 20), 'x');
+            QByteArray body = QByteArray::fromHex("E784");
+            for (int i = 3; i >= 0; --i)
+                body += char((ms >> (8 * i)) & 0xff);
+            body += QByteArray::fromHex("A3") + ebmlSize(quint64(block.size())) + block;
+            return QByteArray::fromHex("1F43B675") + ebmlSize(quint64(body.size())) + body;
+        };
+        QByteArray big = QByteArray::fromHex("1A45DFA380")                            // EBML header
+                         + QByteArray::fromHex("18538067") + ebmlSize(1ULL << 40)     // Segment: 1 TB
+                         + QByteArray::fromHex("1549A966") + ebmlSize(7)
+                         + QByteArray::fromHex("2AD7B1830F4240");                     // 1 ms ticks
+        for (quint32 i = 0; i < 10; ++i)
+            big += cluster(i * 1000);
+        const qsizetype one = cluster(0).size();
+        const qsizetype head = big.size() - 10 * one;
+        const auto writeUpTo = [&](qsizetype bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(big.left(bytes)) == bytes;
+        };
+        QVERIFY(writeUpTo(head + one * 13 / 2));   // six clusters and half the seventh
+        hint = -1;
+        std::optional<double> found = medialength::scanCutShort(path, {}, &hint);
+        QVERIFY2(found && std::abs(*found - 5.0) < 0.001, qPrintable(QString::number(found.value_or(-1))));
+        QVERIFY(hint > 0);
+        QVERIFY(writeUpTo(head + one * 17 / 2));   // two more
+#ifdef Q_OS_LINUX
+        const auto readSoFar = [] {
+            QFile io(QStringLiteral("/proc/self/io"));
+            if (!io.open(QIODevice::ReadOnly))
+                return qint64(-1);
+            for (const QByteArray &line : io.readAll().split('\n'))
+                if (line.startsWith("rchar:"))
+                    return line.mid(6).trimmed().toLongLong();
+            return qint64(-1);
+        };
+        qint64 start = readSoFar();
+        QVERIFY(start >= 0);
+        found = medialength::scanCutShort(path, {}, &hint);
+        const qint64 again = readSoFar() - start;
+        start = readSoFar();
+        const std::optional<double> fresh = medialength::scanCutShort(path);
+        const qint64 fromScratch = readSoFar() - start;
+        qInfo("looked at again: %lld bytes read; from scratch: %lld", again, fromScratch);
+        QVERIFY2(again < 64 * 1024, qPrintable(QString::number(again)));
+        QVERIFY2(fromScratch > 1024 * 1024, qPrintable(QString::number(fromScratch)));
+        QCOMPARE(found, fresh);
+#else
+        found = medialength::scanCutShort(path, {}, &hint);
+#endif
+        QVERIFY2(found && std::abs(*found - 7.0) < 0.001, qPrintable(QString::number(found.value_or(-1))));
+        // A place where no cluster starts (another file under the name):
+        // searched back as at first.
+        hint = head + 5;
+        found = medialength::scanCutShort(path, {}, &hint);
+        QVERIFY2(found && std::abs(*found - 7.0) < 0.001, qPrintable(QString::number(found.value_or(-1))));
+    }
+
+    // Whether a file states more than it holds: cut anywhere, yes; whole,
+    // no. A look at a grown file that found nothing calls it whole only so.
+    void cutShortFileStatesMoreThanIsThere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (const char *name : {"clip_30s_sound.mkv", "clip_30s_sound_cues_first.mkv", "clip_30s_sound.mp4",
+                                 "clip_30s_sound_apart.mp4"}) {
+            QFile in(media(name));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            const QByteArray whole = in.readAll();
+            QCOMPARE(medialength::statesMoreThanIsThere(media(name)), std::optional<bool>(false));
+            const QString path = dir.filePath(QString::fromLatin1(name));
+            for (const double part : {0.1, 0.5, 0.9, 0.99}) {
+                QFile out(path);
+                QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                const qsizetype bytes = qsizetype(whole.size() * part);
+                QCOMPARE(out.write(whole.left(bytes)), bytes);
+                out.close();
+                QVERIFY2(medialength::statesMoreThanIsThere(path) == std::optional<bool>(true),
+                         qPrintable(QStringLiteral("%1 at %2").arg(QLatin1String(name)).arg(part)));
+            }
+        }
     }
 
     // A Matroska file made to look cut, its clusters' IDs and times hidden

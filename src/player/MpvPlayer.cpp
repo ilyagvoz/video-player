@@ -625,6 +625,11 @@ void MpvPlayer::setFileLookDelayForTests(int ms)
     g_fileLookDelayMs = std::max(0, ms);
 }
 
+bool MpvPlayer::watchesCutGrowthForTests() const
+{
+    return m_cutGrowthTimer->isActive() || m_cutLookRunningFor == m_fileGeneration;
+}
+
 void MpvPlayer::holdReadAnswersForTests(bool hold)
 {
     g_testHolds[this].holdReads = hold;
@@ -1778,13 +1783,14 @@ void MpvPlayer::countCutShortLength()
         // Its size as looked at: one that grows since (a download still
         // being written) is looked at again (lookForCutGrowth()).
         const qint64 bytes = info.size();
+        qint64 hint = -1;
         const std::optional<double> seconds
-            = medialength::scanCutShort(path, [&] { return live->load() == generation; });
+            = medialength::scanCutShort(path, [&] { return live->load() == generation; }, &hint);
         if (!seconds) {
             sayIfStopped(path, live->load(), generation);
             return;
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, bytes] {
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, bytes, hint] {
             if (!self || self->m_fileGeneration != generation)
                 return;
             // A Matroska file written live has no length but its frames'
@@ -1802,6 +1808,7 @@ void MpvPlayer::countCutShortLength()
             // and so does the file growing (lookForCutGrowth()).
             self->setDurationOverride(std::max(s, self->m_position));
             self->m_cutLookBytes = bytes;
+            self->m_cutLookHint = hint;
             self->m_cutGrowthTimer->start();
         }, Qt::QueuedConnection);
     });
@@ -1819,7 +1826,8 @@ void MpvPlayer::lookForCutGrowth()
     QObject *box = fileLookPostbox();
     // Counted until it ends: the app's end doesn't wait for it (DiskLooks.h).
     disklooks::start(disklooks::kCutGrowthName, [self, box, path = m_currentFile, generation = m_fileGeneration,
-                                                 before = m_cutLookBytes, live = m_liveGeneration] {
+                                                 before = m_cutLookBytes, hint = m_cutLookHint,
+                                                 live = m_liveGeneration]() mutable {
 #ifdef VP_TEST_HOOKS
         if (const int ms = g_fileLookDelayMs.load())
             QThread::msleep(ms);
@@ -1833,20 +1841,24 @@ void MpvPlayer::lookForCutGrowth()
         bool grown = bytes > before;
         std::optional<double> seconds;
         if (grown) {
-            seconds = medialength::scanCutShort(path, [&] { return live->load() == generation; });
+            // From where the last look's clusters were (Matroska): only
+            // what was added since is read, not megabytes of the end again.
+            seconds = medialength::scanCutShort(path, [&] { return live->load() == generation; }, &hint);
             if (!seconds && medialength::statesMoreThanIsThere(path) != std::optional<bool>(false))
                 grown = false;   // not known: as if it hadn't grown, looked at again a second later
         }
         const bool stopped = live->load() != generation;
-        QMetaObject::invokeMethod(box, [self, generation, bytes, grown, seconds, stopped] {
+        QMetaObject::invokeMethod(box, [self, generation, bytes, grown, seconds, stopped, hint] {
             if (!self)
                 return;
             if (self->m_cutLookRunningFor == generation)
                 self->m_cutLookRunningFor = 0;
             if (self->m_fileGeneration != generation || stopped || self->m_cutShortStated < 0)
                 return;
-            if (grown)
+            if (grown) {
+                self->m_cutLookHint = hint;
                 self->applyCutGrowth(bytes, seconds);
+            }
             if (self->m_cutShortStated >= 0)
                 self->m_cutGrowthTimer->start();
         }, Qt::QueuedConnection);

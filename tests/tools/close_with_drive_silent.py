@@ -30,7 +30,7 @@ server never answers): the check stops it after the limit and 10 s more.
 file on the share (src/player/DiskLooks.h), each on a thread of its own
 whose name the stand-in waits for alone; the window, mpv's own reads and the
 other looks answer. One run of the app for each kind --looks names, in turn
-(all four by default), each in a work folder of its own:
+(all five by default), each in a work folder of its own:
   failed  why a file failed to open (thread "look:failed"): the file on the
           share isn't a film (some text), mpv says so at once, and the
           player's look at it (is it still there? can it be read?) waits on
@@ -45,7 +45,11 @@ other looks answer. One run of the app for each kind --looks names, in turn
   route   how the app's own streams read a file (localstreams::OnLoad,
           thread "look:route"): a Motion JPEG file (--route-file), whose
           first bytes say how mpv must read it, and that read waits
-          (VP_SILENT_FILE from byte 0, on that thread alone).
+          (VP_SILENT_FILE from byte 0, on that thread alone);
+  grown   whether a film found cut short has grown (a download still being
+          written: MpvPlayer::lookForCutGrowth(), thread "look:grown"):
+          the first half of a Matroska film (--grown-file) plays from the
+          share, and the look a second later waits on stat().
 Each look reports to what the teardown deletes once the share answers, so
 the quit must end by the app's quick exit, and say so: else the rest of its
 teardown runs beside that look. With a kind that the app's end doesn't count
@@ -57,8 +61,9 @@ Usage:
                              [--stuck engine|count|look] [--silent-after BYTE]
                              [--silent-thread NAME] [--mpv-option NAME=VALUE]...
   close_with_drive_silent.py --app PATH --shim LIB --work DIR --how quit
-                             --stuck look [--looks failed,size,gone,route]
+                             --stuck look [--looks failed,size,gone,route,grown]
                              --size-file FILM --route-file MJPEG
+                             --grown-file MKV
                              [--limit SECONDS] [--mpv-option NAME=VALUE]...
 Exit code 0 on PASS, 1 on FAIL, 2 on a usage error.
 """
@@ -83,6 +88,7 @@ LOOK_THREADS = {
     "size": "look:size",
     "gone": "look:gone",
     "route": "look:route",
+    "grown": "look:grown",
 }
 STUCK_WAIT_S = 30      # for the reader to reach the silent byte
 EXTRA_S = 10           # after the limit, before a hung app is stopped
@@ -118,6 +124,13 @@ def setup_look(kind, args, share, env):
     elif kind == "size":
         film = os.path.join(share, "film" + os.path.splitext(args.size_file)[1])
         shutil.copyfile(args.size_file, film)
+        env["VP_SILENT_LOOKS"] = share
+    elif kind == "grown":   # cut short, as a download is while it is written
+        film = os.path.join(share, "film" + os.path.splitext(args.grown_file)[1])
+        with open(args.grown_file, "rb") as f:
+            data = f.read()
+        with open(film, "wb") as f:
+            f.write(data[: len(data) // 2])
         env["VP_SILENT_LOOKS"] = share
     elif kind == "gone":
         film = os.path.join(share, "film.mp4")   # never there
@@ -229,6 +242,7 @@ def main():
                     help="with --stuck look: the kinds, in turn (default: all)")
     ap.add_argument("--size-file", default="", help="a film, for the size look")
     ap.add_argument("--route-file", default="", help="a Motion JPEG file, for the route look")
+    ap.add_argument("--grown-file", default="", help="a Matroska film, half of it for the grown look")
     ap.add_argument("--silent-after", type=int, default=12000)
     ap.add_argument("--silent-thread", default="")
     ap.add_argument("--limit", type=float, default=1.0)
@@ -253,6 +267,8 @@ def main():
         ap.error("--size-file is needed for the size look")
     if "route" in kinds and not args.route_file:
         ap.error("--route-file is needed for the route look")
+    if "grown" in kinds and not args.grown_file:
+        ap.error("--grown-file is needed for the grown look")
     failed = []
     for k in kinds:
         print("--- the %s look (thread %s) stuck at the %s ---" % (k, LOOK_THREADS[k], args.how))
