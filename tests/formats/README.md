@@ -7,8 +7,8 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 124
-   sample files, 1–2 seconds each (about 23 MB in all), plus on CI one of
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 146
+   sample files, 1–3 seconds each (about 45 MB in all), plus on CI one of
    every other type the app offers (80 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
    `samples/README.md`): video in many containers and codecs, audio-only
@@ -270,6 +270,18 @@ about 8 s of the run):
 | DVD rip: XviD with AC-3 5.1 in AVI | Voice recorder WAV (IMA ADPCM), recorded phone call WAV (G.711 A-law) |
 | Lossless capture in AVI: Ut Video (OBS, Bandicam), Huffyuv (VirtualDub) | RF64 WAV (field recorders, takes over 4 GB) |
 | Windows 95 CD-ROM AVI (Microsoft Video 1, 8-bit PCM), 1990s Mac QuickTime (Sorenson Video 1, IMA ADPCM) | Songs with their album cover inside: MP3 (ID3v2 picture), M4A (iTunes), FLAC (picture block) |
+
+More of what people's disks hold (added 14 December 2026; video 1 s,
+sound 3 s, each made by an encoder inside FFmpeg itself, so the PC's and
+Mac's runs make them too; about 10 s of the run):
+
+| Video | Audio-only |
+|---|---|
+| MakeMKV DVD rip (MPEG-2 16:9 and AC-3 in MKV); YouTube download (VP9 and Opus in MP4); HEVC tagged hev1 in MP4 (as FFmpeg and HandBrake write it) | Windows ADPCM WAV (1990s); MP3 inside WAV (radio playout); Broadcast Wave with MPEG Layer II |
+| MOV with a timecode track (camera and editing exports); 2000s photo camera MOV (Motion JPEG 4:2:2, 8-bit PCM) | 5.1 24-bit WAV (WAVE_FORMAT_EXTENSIBLE, surround mixes) |
+| GoPro CineForm 10-bit, PNG and uncompressed 10-bit 4:2:2 (v210) in MOV | WAV ripped from a DTS music CD (DTS inside what looks like CD audio): it must be decoded as DTS (the clip's `audio_decoder`), as a player that takes it for PCM plays loud noise |
+| Game capture: MagicYUV AVI; DOSBox's ZMBV AVI (320x200, 70 fps, 256 colours); uncompressed RGB AVI | MP3 at 8 kHz (MPEG 2.5, voice recorders) |
+| JPEG 2000 in MXF (digital cinema, film archives); Flash webcam recording (FLV: Sorenson Spark and Nellymoser) | DVB radio recording (AAC in LATM, in MPEG-TS); E-AC-3 5.1 in MP4 |
 
 Newest formats (what cameras, phones and streaming use today; 1 s each,
 about 15 s of the run):

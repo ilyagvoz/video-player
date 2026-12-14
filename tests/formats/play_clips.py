@@ -1349,6 +1349,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                                   f"which can have come up to {unseen:.2f} s earlier")
     if want_audio and not r["decoder_audio"]:
         r["problems"].append("no audio was decoded")
+    elif want_audio and clip.get("audio_decoder") and r["decoder_audio"] != clip["audio_decoder"]:
+        # A file whose sound looks like another kind (a DTS music CD's WAV
+        # looks like plain CD audio) and plays as noise if taken for it.
+        r["problems"].append(f"its sound was decoded as {r['decoder_audio']}, not {clip['audio_decoder']}")
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(
             f"the clip list says the file is {clip['duration']:g} s long, but its player says "

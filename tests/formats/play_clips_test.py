@@ -1108,13 +1108,16 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
-        def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None):
-            # listed: the clip's length in the list, if not the file's (duration)
+        def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None, decoder=None):
+            # listed: the clip's length in the list, if not the file's (duration);
+            # decoder: the one sound decoder the list allows it (audio_decoder)
             clip = {"name": name, "file": "song.flac", "kind": kind, "container": "flac",
                     "video_codec": "mpeg2video" if kind == "video" else "", "audio_codec": "flac",
                     "duration": duration if listed is None else listed, "display_w": 0, "display_h": 0}
             if block:
                 clip["block"] = block
+            if decoder:
+                clip["audio_decoder"] = decoder
             if duration != 1.0:
                 options = options + [f"stand-in-duration={duration}"]
             r = play_clips.play_clip(app, clip, clips, out, options, timeout, PLAYED_BAR)
@@ -1271,6 +1274,12 @@ def main():
                       "length-over-plays": ([f"stand-in-length={SOUND_SECONDS + 0.2}"], 30.0, "audio",
                                             SOUND_SECONDS),
                       "no-length-plays": (["stand-in-no-length"], 30.0, "audio", SOUND_SECONDS)})
+        # A file whose sound must go to one decoder (a DTS music CD's WAV,
+        # generate_clips.py audio_wav_dts_cd): played by it, and played
+        # whole by another, as a player that takes it for plain CD audio
+        # plays it as noise.
+        cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
+                      "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
         # still while answering for about as long as the clip's position
         # may fall behind, then answering nothing for about as long as it
@@ -1506,6 +1515,13 @@ def main():
         expect("... but one whose player never says so fails: no audio was decoded (at once: the hold "
                "can't explain that)",
                not r["passed"] and "no audio was decoded" in r["problems"] and r.get("plays") == 1, show(r))
+
+        r = res["decoder-as-listed"]
+        expect("a file whose sound must go to one decoder (audio_decoder) passes when that decoder plays it",
+               r["passed"] and r.get("decoder_audio") == "dts", show(r))
+        r = res["decoder-not-listed"]
+        expect("... and fails, played whole, when another decoder plays it (a DTS CD's WAV taken for plain CD audio)",
+               not r["passed"] and any("decoded as pcm_s16le, not dts" in p for p in r["problems"]), show(r))
 
         r = res["slow-open-lag"]
         expect("a player that answers nothing for 3 s before any position, then plays the whole "

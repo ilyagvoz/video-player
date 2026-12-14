@@ -14,7 +14,9 @@ the clips describes each one for play_clips.py:
 display_w/display_h are the size the picture should be shown at (after
 rotation and pixel aspect ratio); play_clips.py checks the player's picture
 against them. A sound clip whose blocks are long also has "block": their
-length in seconds (see SOUND_SECONDS).
+length in seconds (see SOUND_SECONDS). A clip whose sound must be decoded
+by one decoder alone, as a file that looks like another kind, also has
+"audio_decoder": its name as mpv gives it (play_clips.py fails it on any other).
 
 Usage:
     python3 tests/formats/generate_clips.py OUT_DIR [--ffmpeg PATH] [--only NAME,...]
@@ -630,6 +632,113 @@ CLIPS = [
          args=asrc(dur=SOUND_SECONDS) + vsrc(300, 300, rate=COVER_RATE, dur=SOUND_SECONDS) + [
              "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:a", "flac",
              "-c:v", "mjpeg", "-disposition:v", "attached_pic"]),
+]] + [dict(c, rare=True, disks=True) for c in [
+    # ---- more of what people's disks hold (added 14 December 2026) ---------
+    # Containers and codecs of offered types that real files carry and the
+    # lists above lacked, each made by an encoder inside FFmpeg itself (no
+    # outside library), so the owner's PC and Mac runs make them too.
+    # MakeMKV's DVD rips: the disc's MPEG-2 and AC-3 copied into MKV
+    dict(name="mkv_mpeg2_ac3", dur=1.0, file="mkv_mpeg2_ac3.mkv", container="Matroska MKV (MakeMKV DVD rip)",
+         vc="MPEG-2, 720x480 16:9", ac="AC-3 stereo",
+         size=(853, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "mpeg2video", "-b:v", "4M", "-aspect", "16:9", "-c:a", "ac3", "-b:a", "192k"]),
+    # YouTube's VP9 with Opus, as downloaders save it in MP4
+    dict(name="mp4_vp9_opus", dur=1.0, file="mp4_vp9_opus.mp4", container="MP4 (YouTube download)", vc="VP9", ac="Opus",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
+             "-c:a", "libopus", "-b:a", "48k"]),
+    # FFmpeg itself writes HEVC in MP4 as hev1 (its picture settings inside
+    # the stream), not hvc1 as mp4_hevc_aac: what most converted files carry
+    dict(name="mp4_hevc_hev1", dur=1.0, file="mp4_hevc_hev1.mp4", container="MP4 (FFmpeg and HandBrake output)",
+         vc="HEVC, hev1 tag", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265 + ["-tag:v", "hev1"] + AAC),
+    # Camera and editing exports with a timecode track beside the picture
+    dict(name="mov_h264_timecode", dur=1.0, file="mov_h264_timecode.mov", container="QuickTime MOV with a timecode track (camera, editing export)",
+         vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + ["-timecode", "01:00:00:00"] + AAC),
+    # Digital still cameras' video of the 2000s: Motion JPEG in MOV
+    dict(name="mov_mjpeg_pcm8", dur=1.0, file="mov_mjpeg_pcm8.mov", container="QuickTime MOV (2000s photo camera)",
+         vc="Motion JPEG 4:2:2, 320x240 30 fps", ac="PCM 8-bit 16 kHz mono",
+         size=(320, 240), args=vsrc(320, 240, rate=30, dur=1.0) + asrc(rate=16000, dur=1.0, layout="mono") + [
+             "-c:v", "mjpeg", "-q:v", "5", "-pix_fmt", "yuvj422p", "-c:a", "pcm_u8", "-f", "mov"]),
+    # GoPro CineForm, from GoPro Studio and editing apps
+    dict(name="mov_cineform_pcm", dur=1.0, file="mov_cineform_pcm.mov", container="QuickTime MOV (GoPro Studio export)",
+         vc="GoPro CineForm 4:2:2 10-bit", ac="PCM 16-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "cfhd", "-pix_fmt", "yuv422p10le", "-c:a", "pcm_s16le", "-f", "mov"]),
+    # Animation and screen exports with QuickTime's PNG codec
+    dict(name="mov_png_pcm", dur=1.0, file="mov_png_pcm.mov", container="QuickTime MOV (animation export)",
+         vc="PNG (lossless frames)", ac="PCM 16-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "png", "-c:a", "pcm_s16le", "-f", "mov"]),
+    # Capture cards and Blackmagic recorders: uncompressed 10-bit 4:2:2
+    dict(name="mov_v210_pcm", dur=1.0, file="mov_v210_pcm.mov", container="QuickTime MOV (capture card)",
+         vc="uncompressed 10-bit 4:2:2 (v210)", ac="PCM 24-bit",
+         size=(160, 120), args=vsrc(160, 120, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "v210", "-c:a", "pcm_s24le", "-f", "mov"]),
+    # Game capture (OBS, Bandicam): MagicYUV
+    dict(name="avi_magicyuv_pcm", dur=1.0, file="avi_magicyuv_pcm.avi", container="AVI (lossless game capture)",
+         vc="MagicYUV", ac="PCM 16-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "magicyuv", "-c:a", "pcm_s16le", "-f", "avi"]),
+    # DOSBox's recordings of old games: ZMBV, 320x200 at 70 frames a second
+    dict(name="avi_zmbv_pcm", dur=1.0, file="avi_zmbv_pcm.avi", container="AVI (DOSBox game recording)",
+         vc="Zip Motion Blocks Video (ZMBV), 256 colours", ac="PCM 16-bit 44.1 kHz",
+         size=(320, 200), args=vsrc(320, 200, rate=70, dur=1.0) + asrc(rate=44100, dur=1.0) + [
+             "-vf", "format=pal8", "-c:v", "zmbv", "-c:a", "pcm_s16le", "-f", "avi"]),
+    # Uncompressed AVI, as old capture programs wrote it (RGB, rows bottom up)
+    dict(name="avi_rawvideo_rgb", dur=1.0, file="avi_rawvideo_rgb.avi", container="AVI (uncompressed capture)",
+         vc="uncompressed RGB 24-bit", ac="PCM 16-bit",
+         size=(160, 120), args=vsrc(160, 120, rate=15, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "rawvideo", "-pix_fmt", "bgr24", "-c:a", "pcm_s16le", "-f", "avi"]),
+    # Digital cinema and film archives: JPEG 2000 in MXF
+    dict(name="mxf_jpeg2000_pcm", dur=1.0, file="mxf_jpeg2000_pcm.mxf", container="MXF (digital cinema, film archive)",
+         vc="JPEG 2000", ac="PCM 24-bit",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + [
+             "-c:v", "jpeg2000", "-pix_fmt", "yuv420p", "-c:a", "pcm_s24le", "-f", "mxf"]),
+    # Flash webcam recordings of the 2000s: Sorenson Spark with Nellymoser
+    dict(name="flv_flv1_nellymoser", dur=1.0, file="flv_flv1_nellymoser.flv", container="Flash Video FLV (webcam recording)",
+         vc="Sorenson Spark (flv1), 15 fps", ac="Nellymoser 22 kHz mono",
+         size=(320, 180), args=vsrc(320, 180, rate=15, dur=1.0) + asrc(rate=22050, dur=1.0, layout="mono") + [
+             "-c:v", "flv1", "-c:a", "nellymoser", "-f", "flv"]),
+    # ---- sound ----
+    # Windows' own ADPCM, in WAV files of the 1990s and 2000s
+    dict(name="audio_wav_ms_adpcm", dur=SOUND_SECONDS, file="audio_wav_ms_adpcm.wav", container="WAV (1990s Windows sound)",
+         ac="Microsoft ADPCM 22 kHz mono", kind="audio",
+         args=asrc(rate=22050, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "adpcm_ms", "-f", "wav"]),
+    # MP3 inside a WAV file (radio playout systems)
+    dict(name="audio_wav_mp3", dur=SOUND_SECONDS, file="audio_wav_mp3.wav", container="WAV holding MP3 (radio playout)",
+         ac="MP3", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "wav"]),
+    # Broadcast Wave with MPEG Layer II (EBU's BWF for radio news)
+    dict(name="audio_bwf_mp2", dur=SOUND_SECONDS, file="audio_bwf_mp2.wav", container="Broadcast Wave with its bext chunk (radio)",
+         ac="MPEG Layer II", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "mp2", "-b:a", "192k", "-write_bext", "1", "-f", "wav"]),
+    # Surround stems from music and film software: 5.1, 24-bit, in a WAV
+    # with WAVE_FORMAT_EXTENSIBLE and its channel mask
+    dict(name="audio_wav_51_24bit", dur=SOUND_SECONDS, file="audio_wav_51_24bit.wav", container="WAV (extensible, surround mix)",
+         ac="PCM 24-bit 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "pcm_s24le", "-f", "wav"]),
+    # DTS music CDs ripped to WAV: DTS frames inside what looks like CD audio
+    # (IEC 61937), which a player that takes it for PCM plays as loud noise
+    dict(name="audio_wav_dts_cd", dur=SOUND_SECONDS, file="audio_wav_dts_cd.wav", container="WAV ripped from a DTS music CD",
+         ac="DTS 5.1 inside 16-bit 44.1 kHz PCM (IEC 61937)", kind="audio", audio_decoder="dts",
+         steps=[["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS, layout="5.1")
+                + ["-c:a", "dca", "-strict", "-2", "-f", "spdif", "{tmp}"],
+                ["ffmpeg", "-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "{tmp}",
+                 "-c:a", "pcm_s16le", "-f", "wav", "{out}"]]),
+    # Voice recorders and low-rate podcasts: MPEG 2.5 Layer III at 8 kHz
+    dict(name="audio_mp3_8khz", dur=SOUND_SECONDS, file="audio_mp3_8khz.mp3", container="MP3 (voice recorder)",
+         ac="MP3 8 kHz mono 16 kbit/s (MPEG 2.5)", kind="audio",
+         args=asrc(rate=8000, dur=SOUND_SECONDS, layout="mono") + ["-c:a", "libmp3lame", "-b:a", "16k"]),
+    # Digital radio recorded from DVB: AAC in LATM inside MPEG-TS, no picture
+    dict(name="audio_ts_aac_latm", dur=SOUND_SECONDS, file="audio_ts_aac_latm.ts", container="MPEG-TS radio recording (DVB)",
+         ac="AAC in LATM", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "aac", "-b:a", "96k", "-mpegts_flags", "+latm", "-f", "mpegts"]),
+    # Dolby Digital Plus music in MP4 (Dolby's own music files)
+    dict(name="audio_mp4_eac3", dur=SOUND_SECONDS, file="audio_mp4_eac3.mp4", container="MP4 audio",
+         ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
+         args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "eac3", "-b:a", "384k", "-f", "mp4"]),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can
@@ -828,7 +937,7 @@ def manifest_entry(c, nbytes):
         "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
-    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block"):
+    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block", "audio_decoder"):
         if key in c:
             entry[key] = c[key]
     return entry
