@@ -4833,8 +4833,21 @@ private slots:
     // resync while no seek runs (one while a seek runs is dropped with what
     // was read ahead: the seek reads from where it lands). (Side by side,
     // as above.)
+    //
+    // Under Wine it is left out, and says so (skipped), for the reason
+    // seekIntoWhatCameSinceMpvReadPlaysOn is: the first part of each film
+    // (78 to 80 KB) fits in mpv's own read buffer (128 KB), so mpv reads it
+    // in one go, meets its end, and makes no seek that reaches the C
+    // runtime, and Wine's (9.0) answers each read after that end with
+    // nothing, however much has come since. (Under Wine 9.0 it passes with
+    // only that line of Wine's runtime taken out; a trace shows, for each
+    // film, one read to its end, then only "already at EOF", with no seek
+    // between.)
     void downloadInBurstsPlaysWholeAndReadsOnOnce()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         struct Case {
             const char *file = nullptr;
             QString path;
@@ -5051,7 +5064,10 @@ private slots:
             p.load(next);
         }
         QTRY_VERIFY_WITH_TIMEOUT(loaded.size() == 2 && p.currentFile() == next, kTimeoutMs);
-        QCOMPARE(p.getMpvProperty(QStringLiteral("path")).toString(), next);
+        // On Windows mpv names it with backslashes: the Windows builds' mpv
+        // makes each path whole with GetFullPathNameW (mp_normalize_path(),
+        // since October 2026), on a PC as under Wine.
+        QCOMPARE(QDir::fromNativeSeparators(p.getMpvProperty(QStringLiteral("path")).toString()), next);
         // Said once mpv has taken all sent before (a read waits its turn).
         QTRY_COMPARE_WITH_TIMEOUT(cacheSecs(), asAny, kTimeoutMs);
         QTest::qWait(300);
