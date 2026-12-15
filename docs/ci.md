@@ -159,7 +159,10 @@ How the time is kept down, all inside the one job:
   (`tst_playlist`, whose background-scan test expects the window's thread to
   keep up, `tst_seek` and `tst_launch`) don't run beside the busy window
   tests: they run together once every other test has ended (`DEPENDS` in
-  `tests/CMakeLists.txt`). The quit checks with a drive that doesn't answer
+  `tests/CMakeLists.txt`). `tst_playlist` runs there as three shares
+  (`tst_playlist_1of3`...; no display), about 4 s each: whole, it took
+  11-22 s on CI, mostly its own CPU, and was the last of them to end while
+  the rest of the machine sat idle. The quit checks with a drive that doesn't answer
   (`app_close_with_drive_silent` and the three after it), which time the
   app's exit against 1 s or 3 s, run last of all, together, after those:
   beside the busy tests every program waits its turn for a core, and the
@@ -194,6 +197,19 @@ How the time is kept down, all inside the one job:
   runner too little CPU (`formats.yml`, the step's comment). FFmpeg
   makes the clips while the app builds, as many at a time as there are
   cores (`--jobs`): about 9 s for all of them, against 18 s one by one.
+- **The clips are made once per change to what makes them.** The format
+  check keeps the clips it made in GitHub's cache, keyed on the scripts
+  that make them (`generate_clips.py`, `offered_clips.py`), the samples and
+  test media they copy, the app's list of offered types (`MediaFiles.cpp`)
+  and the runner image with its package list. A run with the same inputs
+  plays the same clips without making them: making them took about 45 s
+  of CPU on 4 cores here for 235 of them (more for the 364 of 16 December
+  2026), while the app built beside it on the same cores.
+- **mpv's built-in scripts stay out of the player** (the app's own change,
+  `playback::builtinScriptOffOptions()`): the stats overlay, the console
+  and the others could never be reached in the app, yet each player
+  started a Lua interpreter for each, and the console read all of mpv's
+  messages. On 4 cores here, 1-5 % of the tests' CPU (two whole runs each).
 - **The packages come from a snapshot** of an earlier install on the same
   runner image (below): a few seconds instead of 33-57 s of apt and dpkg.
 - **CI compiles with `-g1`**, not Debug's `-g` (`ci.yml`, Configure): line
@@ -245,6 +261,15 @@ How the time is kept down, all inside the one job:
   file's date into the code it makes, and a checkout gives every file a new
   date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so
   the 20 programs' resource code no longer misses ccache on every run.
+- **A change to the media file rules rebuilds 7 files, not 24.**
+  `main` can't read a pull request's compiler cache, so after a merge it
+  compiles again whatever the change touched. `playlist/MediaFiles.h`
+  changed in four of the merges of 15 December 2026, and reached most of the
+  window tests through `FolderScan.h` and `MainWindow.h`: 24 files to
+  compile (40 misses and a 65 s build on `266d992`). `FolderScan.h` needs
+  only `media::LeftOut`, now in `playlist/LeftOut.h`; a change to
+  `MediaFiles.h` now compiles its own code, `FolderScan.cpp`,
+  `Playlist.cpp`, `MainWindow.cpp` and the three tests that use it.
 
 ## Caches
 

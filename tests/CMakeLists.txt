@@ -139,6 +139,23 @@ function(vp_add_test name)
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
                 TIMEOUT 300 COST 100)
         endforeach()
+    elseif(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_playlist")
+        # tst_playlist is one of the quiet tests at the end of the run
+        # (vp_quiet_tests, below), and it was the longest of them: 11-22 s
+        # on CI, with its 126 functions one after another, mostly its own
+        # CPU, while tst_seek's shares (12-13 s) and tst_launch (10 s) were
+        # done and the rest of the machine idle. As VP_TEST_SHARDS processes
+        # (no display: offscreen) it ends with them, and every function
+        # still runs in one share (tests/shard-seconds.txt evens them out).
+        foreach(i RANGE 1 ${VP_TEST_SHARDS})
+            set(test "${name}_${i}of${VP_TEST_SHARDS}")
+            add_test(NAME ${test}
+                     COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
+                             ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+                TIMEOUT 300)
+        endforeach()
     elseif(arg_WINDOW AND NOT APPLE)
         add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
         set_tests_properties(${name} PROPERTIES ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000" TIMEOUT 300)
@@ -1263,7 +1280,14 @@ foreach(test IN LISTS vp_light_tests)
         list(APPEND vp_light_tests_here ${test})
     endif()
 endforeach()
-set(vp_quiet_tests tst_playlist)
+if(VP_TEST_SHARDS GREATER 1)
+    set(vp_quiet_tests "")
+    foreach(i RANGE 1 ${VP_TEST_SHARDS})
+        list(APPEND vp_quiet_tests "tst_playlist_${i}of${VP_TEST_SHARDS}")
+    endforeach()
+else()
+    set(vp_quiet_tests tst_playlist)
+endif()
 if(VP_UI_TESTS)
     if(VP_TEST_SHARDS GREATER 1)
         foreach(i RANGE 1 ${VP_TEST_SHARDS})

@@ -155,19 +155,53 @@ jobs:
           key: ccache-formats-u2604-release-${{ github.sha }}
           restore-keys: ccache-formats-u2604-release-
 
+      # The clips as an earlier run made them. They are made only from what
+      # the key names: the two scripts that make them, the ready-made
+      # samples and test media they copy or cut, the list of file types the
+      # app offers (MediaFiles.cpp: each needs a sample, or making them
+      # fails), and the runner image with its package list (FFmpeg, sox,
+      # mpcenc). The same inputs make the same clips, so a change to any of
+      # them makes them anew; play_clips.py and the app don't count. Making
+      # them took tens of seconds of CPU (about 45 s for 235 clips on 4
+      # cores, Ubuntu 24.04) while the app built beside it on the same cores
+      # (the step below: 18-57 s on 15 December 2026).
+      - name: Restore the clips
+        id: clips
+        uses: actions/cache/restore@v4
+        with:
+          path: clips
+          key: format-clips-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
-      # hits), as many at a time as there are cores (about 10 s for all);
-      # the step fails if either fails.
+      # hits), as many at a time as there are cores (about 10 s for all),
+      # unless they came from the cache above; the step fails if either
+      # fails.
       - name: Generate clips and build the app
+        env:
+          CLIPS_CACHED: ${{ steps.clips.outputs.cache-hit }}
         run: |
-          python3 tests/formats/generate_clips.py clips --offered --jobs "$(nproc)" > generate.log 2>&1 &
-          gen=$!
+          gen=""
+          if [ "$CLIPS_CACHED" = true ]; then
+            echo "Clips: as made by an earlier run with the same inputs (the step above)" > generate.log
+          else
+            python3 tests/formats/generate_clips.py clips --offered --jobs "$(nproc)" > generate.log 2>&1 &
+            gen=$!
+          fi
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build build --target VideoPlayer
-          rc=0; wait "$gen" || rc=$?
+          rc=0
+          if [ -n "$gen" ]; then wait "$gen" || rc=$?; fi
           echo "== clips"; cat generate.log
+          python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["clips"]), "clips,", len(m.get("controls", [])), "controls in the manifest")' clips/manifest.json || rc=1
           exit "$rc"
+
+      - name: Save the clips
+        if: steps.clips.outputs.cache-hit != 'true' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: clips
+          key: ${{ steps.clips.outputs.cache-primary-key }}
 
       - name: Save compiler cache
         if: always() && steps.ccache.outputs.cache-hit != 'true'

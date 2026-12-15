@@ -736,6 +736,30 @@ private slots:
         qRegisterMetaType<MpvPlayer::EndReason>();
     }
 
+    // mpv's built-in Lua scripts (the stats overlay, the console and its
+    // commands, the track menu, panning, the context menu) stay out of the
+    // player: it passes mpv no key, so none of them could be reached, and
+    // each started a Lua interpreter of its own in every player, the
+    // console also reading all of mpv's messages (playback::
+    // builtinScriptOffOptions()). A loaded script is an mpv client that a
+    // message can be sent to; with none of that name, mpv refuses it.
+    void builtinScriptsStayOut()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        // Each name as mpv's scripts call themselves; a version without one
+        // of them refuses it too (mpv 0.37 has only the first two).
+        for (const char *script : {"stats", "console", "commands", "select", "positioning", "context_menu"}) {
+            const char *cmd[] = {"script-message-to", script, "vp-test-hello", nullptr};
+            const int err = mpv_command(player.handle(), cmd);
+            QVERIFY2(err < 0, qPrintable(QStringLiteral("mpv's built-in script \"%1\" is loaded")
+                                             .arg(QLatin1String(script))));
+        }
+        // The check itself: a client that is there takes the message (the
+        // player's own handle is one, named "main" by mpv).
+        const char *own[] = {"script-message-to", "main", "vp-test-hello", nullptr};
+        QCOMPARE(mpv_command(player.handle(), own), 0);
+    }
+
     // The helper that waits for mpv to play a file knows that file by its
     // name, which mpv on Windows gives back rewritten (whole, backslashes):
     // other spellings of the same file count, another file doesn't.
