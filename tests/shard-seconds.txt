@@ -344,6 +344,7 @@ tst_window_size nextEpisodeKeepsAWindowThePersonMoved 6.13
 tst_window_size audioOnlyKeepsTheWindowAndFitDoesNothing 5.92
 tst_window_size fitWithThePlaylistOpen 5.80
 tst_window_size aClearedListsOfferEndsInItsOwnTimeUnderAFit 5.02
+tst_window_size aResizeAfterTheFitOffersTheClearedListForTheRestOfItsTime 4.81
 tst_window_size loadingVideosKeepsTheWindowSize 4.85
 tst_window_size automaticFit 4.34
 tst_window_size fitOnAPhoneVideoKeepsVolumeInReach 3.87

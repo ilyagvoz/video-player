@@ -656,6 +656,163 @@ private slots:
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
     }
 
+    // The window's monitor unplugged, and the monitor left beside it too
+    // narrow for it: the window, mostly off the screens now (lost), is
+    // brought back onto that one and shrunk to fit it. As when a monitor
+    // only gets smaller under the window, the size the person chose stays
+    // the remembered one: with the larger monitor back, the next start
+    // opens at it again. (A lost window that only moves, at its own size,
+    // is remembered where it now is: broughtBackWhenItsMonitorIsUnplugged.)
+    void lostWindowShrunkOntoAnotherMonitorKeepsItsSize()
+    {
+        const QRect saved(1620, 100, 1560, 300);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        // A narrow monitor under part of the window, then the right-hand
+        // one unplugged: most of the window is then off the screens.
+        const QRect narrow(2052, 0, 695, 1200);
+        STEP(plugIn(kSmall, narrow));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != saved && !m_window->sizer()->screenCheckPending(), 5000);
+        STEP(checkOnScreen(kSmall));
+        QVERIFY2(m_window->width() < saved.width(), qPrintable(describe(m_window->geometry())));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QTest::qWait(300);   // a late save would show here
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+        // A change the person makes after it is remembered as ever.
+        const QRect chosen(narrow.x() + 20, 200, 600, 200);
+        m_window->setGeometry(chosen);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), chosen, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, chosen);
+    }
+
+    // Started maximised on a monitor smaller than the size the person chose
+    // (restore() shrinks the normal size onto it), then made normal by the
+    // person: the window comes back at that shrunk size, on the monitor,
+    // but the size the person chose stays the remembered one, now as a
+    // normal window. Maximised again, and normal again, it stays so.
+    void startedMaximisedOnASmallerMonitorThenNormalKeepsItsSize()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        {
+            sizing::WindowPlacement p;
+            p.geometry = saved;
+            p.screenName = kRight;
+            p.maximized = true;
+            QSettings settings;
+            sizing::savePlacement(settings, p);
+        }
+        const QRect shorter(kRightGeometry.topLeft(), QSize(kRightGeometry.width(), 1000));
+        STEP(plugIn(kSmall, shorter));
+        STEP(unplug(kRight));
+        STEP(openWindow());
+        WindowSizer *sizer = m_window->sizer();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !sizer->stateChangePending(), 5000);
+        for (int round = 0; round < 2; ++round) {
+            m_window->showNormal();
+            QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized() && !sizer->stateChangePending(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending() && !sizer->screenCheckPending(), 5000);
+            STEP(checkOnScreen(kSmall));
+            QVERIFY2(m_window->height() < saved.height(), qPrintable(describe(m_window->geometry())));
+            QTest::qWait(300);   // a late save would show here
+            sizing::WindowPlacement p = sizing::loadPlacement(QSettings());
+            QCOMPARE(p.geometry, saved);
+            QVERIFY(!p.maximized);   // the person made it normal: it starts normal
+            if (round == 1)
+                break;
+            m_window->showMaximized();
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !sizer->stateChangePending(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+            p = sizing::loadPlacement(QSettings());
+            QCOMPARE(p.geometry, saved);
+            QVERIFY(p.maximized);
+        }
+    }
+
+    // Undo after a Fit, to a window of the person's that is lost now (its
+    // monitor unplugged since the Fit, the one left too narrow for it): it
+    // is placed on that monitor, shrunk, and the size the person chose
+    // stays the remembered one, as when that happens under the window.
+    void undoFitToALostWindowKeepsItsSize()
+    {
+        const QRect saved(1620, 100, 1560, 300);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        const QRect fit = m_window->geometry();
+        // A narrow monitor that holds the Fit's window but only a small
+        // part of the person's.
+        const QRect visible = sizer->visibleWindow();
+        const QRect narrow(visible.x() - 10, 0, visible.width() + 20, 1200);
+        STEP(plugIn(kSmall, narrow));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), 5000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), fit);
+        QVERIFY(sizer->canUndoFit());
+        m_window->undoLast();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != fit, 5000);
+        QTest::qWait(200);
+        STEP(checkOnScreen(kSmall));
+        QVERIFY2(m_window->width() < saved.width(), qPrintable(describe(m_window->geometry())));
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+    }
+
+    // Undo after a Fit from maximised, the monitor made smaller since: the
+    // window is maximised again, with the person's normal size shrunk onto
+    // the monitor. Made normal by the person, it comes back at that shrunk
+    // size, and the size they chose stays the remembered one.
+    void undoFitToMaximisedOnASmallerMonitorThenNormalKeepsItsSize()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        WindowSizer *sizer = m_window->sizer();
+        m_window->showMaximized();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !sizer->stateChangePending(), 5000);
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->stateChangePending() && !sizer->checkAfterFitPending(),
+                                 WindowSizer::kStateChangeTimeoutMs + WindowSizer::kVerifyDelayMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(sizer->canUndoFit(), 5000);
+        const QRect fit = m_window->geometry();
+        const QRect shorter(kRightGeometry.topLeft(), QSize(kRightGeometry.width(), 1000));
+        STEP(plugIn(kSmall, shorter));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), 5000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), fit);
+        QVERIFY(sizer->canUndoFit());
+        m_window->undoLast();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !sizer->stateChangePending(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        sizing::WindowPlacement p = sizing::loadPlacement(QSettings());
+        QCOMPARE(p.geometry, saved);
+        QVERIFY(p.maximized);
+        m_window->showNormal();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized() && !sizer->stateChangePending(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending() && !sizer->screenCheckPending(), 5000);
+        STEP(checkOnScreen(kSmall));
+        QVERIFY2(m_window->height() < saved.height(), qPrintable(describe(m_window->geometry())));
+        QTest::qWait(300);   // a late save would show here
+        p = sizing::loadPlacement(QSettings());
+        QCOMPARE(p.geometry, saved);
+        QVERIFY(!p.maximized);
+    }
+
 private:
     void stop() { m_stopped = true; }
 

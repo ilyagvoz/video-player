@@ -36,9 +36,12 @@ class QWidget;
 /// lowered), a window left mostly off the screens, or with its title bar out
 /// of reach (sizing::isWindowLost()), or now larger than the screen it is on
 /// (sizing::isWindowTooLarge()), is placed on a screen the way restore()
-/// would place it. A window that was only too large keeps the size the user
-/// chose as the remembered one, as restore() does, until they change the
-/// window. A maximised, full-screen or minimised window is
+/// would place it. A window shrunk so (too large, or lost and brought back
+/// onto a smaller screen) keeps the size the user chose as the remembered
+/// one, as restore() does, until they move or resize the window: maximised
+/// or made normal again, only that is saved. A lost window brought back at
+/// its own size is remembered in its new place. A maximised, full-screen or
+/// minimised window is
 /// checked when it becomes normal again: the system puts back the place it
 /// had, which may be on the monitor that went.
 ///
@@ -356,8 +359,10 @@ private:
     Qt::WindowStates m_reportedEarlyState;
     bool m_restoredMaximized = false;
     // restore() adjusted the saved placement (another scaling, other
-    // screens), or keepOnScreen() shrank the window onto a screen that got
-    // smaller: keep the saved one until the window leaves m_restoredGeometry.
+    // screens), or keepOnScreen() or undoFit() shrank the window onto a
+    // smaller screen: keep the saved one until the window leaves
+    // m_restoredGeometry (a change of m_restoredMaximized alone is saved as
+    // that alone).
     bool m_keepSaved = false;
     QRect m_restoredGeometry;
     bool m_maximizedBeforeFullScreen = false;

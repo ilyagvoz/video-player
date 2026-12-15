@@ -1079,13 +1079,16 @@ endif()
 # tst_window_size_small_1.75x 1 s, not 7. tst_mixed_folder: 11 s, and about
 # 10 s more since its folder of misnamed files plays at its own speed (20 s
 # here, 14 December 2026). tst_player: its shares added up to 144-184 s on
-# 7 CI runs that day, about 160 s typically, not 108.
+# 7 CI runs that day, about 160 s typically, not 108. 15 December:
+# tst_screens' four tests of a monitor change that keeps the size the
+# person chose added about 9 s to it alone (23 to 32 s here), and
+# tst_window_size's resize during the Fit's offer about 5 s.
 set(vp_test_seconds
-    tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 160
+    tst_window 230 tst_window_size 229 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 68 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
-    mac_finder_open 31 tst_black_bars 31 tst_screens 28
+    mac_finder_open 31 tst_black_bars 31 tst_screens 37
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
     tst_window_size_at_1.25x 21 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17
