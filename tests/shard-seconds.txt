@@ -219,6 +219,7 @@ tst_window directDrawingCanBeLimited 5.98
 tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
+tst_window messagesReadAtEveryWidth 4.00
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
 tst_window waitingForADownloadIsSaid 3.63
 tst_window heldVolumeStaysWhereTheHandLeftIt 3.84
@@ -279,6 +280,7 @@ tst_window previousGoesBackPastADownloadCutAfterItsIndex 0.66
 tst_window systemMediaKeysTellThePanelOfAListChange 0.66
 tst_window addToPlaylistWindowAddsAfterWhatIsThere 0.63
 tst_window undoStaysWhileOtherMessagesShow 0.62
+tst_window volumeChangeKeepsTheSliderAndTimeInANarrowBar 0.60
 tst_window manyFilesInTheListAlreadyAreNotListedTwice 0.59
 tst_window draggingSeveralFilesAboveThePlayingOne 0.58
 tst_window keyboardShortcutsListTakesTheKeys 0.57

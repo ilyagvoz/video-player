@@ -2049,12 +2049,17 @@ void MainWindow::saveVolume()
         m_comebackVolume = m_volume;
 }
 
+void MainWindow::showVolumeMessage()
+{
+    m_controls->showVolume(int(std::lround(m_volume)), false);
+}
+
 void MainWindow::changeVolume(double delta)
 {
     // From the level last asked for, not the one mpv last reported, so quick
     // repeated steps all count.
     setVolumeLevel(m_volume + delta);
-    m_controls->showMessage(tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
+    showVolumeMessage();
     showControls();
 }
 
@@ -2068,13 +2073,13 @@ void MainWindow::toggleMute()
         // ticked by this press, goes back to mpv's word: not muted.
         setVolumeLevel(std::max(m_comebackVolume, kComebackFloor));
         m_actMute->setChecked(false);
-        m_controls->showMessage(tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
+        showVolumeMessage();
         showControls();
         return;
     }
     const bool mute = !m_player->isMuted();
     m_player->setMuted(mute);
-    m_controls->showMessage(mute ? tr("Muted") : tr("Volume %1 %").arg(std::lround(m_volume)), 1000);
+    m_controls->showVolume(int(std::lround(m_volume)), mute);
     showControls();
 }
 

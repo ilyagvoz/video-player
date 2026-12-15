@@ -279,6 +279,8 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    /// The volume level on the bar, briefly (ControlBar::showVolume()).
+    void showVolumeMessage();
     /// The Undo command and the menu's Undo Fit: enabled, and named, for what
     /// there is to undo now.
     void updateUndo();
