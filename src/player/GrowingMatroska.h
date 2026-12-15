@@ -4,6 +4,7 @@
 
 class QIODevice;
 struct mpv_handle;
+struct mpv_stream_cb_info;
 
 /// Matroska and WebM files still being written (a download or a copy that
 /// comes in as it plays), read through a stream of the app's own
@@ -114,9 +115,28 @@ bool isStreamUrl(const QString &url);
 /// `afterADrop`: what mpv read ahead is dropped first, which starts its
 /// reader again where it stood, at the end it had met: the next read that
 /// would wait returns too, if none waits now (that seek waited 3 s, until
-/// the file stood still). Not so for another seek, which may run in what
-/// mpv holds, with no read: the next read would meet the end too early,
-/// and a seek ahead of it land at the end.
+/// the file stood still). Only right before the drop runs, once nothing
+/// can refuse it (MpvPlayer::dropReadAhead()): that wake stays until a
+/// read takes it, and one set for a drop that never ran ended the next
+/// read at the download's edge at once, with no seek to clear that end.
+/// Not so for another seek, which may run in what mpv holds, with no
+/// read: the next read would meet the end too early, and a seek ahead of
+/// it land at the end.
 void wake(mpv_handle *mpv, bool afterADrop = false);
+
+/// The drop that wake(mpv, true) was for didn't run: a wake of this mpv
+/// core's streams that no read has taken yet goes.
+void unwake(mpv_handle *mpv);
+
+/// For tests (tst_player, tst_matroska_start): how many of this mpv core's
+/// open streams (every core's: nullptr) hold a wake that no read has taken
+/// yet (none once a read has run since the last wake(), or unwake());
+/// how many times wake() was called with `afterADrop`, all cores, since
+/// the program started; and the stream opened at `uri` (streamUrl()) as
+/// mpv core `owner` opens it, with no libmpv: `info` gets its calls (mpv's
+/// stream_cb API; 0, or an mpv error).
+int wakesLeft(mpv_handle *mpv = nullptr);
+int dropWakes();
+int openForTests(mpv_handle *owner, const QString &uri, mpv_stream_cb_info *info);
 
 } // namespace growingmkv
