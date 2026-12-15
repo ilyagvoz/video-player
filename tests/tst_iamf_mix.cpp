@@ -241,6 +241,11 @@ private slots:
             QVERIFY2(l.channels == k51, name);
             QCOMPARE(l.coupled, 2);
         }
+        // Scalable: a 5.1 base layer, then a 7.1.4 layer of three pairs.
+        const Layout scalable = layoutOfFile(kSamples + QStringLiteral("/audio_iamf_scalable_mp4.mp4"));
+        QCOMPARE(scalable.channels, k51);
+        QCOMPARE(scalable.substreams, 4);
+        QCOMPARE(scalable.total, 7);
         QVERIFY(layoutOfFile(kSamples + QStringLiteral("/audio_iamf_mp4.mp4")).isEmpty());
         QVERIFY(layoutOfFile(kData + QStringLiteral("/clip_30s_sound.mp4")).isEmpty());
         QVERIFY(layoutOfFile(kData + QStringLiteral("/no such file.iamf")).isEmpty());
