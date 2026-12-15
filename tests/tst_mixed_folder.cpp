@@ -250,15 +250,25 @@ private slots:
         // that waits for an answer at once, ahead of what is queued.)
         QString pausedAt;
         QStringList loadedPaused;
+        quint64 songGeneration = 0;
         connect(player, &MpvPlayer::fileLoaded, &scope, [&](const QString &path) {
             const QString name = QFileInfo(path).fileName();
             if (name.startsWith(QLatin1String("02")) || name.startsWith(QLatin1String("03"))) {
                 pausedAt = name;
+                songGeneration = player->fileGeneration();
                 player->readMpvProperty(QStringLiteral("pause"), &scope, [&loadedPaused, name](const QVariant &paused) {
                     if (paused.toBool())
                         loadedPaused.append(name);
                 });
             }
+        });
+        // Each song once its first sound or picture is ready (mpv's
+        // playback-restart after "file loaded", which comes paused too): the
+        // moment a player that started songs there would play on.
+        QStringList soundReady;
+        connect(player, &MpvPlayer::playbackRestarted, &scope, [&] {
+            if (songGeneration != 0 && player->fileGeneration() == songGeneration && !soundReady.contains(pausedAt))
+                soundReady.append(pausedAt);
         });
 
         Watch watch(m_window.get());
@@ -269,6 +279,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(pausedAt, QStringLiteral("02 song.flac"), 15000);
         QCOMPARE(heldAhead, QStringList({"02 song.flac"}));   // paused before it started
         QTRY_COMPARE_WITH_TIMEOUT(loadedPaused, heldAhead, 5000);
+        STEP(stillAtItsStart(soundReady, QStringLiteral("02 song.flac")));
         STEP(seekAndVolume(40));
         QVERIFY(!player->videoSize().isValid());
         player->play();
@@ -278,6 +289,7 @@ private slots:
         QCOMPARE(heldAhead, QStringList({"02 song.flac", "03 song with cover.mp3"}));
         QTRY_COMPARE_WITH_TIMEOUT(loadedPaused, heldAhead, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(300, 300), 5000);
+        STEP(stillAtItsStart(soundReady, QStringLiteral("03 song with cover.mp3")));
         STEP(seekAndVolume(70));
         QCOMPARE(player->videoSize(), QSize(300, 300));   // the cover stays after a seek
         player->play();
@@ -443,6 +455,37 @@ private:
         m_window->setGeometry(QRect(available.topLeft() + QPoint(40, 60), size));
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
         QTest::qWait(150);   // a window manager may still move it a little
+    }
+
+    /// Once the paused song's first sound or picture is ready, the song is
+    /// still paused at its start: a player that started a song there (and
+    /// not when it loaded) is caught here, before seekAndVolume() takes
+    /// over and the song could no longer end early. Both read in turn
+    /// after all the player asked of mpv up to and in its handling of that
+    /// moment, so a play() sent then is in mpv's answer.
+    void stillAtItsStart(const QStringList &soundReady, const QString &song)
+    {
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY2_WITH_TIMEOUT(soundReady.contains(song),
+                                  qPrintable(QStringLiteral("no first sound for %1; ready: %2")
+                                                 .arg(song, soundReady.join(QStringLiteral(", ")))), 5000);
+        QObject scope;
+        QVariant paused;
+        QVariant at;
+        QVariant path;
+        int answers = 0;
+        player->readMpvProperty(QStringLiteral("pause"), &scope, [&](const QVariant &v) { paused = v, ++answers; });
+        player->readMpvProperty(QStringLiteral("time-pos"), &scope, [&](const QVariant &v) { at = v, ++answers; });
+        // ...of this song: one that played on could have ended by now, the
+        // next held paused at its start in its place.
+        player->readMpvProperty(QStringLiteral("path"), &scope, [&](const QVariant &v) { path = v, ++answers; });
+        QTRY_COMPARE_WITH_TIMEOUT(answers, 3, 5000);
+        QCOMPARE(QFileInfo(path.toString()).fileName(), song);
+        QVERIFY2(paused.isValid() && paused.toBool(),
+                 qPrintable(QStringLiteral("%1 plays once its first sound is ready").arg(song)));
+        QVERIFY2(at.isValid() && at.toDouble() < 0.1,
+                 qPrintable(QStringLiteral("%1 is at %2 s, not its start").arg(song, at.toString())));
+        QVERIFY(player->isPaused());
     }
 
     /// On the paused song: a seek goes where it was sent, and the song
