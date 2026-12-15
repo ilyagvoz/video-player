@@ -66,6 +66,7 @@ enum PropertyId : quint64 {
     PropEofReached,
     PropVideoCrop,
     PropVideoDecParams,
+    PropPausedForCache,
 };
 static_assert(PropDuration == MpvPlayer::kLengthReportId);
 static_assert(PropVideoParams == MpvPlayer::kVideoSizeReportId);
@@ -222,6 +223,16 @@ constexpr int kDownloadStallMs = 30000;
 // its sound), once the file is whole, or, once the download stops, with
 // what came.
 constexpr double kDownloadResumeSeconds = 4;
+// So too where playback outruns a download that still comes, slower than it
+// plays, before it reaches the edge (onPausedForCache()): it waits until
+// that much is in, reading this much further ahead meanwhile.
+constexpr double kCacheWaitReadAheadSeconds = kDownloadResumeSeconds + 1;
+// ... if this many looks at it in a row saw it grow: one that has stopped
+// (or comes in bursts, seconds apart) meets the edge (onDownloadEdge()) once
+// mpv's reader has waited 2 s there, and waits there as above.
+constexpr int kStillComingLooks = 2;
+// mpv's own cache-pause-wait (the app sets none), set back to after that.
+constexpr double kMpvCachePauseWaitSeconds = 1;
 // Read on from there, playback has moved on this far from where it waited
 // once it says it waits no more (applyTimePos()).
 constexpr double kPlaysOnFromEdgeSeconds = 0.25;
@@ -948,13 +959,14 @@ void MpvPlayer::observeProperties()
     mpv_observe_property(m_mpv, PropEofReached, "eof-reached", MPV_FORMAT_FLAG);
     mpv_observe_property(m_mpv, PropVideoCrop, "video-crop", MPV_FORMAT_STRING);
     mpv_observe_property(m_mpv, PropVideoDecParams, "video-dec-params", MPV_FORMAT_NODE);
+    mpv_observe_property(m_mpv, PropPausedForCache, "paused-for-cache", MPV_FORMAT_FLAG);
     if (m_mode == Mode::Render)
         mpv_observe_property(m_mpv, PropHwdecCurrent, "hwdec-current", MPV_FORMAT_STRING);
 }
 
 void MpvPlayer::unobserveProperties()
 {
-    for (quint64 id = PropPause; id <= PropVideoDecParams; ++id)
+    for (quint64 id = PropPause; id <= PropPausedForCache; ++id)
         mpv_unobserve_property(m_mpv, id);
 }
 
@@ -2230,6 +2242,7 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
         m_durationOverride = -1;
         m_cutGrowthTimer->stop();
         limitReadAhead(false);
+        readToTheEnd();
         mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
         return;
     }
@@ -2315,6 +2328,7 @@ void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, q
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
         limitReadAhead(false);
+        readToTheEnd();
         setDurationOverride(std::max(seconds, m_position));
         return;
     }
@@ -2361,6 +2375,9 @@ void MpvPlayer::holdAtDownloadEdgeIfWritten(qint64 writtenMsAgo)
 
 void MpvPlayer::afterGrowthLook(qint64 bytes)
 {
+    m_grewLooks = bytes > m_grownTo ? m_grewLooks + 1 : 0;
+    if (m_grewLooks == 0)
+        waitForCache(false);   // not grown since the last look
     if (bytes > m_grownTo) {
         m_grownTo = bytes;
         m_grewClock.start();
@@ -2439,8 +2456,70 @@ void MpvPlayer::sayWaitingForDownload(bool waiting)
         emit waitingForDownloadChanged(waiting);
 }
 
+void MpvPlayer::readToTheEnd()
+{
+    // A download whole now: mpv's reader, which has seen the file grow,
+    // waits 2 s at its end before it takes it as the end. Read that far
+    // ahead now, it does so while playback goes on, not stopped short of
+    // that end, still (as mpv found it, playing what it had read).
+    setMpvProperty(QStringLiteral("file-local-options/demuxer-readahead-secs"), kCacheWaitReadAheadSeconds);
+}
+
+void MpvPlayer::onPausedForCache(bool paused)
+{
+    // mpv pauses playback that has used up what its reader read ahead
+    // (paused-for-cache), until a second more is in (cache-pause-wait); its
+    // reader waits at the end of a file that grows, and never reports that
+    // end. A download that comes on steadily, slower than it plays, stood
+    // still for 2 s every 3 s, saying nothing (1.7 s for each second of a
+    // download at 0.6 times the speed). One still being written (found cut
+    // short, and seen to grow at each of the last looks) waits until a
+    // few seconds are in, as at the edge (waitForCache()), and says it
+    // waits: fewer, longer stops, each one said. The word goes as playback
+    // moves on (applyTimePos()), or now if it stands still (paused).
+    if (!paused) {
+        waitForCache(false);
+        if (m_saidWaiting && m_paused && !m_waitingAtEdge)
+            sayWaitingForDownload(false);
+        return;
+    }
+    if (m_cacheWaitReadAhead >= 0 || (m_cutShortStated < 0 && m_soundCutStated < 0)
+        || m_grewLooks < kStillComingLooks)
+        return;
+    qInfo("mpv: playback has caught up with what mpv read of a file still being written (%.1f s): it waits until "
+          "%.0f s more are in",
+          m_position, kDownloadResumeSeconds);
+    waitForCache(true);
+    sayWaitingForDownload(true);
+}
+
+void MpvPlayer::waitForCache(bool wait)
+{
+    // mpv plays on once that much is in, or its reader reads no further
+    // (read-ahead): it reads as far as that meanwhile. As before once mpv
+    // plays on, or the download is seen to stop (afterGrowthLook()): mpv
+    // then meets the edge once its reader has waited 2 s there, and waits
+    // there as any download that stops.
+    if (wait == (m_cacheWaitReadAhead >= 0))
+        return;
+    if (wait)
+        m_cacheWaitReadAhead = getMpvProperty(QStringLiteral("demuxer-readahead-secs")).toDouble();
+    const bool whole = m_cutShortStated < 0 && m_soundCutStated < 0;
+    setMpvProperty(QStringLiteral("file-local-options/cache-pause-wait"),
+                   wait ? kDownloadResumeSeconds : kMpvCachePauseWaitSeconds);
+    setMpvProperty(QStringLiteral("file-local-options/demuxer-readahead-secs"),
+                   wait || whole ? kCacheWaitReadAheadSeconds : m_cacheWaitReadAhead);   // readToTheEnd()
+    setMpvProperty(QStringLiteral("file-local-options/cache-secs"),
+                   wait ? kCacheWaitReadAheadSeconds
+                        : m_readAheadLimited ? kGrowingReadAheadSeconds : m_cacheSeconds);
+    if (!wait)
+        m_cacheWaitReadAhead = -1;
+}
+
 void MpvPlayer::leaveDownloadEdge(bool fileGone)
 {
+    if (fileGone)
+        m_cacheWaitReadAhead = -1;   // mpv sets its options back as a file ends
     const bool waited = std::exchange(m_waitingAtEdge, false);
     holdAtDownloadEdge(false);
     sayWaitingForDownload(false);   // also once read on, before it moved on
@@ -3412,6 +3491,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         limitReadAhead(false);
         leaveDownloadEdge(true);   // the last file's, if it still held
         m_grownTo = 0;
+        m_grewLooks = 0;
         m_grewClock.invalidate();
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
@@ -3715,6 +3795,9 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         applyEndReached(has && *static_cast<int *>(prop->data));
         break;
     }
+    case PropPausedForCache:
+        onPausedForCache(has && *static_cast<int *>(prop->data));
+        break;
     case PropHwdecCurrent:
         if (prop->format == MPV_FORMAT_STRING && prop->data)
             onHwdecCurrent(QString::fromUtf8(*static_cast<char **>(prop->data)));
