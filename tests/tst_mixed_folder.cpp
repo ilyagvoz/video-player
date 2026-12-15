@@ -518,8 +518,12 @@ private:
     /// what a person hears as "it went back", fails there; the first read
     /// alone (55-73 ms after Play on an idle computer) missed one 100 ms
     /// after Play in 1 run of 3. A read between files is passed over (the
-    /// next read says where it went on to); one in another file is the song
-    /// that played to its end, as on a busy computer it may.
+    /// next read says where it went on to); one in another file fails, as
+    /// the first read does: the song played to its end, and the checks
+    /// after this one, on this song, could not go on. The 2 s song sent to
+    /// 1.2 s plays about 1.2 s at half the speed before mpv ends it, so that
+    /// takes the test held up for 0.8 s past the read on (none in 36 runs of
+    /// 12 at once on 2 cores).
     void seekAndVolume(double volume)
     {
         MpvPlayer *player = m_window->player();
@@ -568,11 +572,11 @@ private:
             QVERIFY2(at.toDouble() >= target - 0.02 && at.toDouble() < target + 0.5,
                      qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at.toDouble())));
             // Read on: in the same song, never back from the read before,
-            // until 400 ms after Play and 0.15 s of the song on; or in
-            // another file, the song played to its end. (Kept once found,
-            // as above.)
+            // until 400 ms after Play and 0.15 s of the song on. (Kept once
+            // found, as above.)
             double last = at.toDouble();
             QString wentBack;
+            QString endedIn;
             bool readOn = false;
             const auto playedOn = [&] {
                 if (readOn)
@@ -581,8 +585,10 @@ private:
                 const QString nowIn = fileName();
                 if (nowIn.isEmpty() || !now.isValid())
                     return false;   // between files: where it goes on to says
-                if (nowIn != song)
-                    return readOn = true;   // the song ended, the list went on
+                if (nowIn != song) {   // the song ended, the list went on
+                    endedIn = nowIn;
+                    return readOn = true;
+                }
                 if (now.toDouble() < last - 0.02) {
                     wentBack = QStringLiteral("sent to %1 s and played, at %2 s, then back at %3 s, %4 ms after Play")
                                    .arg(target).arg(last).arg(now.toDouble()).arg(sincePlay.elapsed());
@@ -596,6 +602,10 @@ private:
                                                      .arg(target).arg(last)), 5000);
             player->pause();
             QVERIFY2(wentBack.isEmpty(), qPrintable(wentBack));
+            QVERIFY2(endedIn.isEmpty(),
+                     qPrintable(QStringLiteral("sent to %1 s in %2 and played, it ended before %3 ms after Play: mpv is in %4"
+                                               " (the test was held up; the checks after this one need the song)")
+                                    .arg(target).arg(song).arg(sincePlay.elapsed()).arg(endedIn)));
             QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
         }
         player->setVolume(volume);
