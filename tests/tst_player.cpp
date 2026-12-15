@@ -4986,6 +4986,80 @@ private slots:
         QVERIFY(!player.isSeeking());
     }
 
+    // A drop of what mpv read ahead that is refused, as above (here a stop
+    // still queued), leaves a Matroska download's stream no wake
+    // (growingmkv::wake()): the wake is set only once the drop runs. One
+    // set before, for the seek after the drop that never came, stayed until
+    // the next read, and that read, at the end of what had come of a file
+    // still coming, ended at once, as if the file had: so too for a change
+    // of keep-open still queued, where the film plays on. The film was
+    // written just now, so mpv reads it through the app's own stream.
+    void aRefusedDropLeavesADownloadNoWake()
+    {
+        mpvtesthooks::resetRefusedDrops();
+        const auto noHold = qScopeGuard([] {
+            mpvtesthooks::holdQueuedUntilADrop(false);
+            mpvtesthooks::resetRefusedDrops();
+        });
+        QFile in(media("clip_30s_sound.mkv"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("download.mkv"));
+        const auto write = [&](qsizetype from, qsizetype to) {
+            QFile out(path);
+            return out.open(from ? QIODevice::WriteOnly | QIODevice::Append : QIODevice::WriteOnly)
+                   && out.write(all.mid(from, to - from)) == to - from;
+        };
+        QVERIFY(write(0, all.size() / 2));
+        // Last written 5 s ago: still a download (within 30 s), but one that
+        // has stood still longer than the stream waits (3 s), so mpv reads
+        // all there is as it opens, with no wait.
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-5), QFileDevice::FileModificationTime));
+        }
+        QVERIFY(growingmkv::isStreamUrl(localstreams::routeFor(path).url));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 30 * 0.6,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        // mpv has read all there is.
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
+        QCOMPARE(growingmkv::wakesLeft(), 0);
+        // More comes, seen at the next look: a jump in what mpv holds then
+        // drops what it read ahead (readOnForASeek()), here with a stop
+        // still queued: nothing is dropped.
+        const double counted = player.duration();
+        QVERIFY(write(all.size() / 2, all.size() * 3 / 5));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > counted + 0.5, qPrintable(QString::number(player.duration())),
+                                  kTimeoutMs);
+        const int dropWakes = growingmkv::dropWakes();
+        mpvtesthooks::holdQueuedUntilADrop(true);
+        player.stop();
+        player.seek(std::floor(counted) - 5);
+        QTRY_COMPARE_WITH_TIMEOUT(mpvtesthooks::refusedDrops(), 1, kTimeoutMs);
+        QCOMPARE(mpvtesthooks::wakesLeftAfterRefusedDrops(), 0);
+        QCOMPARE(growingmkv::dropWakes(), dropWakes);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+        QCOMPARE(mpvtesthooks::refusedDrops(), 1);
+    }
+
     // A download to a network drive (mpv's cache on) that comes in bursts,
     // seconds apart, a few seconds ahead of playback, plays whole, with
     // nothing skipped, and mpv reads on once at most. Once it is seen to
@@ -5033,6 +5107,7 @@ private slots:
             qint64 lastWall = 0;
             double skipped = 0;     // the most its time moved on at once past the time that passed
             double skippedAt = 0;
+            qsizetype dribbled = 0; // written past two thirds as the first seek starts
         };
         Case cases[2];
         cases[0].file = "clip_30s_sound.mkv";
@@ -5102,13 +5177,43 @@ private slots:
             // It lands at once: a Matroska film's reader, standing at the
             // end it had met, waited for more as the seek's drop started it
             // again, and the seek waited 3 s, until the file stood still
-            // (growingmkv::wake()).
+            // (growingmkv::wake()). The film's download goes on just before:
+            // a little more of the part being written, not all of it, so a
+            // read at that end would wait 3 s from here. (With nothing more,
+            // that wait had run on since the burst, while the player looked
+            // at the file and said it lasted longer: the seek then took 3 s
+            // only now and then, 2 runs in 8.)
+            if (c.path.endsWith(QLatin1String(".mkv"))) {
+                const qsizetype from = c.all.size() * 2 / 3;
+                const auto wholeTo = [&c](qsizetype size) {
+                    QByteArray part = c.all.left(size);
+                    QBuffer file(&part);
+                    growingmkv::WholeParts parts;
+                    return file.open(QIODevice::ReadOnly) ? parts.update(file, size) : -1;
+                };
+                // (The burst ends 264 bytes short of the end of a cluster.)
+                c.dribbled = 512;
+                while (c.dribbled > 16 && wholeTo(from + c.dribbled) != wholeTo(from))
+                    c.dribbled /= 2;
+                QCOMPARE(wholeTo(from + c.dribbled), wholeTo(from));   // no part more is whole
+                QVERIFY(write(c, from, from + c.dribbled));
+            }
+            const int dropWakes = growingmkv::dropWakes();
             QElapsedTimer seeking;
             seeking.start();
             c.player->seek(std::floor(c.counted) - 5);
             QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
             QVERIFY2(seeking.elapsed() < 1500,
                      qPrintable(QStringLiteral("%1: the seek took %2 ms").arg(c.path).arg(seeking.elapsed())));
+            // mpv's reader may meet that end before it runs the seek, or
+            // not (about 1 run in 2): the drop wakes the stream's next read
+            // either way (each wake's own rules: tst_matroska_start
+            // growingStreamWakesOneReadAtATime). And no wake is left once
+            // the seek has ended, also where mpv made it with no read of
+            // the stream (1 run in 3): one left ended a read long after,
+            // at the end of what had come, at once, as if the file had.
+            QVERIFY2(growingmkv::dropWakes() > dropWakes, qPrintable(c.path));
+            QVERIFY2(growingmkv::wakesLeft() == 0, qPrintable(QStringLiteral("%1: a wake still set").arg(c.path)));
             connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(), [&c] { ++c.readOns; });
             connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c, &clock](double at) {
                 c.furthest = std::max(c.furthest, at);
@@ -5132,7 +5237,7 @@ private slots:
             c.player->play();
         QTest::qWait(2500);
         for (Case &c : cases)
-            QVERIFY(write(c, c.all.size() * 2 / 3, c.all.size() * 14 / 15));
+            QVERIFY(write(c, c.all.size() * 2 / 3 + c.dribbled, c.all.size() * 14 / 15));
         // Nothing more for longer than mpv's reader waits at the end of a
         // file that grows (2 s), also where the next look at the file had
         // it read on (a second later at most); then the rest.

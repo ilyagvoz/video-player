@@ -5,16 +5,26 @@
 // FFmpeg-made Matroska files of the test data, which start right. No
 // display or libmpv: tests/formats plays the VVC file.
 // And how much of a Matroska file still being written is whole
-// (src/player/GrowingMatroska.h), at each length it grows to.
+// (src/player/GrowingMatroska.h), at each length it grows to, and how the
+// app's stream for such a file wakes a read that waits at its edge
+// (growingmkv::wake()), its calls made here as mpv makes them.
 
 #include "player/GrowingMatroska.h"
 #include "player/MatroskaStart.h"
 
+#include <mpv/stream_cb.h>
+
 #include <QBuffer>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTest>
+
+#include <atomic>
+#include <thread>
 
 using namespace mkvstart;
 
@@ -303,6 +313,126 @@ private slots:
             QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
         }
         QVERIFY(!growingmkv::isStillBeingWritten(cut));
+    }
+
+    // The stream that mpv reads a Matroska download through waits at the
+    // end of what has come while the file still comes, and a seek of the
+    // player's wakes it (growingmkv::wake()), each wake for one read:
+    // - a seek's wake ends the read that waits, at once;
+    // - a drop's wake (what mpv read ahead dropped before the seek), with
+    //   no read waiting, ends the next read at once: the drop starts mpv's
+    //   reader again at the end it had met, and that read held up the
+    //   seek 3 s, until the file stood still (of #411's review, plant W2);
+    // - the read after that waits again: a wake that stayed set ended
+    //   every later read at the edge at once, as if the file had ended
+    //   there (plant W4);
+    // - a seek's wake with no read waiting leaves the next read waiting
+    //   (the seek may run in what mpv holds, with no read of the file);
+    // - unwake() takes back a drop's wake that no read has taken (a drop
+    //   that didn't run, or its seek over), and one mpv core's wake
+    //   reaches none of another's streams.
+    // A read that waits is ended by a seek's wake once the check is made.
+    // The file grows by a byte before each, never to a whole cluster: a
+    // read there waits 3 s from then (growingmkv::kStillComingMs).
+    void growingStreamWakesOneReadAtATime()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray ebml = element(0x1A45DFA3, element(0x4282, "matroska"));
+        const QByteArray info = element(0x1549A966, uintElement(0x2AD7B1, 1000000));
+        const QByteArray cluster
+            = element(0x1F43B675, uintElement(0xE7, 0) + element(0xA3, blockBody(0) + QByteArray(2000, '\x33')));
+        const QByteArray whole = ebml + element(0x18538067, info + cluster);
+        qsizetype written = whole.size() - 1000;   // the cluster's first half
+        const QString path = dir.filePath(QStringLiteral("download.mkv"));
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(whole.left(written)), written);
+        }
+        const auto grow = [&] {
+            QFile out(path);
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Append) || out.write(whole.mid(written, 1)) != 1)
+                return false;
+            ++written;
+            return true;
+        };
+        QVERIFY(growingmkv::isStillBeingWritten(path));
+        // Cores of their own (never dereferenced): mpv's handle is only a key.
+        auto *const core = reinterpret_cast<mpv_handle *>(quintptr(0x5ee1));
+        auto *const other = reinterpret_cast<mpv_handle *>(quintptr(0x5ee2));
+        mpv_stream_cb_info stream{};
+        QCOMPARE(growingmkv::openForTests(core, growingmkv::streamUrl(path), &stream), 0);
+        const auto close = qScopeGuard([&stream] { stream.close_fn(stream.cookie); });
+        // All that is whole, up to the cluster still being written.
+        char buf[65536];
+        QCOMPARE(stream.read_fn(stream.cookie, buf, sizeof buf), int64_t(whole.size() - cluster.size()));
+        QCOMPARE(growingmkv::wakesLeft(core), 0);
+
+        // A read at the edge on a thread of its own, as mpv's reader: whether
+        // it waits `ms`, then a seek's wake ends it, at once and at that
+        // end (0); its time to return.
+        const auto waitsThenWakes = [&](int ms, qint64 *took) {
+            std::atomic<int64_t> got{-2};
+            QElapsedTimer clock;
+            clock.start();
+            std::thread reader([&] { got = stream.read_fn(stream.cookie, buf, sizeof buf); });
+            QThread::msleep(ms);
+            const bool waited = got.load() == -2;
+            growingmkv::wake(core);
+            reader.join();
+            *took = clock.elapsed();
+            return waited && got.load() == 0;
+        };
+        // A read the next one is; its time, and what it returned.
+        const auto timedRead = [&](qint64 *took) {
+            QElapsedTimer clock;
+            clock.start();
+            const int64_t got = stream.read_fn(stream.cookie, buf, sizeof buf);
+            *took = clock.elapsed();
+            return got;
+        };
+        qint64 took = 0;
+
+        // A seek's wake ends the read that waits.
+        QVERIFY(grow());
+        QVERIFY2(waitsThenWakes(500, &took), qPrintable(QStringLiteral("returned after %1 ms").arg(took)));
+        QVERIFY2(took < 1500, qPrintable(QString::number(took)));
+        QCOMPARE(growingmkv::wakesLeft(core), 0);
+
+        // A drop's wake with no read waiting: the next read ends at once.
+        QVERIFY(grow());
+        const int dropWakes = growingmkv::dropWakes();
+        growingmkv::wake(core, true);
+        QCOMPARE(growingmkv::dropWakes(), dropWakes + 1);
+        QCOMPARE(growingmkv::wakesLeft(core), 1);
+        QCOMPARE(growingmkv::wakesLeft(other), 0);
+        QCOMPARE(timedRead(&took), int64_t(0));
+        QVERIFY2(took < 1000, qPrintable(QStringLiteral("the read after a drop's wake took %1 ms").arg(took)));
+        QCOMPARE(growingmkv::wakesLeft(core), 0);
+
+        // That one only: the read after it waits again.
+        QVERIFY(grow());
+        QVERIFY2(waitsThenWakes(500, &took),
+                 qPrintable(QStringLiteral("the read after the woken one returned within %1 ms").arg(took)));
+
+        // A seek's wake with no read waiting: the next read waits.
+        QVERIFY(grow());
+        growingmkv::wake(core);
+        QCOMPARE(growingmkv::wakesLeft(core), 0);
+        QVERIFY2(waitsThenWakes(500, &took),
+                 qPrintable(QStringLiteral("the read after a seek's wake returned within %1 ms").arg(took)));
+
+        // A drop's wake taken back, or another core's: the next read waits.
+        QVERIFY(grow());
+        growingmkv::wake(core, true);
+        growingmkv::unwake(core);
+        QCOMPARE(growingmkv::wakesLeft(core), 0);
+        growingmkv::wake(other, true);
+        QCOMPARE(growingmkv::wakesLeft(core), 0);
+        QVERIFY2(waitsThenWakes(500, &took),
+                 qPrintable(QStringLiteral("the read after an undone wake returned within %1 ms").arg(took)));
+        QCOMPARE(growingmkv::wakesLeft(), 0);
     }
 
     void realFiles()

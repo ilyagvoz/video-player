@@ -132,6 +132,9 @@ std::atomic<bool> g_pauseBeforeDropWhileHeld{false};
 std::atomic<int> g_pausesBeforeDropThatMetTheEnd{0};
 // mpvtesthooks::holdQueuedUntilADrop().
 std::atomic<bool> g_queuedWaitsForADrop{false};
+// mpvtesthooks::refusedDrops(), wakesLeftAfterRefusedDrops().
+std::atomic<int> g_refusedDrops{0};
+std::atomic<int> g_wakesLeftAfterRefusedDrops{0};
 
 // mpvtesthooks::setPauseBeforeDrop(): waits until mpv has met the end of
 // the file playing (says so, held open there, or has ended it: nothing
@@ -841,6 +844,22 @@ int mpvtesthooks::pausesBeforeDropThatMetTheEnd()
 void mpvtesthooks::holdQueuedUntilADrop(bool hold)
 {
     g_queuedWaitsForADrop = hold;
+}
+
+void mpvtesthooks::resetRefusedDrops()
+{
+    g_refusedDrops = 0;
+    g_wakesLeftAfterRefusedDrops = 0;
+}
+
+int mpvtesthooks::refusedDrops()
+{
+    return g_refusedDrops.load();
+}
+
+int mpvtesthooks::wakesLeftAfterRefusedDrops()
+{
+    return g_wakesLeftAfterRefusedDrops.load();
 }
 
 void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
@@ -1772,14 +1791,16 @@ void MpvPlayer::sendSeek(double target, bool exact)
     m_seekTaken = false;
     qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s%s", seekLogClock(), m_seekSerial, target,
             exact ? "exact" : "keyframe", readOn.drop ? ", what mpv read ahead dropped first" : "");
-    // A Matroska download's reader that waits for its next cluster lets go
-    // now, or mpv would run the seek only once that cluster has come; after
-    // a drop, also the read that the drop starts (GrowingMatroska.h).
-    growingmkv::wake(m_mpv, readOn.drop);
     int err;
     if (readOn.drop) {
+        // The wake goes with the drop, once nothing can refuse it
+        // (dropReadAhead()).
         err = sendSeekAfterADrop(target, flags);
     } else {
+        // A Matroska download's reader that waits for its next cluster lets
+        // go now, or mpv would run the seek only once that cluster has come
+        // (GrowingMatroska.h).
+        growingmkv::wake(m_mpv);
         NodeBuilder node(QVariantList{QStringLiteral("seek"), secondsArg(target), flags});
         err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
     }
@@ -1846,6 +1867,15 @@ void MpvPlayer::checkSeekIgnored()
 
 void MpvPlayer::endSeek(bool landed)
 {
+    // The wake of a drop is for the read that the drop starts, which would
+    // hold up the seek: once the seek has ended, a read that waits at the
+    // download's edge waits as any does. mpv may have made the seek with
+    // no read of the stream (all it needed in its own buffer, 128 KB), and
+    // that wake stayed until a read long after (here 1 run in 3, paused),
+    // which then ended at once, as if the file had (tst_player
+    // downloadInBurstsPlaysWholeAndReadsOnOnce).
+    if (std::exchange(m_dropWoke, false))
+        growingmkv::unwake(m_mpv);
     // mpv has read on from where it played (sendSeek()): now the seek
     // asked for, unless another one waits to replace it.
     if (m_seekAfterReadOn >= 0) {
@@ -2725,6 +2755,10 @@ int MpvPlayer::sendSeekAfterADrop(double target, const QString &flags)
     const int err = dropReadAhead(then);
     holdOpenForADrop(false);
 #ifdef VP_TEST_HOOKS
+    if (err < 0) {
+        ++g_refusedDrops;
+        g_wakesLeftAfterRefusedDrops += growingmkv::wakesLeft(m_mpv);
+    }
     if (const int pause = g_pauseAfterDropMs.load())
         QThread::msleep(pause);
 #endif
@@ -2784,11 +2818,26 @@ int MpvPlayer::dropReadAhead(const QString &then)
         qInfo("mpv: a stop or a change of keep-open sent before may still end the file: nothing dropped");
         return MPV_ERROR_GENERIC;
     }
+    // A Matroska download's reader that waits for its next cluster lets go
+    // now, and so does the read that the drop starts, at the end it had met
+    // (GrowingMatroska.h): or the seek waited for that cluster, or 3 s,
+    // until the file stood still. Only here, once nothing above has refused
+    // the drop: a wake set for a drop that never ran stayed set, with no
+    // seek to clear it, and the next read at the download's edge ended at
+    // once, as if the file had (the file had ended, or a stop or a change
+    // of keep-open was still queued; tst_player
+    // aRefusedDropLeavesADownloadNoWake).
+    growingmkv::wake(m_mpv, true);
+    m_dropWoke = true;
     err = mpv_command_string(m_mpv, (QLatin1String("drop-buffers") + then).toUtf8().constData());
     // Held at its end meanwhile, mpv may have said so: the seek after the
     // drop goes on from there (MpvPlayer::handlePropertyChange()).
-    if (err >= 0)
+    if (err >= 0) {
         m_endMayBeStale = true;
+    } else {
+        m_dropWoke = false;
+        growingmkv::unwake(m_mpv);   // nor one mpv didn't run
+    }
     return err;
 }
 
@@ -3085,6 +3134,8 @@ void MpvPlayer::resetSeeking()
     m_readOnIsNext = false;
     m_seekNotRunYet = false;
     m_endMayBeStale = false;
+    if (std::exchange(m_dropWoke, false))
+        growingmkv::unwake(m_mpv);   // as when a seek ends (endSeek())
     m_lastSeekWasKeyframe = false;
     m_seekHeld = false;
     m_resumeHeld = false;

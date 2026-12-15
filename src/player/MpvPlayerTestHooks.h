@@ -40,5 +40,13 @@ int pausesBeforeDropThatMetTheEnd();
 /// whether a file is there (MpvPlayer::dropReadAhead()): as one that waited
 /// in mpv's queue meanwhile would run. For all players.
 void holdQueuedUntilADrop(bool hold);
+/// Drops of what mpv read ahead that were refused (MpvPlayer::dropReadAhead():
+/// the file had ended, or a stop or a change of keep-open was still queued),
+/// and the wakes of a Matroska download's stream (growingmkv::wake()) left
+/// set right after each, summed: none should be. For all players; counted
+/// from the last resetRefusedDrops().
+void resetRefusedDrops();
+int refusedDrops();
+int wakesLeftAfterRefusedDrops();
 
 } // namespace mpvtesthooks

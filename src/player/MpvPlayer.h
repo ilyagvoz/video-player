@@ -713,6 +713,10 @@ private:
     // the drop): an end mpv says counts only if it still holds it (it moved
     // on with the seek). Until the seek ends.
     bool m_endMayBeStale = false;
+    // A Matroska download's stream was woken for the drop of the seek
+    // running (dropReadAhead()): what wake is left once that seek ends is
+    // let go (endSeek()).
+    bool m_dropWoke = false;
     double m_duration = 0.0;
     double m_position = 0.0;   // mpv's time-pos
     // mpv said the time is gone before it said the file ended (handlePropertyChange()).

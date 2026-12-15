@@ -13,6 +13,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <limits>
@@ -146,6 +147,8 @@ struct Stream {
 std::mutex g_openMutex;
 std::vector<std::pair<quintptr, Stream *>> g_open;
 quintptr g_lastId = 0;
+
+std::atomic<int> g_dropWakes{0};   // dropWakes()
 
 // The stream mpv's cookie names, or none once it is closed.
 Stream *openStream(void *cookie)
@@ -459,6 +462,8 @@ bool isStreamUrl(const QString &url)
 
 void wake(mpv_handle *mpv, bool afterADrop)
 {
+    if (afterADrop)
+        ++g_dropWakes;
     const std::lock_guard<std::mutex> open(g_openMutex);
     for (const auto &entry : g_open) {
         Stream *s = entry.second;
@@ -470,6 +475,43 @@ void wake(mpv_handle *mpv, bool afterADrop)
             s->woken.notify_all();
         }
     }
+}
+
+void unwake(mpv_handle *mpv)
+{
+    const std::lock_guard<std::mutex> open(g_openMutex);
+    for (const auto &entry : g_open) {
+        Stream *s = entry.second;
+        if (s->owner != mpv)
+            continue;
+        const std::lock_guard<std::mutex> lock(s->mutex);
+        s->wake = false;
+    }
+}
+
+int wakesLeft(mpv_handle *mpv)
+{
+    int left = 0;
+    const std::lock_guard<std::mutex> open(g_openMutex);
+    for (const auto &entry : g_open) {
+        Stream *s = entry.second;
+        if (mpv && s->owner != mpv)
+            continue;
+        const std::lock_guard<std::mutex> lock(s->mutex);
+        left += s->wake ? 1 : 0;
+    }
+    return left;
+}
+
+int dropWakes()
+{
+    return g_dropWakes.load();
+}
+
+int openForTests(mpv_handle *owner, const QString &uri, mpv_stream_cb_info *info)
+{
+    QByteArray url = uri.toUtf8();
+    return streamOpen(owner, url.data(), info);
 }
 
 } // namespace growingmkv
