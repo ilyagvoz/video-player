@@ -202,6 +202,10 @@ constexpr int kMaxSharedNameLooksInAll = 1024;
 /// "go.mod" isn't), and only those of a name shape with fewer than
 /// kSharedNameTrustAfter files in their folder: a saved stream's pieces,
 /// or a recorder's numbered clips, are kept at their names, as before.
+/// So is a file whose size is whole transport stream packets (188 or 192
+/// bytes each), where more than half the small files of its type in its
+/// folder are too and no script (.js, .map...) or declaration (.d.ts) is
+/// beside them: a short stream, an "intro.ts", clips of names of their own.
 constexpr int kSharedNameFoldersThatTell = 3;
 
 /// The size from which a file is kept at its name, not judged by the
