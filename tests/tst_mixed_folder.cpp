@@ -272,17 +272,6 @@ private slots:
                 soundReady.append(pausedAt);
         });
 
-        // A frame drawn in the video's own window since it last moved there
-        // (settled() below).
-        auto *video = m_window->findChild<MpvVideoWidget *>();
-        QVERIFY(video);
-        bool drawnDirect = false;
-        connect(video, &MpvVideoWidget::directChanged, &scope, [&](bool) { drawnDirect = false; });
-        connect(video, &MpvVideoWidget::frameSwapped, &scope, [&] {
-            if (video->isDirect())
-                drawnDirect = true;
-        });
-
         Watch watch(m_window.get());
         m_window->openFiles({folder});
 
@@ -302,7 +291,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loadedPaused, heldAhead, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(300, 300), 5000);
         STEP(stillAtItsStart(soundReady, QStringLiteral("03 song with cover.mp3")));
-        STEP(settled(drawnDirect));
+        STEP(settled());
         STEP(seekAndVolume(70));
         QCOMPARE(player->videoSize(), QSize(300, 300));   // the cover stays after a seek
         player->play();
@@ -513,21 +502,27 @@ private:
     /// pace, to 1.65-1.75 s or to the song's end (24 runs in 36 passed;
     /// 36 in 36 with the video kept in the window, VP_VIDEO_DIRECT=0). The
     /// sound never stops for it, and the window only builds them once.
-    void settled(const bool &drawnDirect)
+    /// A frame counts in the video's own window only once drawn there
+    /// (MpvVideoWidget::framesDrawnDirect()): frameSwapped() also comes when
+    /// Qt puts the window around it together.
+    void settled()
     {
         auto *video = m_window->findChild<MpvVideoWidget *>();
         QVERIFY(video);
-        QTRY_VERIFY2_WITH_TIMEOUT(!video->directPending() && video->framesAnswered() == video->framesAsked()
-                                      && (!video->isDirect() || drawnDirect),
-                                  qPrintable(QStringLiteral("the picture is not drawn where it stays: %1, %2 of %3 frames drawn%4")
-                                                 .arg(video->directPending() ? QStringLiteral("a switch is on its way")
-                                                                             : video->isDirect() ? QStringLiteral("in its own window")
-                                                                                                 : QStringLiteral("in the window"))
-                                                 .arg(video->framesAnswered())
-                                                 .arg(video->framesAsked())
-                                                 .arg(video->isDirect() && !drawnDirect ? QStringLiteral(", none there yet")
-                                                                                        : QString())),
-                                  5000);
+        const auto drawnWhereItStays = [video] {
+            return !video->directPending() && video->framesAnswered() == video->framesAsked()
+                && (!video->isDirect() || video->framesDrawnDirect() > 0);
+        };
+        // qWaitFor, not QTRY_*: on a timeout that waits twice as long again.
+        QVERIFY2(QTest::qWaitFor(drawnWhereItStays, 5000),
+                 qPrintable(QStringLiteral("the picture is not drawn where it stays after 5 s: %1, %2 of %3 frames drawn%4")
+                                .arg(video->directPending() ? QStringLiteral("a switch is on its way")
+                                     : video->isDirect()    ? QStringLiteral("in its own window")
+                                                            : QStringLiteral("in the window"))
+                                .arg(video->framesAnswered())
+                                .arg(video->framesAsked())
+                                .arg(video->isDirect() && video->framesDrawnDirect() == 0 ? QStringLiteral(", none there yet")
+                                                                                          : QString())));
     }
 
     /// On the paused song: a seek goes where it was sent, and the song
