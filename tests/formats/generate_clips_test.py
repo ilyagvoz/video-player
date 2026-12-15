@@ -22,6 +22,11 @@ scripts, so this runs without FFmpeg:
 - one that exits 0 with part of the file written while its child still
   holds the pipe: both tries count as stuck, and the clip is not made.
 
+It also checks the peaks of a clip written byte by byte ("file_peaks"): a
+stand-in whose level report has a channel at full scale (a click, as zero
+padding made at the end of the .sds sample) fails the run, naming the clip
+and the channel; one at the tone's level passes.
+
 The stand-ins are POSIX shell scripts, so on Windows this checks nothing and
 says so in a "SKIP: " line, which the PC's summary shows as not tested.
 
@@ -49,6 +54,13 @@ FAILURES = []
 # hangs only on its first clip call (a marker file says it has hung).
 STAND_IN = r"""#!/bin/sh
 case "$*" in *-version*) echo "ffmpeg version stand-in"; exit 0;; esac
+case "$*" in *astats*)
+    # A whole clip's level report (generate_clips.py, check_file_peaks).
+    # MODE click: the channel peaks at full scale.
+    peak=-8.726098; [ "$MODE" = click ] && peak=0.000000
+    printf '[Parsed_astats_0 @ 0x1] Channel: 1\n[Parsed_astats_0 @ 0x1] Peak level dB: %s\n' "$peak"
+    exit 0;;
+esac
 for last; do :; done
 if [ "$MODE" = exits0 ]; then
     # Writes part of the file and exits 0, while a child it started still
@@ -241,6 +253,20 @@ def main():
         expect("pipe held open by an escaped child: the run fails within seconds, naming the clip",
                rc == 1 and took < 15 and "FFmpeg call for mp4_h264_aac still running after 1 s" in log
                and "Traceback" not in log, "exit %s, %.1f s\n%s" % (rc, took, log))
+
+        # A clip written byte by byte is decoded whole once made: a click
+        # fails it, though the file was written.
+        rc, log, took, man, started, left = run_tool(work, "click", "--offered", "--only", "off_sds")
+        skipped = {s["name"]: s["reason"] for s in man.get("skipped", [])}
+        expect("a click in a written clip: the run fails, naming the clip and the channel's peak",
+               rc == 1 and skipped.get("off_sds") == "decoded whole: FC peaks at 0.0 dB, not -8.7"
+               and "error: could not make off_sds" in log
+               and not os.path.exists(os.path.join(work, "clips-click", "off_sds.sds")),
+               "exit %s\n%s\n%s" % (rc, log, json.dumps(man, indent=1)))
+        rc, log, took, man, started, left = run_tool(work, "quiet", "--offered", "--only", "off_sds")
+        expect("a written clip at the tone's level: made, and the run passes",
+               rc == 0 and [c["name"] for c in man.get("clips", [])] == ["off_sds"] and not man.get("skipped"),
+               "exit %s\n%s" % (rc, log))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if FAILURES:

@@ -11,6 +11,13 @@ the clips describes each one for play_clips.py:
      "controls": [same fields + "control": "black"|"unplayable"|"silent"],
      "skipped": [{"name", "reason"}]}
 
+A clip written byte by byte (offered_clips.py) may also list "file_peaks":
+each channel's peak in dB, [[name, dB], ...] in FFmpeg's channel order. Once
+made, the whole file is decoded with this FFmpeg and each channel's peak
+measured (astats); a clip off by more than FILE_PEAK_SLACK dB in any channel
+is skipped, so the script fails. That holds a click in the last samples,
+which the player's own level reading can miss (it ends before them).
+
 display_w/display_h are the size the picture should be shown at (after
 rotation and pixel aspect ratio); play_clips.py checks the player's picture
 against them. A sound clip whose blocks are long also has "block": their
@@ -1594,6 +1601,46 @@ def manifest_entry(c, nbytes):
     return entry
 
 
+# How far a channel's peak in the whole decoded file may be from the clip's
+# "file_peaks" (dB): as far as play_clips.py lets the player's reading be.
+FILE_PEAK_SLACK = 1.5
+
+
+def file_peaks(text):
+    """Each channel's peak in dB, in order, from FFmpeg's astats report
+    ("Peak level dB: -8.726098" after "Channel: 1"); -inf for silence."""
+    peaks = []
+    for line in text.splitlines():
+        m = re.search(r"\bPeak level dB:\s*(\S+)", line)
+        if m:
+            try:
+                peaks.append(float(m.group(1)))
+            except ValueError:
+                pass
+    return peaks
+
+
+def file_peak_problem(want, got):
+    """Why measured peaks `got` don't match the clip's "file_peaks" `want`
+    ([[name, dB], ...]), or None if they do."""
+    if len(got) != len(want):
+        return f"the decoded file has {len(got)} channels, {len(want)} expected"
+    off = [f"{name} peaks at {g:.1f} dB, not {w:.1f}" for (name, w), g in zip(want, got)
+           if not abs(g - w) <= FILE_PEAK_SLACK]
+    return "decoded whole: " + "; ".join(off) if off else None
+
+
+def check_file_peaks(c, out, args, run):
+    """Decodes clip `c`'s file `out` whole and returns why its channels'
+    peaks are off (see file_peak_problem), or None."""
+    cmd = [args.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "info", "-i", out,
+           "-af", "astats=measure_perchannel=Peak_level:measure_overall=none", "-f", "null", "-"]
+    p = run(cmd, c["name"] + " (peaks)")
+    if getattr(p, "failure", None):
+        return p.failure
+    return file_peak_problem(c["file_peaks"], file_peaks(p.stdout))
+
+
 def make_clip(c, args, run):
     """Makes one clip. Returns ("clip" | "control" | "skip", its manifest entry
     or its skip line)."""
@@ -1663,6 +1710,12 @@ def make_clip(c, args, run):
         if os.path.exists(out):
             os.remove(out)
         return "skip", {"name": c["name"], "reason": reason}
+    if c.get("file_peaks"):
+        reason = check_file_peaks(c, out, args, run)
+        if reason:
+            print(f"SKIP {c['name']}: {reason}")
+            os.remove(out)
+            return "skip", {"name": c["name"], "reason": reason}
     entry = manifest_entry(c, os.path.getsize(out))
     print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
     if c.get("expect") == "refused":
