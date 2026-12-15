@@ -4809,12 +4809,14 @@ private slots:
     // So too the growing one, once seen to grow: it plays on also with
     // the pause before the drop's own hold.
     //
-    // Under Wine the one that plays on past its old end is left out, and
-    // says so (skipped), for the reason seekIntoWhatCameSinceMpvReadPlaysOn
-    // is: mpv read the half there in one go, and Wine's C runtime (9.0)
-    // gives no more of it with no seek between. (It passes under Wine 9.0
-    // with only that line of Wine's runtime taken out.) The other three
-    // end the film, there as here, and run.
+    // Under Wine the growing one is left out, both ways, and says so
+    // (skipped), for the reason seekIntoWhatCameSinceMpvReadPlaysOn is: mpv
+    // read the half there in one go, and Wine's C runtime (9.0) gives no
+    // more of it with no seek between. (Both pass under Wine 9.0 with only
+    // that line of Wine's runtime taken out. The pause before the hold
+    // passed there too until the growing one was held at its edge from the
+    // start, as above: now it stops at its old end, 13.7 of 13.8 s.) The
+    // other two end the film, there as here, and run.
     void aDropAsTheFilmEndsEndsItOrPlaysOn_data()
     {
         QTest::addColumn<bool>("grows");
@@ -4828,7 +4830,7 @@ private slots:
     {
         QFETCH(bool, grows);
         QFETCH(bool, whileHeld);
-        if (grows && whileHeld && underWine())
+        if (grows && underWine())
             VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
                     "its end, until a seek, however it grows (see above)");
         mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, whileHeld);
@@ -5284,8 +5286,23 @@ private slots:
     // keep-open-pause), not even for a moment as the hold is taken or let
     // go: playback that reached it then would stay paused there. The hold is
     // gone as each file ends.
+    //
+    // Under Wine it is left out, all of it, and says so (skipped), for the
+    // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: Wine's C runtime
+    // (9.0) answers every read of a file after one that met its end with
+    // nothing, until a seek, however much has come since, and none of
+    // mpv's seeks reaches it here. Films and songs alike, with mpv's cache
+    // on or off, wait at an edge there with more come, or end before it.
+    // (Under Wine 9.0 as it ships, each followed to its end, 7 of the 13
+    // fail: 4 of the 6 films, the 24 s song and the AVI on a local disk,
+    // and that song on a network drive. All 13 pass, in three runs, with
+    // only that line of Wine's runtime taken out; rebuilt from its source
+    // unchanged, the runtime fails the first of them as it ships.)
     void downloadWaitsAtItsEdgeAndPlaysOnAsItComes()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         constexpr int stallMs = 5000;
         MpvPlayer::setDownloadStallForTests(0);   // the app's, until every one waits
         const auto stall = qScopeGuard([] { MpvPlayer::setDownloadStallForTests(0); });
