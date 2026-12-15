@@ -458,6 +458,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
+    connect(m_player, &MpvPlayer::positionChanged, this, &MainWindow::onPlayedSince);
     connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
     connect(m_player, &MpvPlayer::fileIncomplete, this, &MainWindow::onFileIncomplete);
@@ -2595,6 +2596,18 @@ bool MainWindow::moveOnBack(const QString &failed)
     return true;
 }
 
+void MainWindow::onPlayedSince(double seconds)
+{
+    // The file a move back asked for plays: its time has moved. Any end of
+    // it from now on, even a failure part way in, moves forward, as at any
+    // file's end. (Only its own time: until it has loaded, the time said
+    // may still be the last file's.)
+    if (m_back.to.isEmpty() || seconds <= 0 || m_loadPending || m_player->isStarting()
+        || m_player->currentFile() != m_back.to)
+        return;
+    m_back = {};
+}
+
 void MainWindow::advanceOrFinish()
 {
     const QString ended = m_playlist->current();
@@ -2625,10 +2638,9 @@ void MainWindow::onFileLoaded(const QString &path)
     if (m_player->isStarting())
         return;
     m_loadPending = false;
-    // A move back has arrived: any end of it from now on, even a failure
-    // part way in, moves forward, as at any file's end.
-    if (m_back.to == path)
-        m_back = {};
+    // A move back that asked for it holds on (onPlayedSince()): a file can
+    // open and still hold nothing to play, as a download cut off after its
+    // index, which then fails.
     m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).

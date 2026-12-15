@@ -3603,12 +3603,67 @@ private slots:
         loaded.clear();
         QTest::keyClick(m_window.get(), Qt::Key_Up);
         QTest::keyClick(m_window.get(), Qt::Key_Up);
-        QTRY_VERIFY2_WITH_TIMEOUT(!failed.isEmpty() && !loaded.isEmpty(), "Up didn't try the damaged file and come back",
-                                  10000);
-        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), longClip);
-        QCOMPARE(list->currentIndex(), 2);
+        // On a busy computer mpv can open the first Up's file before the
+        // second Up replaces it, and report it loaded: no answer of the
+        // window's. Where the window settles is.
+        QTRY_VERIFY2_WITH_TIMEOUT(!failed.isEmpty() && list->currentIndex() == 2 && playing() == longClip
+                                      && !player->isStarting() && !loaded.isEmpty()
+                                      && QFileInfo(loaded.last().first().toString()).fileName() == longClip,
+                                  "Up twice didn't try the damaged file and come back to the last one", 10000);
         QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 1,
                                   qPrintable(QStringLiteral("back at %1 s, not at 12 s").arg(player->position())), 5000);
+    }
+
+    // A download cut off early, with its index in front: it opens, and
+    // only then turns out to hold nothing to play (mpv: "no audio or video
+    // data played"). Up onto it goes on back too: what counts is that
+    // nothing of it played, not that it opened.
+    void previousGoesBackPastADownloadCutAfterItsIndex()
+    {
+        const QString cut = m_dir.path() + QStringLiteral("/cut short.mp4");
+        {
+            QFile source(data("clip_30s.mp4"));
+            QVERIFY(source.open(QIODevice::ReadOnly));
+            const QByteArray whole = source.readAll();
+            const qsizetype index = whole.indexOf("moov");
+            const qsizetype media = whole.indexOf("mdat");
+            QVERIFY2(index > 0 && media > index, "the sample's index isn't in front");
+            const QByteArray kept = whole.left(media + 4 + 64);   // 64 bytes of its media data
+            QFile file(cut);
+            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(kept) == kept.size());
+        }
+        MpvPlayer *player = m_window->player();
+        Playlist *list = m_window->playlist();
+        const QString shortClip = QStringLiteral("clip_160x90.mp4");
+        const QString longClip = QStringLiteral("clip_30s.mp4");
+        const auto playing = [player] { return QFileInfo(player->currentFile()).fileName(); };
+        m_window->openFiles({data("clip_160x90.mp4"), cut, data("clip_30s.mp4")});
+        QCOMPARE(names(list), QStringList({shortClip, QStringLiteral("cut short.mp4"), longClip}));
+        m_window->playRow(2);
+        QTRY_VERIFY_WITH_TIMEOUT(playing() == longClip && player->duration() > 25 && !player->isStarting(), 10000);
+        player->pause();
+        player->seek(12);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 0.5, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTRY_VERIFY2_WITH_TIMEOUT(list->currentIndex() == 0 && playing() == shortClip && !player->isStarting()
+                                      && !list->failureOf(cut).isEmpty(),
+                                  qPrintable(QStringLiteral("on row %1, %2, not back past the cut file")
+                                                 .arg(list->currentIndex()).arg(playing())),
+                                  10000);
+
+        // Once the file it went back to has played, the move is done: a
+        // failure part way into it (made up here: mpv's word that it ended
+        // with an error) moves the list forward, as at any file's end, not
+        // back to where the move started, at 12 s.
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.1, 5000);
+        player->pause();
+        emit player->endOfFile(MpvPlayer::EndReason::Error, data("clip_160x90.mp4"));
+        QTRY_VERIFY2_WITH_TIMEOUT(list->currentIndex() == 2 && playing() == longClip && !player->isStarting()
+                                      && player->position() < 5,
+                                  qPrintable(QStringLiteral("on row %1, %2 at %3 s, not forward from the start")
+                                                 .arg(list->currentIndex()).arg(playing()).arg(player->position())),
+                                  10000);
+        QVERIFY(!player->isPaused());
     }
 
     void altEnterInThePlaylistIsFullscreen()

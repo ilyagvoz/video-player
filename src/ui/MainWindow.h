@@ -470,6 +470,9 @@ private:
     /// it stood there, not from 0:00. False if no move back asked for it:
     /// the list then goes on forward, as at any file's end.
     bool moveOnBack(const QString &failed);
+    /// The current file's time is at `seconds`: once that of a file a move
+    /// back asked for has moved, the move is done (m_back).
+    void onPlayedSince(double seconds);
     /// A scripted run (--exit-on-end) at the end of its list: says so in the
     /// log (packaging/macos/finder-open-test.sh, which can't see the exit
     /// code, looks for the line), then quits, with 1 if any file failed.
@@ -665,7 +668,8 @@ private:
     MoveAfterEnd m_afterEnd;
     // playCurrentBack(): the file a move back asked for, and where the move
     // started (moveBackFrom()). A file the list moved past, or that has
-    // loaded, ends it: an end after that moves forward as ever.
+    // played (its time moved: onPlayedSince()), ends it: an end after that
+    // moves forward as ever.
     struct MoveBack
     {
         QString to;
