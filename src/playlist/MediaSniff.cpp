@@ -58,6 +58,25 @@ bool isPlainText(const QByteArray &head)
     return true;
 }
 
+// Text in UTF-16 with its byte-order mark (Windows' "Unicode" text, as
+// Notepad and some web editors save): the code units after the mark are
+// text by isPlainText()'s rule, or letters past ASCII.
+bool isUtf16Text(const QByteArray &head)
+{
+    const bool little = at(head, 0, "\xff\xfe", 2);
+    if (!little && !at(head, 0, "\xfe\xff", 2))
+        return false;
+    const qsizetype end = std::min<qsizetype>(head.size(), 64) & ~qsizetype(1);
+    if (end < 4)
+        return false;
+    for (qsizetype i = 2; i < end; i += 2) {
+        const unsigned unit = little ? (byte(head, i + 1) << 8) | byte(head, i) : (byte(head, i) << 8) | byte(head, i + 1);
+        if (unit < 0x09 || (unit > 0x0d && unit < 0x20) || unit == 0x7f)
+            return false;
+    }
+    return true;
+}
+
 // One MPEG audio frame header (MP3, MP2, MP1) at `i`: its length in bytes,
 // 0 if there is none.
 int mpegAudioFrame(const QByteArray &head, qsizetype i, unsigned *key)
@@ -206,6 +225,29 @@ bool looksLikeMediaHead(const QByteArray &head)
         return true;
     return isTransportStream(head) || isRawVideoStream(head) || isFramedAudio(head, mpegAudioFrame)
            || isFramedAudio(head, adtsFrame);
+}
+
+bool looksLikeOtherAppsHead(const QByteArray &head)
+{
+    if (head.isEmpty())
+        return false;
+    if (isPlainText(head) || isUtf16Text(head))
+        return true;
+    // ZIP: a local file header, or an empty archive's end record
+    if (at(head, 0, "PK\x03\x04", 4) || at(head, 0, "PK\x05\x06", 4))
+        return true;
+    // An Office compound file (Microsoft Project's .mpp, old Office files)
+    return at(head, 0, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8);
+}
+
+bool looksLikeOtherAppsFile(const QString &path)
+{
+    if (cloudfiles::isCloudOnly(path))   // a read would download all of it first
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    return looksLikeOtherAppsHead(file.read(kOtherAppsSniffBytes));
 }
 
 bool looksLikeMedia(const QString &path)

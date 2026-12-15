@@ -30,6 +30,23 @@ bool looksLikeMediaHead(const QByteArray &head);
 /// MP4 is, so its brand alone tells it from one.
 bool isPictureBrand(const QByteArray &brand);
 
+/// How much of a file looksLikeOtherAppsFile() reads.
+constexpr int kOtherAppsSniffBytes = 64;
+
+/// True if `head`, the start of a file, is plainly another program's: text
+/// (a spreadsheet saved as DIF, a web page, a program's source, in UTF-8 or
+/// UTF-16), a ZIP (a SketchUp material, an Office document) or an Office
+/// compound file (a Microsoft Project plan). No video or song starts so, of
+/// the formats whose type names those programs use too. False for an empty
+/// head: nothing to tell by. Looks at no disk.
+bool looksLikeOtherAppsHead(const QByteArray &head);
+
+/// looksLikeOtherAppsHead() of the first kOtherAppsSniffBytes of the file at
+/// `path`: one read. False if it can't be read, or is only in the cloud
+/// (cloudfiles::isCloudOnly()): such a file is judged by its name. Not on
+/// the window's thread (a network drive's round trip).
+bool looksLikeOtherAppsFile(const QString &path);
+
 /// looksLikeMediaHead() of the first kSniffBytes of the file at `path`:
 /// one read. False if it can't be read, or is only in the cloud (iCloud
 /// Drive, OneDrive: cloudfiles::isCloudOnly()), where a read would download

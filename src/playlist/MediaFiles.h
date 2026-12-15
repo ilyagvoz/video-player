@@ -20,8 +20,9 @@ bool hasMediaExtension(const QString &fileName);
 bool hasVideoExtension(const QString &fileName);
 
 /// The videos in the folder of the video `file`, itself included, in natural
-/// order: no subfolders, audio or hidden files. Only `file` if it is not an
-/// existing video file. Reads the disk: not on the window's thread.
+/// order: no subfolders, audio or hidden files, nor another program's file
+/// under a video's type name (a .dif spreadsheet beside a DV clip). Only
+/// `file` if it is not an existing video file, or is such a file itself. Reads the disk: not on the window's thread.
 QStringList videosBeside(const QString &file);
 
 /// `files` from the biggest to the smallest; those of the same size keep
@@ -147,6 +148,10 @@ struct LeftOut
 ///    kMaxFolderDepth levels; files that are not media, hidden files and
 ///    hidden folders are skipped, and a folder reached twice (through a
 ///    link, or a link that loops back) is read once;
+///  - a file in a folder under a type name that other programs use too
+///    (a .dif spreadsheet, an .stm web page, a .ts program source) is left
+///    out if its first bytes are plainly that program's: text, a ZIP, an
+///    Office file (one read of 64 bytes, for such files under 16 MB);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
 ///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;
