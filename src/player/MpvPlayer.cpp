@@ -1756,9 +1756,9 @@ void MpvPlayer::sendSeek(double target, bool exact)
     qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s%s", seekLogClock(), m_seekSerial, target,
             exact ? "exact" : "keyframe", readOn.drop ? ", what mpv read ahead dropped first" : "");
     // A Matroska download's reader that waits for its next cluster lets go
-    // now, or mpv would run the seek only once that cluster has come
-    // (GrowingMatroska.h).
-    growingmkv::wake(m_mpv);
+    // now, or mpv would run the seek only once that cluster has come; after
+    // a drop, also the read that the drop starts (GrowingMatroska.h).
+    growingmkv::wake(m_mpv, readOn.drop);
     int err;
     if (readOn.drop) {
         err = sendSeekAfterADrop(target, flags);

@@ -129,7 +129,7 @@ struct Stream {
     std::condition_variable woken;
     bool cancelled = false;   // mpv stops reading it (its cancel): every read and seek fails from now
     bool waiting = false;     // a read has waited for more of the file, and goes on (till it returns)
-    bool wake = false;        // ... and a seek of the player's ends that wait (wake())
+    bool wake = false;        // ... or none yet: a seek of the player's is coming, and it waits for no more (wake())
 };
 
 // The streams open now, by a number of their own that mpv holds as the
@@ -189,11 +189,10 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
     if (!open)
         return -1;
     auto &s = *open;
-    // Once this read has waited, a seek of the player's (wake()) ends it,
-    // also while it looks at the file again between waits; the wake goes
-    // with the read, whatever it returns. (A seek sent as a read begins,
-    // before it waits, may still wait for the next cluster: mpv runs it
-    // once the read returns, as it did before.)
+    // A seek of the player's (wake()) ends a wait for more: one that waits
+    // now, also while it looks at the file again between waits, and after
+    // a drop of what mpv read ahead, the next read's (wake()). The wake goes
+    // with the read, whatever it returns.
     const auto done = qScopeGuard([&s] {
         const std::lock_guard<std::mutex> lock(s.mutex);
         s.waiting = false;
@@ -204,8 +203,6 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
             const std::lock_guard<std::mutex> lock(s.mutex);
             if (s.cancelled)
                 return -1;
-            if (s.wake)
-                return 0;   // an end at a whole part's end, which the seek clears
         }
         look(s);
         if (s.pos < s.shown) {
@@ -236,6 +233,8 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
         }
         // Still coming: wait for more, or for a seek of the player's.
         std::unique_lock<std::mutex> lock(s.mutex);
+        if (s.wake)
+            return 0;   // an end, which the seek clears
         s.waiting = true;
         s.woken.wait_for(lock, kLookEvery, [&] { return s.cancelled || s.wake; });
     }
@@ -458,7 +457,7 @@ bool isStreamUrl(const QString &url)
     return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
 }
 
-void wake(mpv_handle *mpv)
+void wake(mpv_handle *mpv, bool afterADrop)
 {
     const std::lock_guard<std::mutex> open(g_openMutex);
     for (const auto &entry : g_open) {
@@ -466,7 +465,7 @@ void wake(mpv_handle *mpv)
         if (s->owner != mpv)
             continue;
         const std::lock_guard<std::mutex> lock(s->mutex);
-        if (s->waiting) {
+        if (s->waiting || afterADrop) {
             s->wake = true;
             s->woken.notify_all();
         }

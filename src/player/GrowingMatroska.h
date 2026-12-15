@@ -111,6 +111,12 @@ bool isStreamUrl(const QString &url);
 /// stream that waits for more of the file returns now, at the end of a
 /// whole part (mpv's reader takes that as an end, which the seek then
 /// clears), so the seek doesn't wait for the next cluster to come.
-void wake(mpv_handle *mpv);
+/// `afterADrop`: what mpv read ahead is dropped first, which starts its
+/// reader again where it stood, at the end it had met: the next read that
+/// would wait returns too, if none waits now (that seek waited 3 s, until
+/// the file stood still). Not so for another seek, which may run in what
+/// mpv holds, with no read: the next read would meet the end too early,
+/// and a seek ahead of it land at the end.
+void wake(mpv_handle *mpv, bool afterADrop = false);
 
 } // namespace growingmkv

@@ -429,11 +429,17 @@ the file grew within the last 3 s; mpv's playback waits meanwhile, said as
 above. Once the file has stood still 3 s, all of it can be read, its end as
 mpv's own reader takes one, so a download that stopped meets the edge as
 before; once its Segment is all there, its end is the end at once (mpv's
-own reader waits 2 s there too); a cut file last written a moment before it
+own reader waits 2 s there too; tst_player
+`matroskaDownloadThatComesWholeEndsWithNoWait`: a film that comes whole
+as playback waits at its edge ends half a second later, not 3 s); a cut file last written a moment before it
 opens is taken for one still coming, so its end shows up to 3 s later than
 before (mpv's own reader ends at once on a file it hasn't seen grow). A
 seek of the player's ends such a wait at once (`growingmkv::wake()`), so a
-jump back doesn't wait for the next piece. The same film now plays to its
+jump back doesn't wait for the next piece; so does one that first drops
+what mpv read ahead, whose drop starts mpv's reader again at the end it
+had met, after the seek is sent: that read waited until the file stood
+still, and the seek 3 s with it (tst_player
+`downloadInBurstsPlaysWholeAndReadsOnOnce`, a seek in what mpv holds). The same film now plays to its
 end, its 11 stops each said, nothing skipped (tst_player
 `matroskaDownloadInPiecesSecondsApartSkipsNothing`, in 7 s: a 30 s clip at
 twice the speed, written at 0.4 times that, with a jump back during a wait;

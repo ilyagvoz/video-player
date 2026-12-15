@@ -5099,8 +5099,16 @@ private slots:
                                       qPrintable(QString::number(c.player->duration())), kTimeoutMs);
             // A jump in what mpv holds, near its end: what comes next is a
             // few seconds ahead.
+            // It lands at once: a Matroska film's reader, standing at the
+            // end it had met, waited for more as the seek's drop started it
+            // again, and the seek waited 3 s, until the file stood still
+            // (growingmkv::wake()).
+            QElapsedTimer seeking;
+            seeking.start();
             c.player->seek(std::floor(c.counted) - 5);
             QTRY_VERIFY_WITH_TIMEOUT(!c.player->isSeeking(), kTimeoutMs);
+            QVERIFY2(seeking.elapsed() < 1500,
+                     qPrintable(QStringLiteral("%1: the seek took %2 ms").arg(c.path).arg(seeking.elapsed())));
             connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(), [&c] { ++c.readOns; });
             connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c, &clock](double at) {
                 c.furthest = std::max(c.furthest, at);
@@ -5724,6 +5732,94 @@ private slots:
         QVERIFY(landed);
         QTRY_VERIFY_WITH_TIMEOUT(player.position() > target + 1, 3000);
         QVERIFY(ended.isEmpty());
+    }
+
+    // A Matroska download that comes whole as playback waits at its edge
+    // ends as soon as it has played to its end, with no wait for more. Read
+    // through the app's own stream (GrowingMatroska.h), the read at the end
+    // of a file whose Segment is all there returns its end at once
+    // (WholeParts::isAllThere()); without that it waited, as for a file
+    // still coming, until the file had not grown for 3 s
+    // (kStillComingMs), and mpv, paused for its cache, played the last
+    // cluster only then: the end came 3 s late. A film cut in its last
+    // 2 s cluster, a few bytes more every 300 ms (so it is still coming),
+    // played from 24 s at four times the speed until it waits short of its
+    // edge at 28 s (mpv waits for 4 s ahead, or a little before, on a busy
+    // computer); then the rest at once.
+    void matroskaDownloadThatComesWholeEndsWithNoWait()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_30s_sound.mkv"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        // Into its last cluster (28-30 s, at byte 123448), short of the cues.
+        const qsizetype lastCluster = all.lastIndexOf(QByteArray::fromHex("1F43B675"));
+        QVERIFY(lastCluster > 0);
+        qsizetype written = lastCluster + 4000;
+        const QString path = dir.filePath(QStringLiteral("download clip_30s_sound.mkv"));
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(all.left(written)), written);
+        }
+        QVERIFY(growingmkv::isStreamUrl(localstreams::routeFor(path).url));
+        const auto append = [&](qsizetype bytes) {
+            const qsizetype to = std::min<qsizetype>(all.size(), written + bytes);
+            QFile out(path);
+            if (to > written && out.open(QIODevice::WriteOnly | QIODevice::Append)) {
+                out.write(all.mid(written, to - written));
+                written = to;
+            }
+        };
+        QTimer dribble;   // still coming: never the last cluster whole
+        dribble.setInterval(300);
+        connect(&dribble, &QTimer::timeout, &dribble, [&] { append(16); });
+        dribble.start();
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        player.seek(24);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() && player.position() >= 23.5, kTimeoutMs);
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        player.play();
+        // At the edge: standing still at the end of the last whole cluster.
+        double lastAt = -1;
+        QElapsedTimer still;
+        const bool atEdge = QTest::qWaitFor(
+            [&] {
+                const double at = player.position();
+                if (at != lastAt) {
+                    lastAt = at;
+                    still.start();
+                }
+                return at >= 25 && still.elapsed() >= 500;
+            },
+            10000);
+        QVERIFY2(atEdge, qPrintable(QStringLiteral("at %1 s").arg(player.position())));
+        QVERIFY(ended.isEmpty());
+        dribble.stop();
+        QElapsedTimer sinceWhole;
+        sinceWhole.start();
+        append(all.size());
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        const double tookS = sinceWhole.elapsed() / 1000.0;
+        // What was left to play, at four times the speed.
+        const double playS = (player.duration() - lastAt) / 4;
+        qInfo("whole at %.2f s; ended %.2f s later (%.2f s to play), at %.2f s of %.2f s", lastAt, tookS, playS,
+              player.position(), player.duration());
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(incomplete.isEmpty());
+        // As long as that, give or take a tenth of a second; 2-2.5 s more
+        // if the read waits for more (mpv plays a little meanwhile).
+        QVERIFY2(tookS - playS < 1.2,
+                 qPrintable(QStringLiteral("ended %1 s after it came whole, with %2 s to play").arg(tookS).arg(playS)));
     }
 
     // A download that playback catches up with waits at the end of what has
