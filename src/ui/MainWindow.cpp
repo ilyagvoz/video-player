@@ -2770,7 +2770,11 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // Kept until a file is asked for (playCurrent()): the list may go on
     // later, once the disk has said whether the files after it are there,
     // or once a folder still being read gives the next file.
-    m_endedPaused = m_player->isPaused();
+    // By the pause last asked for, not mpv's last word: a Play pressed in
+    // the moment the file ended (a paused song taken to its end) reaches
+    // mpv, or is said by it, only after the end, and is the person's last
+    // word.
+    m_endedPaused = m_player->isPauseAsked();
     // Opened by a move back and can't play: the move goes on back, past it
     // (the files after it that may be gone too say nothing of that way).
     if (reason == MpvPlayer::EndReason::Error && moveOnBack(path))
