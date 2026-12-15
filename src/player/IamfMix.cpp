@@ -206,7 +206,14 @@ std::optional<Layout> audioElement(Fields f, bool &known)
             singles << c;
     }
     layout.channels = pairs + singles;
-    if (gain != 0) {
+    // Only a scalable element (two layers or more) takes an output gain:
+    // the IAMF spec's Gain module is for scalable channel audio alone, and
+    // a single-layer element SHALL NOT carry one (IAMF 1.1, Profiles:
+    // "When num_layers = 1 ... Both output_gain_is_present_flag and
+    // recon_gain_is_present_flag SHALL be set to 0"). AOM's libiamf ignores
+    // it there too: its demixer, which applies the gain, opens only with
+    // two layers or more (iamf_element_reconstructor.c).
+    if (gain != 0 && layers > 1) {
         // The flags' channels, from the top bit: L, R, Ls, Rs, Ltf, Rtf, as
         // the reference decoder names them for each layout
         // (iamf_element_reconstructor.c, _get_output_gain_channel): L and R
