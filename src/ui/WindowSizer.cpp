@@ -216,9 +216,9 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     connect(&m_screensTimer, &QTimer::timeout, this, &WindowSizer::keepOnScreen);
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
         watchScreen(screen);
-        m_screensTimer.start();
+        onScreensChanged();
     });
-    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { m_screensTimer.start(); });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, &WindowSizer::onScreensChanged);
     const QList<QScreen *> screens = QGuiApplication::screens();
     for (QScreen *screen : screens)
         watchScreen(screen);
@@ -254,8 +254,14 @@ void WindowSizer::alignSizeSteps(const QSize &client)
 
 void WindowSizer::watchScreen(QScreen *screen)
 {
-    connect(screen, &QScreen::geometryChanged, this, [this] { m_screensTimer.start(); });
-    connect(screen, &QScreen::availableGeometryChanged, this, [this] { m_screensTimer.start(); });
+    connect(screen, &QScreen::geometryChanged, this, &WindowSizer::onScreensChanged);
+    connect(screen, &QScreen::availableGeometryChanged, this, &WindowSizer::onScreensChanged);
+}
+
+void WindowSizer::onScreensChanged()
+{
+    m_screensChanged = true;
+    m_screensTimer.start();
 }
 
 void WindowSizer::keepOnScreen()
@@ -312,12 +318,21 @@ void WindowSizer::keepOnScreen()
     // size or place than the Fit's (refitForLateFrame()): placed by the
     // frame the Fit used, it may reach past the screen with this one.
     const bool frameCameUnfitted = std::exchange(m_frameCameUnfitted, false);
+    const bool screensChanged = std::exchange(m_screensChanged, false);
     // Lost, or now larger than the screen it is on (that screen got
     // smaller under it): what a start-up would place anew. The client area
-    // and title bar are what start-up keeps on screen.
-    const bool lost = sizing::isWindowLost(visibleWindow(), margins.top(), screens);
+    // and title bar are what start-up keeps on screen. Not for the frame
+    // alone, with the screens as they were: the window's size and place
+    // are the person's (they moved or resized it), or the Fit's kept for
+    // another video, and the new borders change them by a few pixels at
+    // most. A window that a Fit to a 16:9 video made as tall as the
+    // screen counts as larger than it with the new title bar, and placed
+    // as after a monitor change it was pulled back from where the person
+    // had just moved it, and shrunk. Only the move back below, then.
+    const bool frameAlone = frameCameUnfitted && !screensChanged;
+    const bool lost = !frameAlone && sizing::isWindowLost(visibleWindow(), margins.top(), screens);
     const QRect clientAndTitle = m_window->geometry().marginsAdded(QMargins(0, margins.top(), 0, 0));
-    if (!lost && !sizing::isWindowTooLarge(clientAndTitle, screens)) {
+    if (!lost && (frameAlone || !sizing::isWindowTooLarge(clientAndTitle, screens))) {
         // Neither, but the new borders may still put the title bar a few
         // pixels above the screen's top, where nobody can grab it, or an
         // edge just past the screen's: moved back, at the size it has (the

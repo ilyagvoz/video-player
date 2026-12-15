@@ -3368,6 +3368,17 @@ private slots:
         QTest::newRow("resized, title bar at the screen's top") << QStringLiteral("resize") << true;
         QTest::newRow("new file of another size, title bar at the screen's top")
             << QStringLiteral("other file") << true;
+        // Moved by the person after such a Fit: with the new title bar the
+        // window, as tall as the screen, counts as larger than it, and was
+        // placed as after a monitor change: pulled back from where the
+        // person put it, and shrunk (review of #443). The frame alone moves
+        // the title bar back down, no more. Mostly past the screen's edge,
+        // it counts as lost, and stays too: the person put it there.
+        QTest::newRow("moved down, title bar at the screen's top") << QStringLiteral("move down") << true;
+        QTest::newRow("moved past the right edge, title bar at the screen's top")
+            << QStringLiteral("move right") << true;
+        QTest::newRow("moved mostly past the right edge, title bar at the screen's top")
+            << QStringLiteral("move far right") << true;
     }
 
     void whatThePersonDoesBeforeTheLateFrameWins()
@@ -3451,6 +3462,12 @@ private slots:
         } else if (action == QLatin1String("move")) {
             m_window->move(fittedAt.topLeft() + QPoint(-120, 40));
             QTRY_VERIFY_WITH_TIMEOUT(m_window->pos() != fittedAt.topLeft(), 3000);
+        } else if (action.startsWith(QLatin1String("move "))) {
+            const QPoint by = action == QLatin1String("move down") ? QPoint(0, 150)
+                : action == QLatin1String("move right")            ? QPoint(200, 0)
+                                                                   : QPoint(fittedAt.width() * 3 / 5, 0);
+            m_window->setGeometry(fittedAt.translated(by));
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() == fittedAt.translated(by), 3000);
         } else if (action == QLatin1String("undo")) {
             QVERIFY(sizer->canUndoFit());
             m_window->undoFit();
@@ -3512,9 +3529,11 @@ private slots:
                                         .arg(describe(seen), describe(available))
                                     + why));
         }
-        if (action == QLatin1String("resize")) {
+        if (action == QLatin1String("resize") || action.startsWith(QLatin1String("move"))) {
             // openbox may move the window by the border's change as the
-            // frame comes back; it keeps the person's size. (Moved, or
+            // frame comes back, and the player by as much to keep the title
+            // bar on the screen; it keeps the person's size, and their
+            // place, however far past the screen's edges they moved it. (Moved, or
             // kept at the Fit's size for the new file, the window with
             // its real frame is a few pixels too tall for the screen, and
             // the player's check of the window against the screen may
