@@ -2537,6 +2537,9 @@ private slots:
 
         // A folder's own files are a branch beside its subfolders: a
         // project's sources, then two folders of more, tell of a third.
+        // A clip beside them, over kSharedNameFoldersJudgeMaxBytes, is kept
+        // at its name, though it ends mid-packet: outside a package
+        // manager's tree, only small files are judged by the folders beside.
         {
             QTemporaryDir drop;
             QVERIFY(drop.isValid());
@@ -2553,17 +2556,23 @@ private slots:
                 for (const QString &module : {QStringLiteral("index"), QStringLiteral("utils")})
                     QVERIFY(write(top.filePath(QStringLiteral("app/%1/%2.%3").arg(QLatin1String(dir), module, type)), source));
             }
+            const QString clip = QStringLiteral("app/d-video/raw.") + type;
+            QVERIFY(write(top.filePath(clip), piece.repeated(300).chopped(50)));
+            QVERIFY(QFileInfo(top.filePath(clip)).size() >= media::kSharedNameFoldersJudgeMaxBytes);
             looked.clear();
-            QCOMPARE(media::expandPaths({drop.path()}), QStringList());
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), QStringList{clip});
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
             QVERIFY(!looked.contains(top.filePath(QStringLiteral("app/c/index.") + type)));
         }
 
         // A package that ships its sources beside its declarations
-        // ("rxjs/src" beside "rxjs/dist"), past the reads: its one branch
-        // of declarations is too few to tell, so the folder above it
-        // judges, whose packages beside it are programs'. None of its
-        // sources is listed, and no read is added.
+        // ("rxjs/src/internal/operators" beside "rxjs/dist"), past the
+        // reads: its one branch of declarations is too few to tell, so the
+        // folders above it judge, four up, whose packages beside it are
+        // programs'. None of its sources is listed, and no read is added.
+        // Nor are a second project's, whose first package ("@trpc/server")
+        // has no package beside it read, nor any beside the project: its
+        // "node_modules" tells by its name, its big sources too.
         {
             QTemporaryDir drop;
             QVERIFY(drop.isValid());
@@ -2575,15 +2584,24 @@ private slots:
             }
             for (int i = 0; i < 40; ++i) {
                 // Letters past "f" alone: each name a shape of its own (nameShape()).
-                const QString name = QStringLiteral("app/node_modules/zz-lib/src/internal/") + QChar(u'g' + i / 20)
+                const QString name = QStringLiteral("app/node_modules/zz-lib/src/internal/operators/") + QChar(u'g' + i / 20)
                                      + QChar(u'g' + i % 20) + QLatin1Char('.') + type;
                 QVERIFY(write(top.filePath(name), source));
             }
             QVERIFY(write(top.filePath(QStringLiteral("app/node_modules/zz-lib/src/index.") + type), source));
+            const QString scoped = QStringLiteral("zz-proj/node_modules/@scope/server/");
+            QVERIFY(write(top.filePath(scoped + QStringLiteral("dist/index.d.") + type),
+                          "export declare function serve(port: number): void;\n"));
+            for (const char *name : {"router", "client", "server"})
+                QVERIFY(write(top.filePath(scoped + QStringLiteral("src/http/%1.").arg(QLatin1String(name)) + type), source));
+            QVERIFY(write(top.filePath(scoped + QStringLiteral("src/schema.") + type), source.repeated(2000)));
+            QVERIFY(QFileInfo(top.filePath(scoped + QStringLiteral("src/schema.") + type)).size()
+                    >= media::kSharedNameFoldersJudgeMaxBytes);
             looked.clear();
             const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
             QCOMPARE(got.filter(QStringLiteral("zz-lib/")), QStringList());
+            QCOMPARE(got.filter(QStringLiteral("zz-proj/")), QStringList());
             QCOMPARE(countIn(looked, top.filePath(QStringLiteral("app/node_modules/zz-lib"))), 0);
         }
     }
