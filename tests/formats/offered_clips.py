@@ -121,10 +121,10 @@ def s3m_file():
     return bytes(head)
 
 
-def it_file():
+def it_file(cwtv=0x0214, cmwt=0x0214):
     ordnum, insnum, smpnum, patnum = 2, 0, 1, 1
     h = bytearray(b"IMPM" + b"offered type test".ljust(26, b"\0"))
-    h += struct.pack("<HHHHHHHHH", 0x1004, ordnum, insnum, smpnum, patnum, 0x0214, 0x0214, 1, 0)
+    h += struct.pack("<HHHHHHHHH", 0x1004, ordnum, insnum, smpnum, patnum, cwtv, cmwt, 1, 0)
     h += bytes([128, 48, 6, 125, 128, 0]) + struct.pack("<HII", 0, 0, 0)
     h += bytes([32] + [32 | 128] * 63) + bytes([64] * 64)
     h += bytes([0, 255])
@@ -150,6 +150,86 @@ def it_file():
     h[smp_at:smp_at + 80] = s
     return bytes(h)
 
+
+# OpenMPT's own format (.mptm): an IT file that says it was made by OpenMPT
+# (made-with version 0x0889, compatible-with 0x0888) and ends with OpenMPT's
+# block: "228" where the file's last four bytes say. libopenmpt reads it as
+# MPTM, not IT, only with both.
+def mptm_file():
+    h = bytearray(it_file(cwtv=0x0889, cmwt=0x0888))
+    at = len(h)
+    h += b"228" + struct.pack("<I", at)
+    return bytes(h)
+
+
+# Scream Tracker 2 (.stm, DOS, 1990-1993): 4 channels, 31 sample slots, 64-row
+# patterns of 4-byte cells (0xFC: an empty cell in one byte). Tempo byte 0x60
+# is speed 6 at ST2's 125.07 BPM (23863 / 477 samples a tick), so 25 rows last
+# 25 * 6 * 477 / 23863 s, as long as the other tracker clips; then a pattern
+# break (C00) to the end of the order list (99) ends the song.
+STM_SECONDS = ROWS * 6 * 477 / 23863
+
+
+def stm_file():
+    head = (b"offered type test".ljust(20, b"\0") + b"!Scream!" + bytes([0x1A, 2, 2, 21, 0x60, 1, 64]) + bytes(13))
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                # octave 3, note; instrument 1, volume 64 (its high bits in the
+                # command byte's high nibble), no command
+                pattern += bytes([0x30 + NOTES[row // 8], 1 << 3, 0x80, 0])
+            elif ch == 1 and row == ROWS - 1:
+                pattern += bytes([0xFF, 0, 0xF3, 0])                 # no note or volume; C00
+            else:
+                pattern += b"\xfc"
+    orders = bytes([0]) + bytes([99] * 127)
+    data_at = len(head) + 31 * 32 + len(orders) + len(pattern)
+    pad = (-data_at) % 16                                            # sample data on a paragraph
+    smp = (b"SINE.SMP".ljust(12, b"\0") + bytes([0, 0]) + struct.pack("<HHHH", (data_at + pad) // 16, len(SINE8), 0, len(SINE8))
+           + bytes([64, 0]) + struct.pack("<H", 8363) + bytes(6))
+    empty = bytes(12) + bytes([0, 0]) + struct.pack("<HHHH", 0, 0, 0, 0xFFFF) + bytes([0, 0]) + struct.pack("<H", 8363) + bytes(6)
+    return head + smp + empty * 30 + orders + bytes(pattern) + bytes(pad) + SINE8
+
+
+# Composer 669 (.669, DOS, 1992): 8 channels, 3-byte cells, each pattern's
+# speed and break row in the header. 78 BPM and speed 4: 25 rows last
+# 25 * 4 * 2.5 / 78 s. Samples are unsigned.
+SIXSIXNINE_SECONDS = ROWS * 4 * 2.5 / 78
+
+
+def file_669():
+    head = (b"if" + b"offered type test".ljust(108, b" ") + bytes([1, 1, 0])
+            + bytes([0]) + bytes([0xFF] * 127)                       # orders: pattern 0, end
+            + bytes([4]) + bytes(127)                                # its speed
+            + bytes([ROWS - 1]) + bytes(127))                        # its last row
+    smp = b"sine.smp".ljust(13, b"\0") + struct.pack("<III", len(SINE8), 0, len(SINE8))
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(8):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                pattern += bytes([(24 + NOTES[row // 8]) << 2, 0x0F, 0xFF])   # note, instrument 1, volume 15
+            else:
+                pattern += b"\xff\x00\xff"
+    return head + smp + bytes(pattern) + bytes((b + 128) & 0xFF for b in SINE8)
+
+
+# MultiTracker (.mtm, DOS, 1993): patterns are lists of 64-row tracks, one
+# per channel (track 0: empty). Speed 6, 125 BPM by default, so 25 rows are
+# TRACKER_SECONDS; track 2 breaks the pattern (D00) on the last of them.
+def mtm_file():
+    head = (b"MTM" + bytes([0x10]) + b"offered type test".ljust(20, b"\0")
+            + struct.pack("<HBBHBBBB", 2, 0, 0, 0, 1, 0, 64, 4) + bytes([3, 12, 12, 3] + [0] * 28))
+    smp = b"sine".ljust(22, b"\0") + struct.pack("<IIIbBB", len(SINE8), 0, len(SINE8), 0, 64, 0)
+    notes, brk = bytearray(), bytearray()
+    for row in range(64):
+        if row < ROWS and row % 8 == 0:
+            notes += bytes([(24 + NOTES[row // 8]) << 2, 1 << 4, 0])  # note, instrument 1
+        else:
+            notes += bytes(3)
+        brk += bytes([0, 0x0D, 0]) if row == ROWS - 1 else bytes(3)
+    patterns = struct.pack("<32H", 1, 2, *([0] * 30))
+    return head + smp + bytes(128) + bytes(notes) + bytes(brk) + patterns + bytes((b + 128) & 0xFF for b in SINE8)
 
 # ---- MPEG audio layer I (.mp1), written bit by bit ----------------------------
 # No free encoder in Ubuntu writes layer I. 48 kHz mono, 192 kbit/s, a tone in
@@ -536,6 +616,35 @@ def offered(g):
                     ["ffmpeg"] + v(*QCIF, rate=15) + ["-i", "{out}.amr", "-c:v", "h263", "-q:v", "8", "-c:a", "copy",
                                                     "-shortest", "-f", "3gp", "{out}"],
                     remove_aside]),
+        # Added 15 December 2026: more names people's files carry
+        dict(name="off_ogx", file="off_ogx.ogx", container="Ogg, named .ogx (Xiph's name for Ogg with several streams)",
+             vc="Theora", ac="Vorbis", size=(320, 180),
+             args=v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2", "-f", "ogg"]),
+        dict(name="off_dif", file="off_dif.dif", container="raw DV, named .dif (DV capture tools, Final Cut and iMovie exports)",
+             vc="DV 25 PAL 4:3, 720x576", ac="PCM 16-bit, 48 kHz", size=(768, 576),
+             args=v(720, 576) + a() + ["-c:v", "dvvideo", "-pix_fmt", "yuv420p", "-chroma_sample_location", "topleft",
+                                       "-aspect", "4:3", "-c:a", "pcm_s16le", "-f", "dv"]),
+        dict(name="off_xvid", file="off_xvid.xvid", container="AVI, named .xvid", vc="MPEG-4 Part 2 (XVID tag)", ac="MP3",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-vtag", "XVID", "-c:a", "libmp3lame",
+                                                     "-b:a", "96k", "-f", "avi"]),
+        dict(name="off_gvi", file="off_gvi.gvi", container="Google Video download (.gvi, AVI)", vc="MPEG-4 Part 2", ac="MP3",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k",
+                                                     "-f", "avi"]),
+        dict(name="off_ismv", file="off_ismv.ismv", container="Smooth Streaming download (.ismv, fragmented MP4)",
+             vc="H.264", ac="AAC", size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "ismv"]),
+        dict(name="off_wm", file="off_wm.wm", container="Windows Media, named .wm", vc="Windows Media Video 8 (WMV2)",
+             ac="WMA 2", size=(320, 180), args=v() + a(44100) + ["-c:v", "wmv2", "-b:v", "400k", "-c:a", "wmav2", "-b:a", "64k",
+                                                              "-f", "asf"]),
+        dict(name="off_moov", file="off_moov.moov", container="QuickTime, old Mac name .moov", vc="Cinepak",
+             ac="PCM 16-bit big-endian", size=(320, 180),
+             args=v() + a(22050) + ["-c:v", "cinepak", "-c:a", "pcm_s16be", "-f", "mov"]),
+        dict(name="off_mqv", file="off_mqv.mqv", container="Sony camera QuickTime (.mqv)", vc="MPEG-4 Part 2", ac="AAC",
+             size=(320, 180), args=v() + a() + ["-c:v", "mpeg4", "-q:v", "6"] + AAC + ["-f", "mov"]),
+        dict(name="off_k3g", file="off_k3g.k3g", container="Korean phone video (.k3g, 3GP)", vc="MPEG-4 Part 2", ac="AAC mono",
+             size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + ["-c:v", "mpeg4", "-q:v", "8", "-c:a", "aac", "-b:a", "32k",
+                                                                    "-f", "3gp"]),
+        dict(name="off_skm", file="off_skm.skm", container="Korean phone video (.skm, 3GP)", vc="H.263", ac="AAC mono",
+             size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + H263 + ["-f", "3gp"]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -607,6 +716,37 @@ def offered(g):
              args=sound() + ["-c:a", "adpcm_adx", "-f", "adx"]),
         dict(name="off_ast", file="off_ast.ast", container="Nintendo AST (GameCube and Wii music)", ac="PCM 16-bit big-endian",
              args=sound() + ["-c:a", "pcm_s16be_planar", "-f", "ast"]),
+        # Added 15 December 2026: more names people's files carry
+        dict(name="off_m1a", file="off_m1a.m1a", container="MPEG-1 audio, named .m1a", ac="MPEG-1 Layer II, 44.1 kHz",
+             args=sound(44100) + MP2 + ["-f", "mp2"]),
+        dict(name="off_m2a", file="off_m2a.m2a", container="MPEG-2 audio, named .m2a", ac="MPEG-2 Layer II, 24 kHz (half rate)",
+             args=sound(24000) + ["-c:a", "mp2", "-b:a", "64k", "-f", "mp2"]),
+        dict(name="off_mpga", file="off_mpga.mpga", container="MP3, named .mpga (by its web type, audio/mpeg)", ac="MP3",
+             args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+        dict(name="off_wave", file="off_wave.wave", container="WAV, named .wave", ac="PCM 16-bit",
+             args=sound(44100) + ["-c:a", "pcm_s16le", "-f", "wav"]),
+        dict(name="off_rf64", file="off_rf64.rf64", container="RF64 (WAV for files over 4 GB: broadcast, field recorders)",
+             ac="PCM 24-bit", args=sound() + ["-c:a", "pcm_s24le", "-rf64", "always", "-f", "wav"]),
+        dict(name="off_latm", file="off_latm.latm", container="AAC in LATM/LOAS, named .latm (DVB-T2 and Japanese TV sound)",
+             ac="AAC", args=sound() + AAC + ["-f", "latm"]),
+        dict(name="off_loas", file="off_loas.loas", container="AAC in LATM/LOAS, named .loas", ac="AAC",
+             args=sound() + AAC + ["-f", "latm"]),
+        dict(name="off_a52", file="off_a52.a52", container="raw Dolby Digital, old name .a52", ac="AC-3",
+             args=sound() + AC3 + ["-f", "ac3"]),
+        dict(name="off_f4a", file="off_f4a.f4a", container="Adobe Flash audio (.f4a, MP4)", ac="AAC",
+             args=sound(44100) + AAC + ["-f", "f4v"]),
+        dict(name="off_f4b", file="off_f4b.f4b", container="Adobe Flash audiobook (.f4b, MP4)", ac="AAC",
+             args=sound(44100) + AAC + ["-f", "f4v"]),
+        dict(name="off_isma", file="off_isma.isma", container="Smooth Streaming sound (.isma, fragmented MP4)", ac="AAC",
+             args=sound() + AAC + ["-f", "ismv"]),
+        dict(name="off_mptm", dur=TRACKER_SECONDS, file="off_mptm.mptm", container="OpenMPT module (.mptm)",
+             ac="tracker music (libopenmpt)", data=mptm_file),
+        dict(name="off_stm", dur=STM_SECONDS, file="off_stm.stm", container="Scream Tracker 2 module (.stm)",
+             ac="tracker music (libopenmpt)", data=stm_file),
+        dict(name="off_669", dur=SIXSIXNINE_SECONDS, file="off_669.669", container="Composer 669 module (.669)",
+             ac="tracker music (libopenmpt)", data=file_669),
+        dict(name="off_mtm", dur=TRACKER_SECONDS, file="off_mtm.mtm", container="MultiTracker module (.mtm)",
+             ac="tracker music (libopenmpt)", data=mtm_file),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

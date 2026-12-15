@@ -116,7 +116,13 @@ ENGINES_CANT_PLAY = {}
 # Linux. The playlists and the CUE sheet played every song they name. The
 # second group the same way on 12 December 2026: security cameras' and
 # dashcams' .dav .264 .265, TV recorders' .tp, broadcast .gxf, Winamp's .nsv,
-# Android's .awb, Broadcast Wave .bwf, game music .adx .ast.
+# Android's .awb, Broadcast Wave .bwf, game music .adx .ast. The third group
+# on 15 December 2026, each with its sample from offered_clips.py: with the
+# Windows build under Wine, played to the end in the installed app, and with
+# the Mac's engine pins (FFmpeg 8.0 from its n8.0 tag, libopenmpt 0.8.10)
+# built on Linux, decoded to the end with no error. The Mac pins' mpv
+# itself was not built for this group: these files go through FFmpeg's
+# demuxers and decoders alone (and libopenmpt's, for the tracker music).
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -125,6 +131,8 @@ PLAYED_ON_BOTH = set("""
     vp9 vro wtv xm y4m
     m3u m3u8 pls cue
     dav 264 265 tp gxf nsv awb bwf adx ast
+    ogx dif xvid gvi ismv wm moov mqv k3g skm
+    m1a m2a mpga wave rf64 latm loas a52 f4a f4b isma mptm stm 669 mtm
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

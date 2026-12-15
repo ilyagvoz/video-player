@@ -48,6 +48,12 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // 360-degree cameras' own names for their MP4 clips: Insta360's
         // .insv, GoPro MAX's .360 (each lens's picture, or both side by side)
         "insv", "360",
+        // more names of the same containers: Ogg with several streams (.ogx),
+        // raw DV (.dif), AVI under XviD's and Google Video's names, Smooth
+        // Streaming downloads (.ismv), Windows Media (.wm), the old Mac's
+        // QuickTime (.moov), Sony cameras' QuickTime (.mqv), Korean phones'
+        // 3GP (.k3g, .skm)
+        "ogx", "dif", "xvid", "gvi", "ismv", "wm", "moov", "mqv", "k3g", "skm",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -65,6 +71,15 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         "ec3",
         // MIDI music: notes the app plays with its own synthesizer (player/MidiStream.h)
         "mid", "midi", "kar", "rmi",
+        // MPEG audio under older names (.m1a, .m2a) and its web type's
+        // (.mpga); WAV as .wave, and RF64, WAV past 4 GB (broadcast, field
+        // recorders); AAC in LATM/LOAS (TV sound, as tools save it); Dolby
+        // Digital's old name (.a52); Flash's MP4 sound and audiobooks (.f4a,
+        // .f4b); Smooth Streaming sound (.isma)
+        "m1a", "m2a", "mpga", "wave", "rf64", "latm", "loas", "a52", "f4a", "f4b", "isma",
+        // more tracker music: OpenMPT's own (.mptm), Scream Tracker 2,
+        // Composer 669, MultiTracker (libopenmpt reads them all)
+        "mptm", "stm", "669", "mtm",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;

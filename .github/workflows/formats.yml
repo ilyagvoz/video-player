@@ -20,7 +20,7 @@ name: Format playback
 # across its jobs. One job, because GitHub bills each job rounded up to a
 # whole minute. The clips play in ten lanes at once, each on a virtual
 # display of its own (playback is real-time, so the 4 cores are partly
-# idle): about 100 s for all ~313 of them (the audio-only ones last 3 s each,
+# idle): about 100 s for all ~339 of them (the audio-only ones last 3 s each,
 # see tests/formats/generate_clips.py, SOUND_SECONDS), instead of several
 # minutes one after another. The job's timeout is the hard cap.
 
@@ -189,6 +189,8 @@ jobs:
       # it), so lanes, not cores, set the pace; more than 10 leaves a slow
       # runner too little CPU. With the 313 clips of 14 December 2026 (25 more), in
       # the same Docker, 10 lanes: 96 s.
+      # With the 339 clips of 15 December 2026 (25 more offered types), the same
+      # Docker, 10 lanes: 100 s (92 s for the 314 before them).
       # A lane still playing 3 min 40 s after the job began is stopped
       # (--stop-at), and the step fails naming it and the clip it was
       # playing, with its log, inside the

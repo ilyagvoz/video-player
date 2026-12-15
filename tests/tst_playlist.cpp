@@ -1342,13 +1342,21 @@ private slots:
         // 360-degree cameras' clips (Insta360's .insv, GoPro MAX's .360):
         // videos too.
         for (const char *name : {"ch01_20261212100000.DAV", "cam1.264", "cam1.265", "Recording.TP", "news.gxf",
-                                 "VID_20261212_100000_00_001.insv", "GS010042.360"}) {
+                                 "VID_20261212_100000_00_001.insv", "GS010042.360",
+                                 // more names of the containers the app plays
+                                 // (format check, 15 December 2026)
+                                 "Capture 01.dif", "movie.XVID", "talk.gvi", "lecture.ismv", "clip.wm",
+                                 "Trailer.moov", "MOV00001.MQV", "phone.k3g", "phone.skm", "Show.ogx"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
         // Android's wideband voice recordings, field recorders' Broadcast
         // Wave, game music: sound alone.
-        for (const char *name : {"Voice 002.awb", "Take 3.BWF", "bgm01.adx", "track01.ast"}) {
+        for (const char *name : {"Voice 002.awb", "Take 3.BWF", "bgm01.adx", "track01.ast",
+                                 // older and rarer names (15 December 2026)
+                                 "track.m1a", "track.m2a", "song.mpga", "Take 4.wave", "Take 5.RF64",
+                                 "radio.latm", "radio.loas", "film.a52", "song.f4a", "book.f4b", "talk.isma",
+                                 "tune.mptm", "tune.stm", "tune.669", "tune.mtm"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
