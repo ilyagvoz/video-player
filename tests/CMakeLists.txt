@@ -1167,19 +1167,24 @@ endif()
 # person chose added about 9 s to it alone (23 to 32 s here), and
 # tst_window_size's resize during the Fit's offer about 5 s.
 # Its Undo to a lost window that only moves, about 2 s more.
-# tst_window_size_openbox runs as two shares since 15 December 2026, each
-# counted at half its 68 s, as a sharded program's are; as three since the
-# test of what the person does before a late frame (about 20 s on CI), each
-# a third of 90 s.
+# tst_window_size_openbox runs as five shares since 15 December 2026 (#449),
+# each counted at a fifth of 130 s, as a sharded program's are: its five
+# shares took 127-133 s in all on 3 CI runs that day (12-16, 23-25, 29-30,
+# 29-30 and 32-33 s each; 0ea9dbb, 644bb7f, 2a48401). Counted at a fifth of
+# the 90 s that three shares took, they started behind every test of 19 s
+# or more and were the last busy tests to end. tst_window_size_openbox_
+# monitors, beside them on a display of two monitors, took 17-19 s on those
+# runs (counted at 50 before).
 set(vp_test_seconds
     tst_window 230 tst_window_size 229 tst_big_folder 189 tst_player 160
-    tst_window_size_openbox 90 pc_kit_explorer_open 66
+    tst_window_size_openbox 130 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
     mac_finder_open 31 tst_black_bars 31 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
     tst_window_size_at_1.25x 21 local_build_failure_causes 21
-    generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17
+    generate_clips_stuck_ffmpeg 19 tst_window_size_openbox_monitors 18
+    tst_access_keys_without_system 17
     tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
     tst_mixed_folder 21 sound_follows_output 10 tst_keep_awake 8
