@@ -485,6 +485,16 @@ bool isTypeScriptDeclaration(const QString &fileName)
            || fileName.endsWith(QLatin1String(".d.mts"), Qt::CaseInsensitive);
 }
 
+// A script's file, or a source map, by its name: what a code project's
+// folder holds beside its TypeScript sources (a package's built
+// "index.js", "index.js.map"), and a folder of clips doesn't.
+bool isCodeName(const QString &fileName)
+{
+    const QString suffix = lowerSuffix(fileName);
+    return suffix == QLatin1String("js") || suffix == QLatin1String("mjs") || suffix == QLatin1String("cjs")
+           || suffix == QLatin1String("jsx") || suffix == QLatin1String("tsx") || suffix == QLatin1String("map");
+}
+
 // The files of a folder, or beside an opened video, named as media under
 // a shared name whose first bytes are plainly another program's
 // (looksLikeOtherAppsHead()): left out there, as they would only fail to play;
@@ -535,9 +545,14 @@ bool isTypeScriptDeclaration(const QString &fileName)
 //    a name shape with fewer than kSharedNameTrustAfter files in the
 //    folder: a stream's pieces, a camera's or a recorder's numbered
 //    clips are a run of one shape, which a program's sources seldom are.
+//    Nor a file whose size is whole transport stream packets (188 or 192
+//    bytes each), where most small files of its type in its folder are
+//    too and no script or declaration is beside them (packetsHere()): a
+//    short stream, "intro.ts", clips named by letters. A source is such a
+//    size by chance about once in a hundred.
 //    This costs no read: what each folder's reads found is kept, by
-//    folder, for the folders above it, and the shapes are counted from
-//    the folder's listing.
+//    folder, for the folders above it, and the shapes and sizes are
+//    counted from the folder's listing.
 // A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name, unread.
 // A folder's files are asked about in the order of their names, so which
 // are read is the same on every system, whatever order its disk lists
@@ -559,22 +574,36 @@ public:
     /// Before each folder's files. `folder` is its path, for the folders
     /// below it to be judged by it, and by the folders beside them, once
     /// all reads are spent (inherited()); none, as beside one video, and
-    /// its files are judged by their own folder alone. `names` are the
-    /// names of its files that look() may be asked about, in any order:
-    /// how many share each name shape (judged()).
-    void newFolder(const QString &folder = {}, const QStringList &names = {})
+    /// its files are judged by their own folder alone. `files` are the
+    /// names of its files that look() may be asked about, and their sizes,
+    /// from the folder's listing: how many share each name shape, and how
+    /// many of the small ones are whole transport stream packets (judged()).
+    /// `code`: the listing has a program's file by its name alone (a
+    /// script's, isCodeName()), so its files aren't kept for their sizes.
+    void newFolder(const QString &folder = {}, const QHash<QString, qint64> &files = {}, bool code = false)
     {
         m_types.clear();
         m_shapes.clear();
+        m_small.clear();
+        m_packets.clear();
+        m_code = code;
         m_folder = folder.isEmpty() ? QString() : QDir::cleanPath(folder);
         if (m_folder.endsWith(QLatin1Char('/')))
             m_folder.chop(1);   // "/" or "C:/": its branches are "" and "C:"
         if (m_folder.isEmpty())
             return;
-        for (const QString &name : names) {
+        for (auto i = files.cbegin(); i != files.cend(); ++i) {
+            const QString &name = i.key();
             const QString suffix = lowerSuffix(name);
-            if (judgedBeside(suffix))
-                ++m_shapes[suffix + QLatin1Char(':') + nameShape(name)];
+            if (!judgedBeside(suffix))
+                continue;
+            ++m_shapes[suffix + QLatin1Char(':') + nameShape(name)];
+            if (isTypeScriptDeclaration(name))
+                m_code = true;
+            else if (smallEnough(i.value())) {
+                ++m_small[suffix];
+                m_packets[suffix] += wholePackets(i.value());
+            }
         }
     }
 
@@ -696,11 +725,34 @@ private:
         else if (seen.unread == 0) {
             if (type.programs > 0 || type.media > 0)
                 programs = type.programs > type.media;
-            else if (type.unread == 0 && size > 0 && size < kSharedNameFoldersJudgeMaxBytes && judgedBeside(suffix)
-                     && m_shapes.value(suffix + QLatin1Char(':') + shape) < kSharedNameTrustAfter)
+            else if (type.unread == 0 && smallEnough(size) && judgedBeside(suffix)
+                     && m_shapes.value(suffix + QLatin1Char(':') + shape) < kSharedNameTrustAfter
+                     && !packetsHere(suffix, size))
                 programs = inherited(type, suffix);
         }
         return programs ? Verdict::Unread : Verdict::Keep;
+    }
+
+    /// Small enough to be judged by the folders beside its own.
+    static bool smallEnough(qint64 size) { return size > 0 && size < kSharedNameFoldersJudgeMaxBytes; }
+
+    /// A size of whole transport stream packets: 188 bytes each (.ts), or
+    /// 192 (a camera's or a Blu-ray's .mts and .m2ts, and some .ts). A
+    /// saved stream's pieces and a recorder's clips are written in whole
+    /// packets; a program's source is text of any length, so about one in
+    /// a hundred is such a size by chance.
+    static bool wholePackets(qint64 size) { return size > 0 && (size % 188 == 0 || size % 192 == 0); }
+
+    /// Whether a small file of `size` is kept at its name, though the
+    /// folders beside its own are code: its size is whole packets, and so
+    /// are more than half of the small files of its type in its folder,
+    /// which has no program's file by its name (newFolder()), all from the
+    /// listing, at no read. One source of a project's few in a folder is
+    /// such a size by chance, seldom most of them; a package's folder
+    /// mostly has its scripts or declarations beside them.
+    bool packetsHere(const QString &suffix, qint64 size) const
+    {
+        return !m_code && wholePackets(size) && 2 * m_packets.value(suffix) > m_small.value(suffix);
     }
 
     /// The type names whose files may be judged by the folders beside
@@ -764,6 +816,9 @@ private:
     QHash<QString, Type> m_types;                // by type name, in this folder
     QString m_folder;                            // this folder's path, "" if none
     QHash<QString, int> m_shapes;                // files in this folder, by type name and name shape ("ts:seg#")
+    QHash<QString, int> m_small;                 // small files in this folder (smallEnough()), by type name; no declarations
+    QHash<QString, int> m_packets;               // of those, the ones of whole packets (wholePackets())
+    bool m_code = false;                         // a program's file in this folder by its name (newFolder())
     // What each folder's branches found, by type name and folder
     // ("ts:/a/b"): only folders above one where something was found.
     QHash<QString, Branches> m_below;
@@ -1375,6 +1430,7 @@ struct Scan
         std::vector<Named> files;
         std::vector<Named> dirs;
         QHash<QString, qint64> sharedNamed;   // files that may be another program's, and their sizes: looked at once sorted
+        bool codeNamed = false;               // a script's or source map's file here (isCodeName())
         QDirIterator it(folder.path, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
         while (it.hasNext()) {
             if (!keepGoing())
@@ -1384,6 +1440,7 @@ struct Scan
             const QString name = entry.fileName();
             if (name.startsWith(QLatin1Char('.')))
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
+            codeNamed = codeNamed || (isCodeName(name) && entry.isFile());
             if (hasMediaExtension(name) && entry.isFile()) {
                 if (!isHidden(entry) && !isPicked(entry)) {
                     files.emplace_back(name, entry.absoluteFilePath());
@@ -1414,11 +1471,11 @@ struct Scan
         // A spreadsheet or web page under a type name of media (budget.dif,
         // page.stm) is left out by its first bytes.
         if (!sharedNamed.isEmpty()) {
-            QStringList sharedNames;
+            QHash<QString, qint64> sharedNames;   // by name, with sizes
             sharedNames.reserve(sharedNamed.size());
             for (auto i = sharedNamed.cbegin(); i != sharedNamed.cend(); ++i)
-                sharedNames.append(i.key().mid(i.key().lastIndexOf(QLatin1Char('/')) + 1));
-            sharedNameLooks.newFolder(folder.path, sharedNames);
+                sharedNames.insert(i.key().mid(i.key().lastIndexOf(QLatin1Char('/')) + 1), i.value());
+            sharedNameLooks.newFolder(folder.path, sharedNames, codeNamed);
             std::vector<Named> kept;
             kept.reserve(files.size());
             for (Named &f : files) {
