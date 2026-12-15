@@ -517,6 +517,14 @@ private:
     void onDownloadEdge();
     /// isWaitingForDownload(), and waitingForDownloadChanged() if it changes.
     void sayWaitingForDownload(bool waiting);
+    /// mpv's paused-for-cache: playback of such a file outran a download
+    /// that still comes, slower than it plays, short of its edge.
+    void onPausedForCache(bool paused);
+    /// Playback waits there until a few seconds are in (`wait`), or as mpv
+    /// waits for any file.
+    void waitForCache(bool wait);
+    /// Such a file whole now: mpv reads on to its end ahead of playback.
+    void readToTheEnd();
     /// A look at the file (lookForCutGrowth()) found it `bytes` big (< 0:
     /// not there): whether it grows; waiting at that end, whether it still
     /// does; and mpv reads on if there is more to read
@@ -777,8 +785,10 @@ private:
     bool m_waitingAtEdge = false;         // ... and playback waits there (onDownloadEdge())
     bool m_saidWaiting = false;           // ... and says so (sayWaitingForDownload())
     double m_waitingSaidAt = 0;           // ... where playback stood then
+    double m_cacheWaitReadAhead = -1;     // waiting for mpv's cache (onPausedForCache()): its read-ahead before; < 0: not
     qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
     qint64 m_grownTo = 0;                 // the biggest a look found the file (afterGrowthLook())
+    int m_grewLooks = 0;                  // looks in a row that found it bigger
     QElapsedTimer m_grewClock;            // since a look found it bigger (invalid: none has)
     double m_cacheSeconds = 3600000;      // mpv's cache-secs, as for any file
     bool m_durationEstimated = false;

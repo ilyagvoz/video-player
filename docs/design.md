@@ -385,7 +385,22 @@ length is where playback is by then, so it gets past the refusal of a
 seek to the end of a file mpv holds at its end (`MpvPlayer::startSeek()`),
 short of the file's own end: one of the person's that took the read on's
 place, as the file reached that end, is refused as any other there
-(tst_player `aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd`). An
+(tst_player `aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd`).
+A download that comes on steadily, but slower than it plays, never meets
+such an end: mpv's reader waits at the end of a file that grows, and mpv
+stood playback still until a second more was in (its paused-for-cache),
+for about 2 s every 3 s, with no word of why. While such a file grows at
+each look (two in a row), mpv now waits until 4 s are in, as at the edge,
+reading that far ahead meanwhile (as before once a look finds it no
+bigger: a download that stopped meets the edge, and waits there as above),
+and the message line says "Waiting for more of film.mkv to download"
+until playback moves on: a 60 s song or film coming at 0.6 times the
+speed stops 5 times for about 7 s, each said, not 14-19 times for 2 s.
+Once the file is whole, mpv reads on to its end ahead of playback, so its
+reader's 2 s wait there doesn't stop playback short of it
+(`MpvPlayer::onPausedForCache()`, `readToTheEnd()`; tst_player
+`steadySlowDownloadWaitsAFewSecondsAndSaysSo`). An AVI still stands
+still for 1-2 s as its download completes, unsaid. An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is
