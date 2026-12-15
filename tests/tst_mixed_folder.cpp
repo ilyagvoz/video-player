@@ -33,6 +33,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QScreen>
@@ -509,6 +510,16 @@ private:
     /// from the target, so a song that stands still fails too, and a read
     /// of no place, or of another file, says so. (A quarter of the speed
     /// is too slow: mpv 0.37 then stood still on the song with a cover.)
+    ///
+    /// Then it is read on, until 300 ms after Play and 0.1 s of the song
+    /// later: each read is in the same song and never back from the one
+    /// before. A player that plays from the target and then starts over (or
+    /// goes back to it) a moment later, after the first read but within
+    /// what a person hears as "it went back", fails there; the first read
+    /// alone (55-73 ms after Play on an idle computer) missed one 100 ms
+    /// after Play in 1 run of 3. A read between files is passed over (the
+    /// next read says where it went on to); one in another file is the song
+    /// that played to its end, as on a busy computer it may.
     void seekAndVolume(double volume)
     {
         MpvPlayer *player = m_window->player();
@@ -527,6 +538,8 @@ private:
             QTRY_VERIFY2_WITH_TIMEOUT(timePos() > target - 0.3 && timePos() < target + 0.05,
                                       qPrintable(QStringLiteral("sent to %1 s, at %2 s").arg(target).arg(timePos())), 5000);
             const double paused = timePos();   // up to the sound buffer short of the target
+            QElapsedTimer sincePlay;
+            sincePlay.start();
             player->play();
             QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);
             // Read until it has moved on from the target, or is anywhere
@@ -547,7 +560,35 @@ private:
             QTRY_VERIFY2_WITH_TIMEOUT(movedOrElsewhere(),
                                       qPrintable(QStringLiteral("sent to %1 s and played, stands at %2 s")
                                                      .arg(target).arg(at.toDouble())), 5000);
+            // Read on: in the same song, never back from the read before,
+            // until 300 ms after Play and 0.1 s of the song on; or in
+            // another file, the song played to its end. (Kept once found,
+            // as above.)
+            double last = at.toDouble();
+            QString wentBack;
+            bool readOn = !(in == song && at.isValid());   // the checks below say why
+            const auto playedOn = [&] {
+                if (readOn)
+                    return true;
+                const QVariant now = player->getMpvProperty(QStringLiteral("time-pos"));
+                const QString nowIn = fileName();
+                if (nowIn.isEmpty() || !now.isValid())
+                    return false;   // between files: where it goes on to says
+                if (nowIn != song)
+                    return readOn = true;   // the song ended, the list went on
+                if (now.toDouble() < last - 0.02) {
+                    wentBack = QStringLiteral("sent to %1 s and played, at %2 s, then back at %3 s, %4 ms after Play")
+                                   .arg(target).arg(last).arg(now.toDouble()).arg(sincePlay.elapsed());
+                    return readOn = true;
+                }
+                last = now.toDouble();
+                return readOn = sincePlay.elapsed() >= 300 && last >= at.toDouble() + 0.1;
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(playedOn(),
+                                      qPrintable(QStringLiteral("sent to %1 s and played, stands at %2 s")
+                                                     .arg(target).arg(last)), 5000);
             player->pause();
+            QVERIFY2(wentBack.isEmpty(), qPrintable(wentBack));
             QVERIFY2(in == song && at.isValid(),
                      qPrintable(QStringLiteral("sent to %1 s in %2 and played, mpv is %3")
                                     .arg(target)
