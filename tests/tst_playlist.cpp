@@ -2726,17 +2726,18 @@ private slots:
 
         // A folder with too few branches doesn't tell, and the folder
         // above it judges; one with a branch of media there keeps the
-        // clips. Three small projects (and a folder of clips, read before
-        // the reads ran out), then a folder whose one project spends the
+        // clips. Small projects (and a folder of clips, read before the
+        // reads ran out), then a folder whose one project spends the
         // reads, then a few short clips of names of their own beside it,
         // cut mid-packet. That folder has one branch of programs' files,
-        // not enough, so the drop judges: with its folder of clips they
-        // are kept, without it they go as its three projects' are.
-        for (const bool clipsAbove : {true, false}) {
+        // not enough, so the drop judges, by its branches beside that
+        // folder: three projects and a folder of clips keep them, three
+        // projects alone don't, and two are too few to tell.
+        for (const auto &[clipsAbove, projects, kept] : {std::tuple{true, 3, true}, {false, 3, false}, {false, 2, true}}) {
             QTemporaryDir drop;
             QVERIFY(drop.isValid());
             const QDir top(drop.path());
-            for (const char *dir : {"a", "b", "c"}) {
+            for (const char *dir : QList<const char *>{"a", "b", "c"}.mid(0, projects)) {
                 for (const char *module : {"index", "utils"})
                     QVERIFY(write(top.filePath(QStringLiteral("%1/%2.ts").arg(QLatin1String(dir), QLatin1String(module))), source));
             }
@@ -2754,7 +2755,7 @@ private slots:
             looked.clear();
             const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
-            if (clipsAbove)
+            if (kept)
                 QCOMPARE(got.mid(got.size() - clips.size()), clips);
             else
                 QCOMPARE(got.filter(QStringLiteral("zz-clips/")), QStringList());
