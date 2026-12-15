@@ -298,8 +298,11 @@ void WindowSizer::keepOnScreen()
     // The frame a Fit was made without has come since its check, and
     // makes the window, frame included, too large for the screen: fitted
     // once more with it, not shrunk here out of the video's shape.
-    if (refitForLateFrame())
+    if (refitForLateFrame()) {
+        if (m_fitPending || m_fitAfterTrim)
+            m_screensTimer.start();   // that Fit still on its way: checked again after it
         return;
+    }
     const sizing::Screens screens = sizing::currentScreens();
     const QMargins margins = marginsForFit();
     // Lost, or now larger than the screen it is on (that screen got
@@ -498,13 +501,19 @@ bool WindowSizer::refitForLateFrame()
               m_window->x(), m_window->y(), m_window->width(), m_window->height());
         return false;
     }
+    // Another video started since, and the window keeps its size for it
+    // (Keep my size): nothing to fit again, and the caller does its own
+    // check (keepOnScreen()).
+    if (m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid()) {
+        qInfo("Fit: the window got a normal window's frame after another video started; not fitting again");
+        return false;
+    }
     qInfo("Fit: the window's frame changed from %d,%d,%d,%d to %d,%d,%d,%d after the check after the Fit; fitting "
           "again",
           m_lastFit.frameMargins.left(), m_lastFit.frameMargins.top(), m_lastFit.frameMargins.right(),
           m_lastFit.frameMargins.bottom(), now.left(), now.top(), now.right(), now.bottom());
     m_fitRetried = true;
-    applyFit(true);
-    return true;
+    return applyFit(true);
 }
 
 void WindowSizer::save()
@@ -1169,7 +1178,7 @@ sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight)
     return request;
 }
 
-void WindowSizer::applyFit(bool afterStateChange)
+bool WindowSizer::applyFit(bool afterStateChange)
 {
     m_fitPending = false;
     if (m_trim->isPreparing()) {
@@ -1178,10 +1187,10 @@ void WindowSizer::applyFit(bool afterStateChange)
         m_fitAfterTrim = true;
         m_fitAfterTrimState = afterStateChange;
         m_geometryAtLook = isNormal() && !m_stateUnconfirmed ? m_window->geometry() : QRect();
-        return;
+        return true;
     }
     if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
-        return;
+        return false;
     if (afterStateChange && !m_frameWaitOver && m_window->isVisible() && isFrameOfStateLeft(measuredMargins())) {
         // Normal again, but the window still has the frame of the state it
         // left: openbox reports the state first and gives the side and
@@ -1201,7 +1210,7 @@ void WindowSizer::applyFit(bool afterStateChange)
                   m_frameOfStateLeft.bottom());
             emit waitingForFrame();
         }
-        return;
+        return true;
     }
 
     const sizing::FitRequest request = fitRequest(m_fitVideo, m_fitSourceHeight);
@@ -1220,7 +1229,7 @@ void WindowSizer::applyFit(bool afterStateChange)
     if (!fit.valid) {
         qInfo("Fit: nothing to do for a %dx%d video on this screen", m_fitVideo.width(), m_fitVideo.height());
         m_buttonFitOnItsWay = false;
-        return;
+        return false;
     }
 
     const QMargins shown = sizing::visibleFrame(request.frameMargins, request.hiddenFrame);
@@ -1270,6 +1279,7 @@ void WindowSizer::applyFit(bool afterStateChange)
         emit fittedByButton();
     }
     updateCanUndoFit();
+    return true;
 }
 
 void WindowSizer::checkFramebuffer()

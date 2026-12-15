@@ -193,6 +193,10 @@ public:
     /// True once that wait has run out, until the Fit goes ahead: the
     /// window system's news that is in by then is heard first. For tests.
     bool frameWaitRanOut() const { return m_frameWaitEnding; }
+    /// True after a Fit made without a normal window's frame, while the
+    /// player still looks for that frame to fit once more with it
+    /// (refitForLateFrame(), kFrameToComeMs). For tests.
+    bool looksForLateFrame() const { return m_frameToCome; }
 
     /// Fit each video by itself as it starts (not an audio file's cover art).
     /// - A window that already has the fitted size stays where it is.
@@ -299,7 +303,10 @@ private:
     /// fit(), and the automatic Fit with `lookForBars` false.
     void fitVideo(bool lookForBars);
     sizing::FitRequest fitRequest(const QSize &video, int sourceHeight) const;
-    void applyFit(bool afterStateChange);
+    /// True if it fitted the window, or left a Fit on its way (waiting for
+    /// a normal window's frame, or for the look for bars); false if there
+    /// was nothing to fit (another video, not a normal window, no fit).
+    bool applyFit(bool afterStateChange);
     void onTrimReady();
     void cancelFit(const char *why);
     void onWindowStateChanged(const QEvent *event);
@@ -317,7 +324,8 @@ private:
     /// After a Fit made without a normal window's frame (m_frameToCome),
     /// once the window has one: fits once more with it if the window keeps
     /// the Fit's size and place, so that it, frame included, is as large
-    /// as the screen allows and on it. True if it did.
+    /// as the screen allows and on it. True if it did, or left that Fit on
+    /// its way (applyFit()).
     bool refitForLateFrame();
     QMargins marginsForFit() const;
     QMargins chrome() const;
