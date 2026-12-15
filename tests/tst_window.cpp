@@ -1176,6 +1176,79 @@ private slots:
         QVERIFY(player->isPaused());
     }
 
+    // A song paused, then taken to its last moment: Right in its last
+    // seconds, the bar dragged to its end, or a click a tenth of a second
+    // short of it. Unlike a film, which waits on its last frame
+    // (pausedSkipPastTheEndFinishesTheList), mpv ends a sound's file once
+    // its last sound is queued for the output, paused or not, and the list
+    // moves on. The person's Pause holds: the next file waits, paused at its
+    // start, and Play plays it. (It used to play at once.)
+    void aSongPausedAtItsEndLeavesTheNextPaused_data()
+    {
+        QTest::addColumn<QString>("how");
+        QTest::newRow("Right in its last seconds") << QStringLiteral("right");
+        QTest::newRow("the bar dragged to its end") << QStringLiteral("drag");
+        QTest::newRow("a seek a tenth of a second short of its end") << QStringLiteral("short");
+    }
+
+    void aSongPausedAtItsEndLeavesTheNextPaused()
+    {
+        QFETCH(QString, how);
+        MpvPlayer *player = m_window->player();
+        const QString song = QStringLiteral("song_6s_320k.mp3");
+        const QString next = QStringLiteral("tone.flac");
+        m_window->openFiles({data("song_6s_320k.mp3"), data("tone.flac")});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == song && !player->isIdle()
+                                     && !player->isStarting() && player->duration() > 5,
+                                 10000);
+        QTest::keyClick(m_window.get(), Qt::Key_Space);   // Pause
+        QTRY_VERIFY(player->isPaused());
+        const double length = player->duration();
+
+        // Whether mpv was still paused once the next file had loaded, read
+        // in turn after all the window asked of mpv by then (mpv answers a
+        // read that waits at once, ahead of what is queued).
+        QObject scope;
+        QStringList loaded;
+        QStringList loadedPaused;
+        connect(player, &MpvPlayer::fileLoaded, &scope, [&](const QString &path) {
+            const QString name = QFileInfo(path).fileName();
+            player->readMpvProperty(QStringLiteral("pause"), &scope, [&loaded, &loadedPaused, name](const QVariant &paused) {
+                loaded.append(name);
+                if (paused.toBool())
+                    loadedPaused.append(name);
+            });
+        });
+
+        if (how == QLatin1String("right")) {
+            player->seek(length - 2.0);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - (length - 2.0)) < 0.3, 5000);
+            QCOMPARE(QFileInfo(player->currentFile()).fileName(), song);   // 2 s short of the end: still there
+            QTest::keyClick(m_window.get(), Qt::Key_Right);   // +5 s: cut to the length
+        } else if (how == QLatin1String("drag")) {
+            auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+            QVERIFY(seek);
+            seek->setSliderDown(true);
+            seek->setSliderPosition(seek->maximum());
+            seek->setSliderDown(false);
+        } else {
+            player->seek(length - 0.1);
+        }
+
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), next, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.contains(next), 10000);
+        QVERIFY2(loadedPaused.contains(next), "the song paused at its end: the next file played once it loaded");
+        QTest::qWait(500);
+        QVERIFY2(player->isPaused(), "the song paused at its end: the next file plays");
+        QVERIFY2(player->position() < 0.1,
+                 qPrintable(QStringLiteral("the next file waits at %1 s, not at its start").arg(player->position())));
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+
+        // Play plays it.
+        QTest::keyClick(m_window.get(), Qt::Key_Space);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && player->position() > 0.2, 5000);
+    }
+
     void filesAddedAtTheEndPlay()
     {
         // Held on the last frame, the list has finished: what is added plays.

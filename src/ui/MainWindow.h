@@ -618,6 +618,9 @@ private:
     // The list ran out while folders were still being read: the next file
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
+    // The current file ended while paused (onEndOfFile()): the file the
+    // list moves on to opens paused too (playCurrentAfterEnd()).
+    bool m_endedPaused = false;
     // Files added while something opened before them was still to come, and
     // not started for that reason, with when each was opened: the first
     // opened of them plays if all opened before it turns out empty

@@ -2377,6 +2377,7 @@ void MainWindow::playCurrent()
     m_goneCheckPath.clear();
     m_goneCheckWaits = false;
     m_waitingForMore = false;
+    m_endedPaused = false;
     // Something plays now (a row picked, Play, Next, a new list): files that
     // were waiting to start no longer do, so none starts by itself later,
     // after the person's own Stop.
@@ -2502,9 +2503,19 @@ void MainWindow::showDownload()
 
 void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
 {
+    // Paused as the file ended, the person's Pause holds: the next file
+    // waits at its start, as a film paused at its end waits on its last
+    // frame. A song ends while paused where a film doesn't: mpv ends a
+    // sound's file once its last sound is queued for the output, so a seek
+    // while paused into its last fifth of a second or so (the bar clicked
+    // or dragged to the end, Right or End near it), or a Pause pressed as
+    // the last sound was queued, ended it, and the next file played.
+    const bool paused = m_endedPaused;
     playCurrent();
     if (!m_loadPending)
         return;   // nothing was asked for
+    if (paused)
+        m_player->pause();
     m_afterEnd = {m_playlist->current(), ended, endedAt, {}};
     m_afterEnd.since.start();
 }
@@ -2756,6 +2767,10 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
         return;
     if (!ofCurrent)
         return;
+    // Kept until a file is asked for (playCurrent()): the list may go on
+    // later, once the disk has said whether the files after it are there,
+    // or once a folder still being read gives the next file.
+    m_endedPaused = m_player->isPaused();
     // Opened by a move back and can't play: the move goes on back, past it
     // (the files after it that may be gone too say nothing of that way).
     if (reason == MpvPlayer::EndReason::Error && moveOnBack(path))
