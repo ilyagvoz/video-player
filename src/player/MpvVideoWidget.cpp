@@ -626,6 +626,7 @@ void MpvVideoWidget::renderDirect()
         drawOverlay(ctx, fbo.w, fbo.h);
     m_overlayShown = true;
     ctx->swapBuffers(m_directWindow);
+    ++m_framesDrawnDirect;
     // A frame on screen, as after Qt puts the window together: whoever
     // counts frames by this signal counts these too.
     emit frameSwapped();
@@ -744,6 +745,7 @@ void MpvVideoWidget::enterDirect()
     }
     placeDirectWindow();
     m_directWindow->setCursor(cursor());
+    m_framesDrawnDirect = 0;
     m_direct = true;
     updateOverlay();
     m_directContainer->show();
