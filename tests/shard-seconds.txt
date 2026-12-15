@@ -276,6 +276,7 @@ tst_window systemMediaKeysWithNothingToPlayOpenNoDialog 0.67
 tst_window systemMediaKeysTellThePanelOfAListChange 0.66
 tst_window addToPlaylistWindowAddsAfterWhatIsThere 0.63
 tst_window undoStaysWhileOtherMessagesShow 0.62
+tst_window volumeChangeKeepsTheSliderAndTimeInANarrowBar 0.60
 tst_window manyFilesInTheListAlreadyAreNotListedTwice 0.59
 tst_window draggingSeveralFilesAboveThePlayingOne 0.58
 tst_window keyboardShortcutsListTakesTheKeys 0.57
@@ -326,6 +327,7 @@ tst_window playingRowStaysOrangeWhenSelected 0.17
 tst_window droppedFilesPlayInNameOrder 0.16
 tst_window heldSliderStaysWholeOnANarrowingBar 0.16
 tst_window volumeIsRemembered 0.15
+tst_window messageGivesWayToTheControls 0.15
 tst_window dropOfFilesAndAFolderIsTheSameInAnyOrder 0.14
 tst_window sliderDragsLastThroughMessages 0.13
 tst_window heldUprightSliderFollowsTheHandAfterAResize 0.12
