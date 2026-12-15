@@ -9,7 +9,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
 
 1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 219
    sample files, 1–3 seconds each (about 80 MB in all), plus on CI one of
-   every other type the app offers (82 more, below), and copies 10
+   every other type the app offers (107 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
    `samples/README.md`): video in many containers and codecs, audio-only
    files, and the rarer and damaged files that commonly trip players up (see
@@ -372,9 +372,9 @@ shows the first piece's length). mpv's own remedy
 other TS file after a seek back, so it isn't turned on.
 
 Every other file type the app offers (`offered_clips.py`, made only with
-`--offered`, as the Linux CI check does; 1–3 s each, 82 files, about 40 s of
+`--offered`, as the Linux CI check does; 1–3 s each, 107 files, about 50 s of
 the run): the Open dialog and folder reading take every type in
-`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 127, and the list
+`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 155, and the list
 above samples only some of them. So a type the app offers but no engine
 plays fails here, as raw Dirac (.drc) would have (it was offered until
 11 December 2026: mpv drops all its frames). With `--offered`, or alone as
@@ -394,6 +394,27 @@ fails if an offered type has no sample and isn't named in `NO_SAMPLE` there.
 | Nullsoft video (.nsv, Winamp: written byte by byte, VP8 and MP3; real files hold VP3 or VP6, which FFmpeg can't make) | Game music: CRI ADX (.adx), Nintendo AST (.ast) |
 | Old phone video: 3GP with H.263 and AMR narrowband (sox) | Shorten (.shn, live-concert trading's lossless format: written bit by bit, as no encoder for it ships; FFmpeg decodes it back to exactly the samples written) |
 | | GSM 06.10 in WAV (voicemail, Windows Sound Recorder; libgsm) |
+
+Added 15 December 2026: 25 more names that people's files carry, each newly
+offered (Open dialog, folder reading, "Open with" on Windows and Mac) and
+each with a sample here (video 1 s, sound 3 s; the run played for 100 s
+with them, against 92 s before, in Ubuntu 26.04 Docker with 10 lanes). With
+the app's video off (`vid=no`) all 10 video clips fail, with its sound off
+(`aid=no`) all 25 fail.
+
+| Video | Audio-only |
+|---|---|
+| Ogg with several streams as Xiph names it (.ogx: Theora and Vorbis) | MPEG audio under older names: MPEG-1 Layer II as .m1a, MPEG-2 (half-rate, 24 kHz) Layer II as .m2a; MP3 under its web type's name (.mpga) |
+| Raw DV as .dif (DV capture tools, Final Cut and iMovie exports: PAL 4:3, PCM) | WAV as .wave; RF64 (.rf64: WAV past 4 GB, broadcast and field recorders, 24-bit) |
+| AVI under XviD's name (.xvid) and Google Video's (.gvi), MPEG-4 Part 2 and MP3 | AAC in LATM/LOAS (.latm .loas: TV sound as tools save it); Dolby Digital's old name (.a52) |
+| Smooth Streaming downloads (.ismv: fragmented MP4, H.264 and AAC); Windows Media as .wm (WMV 8, WMA 2) | Flash's MP4 sound and audiobooks (.f4a .f4b); Smooth Streaming sound (.isma) |
+| QuickTime under the old Mac's name (.moov: Cinepak and PCM, as such files hold); Sony cameras' QuickTime (.mqv) | Tracker music, written byte by byte: OpenMPT's own (.mptm: an IT file with OpenMPT's block, read as MPTM), Scream Tracker 2 (.stm), Composer 669 (.669), MultiTracker (.mtm) |
+| Korean phones' 3GP (.k3g: MPEG-4 Part 2, .skm: H.263; AAC) | |
+
+Tried and left out: the Amiga's IFF 8SVX (.8svx .svx). Both engines'
+FFmpeg reads a file's whole sound as one packet, so mpv answers nothing
+while it plays (the check saw no position for 2.9 s of a 3 s file), and
+the seek bar couldn't follow it.
 
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).
