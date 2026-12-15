@@ -3619,6 +3619,8 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             }
 
             emit pausedChanged(v);
+            if (!v && !m_paused)
+                lookForAnEndReachedWhilePaused();
         }
         break;
     }
@@ -3710,43 +3712,7 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
             checkUntaggedHdr(nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap());
         break;
     case PropEofReached: {
-        const bool v = has && *static_cast<int *>(prop->data);
-        // Said while the seek after a drop of what mpv read ahead runs
-        // (dropReadAhead()): of before the seek ran, which decides. mpv held
-        // the file open at its end for the drop, or, its read-ahead gone,
-        // its decoders met that end again while the seek waited. Where the
-        // seek lands mpv says the end again, if it is there. (Else, with
-        // more files in the list, the next would start, in place of it.)
-        if (v && m_endMayBeStale && m_seeking) {
-            qCDebug(lcSeek, "[%05lld] an end mpv said before #%llu ran, after a drop: the seek decides",
-                    seekLogClock(), m_seekSerial);
-            break;
-        }
-        // At the end of what has come of a file still being written, held
-        // there (holdAtDownloadEdge()): not its end. It waits there for
-        // more, or, stopped growing or whole, mpv ends it now, or holds it
-        // as at any end (setHoldAtEnd()).
-        if (v && m_edgeHeld && !m_atEnd) {
-            onDownloadEdge();
-            if (m_waitingAtEdge || !m_holdAtEnd)
-                break;
-        }
-        // Read on: it plays again once more has been read, and says so as
-        // playback moves on from there (applyTimePos()). Until then the
-        // picture and time stand still, as they did waiting: mpv may take
-        // seconds over the read at the end of a file it has seen grow (its
-        // reader waits 2 s each time it meets that end), and over a read
-        // on as the download stopped (afterGrowthLook()) that finds nothing
-        // new, before it ends there. Paused, it waits for no download.
-        if (!v && std::exchange(m_waitingAtEdge, false) && m_paused)
-            sayWaitingForDownload(false);
-        if (v != m_atEnd) {
-            // Held there already (m_endBySeek): said once.
-            const bool wasAtEnd = isAtEnd();
-            m_atEnd = v;
-            if (v && !wasAtEnd)
-                emit reachedEnd();
-        }
+        applyEndReached(has && *static_cast<int *>(prop->data));
         break;
     }
     case PropHwdecCurrent:
@@ -3761,6 +3727,71 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     default:
         break;
     }
+}
+
+void MpvPlayer::applyEndReached(bool v)
+{
+    // Said while the seek after a drop of what mpv read ahead runs
+    // (dropReadAhead()): of before the seek ran, which decides. mpv held
+    // the file open at its end for the drop, or, its read-ahead gone,
+    // its decoders met that end again while the seek waited. Where the
+    // seek lands mpv says the end again, if it is there. (Else, with
+    // more files in the list, the next would start, in place of it.)
+    if (v && m_endMayBeStale && m_seeking) {
+        qCDebug(lcSeek, "[%05lld] an end mpv said before #%llu ran, after a drop: the seek decides",
+                seekLogClock(), m_seekSerial);
+        return;
+    }
+    // At the end of what has come of a file still being written, held
+    // there (holdAtDownloadEdge()): not its end. It waits there for
+    // more, or, stopped growing or whole, mpv ends it now, or holds it
+    // as at any end (setHoldAtEnd()).
+    if (v && m_edgeHeld && !m_atEnd) {
+        onDownloadEdge();
+        if (m_waitingAtEdge || !m_holdAtEnd)
+            return;
+    }
+    // Read on: it plays again once more has been read, and says so as
+    // playback moves on from there (applyTimePos()). Until then the
+    // picture and time stand still, as they did waiting: mpv may take
+    // seconds over the read at the end of a file it has seen grow (its
+    // reader waits 2 s each time it meets that end), and over a read
+    // on as the download stopped (afterGrowthLook()) that finds nothing
+    // new, before it ends there. Paused, it waits for no download.
+    if (!v && std::exchange(m_waitingAtEdge, false) && m_paused)
+        sayWaitingForDownload(false);
+    if (v != m_atEnd) {
+        // Held there already (m_endBySeek): said once.
+        const bool wasAtEnd = isAtEnd();
+        m_atEnd = v;
+        if (v && !wasAtEnd)
+            emit reachedEnd();
+    }
+}
+
+void MpvPlayer::lookForAnEndReachedWhilePaused()
+{
+    // mpv says that it reached the end (eof-reached) only with a change of
+    // its core-idle (mpv 0.37 to 0.41), a seek or its restart; and its core
+    // is idle while paused, and at an end. A song paused in its last moment
+    // with its end still to be read reaches that end while paused: the
+    // sound of a download that came whole since it opened, whose end mpv's
+    // reader meets seconds late (it waits 2 s each time it meets the end of
+    // a file it has seen grow). Played again, mpv is still idle, at that
+    // end, so it never says so. Held there at the edge of what had come
+    // (holdAtDownloadEdge()), the song was never let go: it stood at its
+    // end for good, and the next in the list never started. Held as the
+    // last of a list (setHoldAtEnd()), the list never finished. So mpv is
+    // asked as it plays again. Not while a seek runs: mpv says where it
+    // lands, and an end it held before the seek is no longer one.
+    // (tst_player aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain)
+    if (m_atEnd || !m_fileWasLoaded || m_endLookKept || m_seeking || m_seekPending)
+        return;
+    int eof = 0;
+    if (mpv_get_property(m_mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) < 0 || !eof)
+        return;
+    qInfo("mpv: the file reached its end while paused, at %.1f s", m_position);
+    applyEndReached(true);
 }
 
 void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)

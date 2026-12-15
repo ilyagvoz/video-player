@@ -5715,6 +5715,124 @@ private slots:
         }
     }
 
+    // A song whose download came whole while it played, paused in its last
+    // moment: mpv's reader waits 2 s each time it meets the end of a file it
+    // has seen grow, so the song reaches its end while paused, and mpv,
+    // idle all along, never says so (MpvPlayer::
+    // lookForAnEndReachedWhilePaused()). Played again, it stood at its end
+    // for good, held at the edge of what had come, and the next file never
+    // started; the last of a list was never held at its end. Now it ends,
+    // or is held there, as it plays again.
+    void aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain()
+    {
+        struct Case {
+            bool holdAtEnd = false;
+            QString path;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, heldAtEnd;
+            bool pausedNearEnd = false;
+            double pausedAt = -1;
+            QElapsedTimer sincePlay;
+            qint64 endedMs = -1;   // after it played again
+        };
+        Case cases[2];
+        cases[1].holdAtEnd = true;
+        constexpr double kStated = 24.03;
+        QFile in(media("song_24s_96k.mp3"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        const qsizetype first = all.size() * 3 / 5;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (Case &c : cases) {
+            c.path = dir.filePath(QStringLiteral("download %1.mp3").arg(&c - cases));
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(all.left(first)), first);
+            out.close();
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setHoldAtEnd(c.holdAtEnd);
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.heldAtEnd = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::reachedEnd);
+            const auto end = [&c] {
+                if (c.endedMs < 0 && c.sincePlay.isValid())
+                    c.endedMs = c.sincePlay.elapsed();
+            };
+            connect(c.player.get(), &MpvPlayer::endOfFile, c.player.get(), end);
+            connect(c.player.get(), &MpvPlayer::reachedEnd, c.player.get(), end);
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            // Counted: three fifths of it, written just now; held at the
+            // edge of what has come.
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < kStated * 0.7,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(c.player->holdsAtDownloadEdgeForTests(), kTimeoutMs);
+        }
+        // The rest, at once, long before mpv's reader gets there (it reads
+        // a second or two ahead of the start): whole at the next look.
+        for (Case &c : cases) {
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Append));
+            QCOMPARE(out.write(all.mid(first)), all.size() - first);
+        }
+        for (Case &c : cases)
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - kStated) < 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+        // Played from a second before its end, and paused in its last
+        // quarter second: mpv has decoded all of its sound by then, and its
+        // reader still waits at the end.
+        for (Case &c : cases) {
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c](double at) {
+                if (!c.pausedNearEnd && at >= kStated - 0.25) {
+                    c.pausedNearEnd = true;
+                    c.pausedAt = at;
+                    c.player->pause();
+                }
+            });
+            c.player->seek(kStated - 1.2);
+            c.player->play();
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(c.pausedNearEnd && c.player->isPaused(),
+                                      qPrintable(QStringLiteral("%1 at %2").arg(c.path).arg(c.player->position())),
+                                      kTimeoutMs);
+            // mpv reaches the end while paused, and says nothing.
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->getMpvProperty(QStringLiteral("eof-reached")).toBool(),
+                                      qPrintable(QStringLiteral("%1 paused at %2").arg(c.path).arg(c.pausedAt)),
+                                      kTimeoutMs);
+            QVERIFY2(c.ended->isEmpty() && c.heldAtEnd->isEmpty(),
+                     qPrintable(QStringLiteral("%1 ended before it was paused, at %2").arg(c.path).arg(c.pausedAt)));
+        }
+        for (Case &c : cases) {
+            c.sincePlay.start();
+            c.player->play();
+        }
+        for (Case &c : cases) {
+            if (c.holdAtEnd) {
+                QTRY_VERIFY2_WITH_TIMEOUT(!c.heldAtEnd->isEmpty(),
+                                          qPrintable(QStringLiteral("%1 at %2").arg(c.path).arg(c.player->position())),
+                                          kTimeoutMs);
+                QVERIFY(c.player->isAtEnd());
+                QVERIFY(c.ended->isEmpty());
+            } else {
+                QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(),
+                                          qPrintable(QStringLiteral("%1 at %2").arg(c.path).arg(c.player->position())),
+                                          kTimeoutMs);
+                QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            }
+            qInfo("%s: paused at %.2f, %s %lld ms after it played again", qPrintable(c.path), c.pausedAt,
+                  c.holdAtEnd ? "held at its end" : "ended", c.endedMs);
+            QVERIFY2(c.endedMs >= 0 && c.endedMs < 3000, qPrintable(QString::number(c.endedMs)));
+        }
+    }
+
     // A read on (MpvPlayer::readOnFromHere(): a file still being written
     // has grown past where mpv read it to) that waits behind a keyframe
     // seek, which mpv has made but not yet said it landed: the file reaches

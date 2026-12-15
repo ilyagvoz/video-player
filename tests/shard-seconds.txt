@@ -77,6 +77,7 @@ tst_player pausedSongJumpsAddUp 7.38
 tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 5.72
 tst_player saysWhenASongIsCutShort 5.30
 tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 5.30
+tst_player aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain 5.20
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
 tst_player cutShortFileSeeksWithinWhatIsThere 3.89
