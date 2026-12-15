@@ -2533,6 +2533,30 @@ private slots:
             QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), names);
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
         }
+
+        // A folder's own files are a branch beside its subfolders: a
+        // project's sources, then two folders of more, tell of a third.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            const int own = media::kMaxSharedNameLooksInAll - 4;
+            for (int i = 0; i < own; ++i) {
+                // Letters past "f" alone: no part of a name reads as a
+                // number or a hash (nameShape()), so each is a shape of its own.
+                const QString name = QStringLiteral("app/m") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
+                                     + QChar(u'g' + i % 20) + QLatin1Char('.') + type;
+                QVERIFY(write(top.filePath(name), source));
+            }
+            for (const char *dir : {"a", "b", "c"}) {
+                for (const QString &module : {QStringLiteral("index"), QStringLiteral("utils")})
+                    QVERIFY(write(top.filePath(QStringLiteral("app/%1/%2.%3").arg(QLatin1String(dir), module, type)), source));
+            }
+            looked.clear();
+            QCOMPARE(media::expandPaths({drop.path()}), QStringList());
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QVERIFY(!looked.contains(top.filePath(QStringLiteral("app/c/index.") + type)));
+        }
     }
 
     // Named by themselves (opened, dropped, or given on the command line),

@@ -696,7 +696,7 @@ private:
     }
 
     /// Whether the folders beside this one say its files of `type` are
-    /// programs': the nearest folder above it whose other branches found
+    /// programs': the nearest folder above it whose branches found
     /// anything of that type had kSharedNameFoldersThatTell or more found
     /// programs', and none media. Asked once for each type in a folder.
     bool inherited(Type &type, const QString &suffix)
@@ -704,18 +704,14 @@ private:
         if (type.inherited < 0) {
             type.inherited = 0;
             QString folder = m_folder;
-            for (qsizetype slash; !folder.isEmpty() && (slash = folder.lastIndexOf(QLatin1Char('/'))) >= 0;) {
-                const QString branch = folder.mid(slash + 1);   // this folder's, there
+            // Its own branch there found nothing: its files are read
+            // before its subfolders, and it read none of this type.
+            for (qsizetype slash; (slash = folder.lastIndexOf(QLatin1Char('/'))) >= 0;) {
                 folder.truncate(slash);
                 const auto it = m_below.constFind(suffix + QLatin1Char(':') + folder);
-                if (it == m_below.constEnd())
+                if (it == m_below.constEnd() || it->programs + it->media == 0)
                     continue;
-                const int own = it->byName.value(branch).vote();
-                const int programs = it->programs - (own > 0);
-                const int media = it->media - (own < 0);
-                if (programs + media == 0)
-                    continue;
-                type.inherited = media == 0 && programs >= kSharedNameFoldersThatTell ? 1 : 0;
+                type.inherited = it->media == 0 && it->programs >= kSharedNameFoldersThatTell ? 1 : 0;
                 break;
             }
         }
