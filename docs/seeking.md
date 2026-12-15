@@ -119,8 +119,11 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   stream download stitched together after an ad break or a restart; `cat
   a.ts b.ts`): FFmpeg reads a TS file's length from the times at its head
   and its tail, so the seek bar showed the last piece's length (20.2 s of
-  the test data's 22 s file), the time fell back at the join, and a skip
-  past that length was cut to it (to 21 s landed at 20.1 s). mpv's own
+  the test data's 22 s file); a skip past that length was cut to it (to
+  21 s landed at 20.1 s), and one into the first piece could land in a
+  later one with the same times (to 1 s landed in the second piece); and
+  played through a join, mpv could end the file there (the format check's
+  joined clip: 0.98 of 2 s with mpv 0.37, 0.94 with 0.41). mpv's own
   mend (`demuxer-lavf-linearize-timestamps`) can't
   be turned on for every TS file: mpv 0.41 never resets what it has seen
   on a seek, so a skip back in an ordinary one would shift everything

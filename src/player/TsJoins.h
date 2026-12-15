@@ -18,10 +18,11 @@ struct mpv_handle;
 /// stamped with: in two 1 s pieces each stamped from 1.4 s, the clock went
 /// from 2.4 s back to 1.4 s at the join. FFmpeg takes a TS file's length
 /// from the times at its start and at its end, so the seek bar spanned the
-/// last piece alone (1 s of the 2), and mpv's clock fell back to 0:00 at the
-/// join; FFmpeg finds a place by those times too, so a seek past the end of
-/// the first piece was impossible, and one into the second piece's time
-/// landed in whichever piece the search met first. (mpv's own way out,
+/// last piece alone (1 s of the 2), and mpv ended the file at the join
+/// (0.98 s of the 2 played); FFmpeg finds a place by those times too, so a
+/// seek past the end of the last piece's times was impossible, and one into
+/// times that both pieces have landed in whichever piece the search met
+/// first. (mpv's own way out,
 /// demuxer-lavf-linearize-timestamps, mends such a file as it plays it, but
 /// doesn't reset what it has seen when it seeks: in mpv 0.41 a seek back in
 /// any TS file shifted every later frame, and the length and the seeks stay

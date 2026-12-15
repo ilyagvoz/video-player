@@ -8243,12 +8243,13 @@ private slots:
     // An MPEG-TS file joined byte-wise from pieces whose clocks start again
     // at each join (a stream download stitched together; here the test
     // data's 2 s at 640x360, then 20 s at 480x360, each piece's times from
-    // 1.4 s). FFmpeg takes its length from the head and the tail: 20.2 s.
-    // mpv's clock fell back at the join, and a skip into the second piece
-    // landed in the first. Read through the stream that moves each later
-    // piece's times on (TsJoins.h), it shows all 22 s; skips past the join,
-    // and back before it, land where they were asked to, on that piece's
-    // picture; and played through the join, its clock runs on.
+    // 1.4 s). FFmpeg takes its length from the head and the tail: mpv said
+    // 20.2 s, a skip to 21 s landed at 20.1 s, and one to 1 s landed in the
+    // second piece, whose own times start there too. Read through the
+    // stream that moves each later piece's times on (TsJoins.h), it shows
+    // its whole length (21.6 s: its last picture shows at 21.5 s); skips
+    // past the join, and back before it, land where they were asked to, on
+    // that piece's picture; and played through the join, its clock runs on.
     void aJoinedTsKeepsOneClock()
     {
         QTemporaryDir dir;
@@ -8280,7 +8281,7 @@ private slots:
         QCOMPARE(loaded.first().first().toString(), joined);   // by its own name
         const QString opened = player.getMpvProperty(QStringLiteral("stream-open-filename")).toString();
         QVERIFY2(tsjoin::isStreamUrl(opened), qPrintable(opened));
-        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 22.0) < 0.6,
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 21.3 && player.duration() < 22.3,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
         QVERIFY(player.canSeek());
         QVERIFY(player.clockRuns());
