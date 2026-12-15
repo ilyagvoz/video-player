@@ -3532,12 +3532,18 @@ private slots:
         unmoved("unmuting");
         QVERIFY(!QTest::currentTestFailed());
 
-        // A long message is shortened in the room left, and the time stays.
-        bar->showMessage(QStringLiteral("Can't play i_broken.mp4: it is not a video or audio file"),
-                         ControlBar::kMessageMs, QStringLiteral("i_broken.mp4"));
+        // A long message is shortened in the room left (how much of it
+        // reads depends on the system's font), and the time stays.
+        const QString cantPlay = QStringLiteral("Can't play i_broken.mp4: it is not a video or audio file");
+        bar->showMessage(cantPlay, ControlBar::kMessageMs, QStringLiteral("i_broken.mp4"));
         unmoved("a long message");
         QVERIFY(!QTest::currentTestFailed());
-        QVERIFY2(bar->shownMessage().startsWith(QStringLiteral("Can't play")), qPrintable(bar->shownMessage()));
+        auto *label = bar->findChild<QLabel *>(QStringLiteral("MessageLabel"));
+        const QString cut = bar->shownMessage();
+        qInfo("A long message: \"%s\"", qPrintable(cut));
+        QVERIFY2(label->fontMetrics().horizontalAdvance(cut) <= label->contentsRect().width(), qPrintable(cut));
+        QVERIFY2(cantPlay.startsWith(QString(cut).remove(QChar(0x2026))), qPrintable(cut));
+        QCOMPARE(label->toolTip(), cantPlay);
         bar->showMessage(QString(), 0);
 
         // Wide, as before: the whole of "Volume 65 %", and nothing moves.
