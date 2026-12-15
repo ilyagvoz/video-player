@@ -612,6 +612,50 @@ private slots:
         QVERIFY(kLeftGeometry.contains(m_window->sizer()->visibleWindow()));
     }
 
+    // Undo after a Fit puts the window back where the person had it, as a
+    // start-up would: its monitor made smaller since the Fit (a lower
+    // resolution, a smaller monitor in its place), it is shrunk onto it
+    // rather than left sticking out past its edges. The Fit's window, which
+    // still fits that monitor, could be undone all the while.
+    void undoFitPlacesTheWindowOnTheScreensAsTheyAreNow()
+    {
+        const QRect saved(1650, 60, 1500, 1050);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        m_window->fitWindowToVideo();   // pressed twice quickly
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        const QRect fit = m_window->geometry();
+        // As wide as the monitor, and shorter than the one in its place.
+        const QRect shorter(kRightGeometry.topLeft(), QSize(kRightGeometry.width(), 1000));
+        QVERIFY2(shorter.contains(sizer->visibleWindow()), qPrintable(describe(fit)));
+        STEP(plugIn(kSmall, shorter));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), 5000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), fit);
+        QVERIFY(sizer->canUndoFit());
+        m_window->undoLast();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != fit, 5000);
+        QTest::qWait(200);
+        STEP(checkOnScreen(kSmall));
+        const QSize got = m_window->size();
+        QVERIFY2(got.height() < saved.height(), qPrintable(describe(m_window->geometry())));
+        QVERIFY2(qAbs(double(got.width()) / got.height() - double(saved.width()) / saved.height()) < 0.01,
+                 qPrintable(describe(m_window->geometry())));
+        QCOMPARE(m_window->x(), saved.x());   // moved only as far as needed
+        // As when the monitor gets smaller under the window, the size the
+        // person chose is the one remembered, not the Fit's or the shrunk one.
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
+    }
+
 private:
     void stop() { m_stopped = true; }
 

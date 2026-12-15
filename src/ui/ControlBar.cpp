@@ -105,6 +105,13 @@ ControlBar::ControlBar(QWidget *parent)
     });
     connect(m_fullscreen, &QToolButton::clicked, this, &ControlBar::fullscreenClicked);
     connect(m_undo, &QToolButton::clicked, this, [this] {
+        // One press, one Undo: the second click of a double click lands
+        // on the offer shown in the first one's place (a playlist cleared
+        // before a Fit whose Undo was the first click), and would undo that
+        // too.
+        if (m_undoPressed.isValid() && m_undoPressed.elapsed() < QApplication::doubleClickInterval())
+            return;
+        m_undoPressed.start();
         hideUndo();
         emit undoClicked();
     });
@@ -438,6 +445,11 @@ void ControlBar::endMessage(const QString &text)
 
 void ControlBar::showUndo(const QString &text, int ms)
 {
+    showUndoUntil(text, QDeadlineTimer(uitiming::ms(ms), Qt::PreciseTimer));
+}
+
+void ControlBar::showUndoUntil(const QString &text, QDeadlineTimer until)
+{
     // The newest message: anything shown before makes way for it.
     m_messageTimer->stop();
     m_messageText.clear();
@@ -445,7 +457,7 @@ void ControlBar::showUndo(const QString &text, int ms)
     m_heldText.clear();
     m_heldName.clear();
     m_undoText = text;
-    m_undoTimer->start(uitiming::ms(ms));
+    m_undoTimer->start(static_cast<int>(std::max<qint64>(1, until.remainingTime())));
     updateInfo();
     emit attentionNeeded();
 }

@@ -518,17 +518,17 @@ MainWindow::MainWindow(QWidget *parent)
     // pressed Fit on a phone video and found no way back to the window it
     // had set on half the screen. Offered as the cleared playlist is, and
     // in the menu (Undo Fit) while the window keeps the fitted size.
+    // A playlist cleared just before stays: Undo after the Fit's offers it
+    // again, for the rest of its own time (endFitUndoOffer()).
     connect(m_sizer, &WindowSizer::fittedByButton, this, [this] {
-        m_cleared = {};   // the newest offer: the bar shows one
-        m_fitUndoOffered = true;
+        m_fitUndoOffered = true;   // the newest offer: the bar shows one
         m_controls->showUndo(tr("Window fitted to the video"));
         updateUndo();
     });
     connect(m_sizer, &WindowSizer::canUndoFitChanged, this, [this](bool can) {
         if (!can && m_fitUndoOffered) {
             // Resized or moved since: the person's own size now.
-            m_fitUndoOffered = false;
-            m_controls->hideUndo();
+            endFitUndoOffer();
         }
         updateUndo();
     });
@@ -2170,6 +2170,7 @@ void MainWindow::clearPlaylist()
     m_cleared.loaded = loaded;
     m_cleared.position = loaded && !m_player->isIdle() ? m_player->position() : 0.0;
     m_cleared.paused = loaded && m_player->isPaused();
+    m_clearedUntil = QDeadlineTimer(uitiming::ms(ControlBar::kUndoMs), Qt::PreciseTimer);
     m_loadPending = false;
     endDownloadWait();
     m_playlist->clear();
@@ -2184,17 +2185,34 @@ void MainWindow::undoFit()
 {
     // The bar's offer goes only if it is the Fit's: a cleared playlist's
     // stays, with its own time and its undo.
-    if (m_fitUndoOffered) {
-        m_fitUndoOffered = false;
+    // A playlist cleared just before the Fit takes the bar again.
+    const bool offered = std::exchange(m_fitUndoOffered, false);
+    m_sizer->undoFit();
+    if (offered)
+        endFitUndoOffer();
+    updateUndo();
+}
+
+void MainWindow::endFitUndoOffer()
+{
+    m_fitUndoOffered = false;
+    if (!m_cleared.files.isEmpty() && !m_clearedUntil.hasExpired()) {
+        m_controls->showUndoUntil(tr("Playlist cleared"), m_clearedUntil);
+    } else {
+        // Its time ran out under the Fit's offer.
+        m_cleared = {};
         m_controls->hideUndo();
     }
-    m_sizer->undoFit();
-    updateUndo();
 }
 
 void MainWindow::undoLast()
 {
-    if (!m_cleared.files.isEmpty())
+    // The bar's offer first (the newer of the two), so the button and
+    // Ctrl+Z undo the same: a Fit after the Clear, before the list; the
+    // list cleared after a Fit, before the Fit.
+    if (m_fitUndoOffered && m_sizer->canUndoFit())
+        undoFit();
+    else if (!m_cleared.files.isEmpty())
         undoClear();
     else
         undoFit();
@@ -2204,9 +2222,10 @@ void MainWindow::updateUndo()
 {
     const bool cleared = !m_cleared.files.isEmpty();
     const bool fit = m_sizer->canUndoFit();
+    const bool fitFirst = fit && (m_fitUndoOffered || !cleared);
     m_actUndoFit->setEnabled(fit);
     m_actUndo->setEnabled(cleared || fit);
-    m_actUndo->setText(cleared || !fit ? tr("Undo Clear Playlist") : tr("Undo Fit"));
+    m_actUndo->setText(fitFirst ? tr("Undo Fit") : tr("Undo Clear Playlist"));
 }
 
 void MainWindow::undoClear()
@@ -2214,6 +2233,7 @@ void MainWindow::undoClear()
     if (m_cleared.files.isEmpty())
         return;
     const ClearedList cleared = std::exchange(m_cleared, {});
+    m_fitUndoOffered = false;   // the bar's offer goes, whichever it was
     m_controls->hideUndo();
     updateUndo();
     // Whatever was opened since goes after the list that comes back.

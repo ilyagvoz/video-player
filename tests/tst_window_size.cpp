@@ -29,6 +29,7 @@
 #include "ui/EmptyState.h"
 #include "ui/MainWindow.h"
 #include "ui/PlaylistPanel.h"
+#include "ui/UiTiming.h"
 #include "ui/WindowSizer.h"
 
 #include <QAbstractButton>
@@ -44,6 +45,7 @@
 #include <QLabel>
 #include <QMap>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
@@ -3429,6 +3431,151 @@ private slots:
         QCOMPARE(saved.geometry.size(), own.size());
     }
 
+    // Fitted, then the playlist cleared: both can be undone. Ctrl+Z
+    // (Cmd+Z) takes what the bar offers, the newer one, first: the list,
+    // with the window kept at the Fit's size; then the Fit.
+    void ctrlZBringsBackAClearedListBeforeTheFit()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        m_window->openFiles({data("color_720x1280.mp4"), data("color_1920x804.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
+        QTRY_VERIFY(m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"))->isEnabled());
+        const QStringList listed = m_window->playlist()->files();
+        QCOMPARE(listed.size(), 2);
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        // Pressed twice quickly: one way back, to the person's window.
+        m_window->fitWindowToVideo();
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        const QRect fit = m_window->geometry();
+        QVERIFY2(fit != own, "the Fit changed nothing to undo");
+        m_window->clearPlaylist();
+        QTRY_VERIFY(m_window->playlist()->isEmpty());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
+        QAction *ctrlZ = undoKey();
+        QVERIFY(ctrlZ);
+        QCOMPARE(ctrlZ->text(), QStringLiteral("Undo Clear Playlist"));
+        ctrlZ->trigger();
+        QTRY_COMPARE(m_window->playlist()->files(), listed);
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), fit);   // the list alone
+        QVERIFY(sizer->canUndoFit());
+        QCOMPARE(ctrlZ->text(), QStringLiteral("Undo Fit"));
+        ctrlZ->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QCOMPARE(m_window->playlist()->files(), listed);
+        QVERIFY(!ctrlZ->isEnabled());
+    }
+
+    // The playlist cleared, a new file opened and Fit pressed, all within
+    // the few seconds Undo is offered for the list: the Fit's Undo shows on
+    // the bar, and taking it offers the list again, for the rest of its
+    // own time. A double click on Undo undoes the Fit alone. The list comes
+    // back in front of the file opened since.
+    void aClearedListOutlivesAFitWithinItsOffer()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
+        QVERIFY(undo);
+        m_window->openFiles({data("color_1920x804.mp4"), data("color_720x1280.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
+        const QStringList listed = m_window->playlist()->files();
+        QElapsedTimer sinceClear;
+        sinceClear.start();
+        m_window->clearPlaylist();
+        QTRY_VERIFY(m_window->playlist()->isEmpty());
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        QTRY_VERIFY(m_window->controls()->isUndoShown());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Window fitted to the video"));
+        QAction *ctrlZ = undoKey();
+        QVERIFY(ctrlZ);
+        QCOMPARE(ctrlZ->text(), QStringLiteral("Undo Fit"));
+        // The rest needs the list's offer still running when the Fit's
+        // Undo is taken, with room for the checks below.
+        if (sinceClear.elapsed() > ControlBar::kUndoMs - 3000)
+            VP_SKIP(qPrintable(QStringLiteral("this machine took %1 ms from the Clear to the Fit").arg(sinceClear.elapsed())));
+        undo->click();
+        undo->click();   // a double click
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QVERIFY(!sizer->canUndoFit());
+        QTRY_VERIFY(m_window->controls()->isUndoShown());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
+        QCOMPARE(m_window->playlist()->count(), 1);   // the double click's second press took nothing
+        QCOMPARE(ctrlZ->text(), QStringLiteral("Undo Clear Playlist"));
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        undo->click();
+        QTRY_COMPARE(m_window->playlist()->count(), 3);
+        QCOMPARE(m_window->playlist()->files().mid(0, 2), listed);
+        QCOMPARE(QFileInfo(m_window->playlist()->files().at(2)).fileName(), QStringLiteral("color_720x1280.mp4"));
+        QVERIFY(!m_window->controls()->isUndoShown());
+        QCOMPARE(m_window->geometry(), own);
+    }
+
+    // ... but not beyond its own time: taken after the list's offer has run
+    // out, the Fit's Undo puts the window back, and nothing else comes back.
+    void aClearedListsOfferEndsInItsOwnTimeUnderAFit()
+    {
+        uitiming::setScaleForTests(0.5);   // 4 s offers
+        const auto restoreScale = qScopeGuard([] { uitiming::setScaleForTests(1.0); });
+        const int offerMs = uitiming::ms(ControlBar::kUndoMs);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        auto *undo = m_window->findChild<QAbstractButton *>(QStringLiteral("UndoButton"));
+        m_window->openFiles({data("color_1920x804.mp4"), data("color_720x1280.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
+        QElapsedTimer sinceClear;
+        sinceClear.start();
+        m_window->clearPlaylist();
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        // Fit late in the list's offer, so the Fit's own (which a coarse
+        // timer may end up to 5 % early) lasts well past the list's.
+        if (sinceClear.elapsed() > offerMs - 1200)
+            VP_SKIP(qPrintable(QStringLiteral("this machine took %1 ms to open a file").arg(sinceClear.elapsed())));
+        QTest::qWait(int(offerMs - 1500 - sinceClear.elapsed()));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_VERIFY(sizer->canUndoFit());
+        QTRY_VERIFY(m_window->controls()->isUndoShown());
+        const qint64 fittedAt = sinceClear.elapsed();
+        if (fittedAt > offerMs - 200)
+            VP_SKIP(qPrintable(QStringLiteral("this machine took %1 ms from the Clear to the Fit").arg(fittedAt)));
+        // The list's offer over, the Fit's not.
+        QTest::qWait(int(offerMs + 300 - sinceClear.elapsed()));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Window fitted to the video"));
+        QVERIFY(m_window->controls()->isUndoShown());
+        undo->click();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QTest::qWait(200);
+        QVERIFY(!m_window->controls()->isUndoShown());
+        QAction *ctrlZ = undoKey();
+        QVERIFY(ctrlZ);
+        QVERIFY(!ctrlZ->isEnabled());
+        ctrlZ->trigger();
+        m_window->undoLast();
+        QTest::qWait(200);
+        QCOMPARE(m_window->playlist()->count(), 1);
+        QCOMPARE(m_window->geometry(), own);
+    }
+
     // A Fit at the window's minimum size (a very wide strip: its height is
     // the minimum) comes back as it was after a restart. On X11 at 150 % and
     // 175 % that height, 150, is an odd number of physical pixels, which the
@@ -3940,6 +4087,17 @@ private:
     /// nothing draws a frame, and nothing resizes the window for full screen
     /// or maximised. Ask while the window is normal (full screen has no
     /// frame anywhere).
+    /// The action Ctrl+Z (Cmd+Z) fires: Undo Clear Playlist, or Undo Fit.
+    QAction *undoKey() const
+    {
+        const QKeySequence key = QKeySequence::keyBindings(QKeySequence::Undo).value(0);
+        for (QAction *a : m_window->actions()) {
+            if (a->shortcuts().contains(key))
+                return a;
+        }
+        return nullptr;
+    }
+
     bool hasWindowManager() const
     {
         return m_window->frameGeometry() != m_window->geometry();

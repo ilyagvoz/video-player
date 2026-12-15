@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QFont>
 #include <QWidget>
 
@@ -67,6 +68,9 @@ public:
     /// A message with an Undo button beside it, for `ms` milliseconds;
     /// undoClicked() if it is pressed. Later short messages don't hide it.
     void showUndo(const QString &text, int ms = kUndoMs);
+    /// The same, until `until`: the rest of an offer's own time, shown
+    /// again (a playlist cleared before a Fit whose Undo was taken).
+    void showUndoUntil(const QString &text, QDeadlineTimer until);
     /// Takes the Undo button (and its message) away now.
     void hideUndo();
     bool isUndoShown() const;
@@ -197,6 +201,7 @@ private:
     QString m_messageText;      // the short message, while it shows
     QString m_messageName;      // the file name in it, shortened first
     QString m_undoText;         // the Undo offer's message, while offered
+    QElapsedTimer m_undoPressed;   // the Undo button's last press taken
     QString m_heldText;         // a longer message a brief one interrupted
     QString m_heldName;
     QDeadlineTimer m_heldUntil; // when it would have ended
