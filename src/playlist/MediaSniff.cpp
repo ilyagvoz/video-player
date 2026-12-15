@@ -270,14 +270,22 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
     return at(head, 0, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8);
 }
 
-bool looksLikeOtherAppsFile(const QString &path)
+OtherAppsLook lookForOtherApps(const QString &path)
 {
     if (cloudfiles::isCloudOnly(path))   // a read would download all of it first
-        return false;
+        return OtherAppsLook::Unread;
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        return false;
-    return looksLikeOtherAppsHead(file.read(kOtherAppsSniffBytes));
+        return OtherAppsLook::Unread;
+    const QByteArray head = file.read(kOtherAppsSniffBytes);
+    if (head.isEmpty())
+        return OtherAppsLook::Unread;   // nothing to tell by (or a read that failed)
+    return looksLikeOtherAppsHead(head) ? OtherAppsLook::OtherApps : OtherAppsLook::NotOtherApps;
+}
+
+bool looksLikeOtherAppsFile(const QString &path)
+{
+    return lookForOtherApps(path) == OtherAppsLook::OtherApps;
 }
 
 bool looksLikeMedia(const QString &path)

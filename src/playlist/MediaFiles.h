@@ -131,20 +131,38 @@ constexpr int kMaxFolders = 50000;
 constexpr int kMaxLooksInside = 256;
 
 /// Files under a type name of media that other programs use too (a .ts,
-/// .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
+/// .mts, .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
 /// spreadsheet or web page under such a name is left out of a folder: one
 /// read of 1084 bytes each (media::looksLikeOtherAppsFile()), a round trip on
-/// a network drive. Once this many of one type name in a row in a folder
-/// have proved to be media, the rest of that type in that folder are taken
-/// at their names unread: a saved web stream's thousands of small .ts
-/// pieces cost this many reads, not one each.
+/// a network drive. Once this many of one type name and one name shape in
+/// a row in a folder (the digits and hashes in their names aside:
+/// "segment0001.ts", "segment0002.ts") were read and proved not to be
+/// another program's, the rest of that shape in that folder are taken at
+/// their names unread: a saved web stream's thousands of small .ts pieces
+/// cost this many reads, not one each. A file of another shape there (a
+/// "config.ts" after "clip1.ts" to "clip8.ts") is still read, and one that
+/// couldn't be read, or is only in the cloud, counts for nothing.
 constexpr int kSharedNameTrustAfter = 8;
 
 /// The most such files (above) that one open or drop, or one look beside an
 /// opened video, looks inside in all: a tree of thousands of program
-/// sources (.ts) costs a bounded time. Past it the rest are taken at their
-/// names, as all of them were before they were looked inside.
+/// sources (.ts, .mts) costs a bounded time. Past it each folder has
+/// kSharedNameFolderLooks of its own (below). A TypeScript declaration
+/// (".d.ts", ".d.mts") is a program's by its name, unread.
 constexpr int kMaxSharedNameLooks = 256;
+
+/// Past kMaxSharedNameLooks, the reads each folder still has of its own, so
+/// a folder of clips or a stream read after a code project in one drop is
+/// judged by its own files: one read for each name shape not read in that
+/// folder yet; a file whose shape was read there is judged by those reads,
+/// and one with neither by its folder's reads (left out unread where more
+/// were programs' than not, and the window says so: LeftOut::programs;
+/// else kept at its name).
+constexpr int kSharedNameFolderLooks = 32;
+
+/// All reads of files under a shared type name that one open or drop, or
+/// one look beside an opened video, makes, the folders' own included.
+constexpr int kMaxSharedNameLooksInAll = 1024;
 
 /// What a scan left out because it reached one of its bounds. Nothing is
 /// left out quietly: the window tells the person (MainWindow).
@@ -154,7 +172,8 @@ struct LeftOut
     bool folders = false;   ///< it stopped after `maxFolders` folders: more were there
     bool deep = false;      ///< folders more than kMaxFolderDepth levels down weren't read
     bool unread = false;    ///< more than kMaxLooksInside files whose names don't say: the rest weren't looked inside
-    bool any() const { return files || folders || deep || unread; }
+    bool programs = false;  ///< files under a type name of media that programs use too (.ts, .mts), left out unread as their folder's reads found programs' files
+    bool any() const { return files || folders || deep || unread || programs; }
 };
 
 /// Expands `paths` (files, folders, or URLs given as text) into an ordered
@@ -165,11 +184,13 @@ struct LeftOut
 ///    hidden folders are skipped, and a folder reached twice (through a
 ///    link, or a link that loops back) is read once;
 ///  - a file in a folder under a type name that other programs use too
-///    (a .dif spreadsheet, an .stm web page, a .ts program source) is left
+///    (a .dif spreadsheet, an .stm web page, a .ts or .mts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
 ///    Office file (one read of 1084 bytes, for such files under 16 MB, until
-///    kSharedNameTrustAfter of one type name in a row in a folder are
-///    media, and kMaxSharedNameLooks in all);
+///    kSharedNameTrustAfter of one type name and name shape in a row in a
+///    folder are media, and kMaxSharedNameLooks in all; past that, each
+///    folder reads a few of its own, by name shape, and leaves out unread
+///    what its reads found to be programs');
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
 ///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;

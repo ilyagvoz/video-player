@@ -703,6 +703,15 @@ CLIPS = [
          size=(320, 180), channel_peaks=IAMF_51_PEAKS, data=lambda: sample("mp4_h264_iamf51.mp4")),
     dict(name="audio_iamf51_mp4", dur=SOUND_SECONDS, file="audio_iamf51_mp4.mp4", container="MP4", ac="IAMF, Opus 5.1 (as YouTube and Android ship it)", kind="audio",
          channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf51_mp4.mp4")),
+    # Scalable IAMF: the same 5.1 as its base layer, then a 7.1.4 layer whose
+    # sub-streams are tracks too; the app joins the base layer's six channels.
+    dict(name="audio_iamf_scalable_mp4", dur=SOUND_SECONDS, file="audio_iamf_scalable_mp4.mp4", container="MP4", ac="IAMF, Opus scalable (5.1 base, 7.1.4 layer)", kind="audio",
+         channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf_scalable_mp4.mp4")),
+    # The same, raw: mpv by itself can't open it (it seeks to the start, and
+    # FFmpeg can't seek in raw IAMF); the app reads it through a stream that
+    # can't seek (src/player/LocalStreams.cpp, isIamfFileName()).
+    dict(name="audio_iamf_scalable", dur=SOUND_SECONDS, file="audio_iamf_scalable.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus scalable (5.1 base, 7.1.4 layer), raw", kind="audio",
+         channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf_scalable.iamf")),
     # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
     # neither the Windows nor the Mac build has, so the app must refuse it at
     # once, with a message. (1 s: refused, it is never judged by its playing

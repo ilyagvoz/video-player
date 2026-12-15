@@ -121,6 +121,32 @@ ff "${T51[@]}" "${I51[@]}" -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3
 iamf51 1 1
 ff "${V[@]}" "${V51[@]}" -map 0:v -c:v libx264 -preset ultrafast -crf 34 "${I51[@]}" \
    -streamid 1:10 -streamid 2:11 -streamid 3:12 -streamid 4:13 "$out/mp4_h264_iamf51.mp4"
+# Scalable: a 5.1 base layer (the same six tones), then a 7.1.4 layer of
+# three more pairs (back, top front, top back: six more tones, quieter
+# still, at a low rate, as nothing measures them), in MP4 and raw. FFmpeg
+# and mpv make a track of every sub-stream, all seven marked dependent; the app joins the base layer's four (src/player/
+# IamfMix.h), so the format check hears the same six channels as the 5.1
+# ones. The demixing and reconstruction-gain parameters need ids of their
+# own: left at 0, both, FFmpeg 8.0.1 can't read back the file it made
+# ("Inconsistent parameters for parameter_id 0"). The same, raw, too: mpv
+# by itself can't open a raw .iamf at all (it seeks to the start, and
+# FFmpeg can't seek in raw IAMF), but the app hands it one through a
+# stream that can't seek (src/player/LocalStreams.cpp, isIamfFileName()).
+TUP=()
+for t in "1500 -20" "1700 -22" "1900 -24" "2100 -26" "2300 -28" "2500 -30"; do
+    read -r f g <<<"$t"
+    TUP+=(-f lavfi -i "$(tone "$f" "$g" "$ASECS")")
+done
+for name in audio_iamf_scalable_mp4.mp4 audio_iamf_scalable.iamf; do
+    ff "${T51[@]}" "${TUP[@]}" \
+       -filter_complex "[0][1]join=inputs=2:channel_layout=stereo[f];[4][5]join=inputs=2:channel_layout=stereo[s];[6][7]join=inputs=2:channel_layout=stereo[b];[8][9]join=inputs=2:channel_layout=stereo[tf];[10][11]join=inputs=2:channel_layout=stereo[tb]" \
+       -map "[f]" -map "[s]" -map 2 -map 3 -map "[b]" -map "[tf]" -map "[tb]" -c:a libopus -b:a 64k \
+       -b:a:4 12k -b:a:5 12k -b:a:6 12k \
+       -stream_group "type=iamf_audio_element:id=1:st=0:st=1:st=2:st=3:st=4:st=5:st=6:audio_element_type=channel,demixing=parameter_id=998:parameter_rate=48000,recon_gain=parameter_id=999:parameter_rate=48000,layer=ch_layout=5.1(side),layer=ch_layout=7.1.4" \
+       -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo" \
+       -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 -streamid 4:4 -streamid 5:5 -streamid 6:6 \
+       "$out/$name"
+done
 ff "${A[@]}" -c:a libopus -b:a 64k \
    -stream_group "type=iamf_audio_element:id=1:st=0:audio_element_type=channel,layer=ch_layout=stereo" \
    -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo" \

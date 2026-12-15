@@ -131,19 +131,21 @@ QString baseName(const QString &path);
 // a spreadsheet in Data Interchange Format; Scream Tracker 2 music (.stm)
 // and a web page with server-side includes; Korean phones' 3GP (.skm) and a
 // SketchUp material; MPEG transport streams (.ts) and TypeScript sources or
-// Qt translations; tracker music and camcorders' MPEG-2 (.mod) and Go's
+// Qt translations; camcorders' AVCHD clips (.mts) and TypeScript's ES
+// module sources; tracker music and camcorders' MPEG-2 (.mod) and Go's
 // "go.mod"; Musepack (.mpp) and a Microsoft Project plan. A folder's or
 // neighbour's file under such a name is looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
-    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mod", "mpp"};   // never destroyed, as above
+    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mts", "mod", "mpp"};   // never destroyed, as above
     return set;
 }
 
 // The size from which a file under a shared name is taken at its name
 // unread: the other programs' files are small (a spreadsheet, a page, a
-// plan), and a TV recording's .ts or a camcorder's .mod, hundreds of them
-// on a network drive, then costs no round trip each.
+// plan, a program's source), and a TV recording's .ts or a camcorder's
+// .mts or .mod, hundreds of them on a network drive, then costs no round
+// trip each: an AVCHD camcorder writes a minute of video in over 60 MB.
 constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 
 // A file named as media under a shared name (sharedExtensions()) that
@@ -433,47 +435,166 @@ std::function<void(const QString &)> &sharedNameLookHook()
     return f;
 }
 
+// The shape of a file's name, to tell the pieces of one saved stream from
+// files that only share their type name: lower case, with each run of
+// digits, and each run of 8 or more hex digits that holds a digit (a hash),
+// as one "#". A stream's pieces share one ("segment0001.ts",
+// "segment0002.ts": "segment#.ts"; "3f9a0c2b7d41.ts", "a07be3d9c0f2.ts":
+// "#.ts"); a program's sources mostly don't ("config.ts", "index.ts").
+QString nameShape(const QString &fileName)
+{
+    const QString name = fileName.toLower();
+    const auto isDigit = [](QChar c) { return c >= QLatin1Char('0') && c <= QLatin1Char('9'); };
+    const auto isHex = [&](QChar c) { return isDigit(c) || (c >= QLatin1Char('a') && c <= QLatin1Char('f')); };
+    QString shape;
+    shape.reserve(name.size());
+    for (qsizetype i = 0; i < name.size();) {
+        if (!isHex(name[i])) {
+            shape += name[i++];
+            continue;
+        }
+        qsizetype end = i;
+        bool digit = false;
+        for (; end < name.size() && isHex(name[end]); ++end)
+            digit = digit || isDigit(name[end]);
+        if (digit && end - i >= 8) {
+            shape += QLatin1Char('#');
+        } else {
+            for (qsizetype k = i; k < end;) {
+                if (!isDigit(name[k])) {
+                    shape += name[k++];
+                    continue;
+                }
+                shape += QLatin1Char('#');
+                while (k < end && isDigit(name[k]))
+                    ++k;
+            }
+        }
+        i = end;
+    }
+    return shape;
+}
+
+// A TypeScript declaration file ("index.d.ts", "global.d.ts", and an ES
+// module's "index.d.mts"): a program's, by its name alone. A project's
+// libraries hold thousands of them, and no video or song is named so.
+bool isTypeScriptDeclaration(const QString &fileName)
+{
+    return fileName.endsWith(QLatin1String(".d.ts"), Qt::CaseInsensitive)
+           || fileName.endsWith(QLatin1String(".d.mts"), Qt::CaseInsensitive);
+}
+
 // The files of a folder, or beside an opened video, named as media under
 // a shared name whose first bytes are plainly another program's
 // (isOtherAppsFile()): left out there, as they would only fail to play;
 // picked by hand (opened, dropped, "Open with") such a file is still
 // tried. Each look is a read, a round trip on a network drive, so they
-// are bounded twice: once kSharedNameTrustAfter files of one type name in
-// a row in a folder have proved to be media (a saved web stream's .ts
-// pieces), the rest of that type there are taken at their names; and past
-// kMaxSharedNameLooks reads in all (a tree of program sources), every
-// such file is, as before these looks. A folder's files are asked about in
-// the order of their names, so which are read is the same on every
-// system, whatever order its disk lists them in. One for each scan, or
-// each look beside a video; newFolder() before each folder's files.
+// are bounded:
+//  - once kSharedNameTrustAfter files of one name shape (nameShape()) and
+//    type name in a row in a folder were read and proved not to be
+//    another program's (a saved web stream's .ts pieces), the rest of that
+//    shape there are taken at their names. A file of another shape is
+//    still looked at (a "config.ts" after "clip1.ts" to "clip8.ts"), and a
+//    file that couldn't be read, or is only in the cloud, proves nothing:
+//    it doesn't count toward the run. A program's file, by its first
+//    bytes or its name, starts every run of its type in its folder again;
+//  - the first kMaxSharedNameLooks reads go to whichever files come first
+//    (a tree of program sources may take them all). Past them, each folder
+//    still has kSharedNameFolderLooks of its own, so a folder of clips or
+//    a stream read after a code project is judged by its own files, not
+//    starved: there a file is read only if no file of its name shape was
+//    read in its folder yet; one that was is judged by those reads (kept
+//    unless more of them were programs' than not: a source "a300.ts" after
+//    "a0.ts" to "a255.ts" goes, a stream's "segment0002.ts" after
+//    "segment0001.ts" stays). kMaxSharedNameLooksInAll bound all reads;
+//  - a file left with no read of its own and none of its shape is judged
+//    by its folder's reads: left out unread if more were programs' than
+//    not (Verdict::Unread: the window says so), else kept at its name, as
+//    before these looks (a folder no read reached).
+// A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name, unread.
+// A folder's files are asked about in the order of their names, so which
+// are read is the same on every system, whatever order its disk lists
+// them in. One for each scan, or each look beside a video; newFolder()
+// before each folder's files.
 class SharedNameLooks
 {
 public:
-    void newFolder() { m_mediaInARow.clear(); }
+    enum class Verdict {
+        Keep,        ///< media, or judged by its name as before these looks
+        OtherApps,   ///< another program's, by its first bytes or its name
+        Unread,      ///< not read, but its shape's or folder's reads were programs': left out unread
+    };
+
+    void newFolder()
+    {
+        m_types.clear();
+        m_folderLooksLeft = kSharedNameFolderLooks;
+    }
 
     /// `path` is a file that mayBeOtherAppsFile() (that look is made while
     /// the folder is listed, which tells its size for nothing).
-    bool isOtherApps(const QString &path)
+    Verdict look(const QString &path)
     {
-        if (m_left <= 0)
-            return false;
-        int &inARow = m_mediaInARow[lowerSuffix(path)];
-        if (inARow >= kSharedNameTrustAfter)
-            return false;
-        --m_left;
+        const QString name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
+        Type &type = m_types[lowerSuffix(name)];
+        if (isTypeScriptDeclaration(name)) {
+            type.inARow.clear();   // a program's file, as one found by its first bytes (below)
+            ++type.programs;
+            return Verdict::OtherApps;
+        }
+        const QString shape = nameShape(name);
+        if (type.inARow.value(shape) >= kSharedNameTrustAfter)
+            return Verdict::Keep;
+        if (m_left <= 0) {
+            // Past the first reads: this folder's own.
+            const Reads seen = type.shapes.value(shape);
+            if (seen.any())
+                return seen.programs > seen.media ? Verdict::Unread : Verdict::Keep;
+            if (m_folderLooksLeft <= 0 || m_allLeft <= 0)
+                return type.programs > type.media ? Verdict::Unread : Verdict::Keep;
+            --m_folderLooksLeft;
+        } else {
+            --m_left;
+        }
+        --m_allLeft;
         if (const auto &hook = sharedNameLookHook())
             hook(path);
-        if (looksLikeOtherAppsFile(path)) {
-            inARow = 0;   // "in a row": a program's file among them starts the count again
-            return true;
+        switch (lookForOtherApps(path)) {
+        case OtherAppsLook::OtherApps:
+            type.inARow.clear();   // "in a row": a program's file among them starts every count of its type again
+            ++type.programs;
+            ++type.shapes[shape].programs;
+            return Verdict::OtherApps;
+        case OtherAppsLook::NotOtherApps:
+            ++type.inARow[shape];
+            ++type.shapes[shape].media;
+            ++type.media;
+            return Verdict::Keep;
+        case OtherAppsLook::Unread:
+            break;   // judged by its name, as before; proves nothing either way
         }
-        ++inARow;
-        return false;
+        return Verdict::Keep;
     }
 
 private:
-    int m_left = kMaxSharedNameLooks;
-    QHash<QString, int> m_mediaInARow;   // by type name, in this folder
+    struct Reads
+    {
+        int programs = 0;   ///< read, and found to be programs'
+        int media = 0;      ///< read, and not programs'
+        bool any() const { return programs > 0 || media > 0; }
+    };
+    struct Type   // one type name, in the folder being read
+    {
+        QHash<QString, int> inARow;   // by name shape: read in a row and not programs'
+        QHash<QString, Reads> shapes;  // by name shape
+        int programs = 0;              // programs' files, by their first bytes or names
+        int media = 0;                 // read, and not programs'
+    };
+
+    int m_left = kMaxSharedNameLooks;            // the first reads, for any folder
+    int m_allLeft = kMaxSharedNameLooksInAll;    // all reads
+    int m_folderLooksLeft = kSharedNameFolderLooks;
+    QHash<QString, Type> m_types;                // by type name, in this folder
 };
 
 bool isHidden(const QFileInfo &entry)
@@ -1128,8 +1249,12 @@ struct Scan
                 const bool looked = sharedNamed.contains(f.second);
                 if (looked && !keepGoing())
                     return {};   // stopped: each look is a round trip on a slow drive
-                if (!looked || !sharedNameLooks.isOtherApps(f.second))
+                const SharedNameLooks::Verdict verdict =
+                    looked ? sharedNameLooks.look(f.second) : SharedNameLooks::Verdict::Keep;
+                if (verdict == SharedNameLooks::Verdict::Keep)
                     kept.push_back(std::move(f));
+                else if (verdict == SharedNameLooks::Verdict::Unread)
+                    leftOut.programs = true;
             }
             files = std::move(kept);
         }
@@ -2293,7 +2418,7 @@ QStringList videosBeside(const QString &file)
     QStringList files;
     for (const QString &name : std::as_const(names)) {
         const QString path = name == info.fileName() ? file : dir.absoluteFilePath(name);
-        if (sharedNamed.contains(name) && sharedNameLooks.isOtherApps(path))
+        if (sharedNamed.contains(name) && sharedNameLooks.look(path) != SharedNameLooks::Verdict::Keep)
             continue;
         files.append(path);
     }

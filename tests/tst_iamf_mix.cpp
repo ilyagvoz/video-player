@@ -153,6 +153,7 @@ private slots:
         QCOMPARE(l.channels.join(QLatin1Char(' ')), channels);
         QCOMPARE(l.substreams, substreams);
         QCOMPARE(l.coupled, coupled);
+        QCOMPARE(l.total, substreams);
     }
 
     // What plays whole as its first sub-stream, or can't be joined
@@ -189,6 +190,7 @@ private slots:
             descriptors(audioElement(1, {{2, 4, 2, true}, {7, 3, 3}}, true)));
         QCOMPARE(l.channels, k51);
         QCOMPARE(l.substreams, 4);
+        QCOMPARE(l.total, 7);   // the 7.1.4 layer's three pairs too
     }
 
     // Redundant copies of a descriptor (bit 2 of the header) don't count as
@@ -239,6 +241,11 @@ private slots:
             QVERIFY2(l.channels == k51, name);
             QCOMPARE(l.coupled, 2);
         }
+        // Scalable: a 5.1 base layer, then a 7.1.4 layer of three pairs.
+        const Layout scalable = layoutOfFile(kSamples + QStringLiteral("/audio_iamf_scalable_mp4.mp4"));
+        QCOMPARE(scalable.channels, k51);
+        QCOMPARE(scalable.substreams, 4);
+        QCOMPARE(scalable.total, 7);
         QVERIFY(layoutOfFile(kSamples + QStringLiteral("/audio_iamf_mp4.mp4")).isEmpty());
         QVERIFY(layoutOfFile(kData + QStringLiteral("/clip_30s_sound.mp4")).isEmpty());
         QVERIFY(layoutOfFile(kData + QStringLiteral("/no such file.iamf")).isEmpty());
@@ -333,6 +340,58 @@ private slots:
                              track(5, 2, false), track(6, 2, false), track(7, 1, false), track(8, 1, false)})
                     .isEmpty());
         QVERIFY(graphFor(Layout(), {track(1, 2, true), track(2, 2, true)}).isEmpty());
+    }
+
+    // A scalable element whose base layer is 5.1, with a further layer (to
+    // 7.1.4: three more pairs). FFmpeg makes a track of every sub-stream,
+    // the further layer's after the base layer's, and mpv marks them
+    // dependent too: the run is all seven, and the base layer's four are
+    // joined, all six of their channels. The further layer's are left out
+    // (they must be demixed from the base layer's).
+    void graphForScalableTracks()
+    {
+        const Layout l = layoutOfDescriptors(descriptors(audioElement(1, {{2, 4, 2}, {7, 3, 3}}, true)));
+        const QVariantList further = {track(5, 2, true), track(6, 2, true), track(7, 2, true)};
+        // Raw IAMF: every sub-stream dependent.
+        QCOMPARE(graphFor(l, QVariantList{track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true)}
+                                 + further),
+                 k51Graph);
+        // In an MP4: all but the first; with a picture, and a commentary
+        // after it.
+        QCOMPARE(graphFor(l, QVariantList{track(1, 0, false, QStringLiteral("video")), track(1, 2, false),
+                                          track(2, 2, true), track(3, 1, true), track(4, 1, true)}
+                                 + further + QVariantList{track(8, 2, false)}),
+                 k51Graph);
+        // A commentary before it: the run after it.
+        QCOMPARE(graphFor(l, QVariantList{track(1, 2, false), track(2, 2, false), track(3, 2, true),
+                                          track(4, 1, true), track(5, 1, true), track(6, 2, true),
+                                          track(7, 2, true), track(8, 2, true)}),
+                 QStringLiteral("[aid2][aid3][aid4][aid5]join=inputs=4:channel_layout=FL+FR+FC+LFE+SL+SR:"
+                                "map=0.0-FL|0.1-FR|1.0-SL|1.1-SR|2.0-FC|3.0-LFE[ao]"));
+        // No marks (an mpv without them) and only its tracks: the first four.
+        QCOMPARE(graphFor(l, {track(1, 2, false), track(2, 2, false), track(3, 1, false), track(4, 1, false),
+                              track(5, 2, false), track(6, 2, false), track(7, 2, false)}),
+                 k51Graph);
+        // A further layer of single channels (5.1 to 5.1.2 as two singles):
+        // only the base layer's channels are checked.
+        const Layout l512 = layoutOfDescriptors(descriptors(audioElement(1, {{2, 4, 2}, {3, 2, 0}}, true)));
+        QCOMPARE(l512.total, 6);
+        QCOMPARE(graphFor(l512, {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true),
+                                 track(5, 1, true), track(6, 1, true)}),
+                 k51Graph);
+        // Nothing where the tracks don't fit: a further layer's track
+        // missing, the base layer's channels not the layout's, or a
+        // dependent track outside the run.
+        QVERIFY(graphFor(l, {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true),
+                             track(5, 2, true), track(6, 2, true)})
+                    .isEmpty());
+        QVERIFY(graphFor(l, {track(1, 2, true), track(2, 1, true), track(3, 1, true), track(4, 1, true),
+                             track(5, 2, true), track(6, 2, true), track(7, 2, true)})
+                    .isEmpty());
+        QVERIFY(graphFor(l, {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true),
+                             track(5, 2, true), track(6, 2, true), track(7, 2, true), track(8, 2, false),
+                             track(9, 2, true)})
+                    .isEmpty());
     }
 
     // The output's channels are named in FFmpeg's own order, whatever the

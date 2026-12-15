@@ -163,6 +163,7 @@ std::optional<Layout> audioElement(Fields f, bool &known)
     const int loudspeakerLayout = flags >> 4;
     const bool outputGain = (flags >> 3) & 1;
     Layout layout;
+    layout.total = int(substreams);
     layout.substreams = f.byte();
     layout.coupled = f.byte();
     if (outputGain)
@@ -448,13 +449,17 @@ QString graphFor(const Layout &layout, const QVariantList &tracks)
             sound << track;
     }
     // The sub-streams' tracks, in mpv's order, which is FFmpeg's: the
-    // element's sub-streams in turn, one after another. mpv 0.41 and later
-    // mark them dependent, all of them in a raw file, all but the first in
-    // an MP4 (as FFmpeg marks them there; the newer mpv of the Mac and
-    // Windows builds marks the first too). So they are the run of
-    // consecutive sound tracks, as many as the layout's sub-streams, that
-    // holds every dependent one, and whose channels are the layout's (the
-    // coupled ones two, the rest one): there must be exactly one such run.
+    // element's sub-streams in turn, one after another, the base layer's
+    // first, then any further layer's. mpv 0.41 and later mark them
+    // dependent, all of them in a raw file, all but the first in an MP4 (as
+    // FFmpeg marks them there; the newer mpv of the Mac and Windows builds
+    // marks the first too). So they are the run of consecutive sound
+    // tracks, as many as the element's sub-streams, that holds every
+    // dependent one, and whose first ones, the base layer's, have the
+    // layout's channels (the coupled ones two, the rest one): there must be
+    // exactly one such run. The further layers' tracks are in the run, as
+    // mpv marks them dependent too, but not joined: their channels must be
+    // demixed from the base layer's.
     int first = -1, last = -1;
     for (int i = 0; i < sound.size(); ++i) {
         if (sound[i].value(QStringLiteral("dependent")).toBool()) {
@@ -464,10 +469,11 @@ QString graphFor(const Layout &layout, const QVariantList &tracks)
         }
     }
     const int n = layout.substreams;
+    const int run = qMax(n, layout.total);
     const auto fits = [&](int from) {
-        if (from < 0 || from + n > sound.size())
+        if (from < 0 || from + run > sound.size())
             return false;
-        if (first >= 0 && (from > first || from + n - 1 < last))
+        if (first >= 0 && (from > first || from + run - 1 < last))
             return false;
         for (int i = 0; i < n; ++i) {
             bool ok = false;
@@ -479,7 +485,7 @@ QString graphFor(const Layout &layout, const QVariantList &tracks)
         return true;
     };
     int from = -1;
-    for (int i = 0; i + n <= sound.size(); ++i) {
+    for (int i = 0; i + run <= sound.size(); ++i) {
         if (!fits(i))
             continue;
         if (from >= 0)
