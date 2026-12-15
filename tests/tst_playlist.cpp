@@ -2740,6 +2740,7 @@ private slots:
         QTest::addColumn<qint64>("size");
         QTest::addColumn<QStringList>("beside");   // other files in the folder: sources, or a script
         QTest::addColumn<int>("kept");             // of `names`
+        QTest::addColumn<int>("longClips");        // long clips beside them, cut mid-packet: kept at their size
         const auto numbered = [](int n, const QString &pattern) {
             QStringList out;
             for (int i = 0; i < n; ++i)
@@ -2749,25 +2750,29 @@ private slots:
         const qint64 cut = 327 * 188 + 100;   // neither 188 nor 192 bytes a packet
         // The run line: 7 pieces of one shape are judged by the folders
         // beside them, 8 are kept at their names (kSharedNameTrustAfter).
-        QTest::newRow("7 pieces cut mid-packet") << numbered(7, "seg%1.ts") << cut << QStringList() << 0;
-        QTest::newRow("8 pieces cut mid-packet") << numbered(8, "seg%1.ts") << cut << QStringList() << 8;
-        QTest::newRow("7 pieces") << numbered(7, "seg%1.ts") << qint64(327 * 188) << QStringList() << 7;
-        QTest::newRow("7 pieces of 192-byte packets") << numbered(7, "seg%1.ts") << qint64(320 * 192) << QStringList() << 7;
-        QTest::newRow("intro alone") << QStringList{"intro.ts"} << qint64(490 * 188) << QStringList() << 1;
+        QTest::newRow("7 pieces cut mid-packet") << numbered(7, "seg%1.ts") << cut << QStringList() << 0 << 0;
+        QTest::newRow("8 pieces cut mid-packet") << numbered(8, "seg%1.ts") << cut << QStringList() << 8 << 0;
+        QTest::newRow("7 pieces") << numbered(7, "seg%1.ts") << qint64(327 * 188) << QStringList() << 7 << 0;
+        QTest::newRow("7 pieces of 192-byte packets") << numbered(7, "seg%1.ts") << qint64(320 * 192) << QStringList() << 7 << 0;
+        QTest::newRow("intro alone") << QStringList{"intro.ts"} << qint64(490 * 188) << QStringList() << 1 << 0;
         QTest::newRow("intro, outro, bumper, sting")
-            << QStringList{"bumper.ts", "intro.ts", "outro.ts", "sting.ts"} << qint64(490 * 188) << QStringList() << 4;
+            << QStringList{"bumper.ts", "intro.ts", "outro.ts", "sting.ts"} << qint64(490 * 188) << QStringList() << 4 << 0;
         QStringList lettered;
         for (int i = 0; i < 40; ++i)
             lettered << QStringLiteral("chunk-%1%2%3.ts").arg(QChar(u'k' + i % 15)).arg(QChar(u'q' + i / 15)).arg(QChar(u'z' - i % 7));
-        QTest::newRow("40 pieces named by letters") << lettered << qint64(327 * 188) << QStringList() << 40;
+        QTest::newRow("40 pieces named by letters") << lettered << qint64(327 * 188) << QStringList() << 40 << 0;
         QTest::newRow("two clips beside one source")
-            << QStringList{"clip.ts", "take.ts"} << qint64(490 * 188) << QStringList{"notes.ts"} << 2;
+            << QStringList{"clip.ts", "take.ts"} << qint64(490 * 188) << QStringList{"notes.ts"} << 2 << 0;
         QTest::newRow("a clip beside two sources")
-            << QStringList{"clip.ts"} << qint64(490 * 188) << QStringList{"notes.ts", "todo.ts"} << 0;
+            << QStringList{"clip.ts"} << qint64(490 * 188) << QStringList{"notes.ts", "todo.ts"} << 0 << 0;
+        // Only small files count for the folder: two long recordings cut
+        // mid-packet don't outweigh a short clip.
+        QTest::newRow("a short clip beside long ones")
+            << QStringList{"clip.ts"} << qint64(490 * 188) << QStringList() << 1 << 2;
         QTest::newRow("whole-packet sources beside a script")
-            << QStringList{"client.ts", "server.ts"} << qint64(20 * 188) << QStringList{"index.js"} << 0;
+            << QStringList{"client.ts", "server.ts"} << qint64(20 * 188) << QStringList{"index.js"} << 0 << 0;
         QTest::newRow("whole-packet sources beside a declaration")
-            << QStringList{"client.ts", "server.ts"} << qint64(20 * 192) << QStringList{"index.d.ts"} << 0;
+            << QStringList{"client.ts", "server.ts"} << qint64(20 * 192) << QStringList{"index.d.ts"} << 0 << 0;
     }
     void shortClipsBesideCodeTreesStayPastAllReads()
     {
@@ -2775,6 +2780,7 @@ private slots:
         QFETCH(qint64, size);
         QFETCH(QStringList, beside);
         QFETCH(int, kept);
+        QFETCH(int, longClips);
         const auto write = [](const QString &path, const QByteArray &bytes) {
             if (!QDir().mkpath(QFileInfo(path).absolutePath()))
                 return false;
@@ -2821,6 +2827,11 @@ private slots:
         }
         for (const QString &name : beside)
             QVERIFY(write(top.filePath(QStringLiteral("d-media/") + name), name.endsWith(QLatin1String(".d.ts")) ? declaration : source));
+        QStringList longOnes;
+        for (int i = 0; i < longClips; ++i) {
+            longOnes << QStringLiteral("d-media/long%1.ts").arg(i);
+            QVERIFY(write(top.filePath(longOnes.last()), tsOf(1000 * 188 + 100)));
+        }
 
         looked.clear();
         const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
@@ -2828,7 +2839,9 @@ private slots:
         QStringList listed = got.filter(QStringLiteral("d-media/"));
         listed.sort();
         media.sort();
-        QCOMPARE(listed, media.mid(0, kept));
+        QStringList expected = media.mid(0, kept) + longOnes;
+        expected.sort();
+        QCOMPARE(listed, expected);
         QCOMPARE(got.filter(QStringLiteral("node_modules/")), QStringList());
     }
 
