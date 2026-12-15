@@ -371,6 +371,12 @@ private:
     bool m_frameToCome = false;
     QMargins m_frameToComeFrom;
     QTimer m_frameToComeTimer;          // looks for it (kFrameToComePollMs)
+    // It came, and the window wasn't fitted again with it (the person's
+    // resize or move, or another video): the window, placed by the frame
+    // the Fit used (m_frameCameFrom), is checked against the screen with
+    // the new one (keepOnScreen()), once.
+    bool m_frameCameUnfitted = false;
+    QMargins m_frameCameFrom;
     QElapsedTimer m_frameToComeSince;   // ... up to kFrameToComeMs after the Fit
     // The wait ran out; the window system's news that came meanwhile is
     // heard before the Fit goes ahead without the frame (m_frameTimer).
