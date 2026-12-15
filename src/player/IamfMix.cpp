@@ -171,8 +171,13 @@ std::optional<Layout> audioElement(Fields f, bool &known)
     int gainFlags = 0;
     qint16 gain = 0;
     if (outputGain) {
-        gainFlags = f.byte() >> 2;                  // 6 bits, 2 reserved
-        gain = qint16(f.byte() << 8 | f.byte());    // Q7.8 dB
+        gainFlags = f.byte() >> 2;   // 6 bits, 2 reserved
+        // Q7.8 dB, high byte first. Two reads, one statement each: the
+        // operands of one expression are read in no set order (MSVC may
+        // take the second first).
+        const quint8 high = f.byte();
+        const quint8 low = f.byte();
+        gain = qint16(quint16(high << 8 | low));
     }
     if (!f.ok() || layers < 1 || layers > 6 || layout.substreams < 1 || layout.coupled > layout.substreams
         || quint64(layout.substreams) > substreams || (layers == 1 && quint64(layout.substreams) != substreams))

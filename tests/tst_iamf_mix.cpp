@@ -445,13 +445,16 @@ private slots:
         QVERIFY(layoutOfDescriptors(descriptors(audioElement(1, {plain, further}, true))).gainChannels.isEmpty());
     }
 
-    // How much: Q7.8 dB, negative too; 0 is no gain; past +12 dB, 12.
+    // How much: Q7.8 dB, high byte first, negative too; 0 is no gain; past
+    // +12 dB, 12. Every row's two bytes differ, so a read of them in the
+    // other order gives another value (+0.5 dB, 0x0080, as -128 dB).
     void outputGainAmount_data()
     {
         QTest::addColumn<int>("gain");
         QTest::addColumn<double>("dB");
         QTest::addColumn<bool>("any");
         QTest::newRow("+1.4") << 359 << 1.40234375 << true;
+        QTest::newRow("+0.5") << 128 << 0.5 << true;
         QTest::newRow("-3") << -768 << -3.0 << true;
         QTest::newRow("0") << 0 << 0.0 << false;
         QTest::newRow("+12") << 3072 << 12.0 << true;
