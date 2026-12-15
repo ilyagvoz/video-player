@@ -496,6 +496,100 @@ def ptm_file():
     body = head + smp
     return body + bytes(pat_at - len(body)) + bytes(pat) + _delta(SINE8)
 
+# DigiBooster 1.x (.digi, Amiga, 1993-95): a MOD relative with up to 8
+# channels: a 610-byte header ("DIGI Booster module\0", version, channels,
+# packing off, the order list, then 31 sample lengths, loop starts and loop
+# lengths in bytes, volumes and fine-tunes), the song's and samples' names,
+# the patterns unpacked (MOD cells, each channel's 64 rows in turn) and the
+# samples, signed 8-bit. Speed 6, 125 BPM: 25 rows are TRACKER_SECONDS;
+# channel 2 breaks the pattern (D00) on the last of them.
+DIGI_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def digi_file(channels=4):
+    head = (b"DIGI Booster module\0" + b"V1.6" + bytes([0x16, channels, 0]) + bytes(19) + bytes([0, 0])
+            + bytes(128)                                          # orders: pattern 0
+            + struct.pack(">31I", len(SINE8), *([0] * 30)) + struct.pack(">31I", *([0] * 31))
+            + struct.pack(">31I", len(SINE8), *([0] * 30)) + bytes([64] + [0] * 30) + bytes(31))
+    names = b"offered type test".ljust(32, b"\0") + b"sine".ljust(30, b"\0") + bytes(30 * 30)
+    pattern = bytearray()
+    for ch in range(channels):                                    # column-major: each channel's rows in turn
+        for row in range(64):
+            cell = bytearray(4)
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                period = PERIODS[row // 8]
+                cell[:] = bytes([period >> 8, period & 0xFF, 1 << 4, 0])
+            elif ch == 1 and row == ROWS - 1:
+                cell[2:4] = bytes([0x0D, 0x00])
+            pattern += cell
+    return head + names + bytes(pattern) + SINE8
+
+
+# DigiBooster Pro 2 (.dbm, Amiga, 1997-2000): "DBM0", the version, then IFF
+# chunks: NAME, INFO (instruments, samples, songs, patterns, channels),
+# SONG (each song's name and order list), INST (name, sample, volume, rate,
+# loop, panning, flags), PATT (each pattern's row count, then packed
+# events: channel, a mask, the note and instrument; 0 ends a row), SMPL
+# (flags, length, signed big-endian samples). A pattern can be any length,
+# so the one pattern is 25 rows: at speed 6 and 125 BPM, TRACKER_SECONDS.
+DBM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def dbm_file(channels=4):
+    def chunk(cid, data):
+        return cid + struct.pack(">I", len(data)) + data
+
+    events = bytearray()
+    for row in range(ROWS):
+        if row % 8 == 0:
+            events += bytes([1, 0x03, 0x40 + NOTES[row // 8], 1])  # channel 1: note (octave 4) and instrument 1
+        events += b"\0"
+    inst = (b"sine".ljust(30, b"\0") + struct.pack(">HHIIIhH", 1, 64, 8363, 0, len(SINE8), 0, 1))
+    return (b"DBM0" + bytes([2, 0x15, 0, 0])
+            + chunk(b"NAME", b"offered type test".ljust(44, b"\0"))
+            + chunk(b"INFO", struct.pack(">HHHHH", 1, 1, 1, 1, channels))
+            + chunk(b"SONG", b"offered type test".ljust(44, b"\0") + struct.pack(">HH", 1, 0))
+            + chunk(b"INST", inst)
+            + chunk(b"PATT", struct.pack(">HI", ROWS, len(events)) + bytes(events))
+            + chunk(b"SMPL", struct.pack(">II", 1, len(SINE8)) + SINE8))
+
+
+# General Digital Music (.gdm, DOS, 1994-96): BWSB's 2GDM converted MOD, S3M,
+# 669, FAR, ULT, STM and MED songs into it for DOS games (Epic MegaGames,
+# Apogee). A 157-byte header ("GDM\xfe", title, musician, "GMFS", channel
+# panning up to the first 255, speed, BPM, the format it came from, and
+# where the orders, patterns, sample headers and sample data are), then
+# those: 62-byte sample headers, unsigned 8-bit samples, and patterns of
+# 64 rows packed as channel bytes (0x20: a note and instrument follow,
+# 0x40: an effect follows; 0 ends a row). Converted from S3M: speed 6,
+# 125 BPM, so 25 rows are TRACKER_SECONDS; D00 on channel 2 ends the song.
+GDM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def gdm_file(channels=4):
+    pattern = bytearray()
+    for row in range(64):
+        if row < ROWS and row % 8 == 0:
+            pattern += bytes([0x20 | 0, ((4 << 4) | NOTES[row // 8]) + 1, 1])
+        if row == ROWS - 1:
+            pattern += bytes([0x40 | 1, 0x0D, 0])                 # channel 2: D00
+        pattern += b"\0"
+    pattern = struct.pack("<H", len(pattern) + 2) + bytes(pattern)
+    smp = (b"sine".ljust(32, b"\0") + b"SINE.SMP".ljust(12, b"\0")
+           + struct.pack("<BIIIBHBB", 0, len(SINE8), 0, len(SINE8) + 1, 0x01 | 0x04, 8363, 64, 0xFF))
+    orders = bytes([0])
+    order_at = 157
+    smp_at = order_at + len(orders)
+    data_at = smp_at + len(smp)
+    pattern_at = data_at + len(SINE8)
+    pan = bytes([3, 12, 12, 3][:channels]) + bytes([0xFF] * (32 - channels))
+    head = (b"GDM\xfe" + b"offered type test".ljust(32, b"\0") + b"Unknown".ljust(32, b"\0") + b"\r\n\x1a"
+            + b"GMFS" + bytes([1, 0]) + struct.pack("<HBB", 0, 1, 0) + pan + bytes([64, 6, 125])
+            + struct.pack("<HIBIBIIBIIIHIH", 3, order_at, 0, pattern_at, 0, smp_at, data_at, 0, 0, 0, 0, 0, 0, 0))
+    assert len(head) == 157, len(head)
+    return head + orders + smp + bytes((b + 128) & 0xFF for b in SINE8) + pattern
+
+
 
 # ---- MPEG audio layer I (.mp1), written bit by bit ----------------------------
 # No free encoder in Ubuntu writes layer I. 48 kHz mono, 192 kbit/s, a tone in
@@ -850,6 +944,352 @@ def strip_packs(out, tmp):
         f.write(bytes(pes))
 
 
+# ---- 16 December 2026: game music and sound, dictation, PVR recordings --------
+# Each written byte by byte around sound or pictures FFmpeg makes, or, where
+# no free encoder writes the codec, around a tone encoded here. Sounds last
+# SOUND_SECONDS (generate_clips.py) like the other audio-only clips.
+def _tone(rate, seconds, freq=440, amp=12000):
+    """A sine tone as 16-bit sample values."""
+    return [int(amp * math.sin(2 * math.pi * freq * i / rate)) for i in range(int(rate * seconds))]
+
+
+def _c_div(a, b):
+    """C's integer division (toward zero), as FFmpeg's decoders divide."""
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b > 0) else -q
+
+
+# Sony's PlayStation ADPCM ("VAG" sound, PS1 to PS3): frames of 16 bytes,
+# a filter and shift, a flag byte, then 28 four-bit steps. Encoded here with
+# filter 1 (each sample predicted as 60/64 of the one before), each frame's
+# shift picked against FFmpeg's decoder (adpcm_psx), whose rounding this
+# copies so the encoder's idea of the sound stays the decoder's.
+def psx_adpcm(samples):
+    out, s1 = bytearray(), 0
+    for at in range(0, len(samples), 28):
+        block = samples[at:at + 28]
+        block = block + [0] * (28 - len(block))
+        best = None
+        for shift in range(13):
+            prev, steps, err = s1, [], 0
+            for x in block:
+                pred = _c_div(prev * 60, 64)
+                unit = 4096 >> shift
+                n = max(-8, min(7, round((x - pred) / unit)))
+                y = ((n * 4096) >> shift) + pred
+                steps.append(n & 15)
+                err += (x - y) ** 2
+                prev = y
+            if best is None or err < best[0]:
+                best = (err, shift, steps, prev)
+        _, shift, steps, s1 = best
+        out += bytes([(1 << 4) | shift, 0]) + bytes(steps[i] | (steps[i + 1] << 4) for i in range(0, 28, 2))
+    return bytes(out)
+
+
+# Nintendo's DSP ADPCM (GameCube, Wii, Wii U, 3DS music): frames of 8 bytes,
+# a predictor pair and a scale, then 14 four-bit steps; the file carries 8
+# predictor pairs. Here one pair (2048, 0: each sample predicted as the one
+# before), each frame's scale picked against FFmpeg's decoder (adpcm_thp).
+# Returns the frames and, for each frame, the two samples before it.
+def dsp_adpcm(samples):
+    out, hist, s1, s2 = bytearray(), [], 0, 0
+    for at in range(0, len(samples), 14):
+        block = samples[at:at + 14]
+        block = block + [0] * (14 - len(block))
+        hist.append((s1, s2))
+        best = None
+        for scale in range(13):
+            a, b, steps, err = s1, s2, [], 0
+            for x in block:
+                pred = (a * 2048) >> 11
+                n = max(-8, min(7, round((x - pred) / (1 << scale))))
+                y = max(-32768, min(32767, pred + n * (1 << scale)))
+                steps.append(n & 15)
+                err += (x - y) ** 2
+                a, b = y, a
+            if best is None or err < best[0]:
+                best = (err, scale, steps, a, b)
+        _, scale, steps, s1, s2 = best
+        out += bytes([scale]) + bytes((steps[i] << 4) | steps[i + 1] for i in range(0, 14, 2))
+    return bytes(out), hist
+
+
+DSP_COEFS = [2048, 0] * 8
+
+
+def _pad(data, align):
+    return data + bytes(-len(data) % align)
+
+
+def _dsp_stream(rate, block_size, seconds):
+    """A DSP ADPCM tone and the numbers its file headers carry."""
+    pcm = _tone(rate, seconds)
+    data, hist = dsp_adpcm(pcm)
+    per_block = block_size // 8 * 14
+    blocks = -(-len(data) // block_size)
+    last_used = len(data) - (blocks - 1) * block_size
+    seek = [hist[b * block_size // 8] for b in range(blocks)]
+    return dict(pcm=pcm, data=data, blocks=blocks, per_block=per_block, block_size=block_size,
+                last_used=last_used, last_samples=len(pcm) - (blocks - 1) * per_block,
+                last_size=-(-last_used // 32) * 32, seek=seek, first=data[0])
+
+
+# Wii music (.brstm, "RSTM"): big-endian. A file header naming its chunks;
+# HEAD (stream info: codec 2 = DSP ADPCM, rate, length, blocks; then the
+# tracks; then each channel's predictor pairs and starting history); ADPC
+# (each block's starting history); DATA (the blocks). Mono, 32 kHz.
+def brstm_file(seconds, rate=32000):
+    s = _dsp_stream(rate, 0x2000, seconds)
+    channel = (struct.pack(">16h", *DSP_COEFS) + struct.pack(">HHhhHhhH", 0, s["first"], 0, 0, s["first"], 0, 0, 0))
+    head1_at, head2_at, head3_at = 0x18, 0x4C, 0x5C
+    ch0_at = head3_at + 12
+    body = (struct.pack(">IIIIII", 0x01000000, head1_at, 0x01000000, head2_at, 0x01000000, head3_at))
+    head1 = bytearray(struct.pack(">BBBBHHIIIIIIIIIII", 2, 0, 1, 0, rate, 0, 0, len(s["pcm"]),
+                                  0, s["blocks"], s["block_size"], s["per_block"],
+                                  s["last_used"], s["last_samples"], s["last_size"], s["per_block"], 4))
+    head2 = struct.pack(">BBHII", 1, 0, 0, 0x01000000, head2_at + 12) + bytes([1, 0, 0, 0])
+    head3 = struct.pack(">BBHII", 1, 0, 0, 0x01000000, ch0_at) + struct.pack(">II", 0x01000000, ch0_at + 8) + channel
+    head_body = body + bytes(head1) + head2 + head3
+    head = _pad(b"HEAD" + struct.pack(">I", 0) + head_body, 32)
+    head = head[:4] + struct.pack(">I", len(head)) + head[8:]
+    adpc = _pad(b"ADPC" + struct.pack(">I", 0) + b"".join(struct.pack(">hh", *h) for h in s["seek"]), 32)
+    adpc = adpc[:4] + struct.pack(">I", len(adpc)) + adpc[8:]
+    blocks = bytearray()
+    for b in range(s["blocks"]):
+        piece = s["data"][b * s["block_size"]:(b + 1) * s["block_size"]]
+        blocks += piece if b < s["blocks"] - 1 else _pad(piece, 32)
+    head_at = 0x40
+    adpc_at = head_at + len(head)
+    data_at = adpc_at + len(adpc)
+    data = b"DATA" + struct.pack(">II", 0x20 + len(blocks), 0x18) + bytes(0x14) + bytes(blocks)
+    # the stream info's start of the sound: just past DATA's own 0x20 bytes
+    head = bytearray(head)
+    struct.pack_into(">I", head, 8 + len(body) + 16, data_at + 0x20)
+    size = data_at + len(data)
+    top = (b"RSTM" + struct.pack(">HBBIHH", 0xFEFF, 1, 0, size, 0x40, 2)
+           + struct.pack(">IIIIII", head_at, len(head), adpc_at, len(adpc), data_at, len(data)))
+    return _pad(top, 0x40) + bytes(head) + adpc + data
+
+
+# Wii U and 3DS music (.bfstm "FSTM", big-endian; .bcstm "CSTM", little-
+# endian): a header naming its sections (INFO 0x4000, SEEK 0x4001, DATA
+# 0x4002); INFO holds references to the stream info (codec 2 = DSP ADPCM,
+# rate, length, blocks), the tracks and the channels' predictor pairs; SEEK
+# each block's starting history (little-endian in the big-endian kind too,
+# as Nintendo's tools wrote it); DATA the blocks. Mono, 32 kHz.
+def cstm_file(magic, seconds, rate=32000):
+    e = ">" if magic == b"FSTM" else "<"
+    s = _dsp_stream(rate, 0x2000, seconds)
+    stream_info = struct.pack(e + "BBBBIIIIIIIIIII", 2, 0, 1, 0, rate, 0, len(s["pcm"]), s["blocks"],
+                              s["block_size"], s["per_block"], s["last_used"], s["last_samples"],
+                              s["last_size"], 4, s["per_block"]) + struct.pack(e + "HHI", 0x1F00, 0, 0x18)
+    channels = (struct.pack(e + "I", 1) + struct.pack(e + "HHI", 0x4102, 0, 12)     # one channel, its info at +12
+                + struct.pack(e + "HHI", 0x0300, 0, 8)                              # its DSP ADPCM info at +8
+                + struct.pack(e + "16h", *DSP_COEFS)
+                + struct.pack(e + "HhhHhhH", s["first"], 0, 0, s["first"], 0, 0, 0))
+    refs_len = 24
+    stream_at = refs_len
+    channels_at = stream_at + len(stream_info)
+    refs = (struct.pack(e + "HHI", 0x4100, 0, stream_at) + struct.pack(e + "HHI", 0x0101, 0, 0xFFFFFFFF)
+            + struct.pack(e + "HHI", 0x0101, 0, channels_at))
+    info = _pad(b"INFO" + struct.pack(e + "I", 0) + refs + stream_info + channels, 32)
+    info = info[:4] + struct.pack(e + "I", len(info)) + info[8:]
+    seek = _pad(b"SEEK" + struct.pack(e + "I", 0) + b"".join(struct.pack("<hh", *h) for h in s["seek"]), 32)
+    seek = seek[:4] + struct.pack(e + "I", len(seek)) + seek[8:]
+    blocks = bytearray()
+    for b in range(s["blocks"]):
+        piece = s["data"][b * s["block_size"]:(b + 1) * s["block_size"]]
+        blocks += piece if b < s["blocks"] - 1 else _pad(piece, 32)
+    data = b"DATA" + struct.pack(e + "I", 0x20 + len(blocks)) + bytes(0x18) + bytes(blocks)
+    info_at = 0x40
+    seek_at = info_at + len(info)
+    data_at = seek_at + len(seek)
+    size = data_at + len(data)
+    bom = b"\xfe\xff" if e == ">" else b"\xff\xfe"
+    top = (magic + bom + struct.pack(e + "HIIHH", 0x40, 0x02000000, size, 3, 0)
+           + struct.pack(e + "HHII", 0x4000, 0, info_at, len(info)) + struct.pack(e + "HHII", 0x4001, 0, seek_at, len(seek))
+           + struct.pack(e + "HHII", 0x4002, 0, data_at, len(data)))
+    return _pad(top, 0x40) + info + seek + data
+
+
+# PlayStation sound (.vag, PS1 and PS2 sound effects and voices): "VAGp", a
+# version, the data's size and its rate, big-endian, a name; from 0x30 the
+# PlayStation ADPCM frames, mono, after one silent frame as Sony's tools write.
+def vag_file(seconds, rate=22050):
+    data = bytes(16) + psx_adpcm(_tone(rate, seconds))
+    head = b"VAGp" + struct.pack(">IIII", 0x20, 0, len(data), rate) + bytes(12) + b"offered type".ljust(16, b"\0")
+    return head + data
+
+
+# PlayStation 2 music (.ss2, Sony's PS2 SDK "SShd"/"SSbd"): a little-endian
+# header (codec 0x10 = PlayStation ADPCM, rate, channels, interleave), then
+# the data. Mono here: one channel, 16-byte interleave.
+def ss2_file(seconds, rate=22050):
+    data = psx_adpcm(_tone(rate, seconds))
+    return (b"SShd" + struct.pack("<IIIIIII", 0x18, 0x10, rate, 1, 0x10, 0xFFFFFFFF, 0xFFFFFFFF)
+            + b"SSbd" + struct.pack("<I", len(data)) + data)
+
+
+# PlayStation 3 music and sound (.msf, "MSFC"): a big-endian header (codec
+# 7 = MP3, channels, data size, rate), padded to 0x40, then MPEG audio.
+def wrap_msf(out, tmp):
+    with open(tmp, "rb") as f:
+        mp3 = f.read()
+    head = b"MSFC" + struct.pack(">IIII", 7, 2, len(mp3), 44100) + struct.pack(">I", 0xFFFFFFFF)
+    with open(out, "wb") as f:
+        f.write(_pad(head + bytes(4 * 4), 0x40) + mp3)
+
+
+# xWMA (.xwm, .xwma: Xbox 360 and PC games' music and voices, as Skyrim's and
+# Fallout's): RIFF "XWMA" with a WMA 2 "fmt " chunk, "dpds" (bytes decoded
+# after each packet) and the packets. FFmpeg's WMA 2 encoder writes its
+# packets into a WAV; this moves them into xWMA. Microsoft's xWMA encoder
+# writes no codec data (FFmpeg then assumes the flags it chose); FFmpeg's
+# packets need theirs, so the "fmt " chunk keeps FFmpeg's.
+def wrap_xwma(out, tmp):
+    with open(tmp, "rb") as f:
+        wav = f.read()
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        raise ValueError("FFmpeg wrote no WAV")
+    chunks, i = {}, 12
+    while i + 8 <= len(wav):
+        cid, n = wav[i:i + 4], struct.unpack_from("<I", wav, i + 4)[0]
+        chunks[cid] = wav[i + 8:i + 8 + n]
+        i += 8 + n + (n & 1)
+    fmt, data = chunks[b"fmt "], chunks[b"data"]
+    channels, rate = struct.unpack_from("<HI", fmt, 2)
+    align = struct.unpack_from("<H", fmt, 12)[0]
+    packets = len(data) // align
+    per_packet = 2048 * channels * 2                  # 2048 samples a packet, 16-bit, decoded
+    dpds = b"".join(struct.pack("<I", (k + 1) * per_packet) for k in range(packets))
+    body = (b"XWMA" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"dpds" + struct.pack("<I", len(dpds)) + dpds
+            + b"data" + struct.pack("<I", packets * align) + data[:packets * align])
+    with open(out, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+# Olympus dictation (.dss, Digital Speech Standard: Olympus and Philips
+# voice recorders): a header of 2 blocks of 512 bytes ("\x02dss", author,
+# recording times as YYMMDDhhmmss, the codec at 0x2A4: 2 = LP mode,
+# G.723.1), then 512-byte blocks of a 6-byte block header (where the first
+# frame starts, how many start there) and 506 bytes of G.723.1 frames,
+# which run on across blocks; 0xFF ends the sound.
+def wrap_dss(out, tmp):
+    with open(tmp, "rb") as f:
+        frames = f.read()
+    head = bytearray(1024)
+    head[0:4] = b"\x02dss"
+    head[0x0C:0x1C] = b"TEST".ljust(16, b"\0")
+    head[0x26:0x32] = b"261216100000"
+    head[0x32:0x3E] = b"261216100003"
+    head[0x2A4] = 2
+    head[0x31E:0x31E + 16] = b"offered type".ljust(16, b"\0")
+    stream = frames + b"\xff"
+    starts, at = [], 0   # where each frame starts in the sound (G.723.1: 24, 20, 4 or 1 bytes)
+    while at < len(frames):
+        starts.append(at)
+        at += (24, 20, 4, 1)[frames[at] & 3]
+    body = bytearray()
+    for at in range(0, len(stream), 506):
+        piece = stream[at:at + 506]
+        # Byte 1: where the block's first frame starts, in 16-bit words from
+        # the block's start (past the rest of a frame the block before
+        # began; the 0xFF that ends the sound counts as a start). Byte 2: how
+        # many frames start in the block. FFmpeg 8.0 seeks by byte 1 (mpv
+        # seeks to the start as it begins); newer FFmpeg (the Windows
+        # build's) reads each block's frames by both, so a file with 0 there
+        # plays nothing.
+        first = next((i for i in starts if i >= at), len(frames)) - at
+        count = sum(1 for i in starts if at <= i < at + 506)
+        body += bytes([2, (6 + first) // 2, count, 0, 0, 0]) + piece + b"\xff" * (506 - len(piece))
+    with open(out, "wb") as f:
+        f.write(bytes(head) + bytes(body))
+
+
+# MIDI Sample Dump Standard (.sds: samplers' sounds sent over MIDI, as
+# sample librarians save them): a dump header (F0 7E ch 01: sample number,
+# bit depth, sample period in ns, length, loop points), then data packets
+# of 120 bytes (F0 7E ch 02 n ... checksum F7), each sample as 7-bit
+# bytes, offset binary, most significant bits first. 16-bit, 22.05 kHz.
+def sds_file(seconds, rate=22050):
+    pcm = _tone(rate, seconds)
+
+    def three(v):
+        return bytes([v & 0x7F, (v >> 7) & 0x7F, (v >> 14) & 0x7F])
+
+    period = 1000000000 // rate
+    head = b"\xf0\x7e\x00\x01" + bytes([0, 0, 16]) + three(period) + three(len(pcm)) + three(0) + three(len(pcm) - 1) + b"\x7f\xf7"
+    raw = bytearray()
+    for v in pcm:
+        u = (v + 0x8000) << 5                     # 16 bits, left-justified in three 7-bit bytes
+        raw += bytes([(u >> 14) & 0x7F, (u >> 7) & 0x7F, u & 0x7F])
+    out, n = bytearray(head), 0
+    for at in range(0, len(raw), 120):
+        chunk = raw[at:at + 120].ljust(120, b"\0")
+        pkt = bytes([0x7E, 0, 2, n & 0x7F]) + chunk
+        ck = 0
+        for b in pkt:
+            ck ^= b
+        out += b"\xf0" + pkt + bytes([ck & 0x7F]) + b"\xf7"
+        n += 1
+    return bytes(out)
+
+
+# Astronomy cameras' video (.ser: SharpCap, FireCapture, Lucam Recorder):
+# a 178-byte header ("LUCAM-RECORDER", colour id 100 = RGB, little-endian,
+# width, height, bits per plane, frame count, observer, instrument,
+# telescope, two dates), then the frames as raw pixels. No sound; 25 frames
+# a second, FFmpeg's default for a file with no time stamps.
+def wrap_ser(out, tmp, w=160, h=120):
+    with open(tmp, "rb") as f:
+        rgb = f.read()
+    frames = len(rgb) // (w * h * 3)
+    head = (b"LUCAM-RECORDER" + struct.pack("<IIIIIII", 0, 100, 0, w, h, 8, frames)
+            + b"Video Player".ljust(40, b"\0") + b"offered type test".ljust(40, b"\0") + b"".ljust(40, b"\0")
+            + struct.pack("<QQ", 0, 0))
+    with open(out, "wb") as f:
+        f.write(head + rgb[:frames * w * h * 3])
+
+
+# MythTV recordings (.nuv, NuppelVideo as MythTV wrote it, 2002-2010): a
+# 72-byte header ("MythTVVideo", size, aspect, frame rate as doubles, packet
+# counts), then 12-byte frame headers (kind, compression, key frame, time in
+# ms, length): "D"/"R" the video's codec data, "X" MythTV's extended data
+# (video fourcc DIVX, audio LAME at 44.1 kHz), then "V" video frames and
+# "A" sound frames in time order. MPEG-4 Part 2 and MP3, as MythTV's own
+# encoders recorded them.
+def _nuv_frame(kind, comp, key, ms, payload):
+    return bytes([ord(kind), ord(comp), 0 if key else 1, 0]) + struct.pack("<iI", ms, len(payload)) + payload
+
+
+def wrap_nuv(out, tmp, fps=25, w=320, h=180):
+    """{tmp}: FFmpeg's raw MPEG-4 Part 2; {out}: its MP3, replaced by the .nuv."""
+    with open(tmp, "rb") as f:
+        m4v = f.read()
+    with open(out, "rb") as f:
+        mp3 = f.read()
+    vops = [i for i in range(len(m4v) - 3) if m4v[i:i + 4] == b"\0\0\1\xb6"]
+    if not vops:
+        raise ValueError("FFmpeg wrote no MPEG-4 frames")
+    config = m4v[:vops[0]]
+    frames = [m4v[a:b] for a, b in zip(vops, vops[1:] + [len(m4v)])]
+    head = (b"MythTVVideo\0" + b"0.07\0" + bytes(3) + struct.pack("<iiii", w, h, w, h) + b"P" + bytes(3)
+            + struct.pack("<dd", 1.0 * w / h, float(fps)) + struct.pack("<iiii", -1, -1, -1, 30))
+    ext = struct.pack("<I", 1) + b"DIVX" + b"LAME" + struct.pack("<iii", 44100, 16, 2)
+    body = bytearray(_nuv_frame("D", "R", True, 0, config) + _nuv_frame("X", "0", True, 0, ext.ljust(512, b"\0")))
+    per = -(-len(mp3) // len(frames))
+    for i, frame in enumerate(frames):
+        ms = i * 1000 // fps
+        key = (frame[4] >> 6) == 0                          # an I-VOP
+        body += _nuv_frame("V", "3", key, ms, frame)
+        sound = mp3[i * per:(i + 1) * per]
+        if sound:
+            body += _nuv_frame("A", "3", True, ms, sound)
+    with open(out, "wb") as f:
+        f.write(head + bytes(body))
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -1051,6 +1491,18 @@ def offered(g):
         dict(name="off_flc", file="off_flc.flc", container="Autodesk FLIC animation (.flc, Animator Pro, 3D Studio)",
              vc="FLIC, 256 colours, 25 a second (written byte by byte)", ac="(none)", size=(320, 180),
              data=lambda: flic_file("flc")),
+        # Added 16 December 2026: astronomy cameras, MythTV recordings, raw H.264 as .avc
+        dict(name="off_ser", file="off_ser.ser", container="SER (astronomy cameras: SharpCap, FireCapture)",
+             vc="uncompressed RGB, 160x120, 25 a second (written byte by byte)", ac="(none)", size=(160, 120),
+             steps=[["ffmpeg"] + v(160, 120) + ["-pix_fmt", "rgb24", "-an", "-f", "rawvideo", "{tmp}"], wrap_ser]),
+        dict(name="off_nuv", file="off_nuv.nuv", container="MythTV recording (.nuv, NuppelVideo as MythTV wrote it)",
+             vc="MPEG-4 Part 2 (DIVX)", ac="MP3", size=(320, 180),
+             steps=[["ffmpeg"] + a(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0", "-id3v2_version", "0",
+                                            "-f", "mp3", "{out}"],
+                    ["ffmpeg"] + v() + ["-c:v", "mpeg4", "-q:v", "5", "-bf", "0", "-g", "25", "-an", "-f", "m4v", "{tmp}"],
+                    wrap_nuv]),
+        dict(name="off_avc", file="off_avc.avc", container="raw H.264, named .avc", vc="H.264", ac="(none)",
+             size=(320, 180), args=v() + X264 + ["-an", "-f", "h264"]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -1191,6 +1643,39 @@ def offered(g):
         dict(name="off_aa3", file="off_aa3.aa3", container="Sony ATRAC Audio file (.aa3, OpenMG), PCM inside",
              ac="PCM 16-bit big-endian, 44.1 kHz",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16be", "-f", "s16be", "{tmp}"], wrap_oma_pcm]),
+        # Added 16 December 2026: game music and sound, dictation, samplers
+        dict(name="off_brstm", file="off_brstm.brstm", container="Nintendo BRSTM (.brstm: Wii music)",
+             ac="Nintendo DSP ADPCM, 32 kHz mono (written byte by byte)", data=lambda: brstm_file(g.SOUND_SECONDS)),
+        dict(name="off_bfstm", file="off_bfstm.bfstm", container="Nintendo BFSTM (.bfstm: Wii U and Switch music)",
+             ac="Nintendo DSP ADPCM, 32 kHz mono (written byte by byte)", data=lambda: cstm_file(b"FSTM", g.SOUND_SECONDS)),
+        dict(name="off_bcstm", file="off_bcstm.bcstm", container="Nintendo BCSTM (.bcstm: 3DS music, little-endian)",
+             ac="Nintendo DSP ADPCM, 32 kHz mono (written byte by byte)", data=lambda: cstm_file(b"CSTM", g.SOUND_SECONDS)),
+        dict(name="off_vag", file="off_vag.vag", container="Sony VAG (.vag: PlayStation 1 and 2 sound)",
+             ac="PlayStation ADPCM, 22 kHz mono (written byte by byte)", data=lambda: vag_file(g.SOUND_SECONDS)),
+        dict(name="off_ss2", file="off_ss2.ss2", container="Sony PS2 stream (.ss2, SShd/SSbd)",
+             ac="PlayStation ADPCM, 22 kHz mono (written byte by byte)", data=lambda: ss2_file(g.SOUND_SECONDS)),
+        dict(name="off_msf", file="off_msf.msf", container="Sony MSF (.msf: PlayStation 3 music and sound)", ac="MP3",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0",
+                                                 "-id3v2_version", "0", "-f", "mp3", "{tmp}"], wrap_msf]),
+        dict(name="off_xwm", file="off_xwm.xwm", container="xWMA (.xwm: Xbox 360 and PC games' music and voices)",
+             ac="WMA 2", steps=[["ffmpeg"] + sound(44100) + ["-c:a", "wmav2", "-b:a", "96k", "-f", "wav", "{tmp}"], wrap_xwma]),
+        dict(name="off_xwma", file="off_xwma.xwma", container="xWMA, named .xwma", ac="WMA 2",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "wmav2", "-b:a", "96k", "-f", "wav", "{tmp}"], wrap_xwma]),
+        dict(name="off_aud", file="off_aud.aud", container="Westwood Studios audio (.aud: Command & Conquer)",
+             ac="IMA ADPCM (Westwood), 22 kHz mono", args=sound(22050, "mono") + ["-c:a", "adpcm_ima_ws", "-f", "wsaud"]),
+        dict(name="off_dss", file="off_dss.dss", container="Olympus DSS dictation (.dss, LP mode)", ac="G.723.1, 8 kHz mono",
+             steps=[["ffmpeg"] + sound(8000, "mono") + ["-c:a", "g723_1", "-b:a", "6300", "-f", "g723_1", "{tmp}"], wrap_dss]),
+        dict(name="off_sds", file="off_sds.sds", container="MIDI Sample Dump Standard (.sds: samplers' sounds)",
+             ac="PCM 16-bit, 22 kHz mono, in 7-bit MIDI bytes (written byte by byte)", data=lambda: sds_file(g.SOUND_SECONDS)),
+        dict(name="off_omg", file="off_omg.omg", container="Sony OpenMG audio (.omg, older SonicStage name), MP3 inside",
+             ac="MP3", steps=[["ffmpeg"] + sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0",
+                                                         "-id3v2_version", "0", "-f", "mp3", "{tmp}"], wrap_oma_mp3]),
+        dict(name="off_digi", dur=DIGI_SECONDS, file="off_digi.digi", container="DigiBooster 1.x module (.digi, Amiga)",
+             ac="tracker music (libopenmpt)", data=digi_file),
+        dict(name="off_dbm", dur=DBM_SECONDS, file="off_dbm.dbm", container="DigiBooster Pro module (.dbm, Amiga)",
+             ac="tracker music (libopenmpt)", data=dbm_file),
+        dict(name="off_gdm", dur=GDM_SECONDS, file="off_gdm.gdm", container="General Digital Music module (.gdm, DOS games)",
+             ac="tracker music (libopenmpt)", data=gdm_file),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

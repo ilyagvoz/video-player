@@ -137,18 +137,18 @@ constexpr int kMaxFolders = 50000;
 /// (LeftOut::unread).
 constexpr int kMaxLooksInside = 256;
 
-/// Files under a type name of media that other programs use too (a .ts,
-/// .mts, .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
-/// spreadsheet or web page under such a name is left out of a folder: one
-/// read of 1084 bytes each (media::looksLikeOtherAppsFile()), a round trip on
-/// a network drive. Once this many of one type name and one name shape in
-/// a row in a folder (the digits and hashes in their names aside:
-/// "segment0001.ts", "segment0002.ts") were read and proved not to be
-/// another program's, the rest of that shape in that folder are taken at
-/// their names unread: a saved web stream's thousands of small .ts pieces
-/// cost this many reads, not one each. A file of another shape there (a
-/// "config.ts" after "clip1.ts" to "clip8.ts") is still read, and one that
-/// couldn't be read, or is only in the cloud, counts for nothing.
+/// Files under a type name of media that other programs use too (a .ts, .mts,
+/// .dif, .stm, .skm, .mod, .mpp, .msf or .ser under 16 MB) are looked inside,
+/// so a spreadsheet or web page under such a name is left out of a folder: one
+/// read of 1084 bytes each (media::looksLikeOtherAppsFile()), a round trip on a
+/// network drive. Once this many of one type name and one name shape in a row
+/// in a folder (the digits and hashes in their names aside: "segment0001.ts",
+/// "segment0002.ts") were read and proved not to be another program's, the rest
+/// of that shape in that folder are taken at their names unread: a saved web
+/// stream's thousands of small .ts pieces cost this many reads, not one each. A
+/// file of another shape there (a "config.ts" after "clip1.ts" to "clip8.ts")
+/// is still read, and one that couldn't be read, or is only in the cloud,
+/// counts for nothing.
 constexpr int kSharedNameTrustAfter = 8;
 
 /// The reads of such files (above) that one open or drop, or one look

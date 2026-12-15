@@ -1377,7 +1377,10 @@ private slots:
                                  "Trailer.moov", "MOV00001.MQV", "phone.k3g", "phone.skm", "Show.ogx",
                                  // archives', recorders', Blu-ray 3D's and old
                                  // games' video (format check, 16 December 2026)
-                                 "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc"}) {
+                                 "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc",
+                                 // planetary cameras', MythTV's and raw H.264
+                                 // under its codec's name (16 December 2026)
+                                 "Jupiter_2026-12-16.ser", "1051_20261216.nuv", "cam.avc"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1392,7 +1395,12 @@ private slots:
                                  // Sony's and more trackers' (16 December 2026)
                                  "ring.MMF", "take.sox", "piece.ircam", "call.g722", "SA1.SPH", "drum.avr",
                                  "track.oma", "track.AA3", "tune.nst", "tune.wow", "tune.stk", "tune.m15",
-                                 "Mech8.umx", "tune.okt", "tune.ult", "tune.far", "tune.ptm"}) {
+                                 "Mech8.umx", "tune.okt", "tune.ult", "tune.far", "tune.ptm",
+                                 // game music and sound, dictation, samplers,
+                                 // OpenMG and more trackers' (16 December 2026)
+                                 "STRM_BGM_TITLE.brstm", "Field.bfstm", "BGM_MAP.BCSTM", "se_00.VAG",
+                                 "voice.ss2", "BGM01.MSF", "music.xwm", "music.xwma", "SPEECH.AUD",
+                                 "DS700001.DSS", "kick.sds", "song.omg", "tune.digi", "tune.dbm", "tune.gdm"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -1519,8 +1527,11 @@ private slots:
     // (.stm) and a web page with server-side includes, a Korean phone's 3GP
     // (.skm) and a SketchUp material (a ZIP), a TV recording (.ts) and a
     // TypeScript source, tracker music (.mod) and Go's go.mod, Musepack
-    // (.mpp) and a Microsoft Project plan. Only the media play: the others'
-    // first bytes are text, a ZIP or an Office file. Picked by hand, such a
+    // (.mpp) and a Microsoft Project plan, PS3 game sound (.msf) and
+    // Thunderbird's mail folder summaries, an astronomy camera's video
+    // (.ser) and a Java program's saved objects. Only the media play: the
+    // others' first bytes are text, a ZIP, an Office file or Java's
+    // serialization. Picked by hand, such a
     // file is still tried; a big one, an empty one or one only in the cloud
     // is taken at its name, unread.
     void sharedTypeNamesAreLookedInside()
@@ -1571,6 +1582,24 @@ private slots:
         QVERIFY(write("Summer Evening.mod", trackerSongWithTextStart()));
         QVERIFY(write("song.mpp", QByteArray("MP+\x07", 4) + QByteArray(1020, '\x40')));   // Musepack SV7
         QVERIFY(write("Plan.mpp", QByteArray::fromHex("d0cf11e0a1b11ae1") + QByteArray(504, '\0')));
+        // A PS3 game's sound (MSFC: MP3 inside), and the summary
+        // Thunderbird keeps beside each mail folder (Mork, text).
+        QVERIFY(write("BGM01.msf", QByteArray::fromHex("4d5346430000000700000002000010000000ac44ffffffff")
+                                       + QByteArray(40, '\0') + QByteArray::fromHex("fffb9064") + QByteArray(1020, '\x55')));
+        QVERIFY(write("Inbox.msf", "// <!-- <mdb:mork:z v=\"1.4\"/> -->\n< <(a=c)> // (f=iso-8859-1)\n"
+                                   "  (B8=ns:msg:db:row:scope:dbfolderinfo:all)(80=ns:msg:db:row:scope:msgs:all)\n"
+                                   "  (81=subject)(82=sender)(83=message-id)(84=references)(85=recipients)\n"
+                                   "  (86=date)(87=size)(88=flags)(89=priority)(8A=label)>\n"
+                                   "<(80=Re: the holiday photos)(81=friend@example.com)>\n"));
+        // An astronomy camera's video (SER: an 8-bit RGB frame), and a Java
+        // program's saved objects under the same name.
+        QVERIFY(write("Jupiter.ser", QByteArray("LUCAM-RECORDER")
+                                         + QByteArray::fromHex("0000000064000000000000004000000030000000"
+                                                               "0800000001000000")
+                                         + QByteArray(136, '\0') + QByteArray(64 * 48 * 3, '\x40')));
+        QVERIFY(write("session.ser", QByteArray::fromHex("aced00057372001a636f6d2e6578616d706c652e706c61796572"
+                                                         "2e53657373696f6e00000000000000010200014900056c6576656c"
+                                                         "787000000003")));
         QVERIFY(write("empty.ts", {}));   // nothing to tell by: as before
         // A big one is taken at its name unread (a recording on a network
         // drive costs no round trip): text first, but 16 MB.
@@ -1581,9 +1610,9 @@ private slots:
         }
         // Names no other program shares are read as before: by name alone.
         QVERIFY(write("notes.669", "if this were a song it would play: Composer 669 starts with text\n"));
-        const QStringList media = {"a_movie.xvid", "Capture 01.dif", "empty.ts", "News 2026-12-14.ts", "notes.669",
-                                   "phone.skm", "Recording.ts", "song.mpp", "Summer Evening.mod", "tune.mod",
-                                   "tune.stm"};
+        const QStringList media = {"a_movie.xvid", "BGM01.msf", "Capture 01.dif", "empty.ts", "Jupiter.ser",
+                                   "News 2026-12-14.ts", "notes.669", "phone.skm", "Recording.ts", "song.mpp",
+                                   "Summer Evening.mod", "tune.mod", "tune.stm"};
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
         // So too read in the background, as a dropped folder is.
         QStringList scanned;
@@ -1591,7 +1620,7 @@ private slots:
         QCOMPARE(relative(dir.path(), scanned), media);
 
         // Picked by hand, each is still tried.
-        for (const char *name : {"budget.dif", "page.stm", "Brick.skm", "player.ts"}) {
+        for (const char *name : {"budget.dif", "page.stm", "Brick.skm", "player.ts", "Inbox.msf", "session.ser"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -1599,11 +1628,12 @@ private slots:
         // Beside an opened video: its videos, not a spreadsheet, a page or
         // a material; a spreadsheet opened brings no videos.
         const QStringList videos = {dir.filePath("a_movie.xvid"), dir.filePath("Capture 01.dif"),
-                                    dir.filePath("empty.ts"), dir.filePath("News 2026-12-14.ts"),
-                                    dir.filePath("phone.skm"), dir.filePath("Recording.ts")};
+                                    dir.filePath("empty.ts"), dir.filePath("Jupiter.ser"),
+                                    dir.filePath("News 2026-12-14.ts"), dir.filePath("phone.skm"),
+                                    dir.filePath("Recording.ts")};
         QCOMPARE(media::videosBeside(dir.filePath("Capture 01.dif")), videos);
         QCOMPARE(media::videosBeside(dir.filePath("a_movie.xvid")), videos);
-        for (const char *name : {"budget.dif", "Brick.skm", "player.ts"}) {
+        for (const char *name : {"budget.dif", "Brick.skm", "player.ts", "session.ser"}) {
             const QString one = dir.filePath(QLatin1String(name));
             QCOMPARE(media::videosBeside(one), QStringList{one});
         }
@@ -1634,7 +1664,9 @@ private slots:
                                         QByteArray("\xfe\xff\0<\0h\0t\0m\0l\0>", 14),
                                         QByteArray("PK\x03\x04\x14\0\0\0\x08\0", 10),
                                         QByteArray("PK\x05\x06", 4) + QByteArray(18, '\0'),
-                                        QByteArray::fromHex("d0cf11e0a1b11ae10000000000000000")})
+                                        QByteArray::fromHex("d0cf11e0a1b11ae10000000000000000"),
+                                        QByteArray("// <!-- <mdb:mork:z v=\"1.4\"/> -->\n< <(a=c)>\n"),   // Thunderbird's .msf
+                                        QByteArray::fromHex("aced0005737200") + QByteArray(40, '\0')})   // Java's .ser
             QVERIFY2(media::looksLikeOtherAppsHead(other), other.left(12).toHex().constData());
         // A tracker song whose first 64 bytes are text: its later bytes, or
         // its tag, tell it from a text file that starts the same.

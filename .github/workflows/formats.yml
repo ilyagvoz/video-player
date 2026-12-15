@@ -228,6 +228,9 @@ jobs:
       # With the 364 clips of 16 December 2026 (22 more offered types), the
       # same Docker, 10 lanes, on a machine busy with a build: 159 s, against
       # 146 s for the 342 before them at the same time (about 9% more).
+      # With the 382 clips of later that day (18 more offered types), the
+      # same Docker, 10 lanes, two runs each: 106 and 109 s, against 105 and
+      # 104 s for the 364 before them.
       # A lane still playing 3 min 40 s after the job began is stopped
       # (--stop-at), and the step fails naming it and the clip it was
       # playing, with its log, inside the

@@ -58,6 +58,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // recordings (MPEG-2 PES); Blu-ray 3D's .ssif (MPEG-TS); Autodesk
         // FLIC animation (.fli, .flc: DOS games' and 3D Studio's)
         "mj2", "vdr", "ssif", "fli", "flc",
+        // amateur astronomers' planetary cameras' SER sequences (.ser),
+        // MythTV and NuppelVideo recordings (.nuv), raw H.264 under its
+        // codec's own name (.avc)
+        "ser", "nuv", "avc",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -93,6 +97,15 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // corpora (NIST SPHERE), Atari and Mac samplers (AVR), Sony's
         // OpenMG files (.oma, .aa3)
         "mmf", "sox", "ircam", "g722", "sph", "avr", "oma", "aa3",
+        // game music and sound: Nintendo's streams (Wii's .brstm, Wii U's
+        // and Switch's .bfstm, 3DS's .bcstm), PlayStation's ADPCM (.vag,
+        // .ss2) and PS3's .msf, Xbox's xWMA (.xwm, .xwma), Westwood's .aud
+        // (Command & Conquer); Olympus and Philips dictation recorders
+        // (.dss); MIDI samplers' Sample Dump Standard (.sds); OpenMG's
+        // other name (.omg); Amiga and DOS trackers: Digi Booster (.digi),
+        // DigiBooster Pro (.dbm), General Digital Music (.gdm)
+        "brstm", "bfstm", "bcstm", "vag", "ss2", "msf", "xwm", "xwma", "aud", "dss", "sds",
+        "omg", "digi", "dbm", "gdm",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -146,11 +159,14 @@ QString baseName(const QString &path);
 // SketchUp material; MPEG transport streams (.ts) and TypeScript sources or
 // Qt translations; camcorders' AVCHD clips (.mts) and TypeScript's ES
 // module sources; tracker music and camcorders' MPEG-2 (.mod) and Go's
-// "go.mod"; Musepack (.mpp) and a Microsoft Project plan. A folder's or
-// neighbour's file under such a name is looked inside (SharedNameLooks).
+// "go.mod"; Musepack (.mpp) and a Microsoft Project plan; PS3 game sound
+// (.msf) and Thunderbird's mail folder summaries (Mork text, beside each
+// mail folder); astronomy cameras' SER video (.ser) and Java's serialized
+// objects. A folder's or neighbour's file under such a name is looked
+// inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
-    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mts", "mod", "mpp"};   // never destroyed, as above
+    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mts", "mod", "mpp", "msf", "ser"};   // never destroyed, as above
     return set;
 }
 

@@ -123,7 +123,9 @@ ENGINES_CANT_PLAY = {}
 # built on Linux, decoded to the end with no error. The Mac pins' mpv
 # itself was not built for this group: these files go through FFmpeg's
 # demuxers and decoders alone (and libopenmpt's, for the tracker music).
-# The fourth group, on 16 December 2026, the same three ways.
+# The fourth group, on 16 December 2026, the same three ways. The fifth
+# group later that day the same three ways (game music and sound,
+# dictation, samplers, astronomy cameras, MythTV, more trackers).
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -136,6 +138,7 @@ PLAYED_ON_BOTH = set("""
     m1a m2a mpga wave rf64 latm loas a52 f4a f4b isma mptm stm 669 mtm
     mj2 vdr ssif fli flc
     mmf sox ircam g722 sph avr oma aa3 nst wow stk m15 umx okt ult far ptm
+    ser nuv avc brstm bfstm bcstm vag ss2 msf xwm xwma aud dss sds omg digi dbm gdm
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

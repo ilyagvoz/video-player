@@ -36,8 +36,9 @@ constexpr int kOtherAppsSniffBytes = 1084;
 
 /// True if `head`, the start of a file, is plainly another program's: text
 /// (a spreadsheet saved as DIF, a web page, a program's source, in UTF-8 or
-/// UTF-16), a ZIP (a SketchUp material, an Office document) or an Office
-/// compound file (a Microsoft Project plan). No video or song starts so, of
+/// UTF-16), a ZIP (a SketchUp material, an Office document), an Office
+/// compound file (a Microsoft Project plan) or Java's serialized objects (a
+/// .ser a Java program saved). No video or song starts so, of
 /// the formats whose type names those programs use too. Text in UTF-8 is
 /// text through all of `head`, without a tracker song's tag: a tracker
 /// song (.mod) can start with 64 bytes of text, its title and a first

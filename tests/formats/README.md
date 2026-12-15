@@ -473,6 +473,30 @@ twice), Asterisk's raw .sln (Visual Studio's solutions share the name), and
 raw G.711 (.ul, .al: FFmpeg reads them at 44.1 kHz, not the 8 kHz they
 hold).
 
+Added later on 16 December 2026: 18 more, each newly offered (Open dialog,
+folder reading, "Open with" on Windows and Mac) and each with a sample here
+(video 1 s, sound 3 s; the run played for 106 and 109 s with them, against
+105 and 104 s before, in Ubuntu 26.04 Docker with 10 lanes). With the app's sound off (`aid=no`) all 15 sound
+samples and the MythTV recording fail; with its video off (`vid=no`) all 3
+video samples fail.
+
+| Video | Audio-only |
+|---|---|
+| Astronomy cameras' SER (.ser: SharpCap, FireCapture; raw RGB frames, written byte by byte) | Nintendo's game music: Wii's .brstm, Wii U's and Switch's .bfstm, 3DS's .bcstm (DSP ADPCM, encoded here, as no free tool writes it) |
+| MythTV recordings (.nuv: NuppelVideo as MythTV wrote it, MPEG-4 Part 2 and MP3, written byte by byte) | PlayStation sound: .vag and PS2's .ss2 (PlayStation ADPCM, encoded here), PS3's .msf (MP3 inside) |
+| Raw H.264 under its codec's name (.avc) | Xbox and PC games' xWMA (.xwm, .xwma: WMA 2); Westwood's .aud (Command & Conquer: IMA ADPCM) |
+| | Olympus and Philips dictation (.dss: G.723.1, the recorders' LP mode); MIDI Sample Dump Standard (.sds: samplers' sounds, 16-bit) |
+| | Sony OpenMG's older name (.omg, MP3 inside) |
+| | Tracker music written byte by byte: Digi Booster (.digi) and DigiBooster Pro (.dbm), both Amiga; General Digital Music (.gdm: DOS games' songs, converted by BWSB's 2GDM) |
+
+Two of these names are other programs' too, so a folder's file under them
+is looked inside, as .ts and .dif are: Thunderbird keeps a mail folder's
+summary as .msf (text), and Java programs save objects as .ser (they start
+AC ED 00 05). Tried and left out: Ada sources share .ads, Switch packages
+.nsp, genealogy files .paf; KuGou's .kux holds its video 15 MB into the
+file, too big a sample; QCELP voice memos (.qcp) have no free encoder;
+LC3 (Bluetooth LE Audio) is still not decoded by the Mac's FFmpeg.
+
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
