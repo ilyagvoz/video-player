@@ -13,7 +13,10 @@ class QFileInfo;
 namespace media {
 
 /// True if the file name has an extension of a video or audio format libmpv
-/// plays. Case-insensitive; the path need not exist.
+/// plays. Case-insensitive; the path need not exist. Under VDR's type name
+/// (.vdr) only a recording's pieces, 001.vdr to 255.vdr: the recorder's own
+/// files beside them (index.vdr, info.vdr, marks.vdr, resume.vdr,
+/// summary.vdr) are known not to be media (isKnownNonMedia()).
 bool hasMediaExtension(const QString &fileName);
 
 /// The same for video formats only.
@@ -63,8 +66,10 @@ bool namesOnlyFiles(const QStringList &paths);
 bool anyFolder(const QStringList &paths);
 
 /// True for files that are certainly not something to play: pictures,
-/// subtitles, text, documents, archives, programs, and dot files (such as
-/// macOS's ".DS_Store" and "._name" resource-fork shadows). Case-insensitive.
+/// subtitles, text, documents, archives, programs, dot files (such as
+/// macOS's ".DS_Store" and "._name" resource-fork shadows), and a VDR
+/// recording's own files under its type name (index.vdr, info.vdr, ...: all
+/// but the pieces, see hasMediaExtension()). Case-insensitive.
 bool isKnownNonMedia(const QString &fileName);
 
 /// Of what was opened or dropped, the names of the files certainly not

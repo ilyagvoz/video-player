@@ -9,7 +9,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
 
 1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 219
    sample files, 1–3 seconds each (about 80 MB in all), plus on CI one of
-   every other type the app offers (107 more, below), and copies 10
+   every other type the app offers (129 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
    `samples/README.md`): video in many containers and codecs, audio-only
    files, and the rarer and damaged files that commonly trip players up (see
@@ -410,9 +410,9 @@ shows the first piece's length). mpv's own remedy
 other TS file after a seek back, so it isn't turned on.
 
 Every other file type the app offers (`offered_clips.py`, made only with
-`--offered`, as the Linux CI check does; 1–3 s each, 107 files, about 50 s of
+`--offered`, as the Linux CI check does; 1–3 s each, 129 files, about 60 s of
 the run): the Open dialog and folder reading take every type in
-`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 155, and the list
+`mediaExtensions()` (src/playlist/MediaFiles.cpp), about 177, and the list
 above samples only some of them. So a type the app offers but no engine
 plays fails here, as raw Dirac (.drc) would have (it was offered until
 11 December 2026: mpv drops all its frames). With `--offered`, or alone as
@@ -453,6 +453,25 @@ Tried and left out: the Amiga's IFF 8SVX (.8svx .svx). Both engines'
 FFmpeg reads a file's whole sound as one packet, so mpv answers nothing
 while it plays (the check saw no position for 2.9 s of a 3 s file), and
 the seek bar couldn't follow it.
+
+Added 16 December 2026: 22 more, each newly offered (Open dialog, folder
+reading, "Open with" on Windows and Mac) and each with a sample here.
+
+| Video | Audio-only |
+|---|---|
+| Motion JPEG 2000 (.mj2: archives, digital cinema masters; JPEG 2000 and PCM in QuickTime, brand mjp2) | Yamaha SMAF ringtones (.mmf: Yamaha ADPCM); SoX's own format (.sox); IRCAM sound files (.ircam: 32-bit float) |
+| Linux VDR recordings (.vdr: MPEG-2 PES packets with no pack headers, as VDR wrote them until 2008) | Raw G.722 (.g722: wideband phone calls, Asterisk); NIST SPHERE (.sph: TIMIT and other speech corpora, written with its text header) |
+| Blu-ray 3D's .ssif (MPEG-TS with 192-byte packets; the sample holds a base view alone, as no free encoder writes MVC) | Audio Visual Research (.avr: Atari and Mac samplers; sox) |
+| Autodesk FLIC (.fli: 64-level colours, 1/70 s ticks; .flc: 256 colours, milliseconds), written byte by byte | Sony OpenMG (.oma with MP3 inside, .aa3 with PCM inside: Sony's own files mostly hold ATRAC3, which no free encoder writes; FFmpeg decodes it, untested here; protected files don't play) |
+| | Tracker music written byte by byte: NoiseTracker (.nst), Mod's Grave (.wow: 8 channels under the M.K. tag, told apart by size), Ultimate Soundtracker (.stk) and Soundtracker 2 (.m15), Unreal Tournament's music packages (.umx, an Impulse Tracker song inside), Oktalyzer (.okt), UltraTracker (.ult), Farandole Composer (.far), PolyTracker (.ptm) |
+
+Tried and left out: Macintosh HCOM (.hcom). Both engines' FFmpeg reads it,
+but mpv's first seek back to the start fails on it and the file then ends
+with nothing played. Left out on purpose: GoPro's and DJI's low-resolution
+copies (.lrv, .lrf: the app skips them, as each would play its clip
+twice), Asterisk's raw .sln (Visual Studio's solutions share the name), and
+raw G.711 (.ul, .al: FFmpeg reads them at 44.1 kHz, not the 8 kHz they
+hold).
 
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).

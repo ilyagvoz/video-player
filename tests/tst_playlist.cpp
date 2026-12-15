@@ -1321,7 +1321,9 @@ private slots:
         const QStringList lists = {"*.m3u", "*.m3u8", "*.pls", "*.cue"};   // opened, not read from folders
         for (const QString &p : patterns) {
             QVERIFY2(p.startsWith("*.") && p == p.toLower(), qPrintable(p));
-            QVERIFY2(media::hasMediaExtension("x" + p.mid(1)) != lists.contains(p), qPrintable(p));
+            // (a name of three digits: of VDR's type name, only a
+            // recording's pieces, 001.vdr to 255.vdr, are media)
+            QVERIFY2(media::hasMediaExtension("001" + p.mid(1)) != lists.contains(p), qPrintable(p));
         }
     }
 
@@ -1372,7 +1374,10 @@ private slots:
                                  // more names of the containers the app plays
                                  // (format check, 15 December 2026)
                                  "Capture 01.dif", "movie.XVID", "talk.gvi", "lecture.ismv", "clip.wm",
-                                 "Trailer.moov", "MOV00001.MQV", "phone.k3g", "phone.skm", "Show.ogx"}) {
+                                 "Trailer.moov", "MOV00001.MQV", "phone.k3g", "phone.skm", "Show.ogx",
+                                 // archives', recorders', Blu-ray 3D's and old
+                                 // games' video (format check, 16 December 2026)
+                                 "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1382,7 +1387,12 @@ private slots:
                                  // older and rarer names (15 December 2026)
                                  "track.m1a", "track.m2a", "song.mpga", "Take 4.wave", "Take 5.RF64",
                                  "radio.latm", "radio.loas", "film.a52", "song.f4a", "book.f4b", "talk.isma",
-                                 "tune.mptm", "tune.stm", "tune.669", "tune.mtm"}) {
+                                 "tune.mptm", "tune.stm", "tune.669", "tune.mtm",
+                                 // ringtones, sound tools', speech corpora's,
+                                 // Sony's and more trackers' (16 December 2026)
+                                 "ring.MMF", "take.sox", "piece.ircam", "call.g722", "SA1.SPH", "drum.avr",
+                                 "track.oma", "track.AA3", "tune.nst", "tune.wow", "tune.stk", "tune.m15",
+                                 "Mech8.umx", "tune.okt", "tune.ult", "tune.far", "tune.ptm"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -2953,6 +2963,100 @@ private slots:
                                  "clip.mp4_original", "clip.mp4~", "clip.mks"})
             QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/clip_160x90.mp4"), dir.filePath(QLatin1String(name))));
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), QStringList({"clip.mp4"}));
+    }
+
+    // A Linux VDR recording (VDR before 1.7) as the recorder leaves it:
+    // the film in pieces, 001.vdr to 255.vdr, beside its own files under
+    // the same type name (VDR's man page: index.vdr and resume.vdr binary,
+    // info.vdr and marks.vdr text, summary.vdr before 1.3.25). Only the
+    // pieces play; the rest would each fail as "Can't play".
+    void vdrRecordingFolderListsOnlyItsPieces()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString rec = tmp.path() + "/Show/2008-01-01.20.15.50.99.rec";
+        QVERIFY(QDir().mkpath(rec));
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(rec + "/" + QLatin1String(name));
+            QVERIFY2(f.open(QIODevice::WriteOnly), name);
+            f.write(bytes);
+        };
+        const QByteArray pes("\x00\x00\x01\xE0\x07\xEC\x81\x80", 8);   // an MPEG video packet's start
+        write("001.vdr", pes);
+        write("002.vdr", pes);
+        write("010.vdr", pes);
+        write("index.vdr", QByteArray("\x00\x00\x00\x00\x01\x01\x00\x00", 8));
+        write("resume.vdr", QByteArray("\x10\x27\x00\x00", 4));
+        write("info.vdr", "C S19.2E-1-1079-28006 ZDF\nE 1234 1199214900 2700 4E 10\nT Show\nE\nV 1199214900\n");
+        write("marks.vdr", "0:00:12.10 \n0:44:50.05 \n");
+        write("summary.vdr", "Show\n\nWhat it was about.\n");
+        const QStringList pieces{"001.vdr", "002.vdr", "010.vdr"};
+        // Dropped or opened as a folder, or the folder above it
+        QCOMPARE(relative(rec, media::expandPaths({rec})), pieces);
+        QCOMPARE(relative(rec, media::expandPaths({tmp.path() + "/Show"})), pieces);
+        // Opened as files: the recorder's own are told of as not media
+        QStringList all;
+        for (const char *name : {"001.vdr", "index.vdr", "info.vdr", "marks.vdr", "resume.vdr", "summary.vdr"})
+            all.append(rec + "/" + QLatin1String(name));
+        QCOMPARE(relative(rec, media::expandPaths(all)), QStringList{"001.vdr"});
+        QCOMPARE(media::namedNotMedia(all), QStringList({"index.vdr", "info.vdr", "marks.vdr", "resume.vdr", "summary.vdr"}));
+        QVERIFY(media::namesOnlyFiles(all));
+        // One piece opened brings the others, not the recorder's files
+        QCOMPARE(relative(rec, media::videosBeside(rec + "/002.vdr")), pieces);
+
+        // By name alone, in any case: 001 to 255, three digits
+        for (const char *name : {"001.vdr", "002.VDR", "099.Vdr", "255.vdr", "/video/x.rec/128.vdr"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+            QVERIFY2(!media::isKnownNonMedia(name), name);
+        }
+        for (const char *name : {"index.vdr", "INFO.VDR", "marks.vdr", "resume.vdr", "summary.vdr", "000.vdr",
+                                 "256.vdr", "999.vdr", "01.vdr", "0001.vdr", "1.vdr", "a01.vdr", "film.vdr"}) {
+            QVERIFY2(!media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+            QVERIFY2(media::isKnownNonMedia(name), name);
+        }
+    }
+
+    // A Blu-ray 3D disc copied to a drive: each 3D film is there twice, as
+    // BDMV/STREAM/00001.m2ts (what a 2D player plays) and as
+    // BDMV/STREAM/SSIF/00001.ssif (the same film with the second eye's
+    // picture woven in, bigger). A dropped disc lists each film once.
+    void blurayThreeDFolderListsEachFilmOnce()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString disc = tmp.path() + "/FILM_3D";
+        for (const char *name : {"BDMV/index.bdmv", "BDMV/MovieObject.bdmv", "BDMV/PLAYLIST/00000.mpls",
+                                 "BDMV/CLIPINF/00001.clpi", "BDMV/CLIPINF/00002.clpi", "BDMV/BACKUP/index.bdmv",
+                                 "BDMV/STREAM/00001.m2ts", "BDMV/STREAM/00002.m2ts", "BDMV/STREAM/00003.M2TS",
+                                 "BDMV/STREAM/SSIF/00001.ssif", "BDMV/STREAM/SSIF/00003.SSIF",
+                                 // no 2D copy beside it: the 3D one is the only one
+                                 "BDMV/STREAM/SSIF/00004.ssif", "CERTIFICATE/id.bdmv"})
+            touch(disc, QLatin1String(name));
+        const QStringList once{"BDMV/STREAM/00001.m2ts", "BDMV/STREAM/00002.m2ts", "BDMV/STREAM/00003.M2TS",
+                               "BDMV/STREAM/SSIF/00004.ssif"};
+        QCOMPARE(relative(disc, media::expandPaths({disc})), once);
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/BDMV"})), once);
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/BDMV/STREAM"})), once);
+        // The SSIF folder dropped by itself: the 3D copies are what was asked for
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/BDMV/STREAM/SSIF"})),
+                 QStringList({"BDMV/STREAM/SSIF/00001.ssif", "BDMV/STREAM/SSIF/00003.SSIF", "BDMV/STREAM/SSIF/00004.ssif"}));
+        // The film picked by name with its disc still plays once, where picked
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/BDMV/STREAM/00001.m2ts", disc})),
+                 QStringList({"BDMV/STREAM/00001.m2ts", "BDMV/STREAM/00002.m2ts", "BDMV/STREAM/00003.M2TS",
+                              "BDMV/STREAM/SSIF/00004.ssif"}));
+        // Outside a disc too: a .ssif is the copy of the .m2ts of its name,
+        // in any case, in the folder above, and only of that one; another
+        // type under that name is a film of its own
+        const QString other = tmp.path() + "/Films";
+        touch(other, "Trip.m2ts");
+        touch(other, "3D/trip.SSIF");
+        touch(other, "3D/Trip.mkv");
+        touch(other, "3D/Concert.ssif");
+        touch(other, "3D/More/Trip.ssif");
+        QCOMPARE(relative(other, media::expandPaths({other})),
+                 QStringList({"Trip.m2ts", "3D/Concert.ssif", "3D/Trip.mkv", "3D/More/Trip.ssif"}));
     }
 
     // A camera card: hundreds of raw photos and their edit files beside a

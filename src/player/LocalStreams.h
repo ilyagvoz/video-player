@@ -140,6 +140,21 @@ bool isMotionJpegFileName(const QString &path);
 /// otherwise and keeps FFmpeg's own guess. Reads the file's first bytes.
 bool isRawMotionJpeg(const QString &path);
 
+/// FFmpeg's reader for a file of a format FFmpeg is too unsure of to
+/// name by itself, or "" for any other. FFmpeg finds both by their first
+/// bytes, but gives each a score of 25, one short of what mpv takes a
+/// guess at (26): mpv then opened neither ("unrecognized file format"), on
+/// every engine the app ships. So the reader is named by the file's name
+/// and first bytes together:
+///   - .avr, starting "2BIT": Audio Visual Research sound (Atari and Mac
+///     samplers), FFmpeg's "avr";
+///   - .vdr, starting with an MPEG video or sound packet (00 00 01, then
+///     E0-EF, C0-DF or BD): a Linux VDR recording, MPEG-2 packets one after
+///     another with none of a program stream's pack headers, FFmpeg's
+///     "mpeg" (its program stream reader, which reads them).
+/// Reads the file's first 4 bytes, and only for those two names.
+QString weaklyFoundFormat(const QString &path);
+
 /// Whether `path` is named as raw Dirac video (.drc: Dirac or SMPTE VC-2
 /// pictures one after another, with nothing around them, as the BBC's
 /// Dirac tools and FFmpeg's VC-2 encoder write them).

@@ -55,6 +55,19 @@ constexpr uint64_t kOnPreloadedHook = 2;
 // Route::holdAll: kHoldAllBytes.)
 constexpr char kWholeFileReadahead[] = "86400";
 
+enum class WeakSuffix { None, Avr, Vdr };
+
+// The names of weaklyFoundFormat()'s files.
+WeakSuffix weakSuffix(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QLatin1String("avr"))
+        return WeakSuffix::Avr;
+    if (suffix == QLatin1String("vdr"))
+        return WeakSuffix::Vdr;
+    return WeakSuffix::None;
+}
+
 // The file names a stream may be for, by name alone: anything else is
 // opened as it is without a look inside.
 bool mayGoThroughAStream(const QString &path)
@@ -62,7 +75,8 @@ bool mayGoThroughAStream(const QString &path)
     return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
-           || isRawDiracFileName(path) || isOggSoundFileName(path) || tsjoin::isTsFileName(path);
+           || isRawDiracFileName(path) || isOggSoundFileName(path) || tsjoin::isTsFileName(path)
+           || weakSuffix(path) != WeakSuffix::None;
 }
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -111,6 +125,8 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     }
     if (isMotionJpegFileName(path) && isRawMotionJpeg(path))
         route.lavfFormat = QStringLiteral("mjpeg");
+    else if (const QString weak = weaklyFoundFormat(path); !weak.isEmpty())
+        route.lavfFormat = weak;
     if (QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0 && isSoundOnlyRoq(path))
         route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
     if (isIamfFileName(path))
@@ -395,6 +411,25 @@ bool isSoundOnlyRoq(const QString &path)
         at += 8 + qint64(le(chunk, 2, 4));
     }
     return sound > 0;
+}
+
+QString weaklyFoundFormat(const QString &path)
+{
+    const WeakSuffix kind = weakSuffix(path);
+    if (kind == WeakSuffix::None)
+        return {};
+    QFile file;
+    if (!openToRead(file, path))
+        return {};
+    const QByteArray head = file.read(4);
+    if (head.size() < 4)
+        return {};
+    if (kind == WeakSuffix::Avr)
+        return head == "2BIT" ? QStringLiteral("avr") : QString();
+    const quint8 id = quint8(head[3]);
+    const bool packet = head.startsWith(QByteArray("\x00\x00\x01", 3))
+                        && ((id >= 0xe0 && id <= 0xef) || (id >= 0xc0 && id <= 0xdf) || id == 0xbd);
+    return packet ? QStringLiteral("mpeg") : QString();
 }
 
 bool isRawMotionJpeg(const QString &path)
