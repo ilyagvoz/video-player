@@ -597,6 +597,12 @@ private slots:
         QTest::newRow("no bars, fading in from black") << "bars_none_fade_in.mp4" << QMargins();
         QTest::newRow("dark scene, no bars") << "bars_dark_scene.mp4" << QMargins();
         QTest::newRow("solid colour, one keyframe") << "color_160x90.mp4" << QMargins();
+        // Frames as stored, in their own pixels: the bars above and below
+        // whether the file says to turn the picture or to show its pixels
+        // wider or taller (mpv 0.41 took the stretched picture: no trim).
+        QTest::newRow("letterbox, turned 90 degrees") << "bars_letterbox_rotated90.mp4" << QMargins(0, 46, 0, 46);
+        QTest::newRow("letterbox, wide pixels") << "bars_letterbox_widepixels.mp4" << QMargins(0, 46, 0, 46);
+        QTest::newRow("letterbox, tall pixels") << "bars_letterbox_tallpixels.mp4" << QMargins(0, 46, 0, 46);
         // Shots from a camera that stands still, with black in the scene
         // where a bar could be: black above only (a night sky; the sky over
         // a logo), or all round the same picture in every frame (a painting

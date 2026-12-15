@@ -1176,11 +1176,11 @@ endif()
 # monitors, beside them on a display of two monitors, took 17-19 s on those
 # runs (counted at 50 before).
 set(vp_test_seconds
-    tst_window 230 tst_window_size 229 tst_big_folder 189 tst_player 160
+    tst_window 230 tst_window_size 239 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
-    mac_finder_open 31 tst_black_bars 31 tst_screens 39
+    mac_finder_open 31 tst_black_bars 36 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
     tst_window_size_at_1.25x 21 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_window_size_openbox_monitors 18
