@@ -123,6 +123,14 @@ public:
     /// waits long, and well before the check after a monitor change
     /// (kScreenSettleMs) and the check after a Fit (kVerifyDelayMs).
     static constexpr int kFrameWaitMs = 200;
+    /// After a Fit made without a normal window's frame (its wait ran out),
+    /// how often, and how long, the player looks whether the window has
+    /// got it since (refitForLateFrame()). The window manager may give it
+    /// back with the window's geometry unchanged, so no move or resize says
+    /// so; on a busy computer the player heard openbox's 0.6-0.8 s after it
+    /// was sent, well after the check after the Fit.
+    static constexpr int kFrameToComePollMs = 100;
+    static constexpr int kFrameToComeMs = 10000;
 
     /// Rule 3, before the window is first shown: sets its geometry to the
     /// remembered one (or the default size, centred on the primary screen).
@@ -306,6 +314,11 @@ private:
     bool isFrameOfStateLeft(const QMargins &frame) const;
     bool isNormalFrame(const QMargins &live) const;
     void onFrameMaybeBack();
+    /// After a Fit made without a normal window's frame (m_frameToCome),
+    /// once the window has one: fits once more with it if the window keeps
+    /// the Fit's size and place, so that it, frame included, is as large
+    /// as the screen allows and on it. True if it did.
+    bool refitForLateFrame();
     QMargins marginsForFit() const;
     QMargins chrome() const;
     QMargins fitChrome() const;
@@ -341,6 +354,16 @@ private:
     // state: the window manager has given its answer, frame included.
     bool m_placedSinceStateLeft = false;
     bool m_frameWaitOver = false;   // the Fit's wait for the frame ran out
+    // The last Fit was made while the window still had the frame of the
+    // state it left (m_frameToComeFrom): its wait for a normal window's
+    // frame ran out. The window manager may give that frame only after
+    // the check after the Fit (kVerifyDelayMs). Until another frame
+    // comes, or another Fit, state change or drop, its arrival fits once
+    // more (refitForLateFrame()).
+    bool m_frameToCome = false;
+    QMargins m_frameToComeFrom;
+    QTimer m_frameToComeTimer;          // looks for it (kFrameToComePollMs)
+    QElapsedTimer m_frameToComeSince;   // ... up to kFrameToComeMs after the Fit
     // The wait ran out; the window system's news that came meanwhile is
     // heard before the Fit goes ahead without the frame (m_frameTimer).
     bool m_frameWaitEnding = false;
