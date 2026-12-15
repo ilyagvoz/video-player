@@ -177,6 +177,23 @@ ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" -c:v libvpx-vp9 -crf 50 -
 # with 4:3 pixels, shown 1920x1080)
 ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
 ffmpeg -f lavfi -i "$C:size=1440x1080:rate=5:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
+# A phone's full HD video, stored 1920x1080 with a note to turn it either
+# way (back and front camera); and a 4:3 picture whose MP4 says it is 16:9
+# in its pasp box alone (the H.264 stream says nothing of its pixels)
+ffmpeg -f lavfi -i "$C:size=1920x1080:rate=5:duration=2" $V phone1080.mp4
+ffmpeg -display_rotation 90 -i phone1080.mp4 -c copy color_1920x1080_rotated90.mp4
+ffmpeg -display_rotation 270 -i phone1080.mp4 -c copy color_1920x1080_rotated270.mp4
+ffmpeg -f lavfi -i "$C:size=640x480:rate=5:duration=2" $V plain43.mp4
+ffmpeg -i plain43.mp4 -c copy -aspect 16:9 color_640x480_flagged169.mp4
+# The letterboxed film (bars_letterbox.mp4, below) turned by a note, and
+# with pixels not square (in the H.264 stream and the MP4's pasp box, as a
+# camera writes them), for Fit's trim of the bars
+ffmpeg -display_rotation 90 -i bars_letterbox.mp4 -c copy bars_letterbox_rotated90.mp4
+ffmpeg -display_rotation 270 -i bars_letterbox.mp4 -c copy bars_letterbox_rotated270.mp4
+ffmpeg -i bars_letterbox.mp4 -c copy -bsf:v h264_metadata=sample_aspect_ratio=4/3 wide.mp4
+ffmpeg -i wide.mp4 -c copy bars_letterbox_widepixels.mp4
+ffmpeg -i bars_letterbox.mp4 -c copy -bsf:v h264_metadata=sample_aspect_ratio=3/4 tall.mp4
+ffmpeg -i tall.mp4 -c copy bars_letterbox_tallpixels.mp4
 
 # The picture changes size part-way: one H.264 stream in MPEG-TS, 2 s at
 # 640x360, then 20 s at 480x360 (long, so a test sees the second size).
@@ -328,6 +345,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | color_640x360.webm | 640x360 as VP9 in WebM |
 | color_720x576_43pixels.mp4 | 4:3 PAL DVD: 720x576 with 16:15 pixels, shown 768x576 |
 | color_1440x1080_anamorphic.mp4 | HDV camcorder: 1440x1080 with 4:3 pixels, shown 1920x1080 |
+| color_1920x1080_rotated90.mp4, color_1920x1080_rotated270.mp4 | a phone's full HD video: stored 1920x1080, turned 90° or 270° by its display matrix, shown 1080x1920 |
+| color_640x480_flagged169.mp4 | a 4:3 picture whose MP4 pasp box alone says 16:9 (4:3 pixels): shown 853x480 |
 | color_640x360_then_480x360.ts | MPEG-TS whose picture changes from 640x360 to 480x360 after 2 s |
 | crop_mp4_clap.mp4 | MP4 storing 640x480, four colours between 60-line black bars, with a clean aperture box: shows 640x360 (tst_container_crop, tst_player, tst_window_size) |
 | crop_mkv_pixelcrop.mkv | the same in Matroska, with PixelCrop 60 top and bottom |
@@ -361,6 +380,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | hdr_sdr10_untagged.mkv | the SDR picture as 10-bit HEVC with no colour tags and no HDR metadata (BT.601 matrix, as mpv assumes for its size) |
 | hdr_dv84.mp4 | hdr_hlg's stream in MP4 with a Dolby Vision 8.4 configuration record (needs GPAC's MP4Box to make; no Dolby Vision metadata in the stream) |
 | hdr_dv5.mp4 | Dolby Vision profile 5, as streaming services send it: hdr_pq's picture in Dolby's IPTPQc2 colour space (10-bit HEVC, full range, no colour tags) with a profile 5 RPU in every frame, in MP4 (dvh1). Shows hdr_pq's picture only where the player applies Dolby Vision (mpv's gpu-next renderer), else green and purple (needs dovi_tool, x265 and MP4Box to make) |
+| bars_letterbox_rotated90.mp4, bars_letterbox_rotated270.mp4 | bars_letterbox.mp4 turned by its display matrix: shown 360x640, the bars at its sides (tst_window_size). About 7 KB each |
+| bars_letterbox_widepixels.mp4, bars_letterbox_tallpixels.mp4 | bars_letterbox.mp4 with 4:3 or 3:4 pixels (H.264 stream and pasp box): shown 853x360 or 640x480; trimmed, the picture keeps its pixels' shape (tst_window_size). About 7 KB each |
 | bars_letterbox.mp4 | H.264 640x360, 6 s at 5 frames a second: a 2.39:1 picture (640x268) with 46 black rows above and below it, burnt in, as many films are stored (Fit trims them: tst_black_bars, tst_window_size). About 7 KB. This and the nine below are written by `python3 make_bar_clips.py` (needs numpy, ffmpeg with libx265, and mkvmerge) |
 | bars_pillarbox.mp4 | the same with a 4:3 picture (480x360) and 80 black columns at each side. About 8 KB |
 | bars_fade_in.mp4 | the letterboxed film starting with 2 s of fade from black. About 8 KB |
