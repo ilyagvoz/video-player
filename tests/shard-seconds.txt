@@ -68,6 +68,7 @@ tst_player downloadWaitsAtItsEdgeAndPlaysOnAsItComes 23.43
 tst_player seekIntoWhatCameSinceMpvReadPlaysOn 27.01
 tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
 tst_player aStopOrUnholdQueuedBeforeADropDropsNothing 2.50
+tst_player aRefusedDropLeavesADownloadNoWake 3.80
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.47
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 13.66
 tst_player steadySlowDownloadWaitsAFewSecondsAndSaysSo 14.40
