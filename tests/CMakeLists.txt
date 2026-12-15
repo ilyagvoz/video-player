@@ -155,6 +155,7 @@ vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or 
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
 vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
+vp_add_test(tst_ts_joins)   # MPEG-TS joined from pieces whose clocks start again, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
 vp_add_test(tst_keep_awake HOOKS) # the screen stays on while a video plays (src/power/KeepAwake.h)
@@ -783,14 +784,16 @@ if(VP_UI_TESTS)
     # check after the Fit fits once more with it, also for a frame
     # remembered narrower than openbox's, and by the Fit button
     # (fitUsesTheFrameItGetsBackWhenItComes). About 3 s, 9 s, 4 s, 3 s and
-    # 9 s, beside the others. Only on a display of its own, whose size it
-    # sets.
+    # 9 s, beside the others. And Undo after a Fit from maximised, which
+    # needs a window manager to maximise at all (undoFitByKeyAndFromMaximised,
+    # about 2 s; it skips on the bare display). Only on a display of its
+    # own, whose size it sets.
     if(VP_TEST_OWN_DISPLAY)
         add_test(NAME tst_window_size_openbox
                  COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
                          automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame
                          automaticFitWaitsForTheFrameItGetsBack aFrameThatStaysCountsOnceTheWindowIsPlaced
-                         fitUsesTheFrameItGetsBackWhenItComes)
+                         fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised)
         set_tests_properties(tst_window_size_openbox PROPERTIES
             ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
             TIMEOUT 120 COST 50)
@@ -1080,13 +1083,17 @@ endif()
 # tst_window_size_small_1.75x 1 s, not 7. tst_mixed_folder: 11 s, and about
 # 10 s more since its folder of misnamed files plays at its own speed (20 s
 # here, 14 December 2026). tst_player: its shares added up to 144-184 s on
-# 7 CI runs that day, about 160 s typically, not 108.
+# 7 CI runs that day, about 160 s typically, not 108. 15 December:
+# tst_screens' four tests of a monitor change that keeps the size the
+# person chose added about 9 s to it alone (23 to 32 s here), and
+# tst_window_size's resize during the Fit's offer about 5 s.
+# Its Undo to a lost window that only moves, about 2 s more.
 set(vp_test_seconds
-    tst_window 230 tst_window_size 224 tst_big_folder 189 tst_player 160
+    tst_window 230 tst_window_size 229 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 68 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
-    mac_finder_open 31 tst_black_bars 31 tst_screens 28
+    mac_finder_open 31 tst_black_bars 31 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
     tst_window_size_at_1.25x 21 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_access_keys_without_system 17

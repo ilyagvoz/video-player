@@ -19,6 +19,7 @@
 
 #include "DragPoint.h"
 #include "OwnSettings.h"
+#include "ProcessWait.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/MediaFiles.h"
@@ -261,9 +262,9 @@ class TestOddNames : public QObject
         if (p->state() == QProcess::NotRunning)
             return;
         p->terminate();
-        if (!p->waitForFinished(5000)) {
+        if (!processwait::waitEnded(*p, 5000)) {
             p->kill();
-            p->waitForFinished(5000);
+            processwait::waitEnded(*p, 5000);
         }
     }
 
@@ -427,7 +428,7 @@ private slots:
                             given);
         QElapsedTimer played;
         played.start();
-        QVERIFY(app->waitForFinished(60000));
+        QVERIFY(processwait::waitEnded(*app, 60000));
         qInfo("three files from the command line, played at speed 8: the app ended after %lld ms",
               qint64(played.elapsed()));
         const QString out = QString::fromLocal8Bit(app->readAll());
@@ -458,7 +459,7 @@ private slots:
         const QString firstByName = media::orderDroppedItems(handed).first();
         QVERIFY2(firstByName != handed.first(), "the files must come in another order than a drop's");
         auto second = startApp(key, {}, handed);
-        const bool ended = second->waitForFinished(kStartMs);
+        const bool ended = processwait::waitEnded(*second, kStartMs);
         const QString secondOut = QString::fromLocal8Bit(second->readAll());
         QVERIFY2(ended, qPrintable(QStringLiteral("the second start still runs:\n") + secondOut));
         QVERIFY2(second->exitCode() == 0, qPrintable(secondOut));

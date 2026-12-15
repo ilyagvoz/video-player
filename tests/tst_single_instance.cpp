@@ -3,6 +3,7 @@
 // next start, and starts that race each other end up with one window.
 // Headless: no display or media needed.
 
+#include "ProcessWait.h"
 #include "instance/SingleInstance.h"
 
 #include <QCryptographicHash>
@@ -194,7 +195,7 @@ private slots:
         QCOMPARE(crashed->readLine().trimmed(), QByteArray("primary"));
         QVERIFY(QFile::exists(SingleInstance(key).lockFilePath()));
         crashed->kill();   // no clean-up: the lock (and on Linux and macOS the socket) stays
-        QVERIFY(crashed->waitForFinished(10000));
+        QVERIFY(processwait::waitEnded(*crashed, 10000));
         QVERIFY(QFile::exists(SingleInstance(key).lockFilePath()));
 
         SingleInstance next(key);
@@ -245,7 +246,7 @@ private slots:
         int primaries = 0, sent = 0;
         QByteArray primaryReport;
         for (auto &p : starts) {
-            QVERIFY(p->waitForFinished(40000));
+            QVERIFY(processwait::waitEnded(*p, 40000));
             const QByteArray out = p->readAll();
             if (out.startsWith("primary")) {
                 ++primaries;

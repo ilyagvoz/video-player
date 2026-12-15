@@ -79,6 +79,7 @@ tst_player pausedSongJumpsAddUp 7.38
 tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 5.72
 tst_player saysWhenASongIsCutShort 5.30
 tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 5.30
+tst_player aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain 5.20
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
 tst_player cutShortFileSeeksWithinWhatIsThere 3.89
@@ -167,6 +168,7 @@ tst_player rotatedVideoReportsDisplaySize 0.22
 tst_player describesWhyAFileCantPlay 0.20
 tst_player pauseAndSeek 0.17
 tst_player chainedOggPlaysEverySong 0.16
+tst_player aJoinedTsKeepsOneClock 5.60
 tst_player motionJpegShowsNoLengthBeforeItsFormat 0.16
 tst_player motionJpegCountAsksAcrossAStretchWithNoPictures 0.15
 tst_player vbrMp3WithoutHeaderHasItsTrueLength 0.14
@@ -345,6 +347,8 @@ tst_window_size fitGivesABarFreeWindow 6.41
 tst_window_size nextEpisodeKeepsAWindowThePersonMoved 6.13
 tst_window_size audioOnlyKeepsTheWindowAndFitDoesNothing 5.92
 tst_window_size fitWithThePlaylistOpen 5.80
+tst_window_size aClearedListsOfferEndsInItsOwnTimeUnderAFit 5.02
+tst_window_size aResizeAfterTheFitOffersTheClearedListForTheRestOfItsTime 4.81
 tst_window_size loadingVideosKeepsTheWindowSize 4.85
 tst_window_size automaticFit 4.34
 tst_window_size fitOnAPhoneVideoKeepsVolumeInReach 3.87
@@ -356,6 +360,7 @@ tst_window_size coverArtStaysThroughSeeksAndLoops 2.90
 tst_window_size automaticFitThroughAPlaylist 2.87
 tst_window_size automaticFitTurnedOffKeepsTheSize 2.82
 tst_window_size lateRestoreIsFittedAgain 2.78
+tst_window_size fitCanBeUndone 2.40
 tst_window_size windowKeepsItsSizeAtFirstStart 2.38
 tst_window_size automaticFitAcrossRestarts 1.66
 tst_window_size resolutionChangeMidFile 1.45
@@ -368,13 +373,16 @@ tst_window_size trimEndsWithTheFile 1.18
 tst_window_size fitIsRememberedAcrossRestarts 1.02
 tst_window_size restoreAtAnotherScalingKeepsPhysicalSize 0.94
 tst_window_size fitKeepsAUsableWindowForAStrip 0.91
+tst_window_size aClearedListOutlivesAFitWithinItsOffer 0.91
 tst_window_size automaticFitWithThePlaylistOpen 0.72
 tst_window_size fitAsAnAudioFileStartsDoesNothing 0.71
 tst_window_size fitFromMaximisedReportedAtOnce 0.69
 tst_window_size fitFromFullScreen 0.62
 tst_window_size fitThenNextAgainIsDropped 0.62
+tst_window_size ctrlZBringsBackAClearedListBeforeTheFit 0.59
 tst_window_size fitKeyFitsToo 0.54
 tst_window_size keepSizeWithThePlaylistOpen 0.48
+tst_window_size undoFitByKeyAndFromMaximised 0.38
 tst_window_size firstStartGetsTheDefaultSize 0.35
 tst_window_size fitAtTheMinimumSizeIsRememberedAcrossRestarts 0.33
 tst_window_size automaticFitWaitsForTheNormalFrame 0.20

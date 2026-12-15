@@ -4,6 +4,7 @@
 #include "playlist/FolderScan.h"
 #include "playlist/MissingFiles.h"
 
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QDialog>
@@ -215,6 +216,9 @@ public slots:
     void showOpenDialog();
     void showOpenFolderDialog();
     void showAddDialog();
+    /// Add Folder to Playlist: a folder picked in the system's window joins
+    /// the playlist as a drop on "Add to playlist" does; what plays goes on.
+    void showAddFolderDialog();
     /// Pauses or resumes. Held at the end of the last file: plays that file
     /// again from the start. With nothing loaded, restarts the playlist (or
     /// asks for files if there is none).
@@ -256,6 +260,13 @@ public slots:
     void clearPlaylist();
     /// Undoes the last clearPlaylist(), while it is offered.
     void undoClear();
+    /// Undo Fit: the window as it was before the last Fit by the button,
+    /// while it still has that Fit's size (WindowSizer::undoFit()).
+    void undoFit();
+    /// The Undo button and Ctrl+Z: what the bar offers (the newer of a
+    /// cleared playlist and a Fit by the button), else the cleared playlist
+    /// while it can come back, else the last Fit.
+    void undoLast();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -268,6 +279,9 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    /// The Undo command and the menu's Undo Fit: enabled, and named, for what
+    /// there is to undo now.
+    void updateUndo();
     void createActions();
     QMenu *buildContextMenu();
     /// The window that has the keyboard (the player, or a box of its own
@@ -549,6 +563,16 @@ private:
     QAction *m_actPrevious = nullptr;
     QAction *m_actMute = nullptr;
     QAction *m_actUndo = nullptr;
+    QAction *m_actUndoFit = nullptr;   // the menu's Undo Fit
+    // The Undo button offers the last Fit's way back (WindowSizer::fittedByButton()).
+    bool m_fitUndoOffered = false;
+    // The end of the cleared playlist's own offer (ControlBar::kUndoMs from
+    // the Clear): a Fit pressed within it keeps the list, which the bar
+    // offers again for the rest of that time once the Fit's offer has gone.
+    QDeadlineTimer m_clearedUntil;
+    /// The Fit's Undo offer is over (taken, or the window resized): the
+    /// cleared playlist's, if its time isn't up, takes the bar again.
+    void endFitUndoOffer();
     QList<QAction *> m_fileActions;
     QList<QAction *> m_playbackActions;
     QList<QAction *> m_viewActions;

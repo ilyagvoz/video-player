@@ -98,7 +98,9 @@ void useMediaKeysFromEnvironment()
 
 /// How long the app's end waits, at most, for the looks at files and the
 /// counts of a file's length that are still going (finish()). A look on a
-/// drive that answers takes well under a millisecond; a count stops at its
+/// drive that answers takes well under a millisecond, but for the look at a
+/// .ts file for joins (TsJoins.h: up to 16 MB, or 257 places), which stops
+/// at its next read (up to 1 MB) as the app quits; a count stops at its
 /// next step (a few ms, 50 ms in the quit checks' slow counts). Either
 /// takes longer only if a drive that doesn't answer holds it.
 constexpr int kLastWaitMs = 500;

@@ -344,14 +344,18 @@ MainWindow::MainWindow(QWidget *parent)
     // --- playlist panel ---------------------------------------------------
     connect(m_panel, &PlaylistPanel::playRequested, this, &MainWindow::playRow);
     connect(m_panel, &PlaylistPanel::addRequested, this, &MainWindow::showAddDialog);
+    connect(m_panel, &PlaylistPanel::addFolderRequested, this, &MainWindow::showAddFolderDialog);
     connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
-    connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoClear);
+    connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoLast);
     // The bar's timer alone ends the offer, so the button and Ctrl+Z go
     // together: two timers of the same length can end a few hundred ms
     // apart (Qt lets a timer this long fire up to 5 % early or late).
+    // (Ctrl+Z still undoes a Fit while the window keeps its size: the menu's
+    // Undo Fit does too.)
     connect(m_controls, &ControlBar::undoExpired, this, [this] {
         m_cleared = {};
-        m_actUndo->setEnabled(false);
+        m_fitUndoOffered = false;
+        updateUndo();
     });
     connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
     connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
@@ -510,6 +514,24 @@ MainWindow::MainWindow(QWidget *parent)
     // The sizer measures what is around the video widget: the open playlist
     // beside it counts (setSidePanel()).
     m_sizer = new WindowSizer(this, m_video, m_player);
+    // A Fit by the button can be undone: the first-use walk of 14 December
+    // pressed Fit on a phone video and found no way back to the window it
+    // had set on half the screen. Offered as the cleared playlist is, and
+    // in the menu (Undo Fit) while the window keeps the fitted size.
+    // A playlist cleared just before stays: Undo after the Fit's offers it
+    // again, for the rest of its own time (endFitUndoOffer()).
+    connect(m_sizer, &WindowSizer::fittedByButton, this, [this] {
+        m_fitUndoOffered = true;   // the newest offer: the bar shows one
+        m_controls->showUndo(tr("Window fitted to the video"));
+        updateUndo();
+    });
+    connect(m_sizer, &WindowSizer::canUndoFitChanged, this, [this](bool can) {
+        if (!can && m_fitUndoOffered) {
+            // Resized or moved since: the person's own size now.
+            endFitUndoOffer();
+        }
+        updateUndo();
+    });
     m_sizer->setSidePanel(panelOpen() ? kPanelWidth : 0);
     m_sizer->restore();
     updatePictureState();
@@ -562,6 +584,9 @@ void MainWindow::createActions()
     QAction *openFolder = make(tr("Open &Folder…"), &MainWindow::showOpenFolderDialog,
                                {QKeySequence(QStringLiteral("Ctrl+Shift+O"))});
     QAction *add = make(tr("&Add to Playlist…"), &MainWindow::showAddDialog);
+    // A second folder into the list: Open Folder replaces the list, and the
+    // first-use walk of 14 December found no way to add one but a drag.
+    QAction *addFolder = make(tr("Add Folder to &Playlist…"), &MainWindow::showAddFolderDialog);
     // Qt's standard Quit key is Cmd+Q on a Mac but none at all on Windows,
     // so name Ctrl+Q there (and on Linux) explicitly.
     QAction *quit = make(tr("&Quit"), [] { QApplication::quit(); },
@@ -571,7 +596,7 @@ void MainWindow::createActions()
                          {QKeySequence(Qt::CTRL | Qt::Key_Q)});
 #endif
     quit->setMenuRole(QAction::QuitRole);
-    m_fileActions = {open, openFolder, add, nullptr, quit};
+    m_fileActions = {open, openFolder, add, addFolder, nullptr, quit};
 
     // The keyboard's own media keys (a laptop's Fn row, a media keyboard,
     // a headset's button) do the same as Space, N and B while the window
@@ -615,7 +640,8 @@ void MainWindow::createActions()
                             {QKeySequence(Qt::CTRL | Qt::Key_Down)});
     m_actMute = make(tr("Mute"), &MainWindow::toggleMute, {Qt::Key_M});
     m_actMute->setCheckable(true);
-    m_actUndo = make(tr("Undo Clear Playlist"), &MainWindow::undoClear, {QKeySequence::Undo});
+    m_actUndo = make(tr("Undo Clear Playlist"), &MainWindow::undoLast, {QKeySequence::Undo});
+    m_actUndo->setProperty("keysLabel", tr("Undo Clear Playlist or Fit"));
     m_actUndo->setEnabled(false);
     m_playbackActions = {playPause, m_actPrevious, m_actNext, nullptr, back, forward, backLong,
                          forwardLong, nullptr, volUp, volDown, m_actMute};
@@ -630,6 +656,8 @@ void MainWindow::createActions()
     // full-screen keys, Ctrl+Cmd+F the Mac's (Qt::META is the Control key
     // there). The first key of each is the one menus and tooltips show.
     m_actFit = make(tr("Fit Window to Video"), &MainWindow::fitWindowToVideo, {Qt::Key_W});
+    m_actUndoFit = make(tr("Undo Fit"), &MainWindow::undoFit);
+    m_actUndoFit->setEnabled(false);
     m_actAutoFit = make(tr("Fit Every Video Automatically"), &MainWindow::setAutoFit);
     m_actAutoFit->setCheckable(true);
     m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen,
@@ -644,7 +672,7 @@ void MainWindow::createActions()
     m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_P});
     m_actPlaylist->setCheckable(true);
     make(tr("Leave Fullscreen"), &MainWindow::leaveFullscreen, {Qt::Key_Escape});
-    m_viewActions = {m_actFit, m_actAutoFit, m_actFullscreen, m_actPlaylist};
+    m_viewActions = {m_actFit, m_actUndoFit, m_actAutoFit, m_actFullscreen, m_actPlaylist};
 
     m_actAbout = make(tr("&About Video Player"), [this] {
         QMessageBox::about(this, tr("About Video Player"),
@@ -931,7 +959,7 @@ QMenu *MainWindow::buildContextMenu()
 {
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-    for (QAction *a : {m_fileActions.at(0), m_fileActions.at(1), m_fileActions.at(2)})
+    for (QAction *a : {m_fileActions.at(0), m_fileActions.at(1), m_fileActions.at(2), m_fileActions.at(3)})
         menu->addAction(a);
     menu->addSeparator();
     for (QAction *a : {m_playbackActions.at(0), m_actPrevious, m_actNext, m_actMute})
@@ -1812,6 +1840,16 @@ void MainWindow::showAddDialog()
     addDropped(files);
 }
 
+void MainWindow::showAddFolderDialog()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+    if (!m_player->currentFile().isEmpty())
+        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    const QString folder = QFileDialog::getExistingDirectory(this, tr("Add Folder to Playlist"), dir);
+    if (!folder.isEmpty())
+        addDropped({folder});
+}
+
 bool MainWindow::heldAtEnd() const
 {
     // Within this of the end, paused, Play starts the file again: a seek
@@ -2132,13 +2170,62 @@ void MainWindow::clearPlaylist()
     m_cleared.loaded = loaded;
     m_cleared.position = loaded && !m_player->isIdle() ? m_player->position() : 0.0;
     m_cleared.paused = loaded && m_player->isPaused();
+    m_clearedUntil = QDeadlineTimer(uitiming::ms(ControlBar::kUndoMs), Qt::PreciseTimer);
     m_loadPending = false;
     endDownloadWait();
     m_playlist->clear();
     m_player->stop();
     settleIfIdle();
+    m_fitUndoOffered = false;   // the newest offer: the bar shows one
     m_controls->showUndo(tr("Playlist cleared"));
-    m_actUndo->setEnabled(true);
+    updateUndo();
+}
+
+void MainWindow::undoFit()
+{
+    // The bar's offer goes only if it is the Fit's: a cleared playlist's
+    // stays, with its own time and its undo.
+    // A playlist cleared just before the Fit takes the bar again.
+    const bool offered = std::exchange(m_fitUndoOffered, false);
+    m_sizer->undoFit();
+    if (offered)
+        endFitUndoOffer();
+    updateUndo();
+}
+
+void MainWindow::endFitUndoOffer()
+{
+    m_fitUndoOffered = false;
+    if (!m_cleared.files.isEmpty() && !m_clearedUntil.hasExpired()) {
+        m_controls->showUndoUntil(tr("Playlist cleared"), m_clearedUntil);
+    } else {
+        // Its time ran out under the Fit's offer.
+        m_cleared = {};
+        m_controls->hideUndo();
+    }
+}
+
+void MainWindow::undoLast()
+{
+    // The bar's offer first (the newer of the two), so the button and
+    // Ctrl+Z undo the same: a Fit after the Clear, before the list; the
+    // list cleared after a Fit, before the Fit.
+    if (m_fitUndoOffered && m_sizer->canUndoFit())
+        undoFit();
+    else if (!m_cleared.files.isEmpty())
+        undoClear();
+    else
+        undoFit();
+}
+
+void MainWindow::updateUndo()
+{
+    const bool cleared = !m_cleared.files.isEmpty();
+    const bool fit = m_sizer->canUndoFit();
+    const bool fitFirst = fit && (m_fitUndoOffered || !cleared);
+    m_actUndoFit->setEnabled(fit);
+    m_actUndo->setEnabled(cleared || fit);
+    m_actUndo->setText(fitFirst ? tr("Undo Fit") : tr("Undo Clear Playlist"));
 }
 
 void MainWindow::undoClear()
@@ -2146,8 +2233,9 @@ void MainWindow::undoClear()
     if (m_cleared.files.isEmpty())
         return;
     const ClearedList cleared = std::exchange(m_cleared, {});
-    m_actUndo->setEnabled(false);
+    m_fitUndoOffered = false;   // the bar's offer goes, whichever it was
     m_controls->hideUndo();
+    updateUndo();
     // Whatever was opened since goes after the list that comes back.
     const bool sincePlaying = !nothingLoaded();
     const int sinceCurrent = m_playlist->currentIndex();

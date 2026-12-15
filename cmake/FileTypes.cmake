@@ -28,8 +28,8 @@
 # (.mod .xm .it .s3m) plays through libopenmpt on both systems. Playlists
 # (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they name.
 set(VP_VIDEO_EXTENSIONS
-    264 265 3g2 3gp 3gp2 3gpp amv asf av1 avi bik dav divx drc dv dvr-ms evo
-    f4v flv gxf h264 h265 hevc ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv
+    264 265 360 3g2 3gp 3gp2 3gpp amv asf av1 avi bik dav divx drc dv dvr-ms evo
+    f4v flv gxf h264 h265 hevc insv ivf m1v m2p m2t m2ts m2v m4v mjpeg mjpg mk3d mkv
     mov mp2v mp4 mp4v mpe mpeg mpg mpv mts mxf nsv nut obu ogm ogv qt rm rmvb
     roq svi tod tp trp ts tts vob vp8 vp9 vro webm wmv wtv y4m)
 set(VP_AUDIO_EXTENSIONS

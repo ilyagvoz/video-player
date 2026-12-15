@@ -7130,6 +7130,93 @@ private slots:
                  qPrintable(m_window->controls()->message()));
     }
 
+    void addFolderJoinsThePlaylist()
+    {
+        // The first-use walk of 14 December: Open Folder replaces the list,
+        // and the panel's + and Add to Playlist pick files only, so a
+        // second folder could join the list only by a drag. The panel's
+        // folder button, and Add Folder to Playlist in the right-click
+        // menu, pick a folder: its video and audio join the list, as a
+        // drop on "Add to playlist" does, and what plays goes on.
+        const QString dir = picksFolder();
+        QVERIFY2(!dir.isEmpty(), "couldn't make the folder of picks");
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({m_show + QStringLiteral("/Ep 1.mp4"), m_show + QStringLiteral("/Ep 2.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
+        loaded.clear();
+        m_window->setPlaylistVisible(true);
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("PlaylistAddFolderButton"));
+        QVERIFY2(button && button->isVisible(), "a folder button in the playlist panel");
+        QCOMPARE(button->toolTip(), QStringLiteral("Add a folder…"));
+
+        // The person at the folder window (Qt's own on Linux): types the
+        // folder's path, as the walk did, and presses Choose.
+        QString title;
+        QString failure;
+        QTimer poll;
+        QElapsedTimer clock;
+        clock.start();
+        connect(&poll, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!dialog || !dialog->isVisible()) {
+                if (clock.elapsed() > 15000) {
+                    failure = QStringLiteral("no folder window came up");
+                    poll.stop();
+                }
+                return;
+            }
+            poll.stop();
+            title = dialog->windowTitle();
+            if (dialog->fileMode() != QFileDialog::Directory)
+                failure = QStringLiteral("the window picks files, not a folder");
+            auto *name = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"));
+            auto *buttons = dialog->findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
+            if (!name || !buttons) {
+                failure = QStringLiteral("not Qt's own file window");
+                dialog->reject();
+                return;
+            }
+            name->setText(dir);
+            QTest::mouseClick(buttons->button(QDialogButtonBox::Open), Qt::LeftButton);
+        });
+        poll.start(20);
+        QTest::mouseClick(button, Qt::LeftButton);   // runs the window until Choose
+        QVERIFY2(failure.isEmpty(), qPrintable(failure));
+        QCOMPARE(title, QStringLiteral("Add Folder to Playlist"));
+        // The folder's media after what was there (notes.txt left out).
+        const QStringList picks = {"Episode 10.mp4", "Episode 2.mp4", "Episode 3.mp4", "Ночь.mp3", "Été.opus"};
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 7, 10000);
+        QStringList list = names(m_window->playlist());
+        QCOMPARE(list.mid(0, 2), QStringList({"Ep 1.mp4", "Ep 2.mp4"}));
+        QStringList added = list.mid(2);
+        added.sort();
+        QStringList expected = picks;
+        expected.sort();
+        QCOMPARE(added, expected);
+        // What plays goes on: not loaded again, not paused.
+        QTest::qWait(300);
+        QCOMPARE(loaded.count(), 0);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"));
+        QVERIFY(!player->isPaused());
+
+        // And in the right-click menu, beside Add to Playlist.
+        const QPoint pos(m_window->width() / 4, m_window->height() / 3);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, pos, m_window->mapToGlobal(pos));
+        QApplication::sendEvent(m_window.get(), &event);
+        QMenu *menu = nullptr;
+        QVERIFY(QTest::qWaitFor([&menu] { return (menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())); },
+                                2000));
+        QStringList items;
+        for (const QAction *a : menu->actions())
+            items << a->text().remove(QLatin1Char('&'));
+        menu->close();
+        const int addAt = items.indexOf(QStringLiteral("Add to Playlist…"));
+        QVERIFY2(addAt >= 0, qPrintable(items.join(QStringLiteral(" | "))));
+        QCOMPARE(items.value(addAt + 1), QStringLiteral("Add Folder to Playlist…"));
+    }
+
     // --- Changing the order: drag in the playlist panel ---
 
     void dragInPanelMakesAFileTheNextOne()

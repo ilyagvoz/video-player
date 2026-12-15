@@ -14,11 +14,13 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
+#include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -4257,8 +4259,21 @@ private slots:
     // follows, to its own end, with nothing said about it being cut short.
     // (Before such edit lists were followed, it kept the length it states,
     // and ended where playback caught up with mpv's first read.)
+    //
+    // Under Wine it is left out, and says so (skipped): mpv can't read on
+    // there, as in grownAfterItsOldEndWasReadPlaysToItsEnd. The half that
+    // is there (67 KB) fits in mpv's own read buffer (128 KB): mpv reads it
+    // in one go, meets its end, and makes every later seek in that buffer,
+    // so none reaches the C runtime, and Wine's (9.0) answers each read
+    // after that end with nothing, however much has come since. (Under
+    // Wine 9.0 it passes with only that line of Wine's runtime taken out;
+    // a trace of it shows one read to the end, then only "already at
+    // EOF", with no seek between.)
     void cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         QFile in(media("clip_30s_sound_remuxed.mp4"));
         QVERIFY(in.open(QIODevice::ReadOnly));
         const QByteArray all = in.readAll();
@@ -4597,6 +4612,18 @@ private slots:
     // by mpv. (Side by side, as above.) Also with the window's thread
     // held for half a second right after mpv's read-ahead is dropped, as
     // on a busy computer: mpv must not end the playing film in that time.
+    //
+    // Under Wine it is left out, each case, and says so (skipped), for the
+    // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: Wine's C runtime
+    // (9.0) answers every read of a file after one that met its end with
+    // nothing, until a seek, and none of mpv's seeks reaches it here. Half
+    // of each film (65 to 67 KB) fits in mpv's own read buffer (128 KB): mpv
+    // reads it in one go and seeks in that buffer from then on, so the
+    // jump past the old end lands there, or not at all. Microsoft's runtime
+    // reads on in a file opened as binary, as mpv opens it. (Under Wine
+    // 9.0 all three cases pass with only that line of Wine's runtime taken
+    // out; a trace shows, for each film, one read to its end, then only
+    // "already at EOF", with no seek between.)
     void seekIntoWhatCameSinceMpvReadPlaysOn_data()
     {
         QTest::addColumn<int>("pauseAfterDrop");
@@ -4609,6 +4636,9 @@ private slots:
     }
     void seekIntoWhatCameSinceMpvReadPlaysOn()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         QFETCH(int, pauseAfterDrop);
         QFETCH(bool, rightAfterAnotherJump);
         MpvPlayer::setPauseAfterDropForTests(pauseAfterDrop);
@@ -4780,6 +4810,15 @@ private slots:
     // can't end before the drop (downloadWaitsAtItsEdgeAndPlaysOnAsItComes).
     // So too the growing one, once seen to grow: it plays on also with
     // the pause before the drop's own hold.
+    //
+    // Under Wine the growing one is left out, both ways, and says so
+    // (skipped), for the reason seekIntoWhatCameSinceMpvReadPlaysOn is: mpv
+    // read the half there in one go, and Wine's C runtime (9.0) gives no
+    // more of it with no seek between. (Both pass under Wine 9.0 with only
+    // that line of Wine's runtime taken out. The pause before the hold
+    // passed there too until the growing one was held at its edge from the
+    // start, as above: now it stops at its old end, 13.7 of 13.8 s.) The
+    // other two end the film, there as here, and run.
     void aDropAsTheFilmEndsEndsItOrPlaysOn_data()
     {
         QTest::addColumn<bool>("grows");
@@ -4793,6 +4832,9 @@ private slots:
     {
         QFETCH(bool, grows);
         QFETCH(bool, whileHeld);
+        if (grows && underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, whileHeld);
         const auto noPause = qScopeGuard([] { mpvtesthooks::setPauseBeforeDrop(0, false); });
         QFile in(media("clip_30s_sound.mp4"));
@@ -4960,8 +5002,21 @@ private slots:
     // resync while no seek runs (one while a seek runs is dropped with what
     // was read ahead: the seek reads from where it lands). (Side by side,
     // as above.)
+    //
+    // Under Wine it is left out, and says so (skipped), for the reason
+    // seekIntoWhatCameSinceMpvReadPlaysOn is: the first part of each film
+    // (78 to 80 KB) fits in mpv's own read buffer (128 KB), so mpv reads it
+    // in one go, meets its end, and makes no seek that reaches the C
+    // runtime, and Wine's (9.0) answers each read after that end with
+    // nothing, however much has come since. (Under Wine 9.0 it passes with
+    // only that line of Wine's runtime taken out; a trace shows, for each
+    // film, one read to its end, then only "already at EOF", with no seek
+    // between.)
     void downloadInBurstsPlaysWholeAndReadsOnOnce()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         struct Case {
             const char *file = nullptr;
             QString path;
@@ -5178,7 +5233,10 @@ private slots:
             p.load(next);
         }
         QTRY_VERIFY_WITH_TIMEOUT(loaded.size() == 2 && p.currentFile() == next, kTimeoutMs);
-        QCOMPARE(p.getMpvProperty(QStringLiteral("path")).toString(), next);
+        // On Windows mpv names it with backslashes: the Windows builds' mpv
+        // makes each path whole with GetFullPathNameW (mp_normalize_path(),
+        // since October 2026), on a PC as under Wine.
+        QCOMPARE(QDir::fromNativeSeparators(p.getMpvProperty(QStringLiteral("path")).toString()), next);
         // Said once mpv has taken all sent before (a read waits its turn).
         QTRY_COMPARE_WITH_TIMEOUT(cacheSecs(), asAny, kTimeoutMs);
         QTest::qWait(300);
@@ -5523,8 +5581,23 @@ private slots:
     // keep-open-pause), not even for a moment as the hold is taken or let
     // go: playback that reached it then would stay paused there. The hold is
     // gone as each file ends.
+    //
+    // Under Wine it is left out, all of it, and says so (skipped), for the
+    // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: Wine's C runtime
+    // (9.0) answers every read of a file after one that met its end with
+    // nothing, until a seek, however much has come since, and none of
+    // mpv's seeks reaches it here. Films and songs alike, with mpv's cache
+    // on or off, wait at an edge there with more come, or end before it.
+    // (Under Wine 9.0 as it ships, each followed to its end, 7 of the 13
+    // fail: 4 of the 6 films, the 24 s song and the AVI on a local disk,
+    // and that song on a network drive. All 13 pass, in three runs, with
+    // only that line of Wine's runtime taken out; rebuilt from its source
+    // unchanged, the runtime fails the first of them as it ships.)
     void downloadWaitsAtItsEdgeAndPlaysOnAsItComes()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         constexpr int stallMs = 5000;
         MpvPlayer::setDownloadStallForTests(0);   // the app's, until every one waits
         const auto stall = qScopeGuard([] { MpvPlayer::setDownloadStallForTests(0); });
@@ -5941,6 +6014,124 @@ private slots:
             QVERIFY2(c.furthest > c.stated - 0.5,
                      qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
             QVERIFY2(c.incomplete->isEmpty(), qPrintable(c.path));
+        }
+    }
+
+    // A song whose download came whole while it played, paused in its last
+    // moment: mpv's reader waits 2 s each time it meets the end of a file it
+    // has seen grow, so the song reaches its end while paused, and mpv,
+    // idle all along, never says so (MpvPlayer::
+    // lookForAnEndReachedWhilePaused()). Played again, it stood at its end
+    // for good, held at the edge of what had come, and the next file never
+    // started; the last of a list was never held at its end. Now it ends,
+    // or is held there, as it plays again.
+    void aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain()
+    {
+        struct Case {
+            bool holdAtEnd = false;
+            QString path;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended, heldAtEnd;
+            bool pausedNearEnd = false;
+            double pausedAt = -1;
+            QElapsedTimer sincePlay;
+            qint64 endedMs = -1;   // after it played again
+        };
+        Case cases[2];
+        cases[1].holdAtEnd = true;
+        constexpr double kStated = 24.03;
+        QFile in(media("song_24s_96k.mp3"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        const qsizetype first = all.size() * 3 / 5;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (Case &c : cases) {
+            c.path = dir.filePath(QStringLiteral("download %1.mp3").arg(&c - cases));
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(all.left(first)), first);
+            out.close();
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setHoldAtEnd(c.holdAtEnd);
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.ended = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            c.heldAtEnd = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::reachedEnd);
+            const auto end = [&c] {
+                if (c.endedMs < 0 && c.sincePlay.isValid())
+                    c.endedMs = c.sincePlay.elapsed();
+            };
+            connect(c.player.get(), &MpvPlayer::endOfFile, c.player.get(), end);
+            connect(c.player.get(), &MpvPlayer::reachedEnd, c.player.get(), end);
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), kTimeoutMs);
+            // Counted: three fifths of it, written just now; held at the
+            // edge of what has come.
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->duration() > 0 && c.player->duration() < kStated * 0.7,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(c.player->holdsAtDownloadEdgeForTests(), kTimeoutMs);
+        }
+        // The rest, at once, long before mpv's reader gets there (it reads
+        // a second or two ahead of the start): whole at the next look.
+        for (Case &c : cases) {
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Append));
+            QCOMPARE(out.write(all.mid(first)), all.size() - first);
+        }
+        for (Case &c : cases)
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(c.player->duration() - kStated) < 0.5,
+                                      qPrintable(QString::number(c.player->duration())), kTimeoutMs);
+        // Played from a second before its end, and paused in its last
+        // quarter second: mpv has decoded all of its sound by then, and its
+        // reader still waits at the end.
+        for (Case &c : cases) {
+            connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c](double at) {
+                if (!c.pausedNearEnd && at >= kStated - 0.25) {
+                    c.pausedNearEnd = true;
+                    c.pausedAt = at;
+                    c.player->pause();
+                }
+            });
+            c.player->seek(kStated - 1.2);
+            c.player->play();
+        }
+        for (Case &c : cases) {
+            QTRY_VERIFY2_WITH_TIMEOUT(c.pausedNearEnd && c.player->isPaused(),
+                                      qPrintable(QStringLiteral("%1 at %2").arg(c.path).arg(c.player->position())),
+                                      kTimeoutMs);
+            // mpv reaches the end while paused, and says nothing.
+            QTRY_VERIFY2_WITH_TIMEOUT(c.player->getMpvProperty(QStringLiteral("eof-reached")).toBool(),
+                                      qPrintable(QStringLiteral("%1 paused at %2").arg(c.path).arg(c.pausedAt)),
+                                      kTimeoutMs);
+            QVERIFY2(c.ended->isEmpty() && c.heldAtEnd->isEmpty(),
+                     qPrintable(QStringLiteral("%1 ended before it was paused, at %2").arg(c.path).arg(c.pausedAt)));
+        }
+        for (Case &c : cases) {
+            c.sincePlay.start();
+            c.player->play();
+        }
+        for (Case &c : cases) {
+            if (c.holdAtEnd) {
+                QTRY_VERIFY2_WITH_TIMEOUT(!c.heldAtEnd->isEmpty(),
+                                          qPrintable(QStringLiteral("%1 at %2").arg(c.path).arg(c.player->position())),
+                                          kTimeoutMs);
+                QVERIFY(c.player->isAtEnd());
+                QVERIFY(c.ended->isEmpty());
+            } else {
+                QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(),
+                                          qPrintable(QStringLiteral("%1 at %2").arg(c.path).arg(c.player->position())),
+                                          kTimeoutMs);
+                QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            }
+            qInfo("%s: paused at %.2f, %s %lld ms after it played again", qPrintable(c.path), c.pausedAt,
+                  c.holdAtEnd ? "held at its end" : "ended", c.endedMs);
+            QVERIFY2(c.endedMs >= 0 && c.endedMs < 3000, qPrintable(QString::number(c.endedMs)));
         }
     }
 
@@ -8538,6 +8729,90 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seeker.position() - 2.2) < 0.15,
                                   qPrintable(QString::number(seeker.position())), kTimeoutMs);
+    }
+
+    // An MPEG-TS file joined byte-wise from pieces whose clocks start again
+    // at each join (a stream download stitched together; here the test
+    // data's 2 s at 640x360, then 20 s at 480x360, each piece's times from
+    // 1.4 s). FFmpeg takes its length from the head and the tail: mpv said
+    // 20.2 s, a skip to 21 s landed at 20.1 s, and one to 1 s landed in the
+    // second piece, whose own times start there too. Read through the
+    // stream that moves each later piece's times on (TsJoins.h), it shows
+    // its whole length (21.6 s: its last picture shows at 21.5 s); skips
+    // past the join, and back before it, land where they were asked to, on
+    // that piece's picture; and played through the join, its clock runs on.
+    void aJoinedTsKeepsOneClock()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString joined = dir.filePath(QStringLiteral("download.ts"));
+        QVERIFY(QFile::copy(media("color_640x360_then_480x360.ts"), joined));
+        const auto writtenAgo = [&](qint64 seconds) {
+            QFile file(joined);
+            return file.open(QIODevice::ReadWrite)
+                && file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-seconds),
+                                    QFileDevice::FileModificationTime);
+        };
+        // Just written, it may still be growing (a download): read as it is.
+        QVERIFY(writtenAgo(0));
+        QVERIFY(localstreams::routeFor(joined).url.isEmpty());
+        QVERIFY(writtenAgo(60));
+        QVERIFY(tsjoin::checkFile(joined).needed());
+        QCOMPARE(localstreams::routeFor(joined).url, tsjoin::streamUrl(joined));
+        QVERIFY(localstreams::routeFor(media("seek_gop10s.ts")).url.isEmpty());   // an ordinary one
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(joined);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), joined);   // by its own name
+        const QString opened = player.getMpvProperty(QStringLiteral("stream-open-filename")).toString();
+        QVERIFY2(tsjoin::isStreamUrl(opened), qPrintable(opened));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 21.3 && player.duration() < 22.3,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        QVERIFY(player.clockRuns());
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+
+        // Each skip in turn, paused: where it lands, and the picture there.
+        for (const double to : {10.0, 21.0, 1.0, 15.5, 0.6, 3.0}) {
+            restarted.clear();
+            player.seekTo(to, /*exact=*/true);
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            // A picture every 0.2 s before the join, every 0.5 s after.
+            QVERIFY2(std::abs(player.position() - to) < 0.3,
+                     qPrintable(QStringLiteral("a skip to %1 s landed at %2 s").arg(to).arg(player.position())));
+            const QSize picture = to < 2.0 ? QSize(640, 360) : QSize(480, 360);
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), picture, kTimeoutMs);
+        }
+
+        // From 1 s on, four times as fast, through the join: the clock never
+        // falls back, and it plays to the end (where the time goes: 0).
+        restarted.clear();
+        player.seekTo(1.0, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QSignalSpy clock(&player, &MpvPlayer::positionChanged);
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        player.play();
+        QVERIFY(ended.wait(3 * kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QList<double> times{1.0};
+        for (const QList<QVariant> &signal : clock)
+            times.append(signal.first().toDouble());
+        while (times.size() > 1 && times.last() == 0.0)
+            times.removeLast();
+        QStringList shown;
+        for (const double at : times)
+            shown.append(QString::number(at, 'f', 2));
+        for (qsizetype i = 1; i < times.size(); ++i)
+            QVERIFY2(times[i] >= times[i - 1] - 0.05, qPrintable(QStringLiteral("the clock fell back: ") + shown.join(' ')));
+        QVERIFY2(times.last() > 21.0, qPrintable(QStringLiteral("the clock stopped short: ") + shown.join(' ')));
     }
 
     /// An HDR10 file that lost its colour tags gets its colours back for

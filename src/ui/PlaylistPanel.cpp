@@ -558,18 +558,25 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     };
     QToolButton *add = makeButton(QStringLiteral("PlaylistAddButton"), QStringLiteral("add"),
                                   QStyle::SP_FileDialogNewFolder, tr("Add files…"));
+    // A folder: the list's "+" picks files, and Open Folder replaces the
+    // list (the first-use walk of 14 December).
+    QToolButton *addFolder = makeButton(QStringLiteral("PlaylistAddFolderButton"), QStringLiteral("folder"),
+                                        QStyle::SP_DirIcon, tr("Add a folder…"));
     QToolButton *clear = makeButton(QStringLiteral("PlaylistClearButton"), QStringLiteral("clear"),
                                     QStyle::SP_DialogResetButton, tr("Clear the playlist"));
     QToolButton *close = makeButton(QStringLiteral("PlaylistCloseButton"), QStringLiteral("close"),
                                     QStyle::SP_TitleBarCloseButton,
                                     tr("Hide the playlist (%1)").arg(QKeySequence(QStringLiteral("P")).toString(QKeySequence::NativeText)));
     add->setAccessibleName(tr("Add files"));
+    addFolder->setAccessibleName(tr("Add folder"));
     clear->setAccessibleName(tr("Clear playlist"));
     close->setAccessibleName(tr("Hide playlist"));
     m_add = add;
+    m_addFolder = addFolder;
     m_clear = clear;
     m_close = close;
     connect(add, &QToolButton::clicked, this, &PlaylistPanel::addRequested);
+    connect(addFolder, &QToolButton::clicked, this, &PlaylistPanel::addFolderRequested);
     connect(clear, &QToolButton::clicked, this, &PlaylistPanel::clearRequested);
     connect(close, &QToolButton::clicked, this, &PlaylistPanel::closeRequested);
 
@@ -580,6 +587,7 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     header->addWidget(m_count);
     header->addStretch(1);
     header->addWidget(add);
+    header->addWidget(addFolder);
     header->addWidget(clear);
     header->addWidget(close);
 
@@ -617,7 +625,7 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
 
 QList<QWidget *> PlaylistPanel::tabOrder() const
 {
-    return {m_view, m_add, m_clear, m_close};
+    return {m_view, m_add, m_addFolder, m_clear, m_close};
 }
 
 void PlaylistPanel::revealCurrent()
