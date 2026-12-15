@@ -490,33 +490,71 @@ private:
 
     /// On the paused song: a seek goes where it was sent, and the song
     /// plays on from there; the volume set is the volume mpv plays at.
-    /// At normal speed, for these checks only.
+    /// At half of normal speed, for these checks only.
     ///
     /// Paused right after a seek in a song, mpv reports a place up to its
-    /// sound buffer short of the target (0.2 s here with ao=null, four
-    /// times that at four times the speed): the sound it has queued is not
-    /// counted yet. It plays from the target, so that is what is checked,
-    /// as the song plays on.
+    /// sound buffer short of the target (0.2 s of sound here with ao=null:
+    /// 0.1 s of the song at half the speed, four times that at four times
+    /// the speed): the sound it has queued is not counted yet. It plays
+    /// from the target, so that is what is checked, as the song plays on.
+    ///
+    /// Half the speed, so the song is still playing when it is read: mpv
+    /// ends a song as its last sound is queued, 0.4 s of sound ahead (see
+    /// the pause held ahead in mixedFolderPlaysToTheEnd()). At normal speed
+    /// the 2 s song sent to 1.2 s ended 0.4 s after Play, and the list went
+    /// on; a read held back past that on a busy computer found mpv between
+    /// files, with no place, which read as 0 s: "plays at 0 s", in 3 runs
+    /// of 12 at once on 2 cores, each with no file in mpv. At half the
+    /// speed it plays 1.2 s from there. It is read as soon as it moves on
+    /// from the target, so a song that stands still fails too, and a read
+    /// of no place, or of another file, says so. (A quarter of the speed
+    /// is too slow: mpv 0.37 then stood still on the song with a cover.)
     void seekAndVolume(double volume)
     {
         MpvPlayer *player = m_window->player();
         QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 1.5, 5000);   // the 2 s tone
-        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        player->setMpvProperty(QStringLiteral("speed"), 0.5);
         const auto timePos = [player] {
             return player->getMpvProperty(QStringLiteral("time-pos")).toDouble();
         };
+        const auto fileName = [player] {
+            return QFileInfo(player->getMpvProperty(QStringLiteral("path")).toString()).fileName();
+        };
+        const QString song = fileName();
         for (const double target : {1.2, 0.3}) {
             player->seekTo(target, true);
             QTRY_VERIFY2_WITH_TIMEOUT(timePos() > target - 0.3 && timePos() < target + 0.05,
                                       qPrintable(QStringLiteral("sent to %1 s, at %2 s").arg(target).arg(timePos())), 5000);
+            const double paused = timePos();   // up to the sound buffer short of the target
             player->play();
             QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);
-            QTest::qWait(150);
-            const double at = timePos();
+            // Read until it has moved on from the target, or is anywhere
+            // else: back from where it stood paused (started over, say), in
+            // no file or in another.
+            // (Once found, it is kept: QTRY asks again after its loop.)
+            QVariant at;
+            QString in;
+            bool found = false;
+            const auto movedOrElsewhere = [&] {
+                if (found)
+                    return true;
+                at = player->getMpvProperty(QStringLiteral("time-pos"));
+                in = fileName();
+                found = in != song || !at.isValid() || at.toDouble() > target + 0.01 || at.toDouble() < paused - 0.02;
+                return found;
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(movedOrElsewhere(),
+                                      qPrintable(QStringLiteral("sent to %1 s and played, stands at %2 s")
+                                                     .arg(target).arg(at.toDouble())), 5000);
             player->pause();
-            QVERIFY2(at >= target - 0.02 && at < target + 0.5,
-                     qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at)));
+            QVERIFY2(in == song && at.isValid(),
+                     qPrintable(QStringLiteral("sent to %1 s in %2 and played, mpv is %3")
+                                    .arg(target)
+                                    .arg(song, in.isEmpty() ? QStringLiteral("between files: the song ended")
+                                                            : QStringLiteral("in %1 at %2 s").arg(in, at.toString()))));
+            QVERIFY2(at.toDouble() >= target - 0.02 && at.toDouble() < target + 0.5,
+                     qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at.toDouble())));
             QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
         }
         player->setVolume(volume);
