@@ -745,7 +745,7 @@ if(VP_UI_TESTS)
         # maximised, the window manager may give the window's borders back
         # after it reports the window normal, and a Fit with the maximised
         # frame would leave the window past the screen's edges (WindowSizer
-        # waits for the frame; tst_window_size_openbox_1of3 below).
+        # waits for the frame; tst_window_size_openbox_1of5 below).
         if(scale STREQUAL "2")
             set(extra fitOnAPhoneVideoKeepsVolumeInReach automaticFitThroughAPlaylist)
         endif()
@@ -814,19 +814,29 @@ if(VP_UI_TESTS)
     # normal frame, before openbox gives that frame back (a resize, a move,
     # Undo, maximise and back, a new file of another size), wins over the
     # Fit once more with that frame, and the window still ends on the
-    # screen with it (whatThePersonDoesBeforeTheLateFrameWins, about 24 s
-    # alone here, 4 cores: it fits a 2.39:1 film, not a 4K one, which took
-    # twice the CPU, and a small 16:9 one for the rows whose Fit spans the
+    # screen with it (whatThePersonDoesBeforeTheLateFrameWins: it fits a
+    # 2.39:1 film, not a 4K one, which took twice the CPU; and ...AtThe
+    # ScreensHeight, a small 16:9 one for the rows whose Fit spans the
     # screen's height). Added to either share
     # it would take that share past 50 s on CI, where main's own runs
     # already reach 54 s for the second; beside them it adds no share's
     # length (45 s on its first CI run, on a runner slow throughout).
+    #
+    # Five shares since 15 December 2026, by each function's seconds alone
+    # here (4 cores): with three, CI's shares took 38, 42 and 47 s on a
+    # normal runner and 51, 62 and 64 s on a slow one (e8a4c0a, 3d971c2),
+    # over the 45 s aim. Now 2.5 + 9.9, 14.4, 3.5 + 11.9, 12.3 + 1.9 and
+    # 5.5 s: at most about 15 s alone, which CI's runs have taken to two or
+    # two and a half times as long. The rows of a monitor unplugged as that
+    # frame comes run beside them on a display of two monitors
+    # (tst_window_size_openbox_monitors, below).
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
-            "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame automaticFitWaitsForTheFrameItGetsBack"
-            "aFrameThatStaysCountsOnceTheWindowIsPlaced fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised"
-            "whatThePersonDoesBeforeTheLateFrameWins"
-            "whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight")
+            "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame"
+            "fitUsesTheFrameItGetsBackWhenItComes"
+            "aFrameThatStaysCountsOnceTheWindowIsPlaced whatThePersonDoesBeforeTheLateFrameWins"
+            "whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight undoFitByKeyAndFromMaximised"
+            "automaticFitWaitsForTheFrameItGetsBack")
         list(LENGTH vp_openbox_shares vp_openbox_count)
         set(i 0)
         foreach(functions IN LISTS vp_openbox_shares)
