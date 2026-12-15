@@ -85,10 +85,12 @@ resize and fault as it happens; `OUT/summary.json` has the numbers.
   sound-only files come last: the slow verdict compares each file with
   itself, early and late, not one stretch of the list with another.
 - Under the null sink each file's clock stays at 0:00 for about 2 s while
-  mpv opens the sound output (it tries PipeWire first, then PulseAudio): the
-  stand-in, not the player, as the same app and files start the clock in
-  0.2 s with `--mpv-option ao=null`. Don't read real-time playback from
-  these runs.
+  mpv opens the sound output: the stand-in, not the player, as the same app
+  and files start the clock in 0.2 s with `--mpv-option ao=null`. Don't
+  read real-time playback from these runs. (Measured when mpv still tried
+  PipeWire before PulseAudio; the soak now passes `--mpv-option ao=pulse`,
+  since on Ubuntu 26.04's libmpv that try can freeze the player for good:
+  docs/sound-output.md.)
 
 ## Does it catch faults?
 

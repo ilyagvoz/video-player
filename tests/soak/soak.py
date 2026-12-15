@@ -458,7 +458,12 @@ def main():
         app_env = dict(env, VP_SETTINGS_DIR=settings, VP_INSTANCE_KEY="vp-soak-" + uuid.uuid4().hex[:10],
                        VP_STARTUP_LOG=os.path.join(out, "startup.log"))
         app_env.update(kv.split("=", 1) for kv in args.app_env)
-        app_cmd = [os.path.abspath(args.app), "--test-hooks", "--mpv-option", "input-ipc-server=" + sock]
+        # ao=pulse: the stand-in sound card is PulseAudio. Left to choose,
+        # the engine tries PipeWire first, finds none, and on Ubuntu 26.04's
+        # libmpv (mpv 0.41, PipeWire 1.6) can freeze for good while it gives
+        # up (docs/sound-output.md). The app itself names no output.
+        app_cmd = [os.path.abspath(args.app), "--test-hooks", "--mpv-option", "ao=pulse",
+                   "--mpv-option", "input-ipc-server=" + sock]
         err = open(os.path.join(out, "player-stderr.log"), "wb")
         app = spawn(app_cmd + [clips], env=app_env, stdout=subprocess.DEVNULL, stderr=err)
         pid = app.pid
