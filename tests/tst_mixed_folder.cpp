@@ -223,14 +223,41 @@ private slots:
         });
 
         // The song without a picture stops when it starts, for the seek and
-        // volume checks below; the one with a cover too. (Paused from the
-        // signal itself: at four times the speed a song lasts half a second.)
+        // volume checks below; the one with a cover too. Each is paused as
+        // the window asks mpv for it: in the end of the file before it, once
+        // the window's own handling of that end (connected first, so run
+        // first) has asked for the song and to play it. mpv takes what it is
+        // asked in order, so the song starts paused. Paused when mpv says the
+        // song has loaded, a busy computer heard of that too late: mpv
+        // counts a song as ended as soon as its last sound is queued for the
+        // sound output (its default gapless audio), some 0.4 s of sound
+        // ahead of what is heard with ao=null; at four times the speed that
+        // is 1.6 s of the 2 s song, so the song had ended 0.1 s after it
+        // started, and the list had moved on to the next file (5 runs in
+        // 36, 12 at once on 2 cores).
+        QStringList heldAhead;
+        connect(player, &MpvPlayer::endOfFile, &scope, [&](MpvPlayer::EndReason, const QString &) {
+            const QString asked = QFileInfo(player->requestedFile()).fileName();
+            if ((asked.startsWith(QLatin1String("02")) || asked.startsWith(QLatin1String("03")))
+                && !heldAhead.contains(asked)) {
+                player->pause();
+                heldAhead.append(asked);
+            }
+        });
+        // Once mpv says a song has loaded, it is still paused there: the
+        // player plays on no song paused before it started. (Asked in turn
+        // after all the player asked of mpv by then: mpv answers a read
+        // that waits for an answer at once, ahead of what is queued.)
         QString pausedAt;
+        QStringList loadedPaused;
         connect(player, &MpvPlayer::fileLoaded, &scope, [&](const QString &path) {
             const QString name = QFileInfo(path).fileName();
             if (name.startsWith(QLatin1String("02")) || name.startsWith(QLatin1String("03"))) {
-                player->pause();
                 pausedAt = name;
+                player->readMpvProperty(QStringLiteral("pause"), &scope, [&loadedPaused, name](const QVariant &paused) {
+                    if (paused.toBool())
+                        loadedPaused.append(name);
+                });
             }
         });
 
@@ -240,12 +267,16 @@ private slots:
         // The song with no picture: the window as it was, and the song plays
         // where it is sent, as loud as it is set.
         QTRY_COMPARE_WITH_TIMEOUT(pausedAt, QStringLiteral("02 song.flac"), 15000);
+        QCOMPARE(heldAhead, QStringList({"02 song.flac"}));   // paused before it started
+        QTRY_COMPARE_WITH_TIMEOUT(loadedPaused, heldAhead, 5000);
         STEP(seekAndVolume(40));
         QVERIFY(!player->videoSize().isValid());
         player->play();
 
         // The song with a cover: its picture shows in the same window.
         QTRY_COMPARE_WITH_TIMEOUT(pausedAt, QStringLiteral("03 song with cover.mp3"), 15000);
+        QCOMPARE(heldAhead, QStringList({"02 song.flac", "03 song with cover.mp3"}));
+        QTRY_COMPARE_WITH_TIMEOUT(loadedPaused, heldAhead, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(300, 300), 5000);
         STEP(seekAndVolume(70));
         QCOMPARE(player->videoSize(), QSize(300, 300));   // the cover stays after a seek
