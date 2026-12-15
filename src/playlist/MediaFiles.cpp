@@ -529,6 +529,10 @@ bool isTypeScriptDeclaration(const QString &fileName)
 class SharedNameLooks
 {
 public:
+    /// `allReads`: all reads it makes (kMaxSharedNameLooksInAll for a scan,
+    /// kMaxSharedNameLooksBeside beside one opened video).
+    explicit SharedNameLooks(int allReads = kMaxSharedNameLooksInAll) : m_allLeft(allReads) {}
+
     enum class Verdict {
         Keep,        ///< media, or judged by its name as before these looks
         OtherApps,   ///< another program's, by its first bytes or its name
@@ -2442,8 +2446,9 @@ QStringList videosBeside(const QString &file)
     }
     std::sort(names.begin(), names.end(), naturalLess);
     // A spreadsheet or a material under a video's type name is left out
-    // by its first bytes, looked at in the order of the names.
-    SharedNameLooks sharedNameLooks{};
+    // by its first bytes, looked at in the order of the names. The opened
+    // video waits for these reads, so they are fewer than a drop's.
+    SharedNameLooks sharedNameLooks{kMaxSharedNameLooksBeside};
     QStringList files;
     for (const QString &name : std::as_const(names)) {
         const QString path = name == info.fileName() ? file : dir.absoluteFilePath(name);

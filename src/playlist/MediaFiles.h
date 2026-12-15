@@ -153,6 +153,14 @@ constexpr int kSharedNameTrustAfter = 8;
 /// unread.
 constexpr int kMaxSharedNameLooks = 256;
 
+/// All reads (kMaxSharedNameLooksInAll, below) of one look beside an
+/// opened video: the opened video waits for that look, and each read is a
+/// round trip on a network drive, so it keeps its cost from before the
+/// reads by name shape (256 first reads and 32 more: some 0.9 s at 3 ms a
+/// read), not a dropped folder's 1,024. Past them, a file no read reached
+/// is judged by the reads of its folder, as a drop's are.
+constexpr int kMaxSharedNameLooksBeside = kMaxSharedNameLooks + 32;
+
 /// Past kMaxSharedNameLooks, the reads a name shape (a type name, and the
 /// name with its digits and hashes aside) still has in each folder, while
 /// all reads last (kMaxSharedNameLooksInAll): every shape not read there
@@ -169,8 +177,9 @@ constexpr int kMaxSharedNameLooks = 256;
 /// three looks at most for a shape.
 constexpr int kSharedNameShapeReads = 2;
 
-/// All reads of files under a shared type name that one open or drop, or
-/// one look beside an opened video, makes, the shapes' own included. Once
+/// All reads of files under a shared type name that one open or drop makes
+/// (one look beside an opened video makes kMaxSharedNameLooksBeside), the
+/// shapes' own included. Once
 /// they are spent, a file of a shape no read reached in its folder is
 /// judged by that folder's reads: left out unread where more were
 /// programs' than media, else kept at its name, as before these looks.
