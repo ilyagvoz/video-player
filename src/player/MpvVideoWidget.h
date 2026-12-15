@@ -86,6 +86,11 @@ public:
     /// True while mpv draws straight into the native window over this widget;
     /// false while it draws here.
     bool isDirect() const { return m_direct; }
+    /// True while a look at whether to draw directly is on its way, or the
+    /// switch to it is waiting out its delay (250 ms after a picture shows):
+    /// isDirect() may still change without anything else happening. For
+    /// tests that time something once the way to the screen has settled.
+    bool directPending() const;
     /// True where the native window takes the mouse itself and hands it on
     /// to this widget, from the start (macOS, VP_VIDEO_DIRECT=forward) or
     /// since the system gave it the mouse in spite of its asking to let it

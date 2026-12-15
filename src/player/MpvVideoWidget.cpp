@@ -647,6 +647,11 @@ bool MpvVideoWidget::coveredBySibling() const
     return false;
 }
 
+bool MpvVideoWidget::directPending() const
+{
+    return m_checkPosted || (m_enterTimer && m_enterTimer->isActive());
+}
+
 bool MpvVideoWidget::directPossible() const
 {
     if (!m_directAllowed || m_directBroken || !m_ctx || !context())

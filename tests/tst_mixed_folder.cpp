@@ -272,6 +272,17 @@ private slots:
                 soundReady.append(pausedAt);
         });
 
+        // A frame drawn in the video's own window since it last moved there
+        // (settled() below).
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(video);
+        bool drawnDirect = false;
+        connect(video, &MpvVideoWidget::directChanged, &scope, [&](bool) { drawnDirect = false; });
+        connect(video, &MpvVideoWidget::frameSwapped, &scope, [&] {
+            if (video->isDirect())
+                drawnDirect = true;
+        });
+
         Watch watch(m_window.get());
         m_window->openFiles({folder});
 
@@ -291,6 +302,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loadedPaused, heldAhead, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(300, 300), 5000);
         STEP(stillAtItsStart(soundReady, QStringLiteral("03 song with cover.mp3")));
+        STEP(settled(drawnDirect));
         STEP(seekAndVolume(70));
         QCOMPARE(player->videoSize(), QSize(300, 300));   // the cover stays after a seek
         player->play();
@@ -487,6 +499,35 @@ private:
         QVERIFY2(at.isValid() && at.toDouble() < 0.1,
                  qPrintable(QStringLiteral("%1 is at %2 s, not its start").arg(song, at.toString())));
         QVERIFY(player->isPaused());
+    }
+
+    /// The picture shown is drawn where it stays drawn, before
+    /// seekAndVolume() times anything: 250 ms after a picture shows, the
+    /// video moves to a window of its own (MpvVideoWidget::isDirect()), and
+    /// the first frame drawn there of a picture of a new kind has the
+    /// graphics driver build programs for it, on the window's thread. With
+    /// software OpenGL, a busy computer and nothing in the driver's cache on
+    /// disk (12 at once on 2 cores, each round with an empty cache) that
+    /// took 430-615 ms for the cover, and it often fell just after Play: the
+    /// test read the song 0.9-1.1 s late, while mpv played on, at its usual
+    /// pace, to 1.65-1.75 s or to the song's end (24 runs in 36 passed;
+    /// 36 in 36 with the video kept in the window, VP_VIDEO_DIRECT=0). The
+    /// sound never stops for it, and the window only builds them once.
+    void settled(const bool &drawnDirect)
+    {
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(video);
+        QTRY_VERIFY2_WITH_TIMEOUT(!video->directPending() && video->framesAnswered() == video->framesAsked()
+                                      && (!video->isDirect() || drawnDirect),
+                                  qPrintable(QStringLiteral("the picture is not drawn where it stays: %1, %2 of %3 frames drawn%4")
+                                                 .arg(video->directPending() ? QStringLiteral("a switch is on its way")
+                                                                             : video->isDirect() ? QStringLiteral("in its own window")
+                                                                                                 : QStringLiteral("in the window"))
+                                                 .arg(video->framesAnswered())
+                                                 .arg(video->framesAsked())
+                                                 .arg(video->isDirect() && !drawnDirect ? QStringLiteral(", none there yet")
+                                                                                        : QString())),
+                                  5000);
     }
 
     /// On the paused song: a seek goes where it was sent, and the song
