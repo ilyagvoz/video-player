@@ -194,15 +194,18 @@ constexpr int kMaxSharedNameLooksInAll = 1024;
 
 /// Once all reads of a drop are spent (kMaxSharedNameLooksInAll), a folder
 /// that had no read of a type name is judged by the folders beside it:
-/// the nearest folder above it whose other subfolders (or own files) had
-/// reads of that type. Where at least this many of those branches were
-/// found programs' and none media, its small files of that type
-/// (kSharedNameFoldersJudgeMaxBytes) are left out unread, as a package
-/// of a code tree's thousands is like the packages read before it
-/// ("node_modules/pkg700/dist" after "pkg0" to "pkg204"). Fewer, or any
-/// branch of media among them, and they are kept at their names, as
-/// before: a camcorder's card dropped beside one code project, or a
-/// folder of clips beside projects and a folder of other clips. Only .ts
+/// going up from it, the first folder whose other subfolders (or own
+/// files) had reads of that type. Where at least this many of those
+/// branches were found programs' and none media, its small files of that
+/// type (kSharedNameFoldersJudgeMaxBytes) are left out unread, as a
+/// package of a code tree's thousands is like the packages read before
+/// it ("node_modules/pkg700/dist" after "pkg0" to "pkg204"). Any branch
+/// of media among them, and they are kept at their names, as before: a
+/// folder of clips beside projects and a folder of other clips. Fewer,
+/// and none media, don't tell: the folder above judges, so a package's
+/// "src" beside its own "dist" of declarations is judged by the packages
+/// beside it, and a camcorder's card dropped beside one code project is
+/// kept unless the drop holds this many more above it. Only .ts
 /// and .mts files are judged so (a tracker song's .mod beside Go tools'
 /// "go.mod" isn't), and only those of a name shape with fewer than
 /// kSharedNameTrustAfter files in their folder: a saved stream's pieces,

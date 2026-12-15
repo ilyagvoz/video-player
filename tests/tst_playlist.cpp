@@ -2568,14 +2568,42 @@ private slots:
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
             QVERIFY(!looked.contains(top.filePath(QStringLiteral("app/c/index.") + type)));
         }
+
+        // A package that ships its sources beside its declarations
+        // ("rxjs/src" beside "rxjs/dist"), past the reads: its one branch
+        // of declarations is too few to tell, so the folder above it
+        // judges, whose packages beside it are programs'. None of its
+        // sources is listed, and no read is added.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(codeTree(top, QStringLiteral("app"), 300));
+            for (const char *name : {"index", "operators", "testing"}) {
+                QVERIFY(write(top.filePath(QStringLiteral("app/node_modules/zz-lib/dist/%1.d.%2").arg(QLatin1String(name), type)),
+                              "export declare function map<T>(f: (value: T) => T): T;\n"));
+            }
+            for (int i = 0; i < 40; ++i) {
+                // Letters past "f" alone: each name a shape of its own (nameShape()).
+                const QString name = QStringLiteral("app/node_modules/zz-lib/src/internal/") + QChar(u'g' + i / 20)
+                                     + QChar(u'g' + i % 20) + QLatin1Char('.') + type;
+                QVERIFY(write(top.filePath(name), source));
+            }
+            QVERIFY(write(top.filePath(QStringLiteral("app/node_modules/zz-lib/src/index.") + type), source));
+            looked.clear();
+            const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(got.filter(QStringLiteral("zz-lib/")), QStringList());
+            QCOMPARE(countIn(looked, top.filePath(QStringLiteral("app/node_modules/zz-lib"))), 0);
+        }
     }
 
     // Real media under 128 KB, walked after a big code tree spent all the
     // drop's reads, beside three or more code folders: kept at its names,
     // as before. A saved stream's pieces, a course's, a recorder's clips
     // are a run of one name shape; tracker songs (.mod) beside Go tools'
-    // "go.mod" files are not TypeScript's. And only the nearest folder
-    // with reads judges: one higher up doesn't.
+    // "go.mod" files are not TypeScript's. And the nearest folder whose
+    // branches tell judges: a branch of media there keeps the clips.
     void realMediaBesideCodeTreesStaysPastAllReads()
     {
         const auto write = [](const QString &path, const QByteArray &bytes) {
@@ -2706,19 +2734,25 @@ private slots:
             QCOMPARE(sourcesIn(got), 0);
         }
 
-        // Only the nearest folder with reads judges: three small projects,
-        // then a folder whose one project spends the reads, then a few
-        // short clips of names of their own beside it. That folder has one
-        // branch of programs' files, not enough, and the drop's four above
-        // it don't count: the clips are kept.
-        {
+        // A folder with too few branches doesn't tell, and the folder
+        // above it judges; one with a branch of media there keeps the
+        // clips. Small projects (and a folder of clips, read before the
+        // reads ran out), then a folder whose one project spends the
+        // reads, then a few short clips of names of their own beside it,
+        // cut mid-packet. That folder has one branch of programs' files,
+        // not enough, so the drop judges, by its branches beside that
+        // folder: three projects and a folder of clips keep them, three
+        // projects alone don't, and two are too few to tell.
+        for (const auto &[clipsAbove, projects, kept] : {std::tuple{true, 3, true}, {false, 3, false}, {false, 2, true}}) {
             QTemporaryDir drop;
             QVERIFY(drop.isValid());
             const QDir top(drop.path());
-            for (const char *dir : {"a", "b", "c"}) {
+            for (const char *dir : QList<const char *>{"a", "b", "c"}.mid(0, projects)) {
                 for (const char *module : {"index", "utils"})
                     QVERIFY(write(top.filePath(QStringLiteral("%1/%2.ts").arg(QLatin1String(dir), QLatin1String(module))), source));
             }
+            if (clipsAbove)
+                QVERIFY(write(top.filePath(QStringLiteral("a-clips/holiday.ts")), tsOf(60 * 1024)));
             for (int i = 0; i < media::kMaxSharedNameLooksInAll; ++i) {
                 // Letters past "f" alone: each name a shape of its own (nameShape()).
                 const QString name = QStringLiteral("d/x/m") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
@@ -2727,11 +2761,14 @@ private slots:
             }
             const QStringList clips = {"d/zz-clips/beach.ts", "d/zz-clips/garden.ts", "d/zz-clips/party.ts"};
             for (const QString &clip : clips)
-                QVERIFY(write(top.filePath(clip), tsOf(60 * 1024)));
+                QVERIFY(write(top.filePath(clip), tsOf(60 * 1024 + 100)));
             looked.clear();
             const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
-            QCOMPARE(got.mid(got.size() - clips.size()), clips);
+            if (kept)
+                QCOMPARE(got.mid(got.size() - clips.size()), clips);
+            else
+                QCOMPARE(got.filter(QStringLiteral("zz-clips/")), QStringList());
         }
     }
 
@@ -2775,6 +2812,10 @@ private slots:
             << QStringList{"clip.ts", "take.ts"} << qint64(490 * 188) << QStringList{"notes.ts"} << 2 << 0;
         QTest::newRow("a clip beside two sources")
             << QStringList{"clip.ts"} << qint64(490 * 188) << QStringList{"notes.ts", "todo.ts"} << 0 << 0;
+        // Half is not more than half: a source of whole-packet size by
+        // chance beside one other source stays out.
+        QTest::newRow("half of them whole packets")
+            << QStringList{"clip.ts"} << qint64(490 * 188) << QStringList{"notes.ts"} << 0 << 0;
         // Only small files count for the folder: two long recordings cut
         // mid-packet don't outweigh a short clip.
         QTest::newRow("a short clip beside long ones")
