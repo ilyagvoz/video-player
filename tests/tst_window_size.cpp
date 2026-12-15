@@ -3444,7 +3444,8 @@ private:
     }
 
     // The monitor named in VP_XVFB_MONITORS ("Right:1920x1080+1920+0"),
-    // plugged back in after a row that unplugged it.
+    // plugged back in after a row that unplugged it. Not named there (a
+    // display of one monitor): nothing to plug in.
     void plugBackIn(const QString &name)
     {
         if (screenNamed(name))
@@ -3454,6 +3455,8 @@ private:
         for (const QString &m : monitors)
             if (m.startsWith(name + QLatin1Char(':')))
                 geometry = m.mid(name.size() + 1);
+        if (geometry.isEmpty())
+            return;
         const QRegularExpressionMatch parts =
             QRegularExpression(QStringLiteral("^(\\d+)x(\\d+)\\+(\\d+)\\+(\\d+)$")).match(geometry);
         QVERIFY2(parts.hasMatch(), qPrintable(QStringLiteral("no monitor %1 in VP_XVFB_MONITORS").arg(name)));
