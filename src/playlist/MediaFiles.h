@@ -243,12 +243,11 @@ constexpr qint64 kSharedNameFoldersJudgeMaxBytes = 128 * 1024;
 ///  - a file in a folder under a type name that other programs use too
 ///    (a .dif spreadsheet, an .stm web page, a .ts or .mts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
-///    Office file (one read of 1084 bytes, for such files under 16 MB and
-///    any .msf, until kSharedNameTrustAfter of one type name and name
-///    shape in a row in a folder are media, and kMaxSharedNameLooks in
-///    all; past that, each name shape in each folder gets up to three
-///    looks of its own (kSharedNameShapeReads) while
-///    kMaxSharedNameLooksInAll last, and
+///    Office file (one read of 1084 bytes, for such files under 16 MB and any
+///    .msf, until kSharedNameTrustAfter of one type name and name shape in a
+///    row in a folder are media, and kMaxSharedNameLooks in all; past that,
+///    each name shape in each folder gets up to three looks of its own
+///    (kSharedNameShapeReads) while kMaxSharedNameLooksInAll last, and
 ///    what its reads found to be programs' is left out unread);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
