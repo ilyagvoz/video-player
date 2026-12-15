@@ -7,6 +7,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 
 namespace iamfmix {
@@ -18,6 +19,7 @@ constexpr qint64 kMaxDescriptorBytes = 1 << 20;   // a raw file's descriptors, r
 constexpr qint64 kMaxMoovBytes = 16 << 20;        // an MP4's movie box, read whole at most
 constexpr int kMaxBoxes = 4096;                    // boxes looked at, in all
 constexpr int kMaxObus = 1024;                     // descriptor OBUs looked at
+constexpr double kMaxGainDb = 12.0;               // the most output gain given
 
 // IAMF OBU types (IAMF 1.1, 3.2).
 constexpr int kObuAudioElement = 1;
@@ -166,8 +168,12 @@ std::optional<Layout> audioElement(Fields f, bool &known)
     layout.total = int(substreams);
     layout.substreams = f.byte();
     layout.coupled = f.byte();
-    if (outputGain)
-        f.skip(3);   // output_gain_flags, output_gain
+    int gainFlags = 0;
+    qint16 gain = 0;
+    if (outputGain) {
+        gainFlags = f.byte() >> 2;                  // 6 bits, 2 reserved
+        gain = qint16(f.byte() << 8 | f.byte());    // Q7.8 dB
+    }
     if (!f.ok() || layers < 1 || layers > 6 || layout.substreams < 1 || layout.coupled > layout.substreams
         || quint64(layout.substreams) > substreams || (layers == 1 && quint64(layout.substreams) != substreams))
         return std::nullopt;
@@ -195,6 +201,42 @@ std::optional<Layout> audioElement(Fields f, bool &known)
             singles << c;
     }
     layout.channels = pairs + singles;
+    if (gain != 0) {
+        // The flags' channels, from the top bit: L, R, Ls, Rs, Ltf, Rtf, as
+        // the reference decoder names them for each layout
+        // (iamf_element_reconstructor.c, _get_output_gain_channel): L and R
+        // the front pair of the layouts that have no surround pair (mono's
+        // L the centre), Ls and Rs the 5-channel layouts' surround pair, Ltf
+        // and Rtf the top front pair. A flag for a channel the layout lacks
+        // is passed over.
+        const bool fiveSurround = loudspeakerLayout >= 2 && loudspeakerLayout <= 4;
+        const bool frontPair = loudspeakerLayout <= 1 || loudspeakerLayout == 8;
+        const char *const flagged[6] = {
+            loudspeakerLayout == 0 ? "FC" : (frontPair ? "FL" : nullptr),
+            frontPair ? "FR" : nullptr,
+            fiveSurround ? "SL" : nullptr,
+            fiveSurround ? "SR" : nullptr,
+            "TFL",
+            "TFR",
+        };
+        QStringList gained;
+        for (int bit = 0; bit < 6; ++bit) {
+            if ((gainFlags >> (5 - bit)) & 1 && flagged[bit] && layout.channels.contains(QLatin1String(flagged[bit])))
+                gained << QLatin1String(flagged[bit]);
+        }
+        if (!gained.isEmpty()) {
+            for (const QString &c : std::as_const(layout.channels)) {
+                if (gained.contains(c))
+                    layout.gainChannels << c;
+            }
+            // A damaged or hostile file could ask for up to +128 dB: past
+            // what any mix of the further layers takes back, and a test
+            // tone at a low volume would play at full scale. At most
+            // kMaxGainDb, which keeps every real file's (AOM's test files:
+            // 1.4 dB).
+            layout.gainDb = qMin(gain / 256.0, kMaxGainDb);
+        }
+    }
     return layout;
 }
 
@@ -494,18 +536,40 @@ QString graphFor(const Layout &layout, const QVariantList &tracks)
     }
     if (from < 0)
         return {};
-    QString inputs, map;
+    QString gains, inputs, map;
     int channel = 0;
     for (int i = 0; i < n; ++i) {
-        inputs += QStringLiteral("[aid%1]").arg(sound[from + i].value(QStringLiteral("id")).toInt());
-        for (int c = 0; c < (i < layout.coupled ? 2 : 1); ++c) {
+        const int count = i < layout.coupled ? 2 : 1;
+        const QString track = QStringLiteral("[aid%1]").arg(sound[from + i].value(QStringLiteral("id")).toInt());
+        // The output gain, where the sub-stream has a channel that takes
+        // it: "volume" for all of it, in floating point; "pan" for one of a
+        // pair, after a change to floating point, so neither clips.
+        QList<bool> takes;
+        for (int c = 0; c < count; ++c)
+            takes << layout.gainChannels.contains(layout.channels[channel + c]);
+        if (takes.contains(true)) {
+            const QString label = QStringLiteral("[iamfgain%1]").arg(i);
+            if (!takes.contains(false)) {
+                gains += QStringLiteral("%1volume=volume=%2dB:precision=float%3;")
+                             .arg(track, QString::number(layout.gainDb, 'g', 10), label);
+            } else {
+                const QString factor = QString::number(std::pow(10.0, layout.gainDb / 20.0), 'g', 10);
+                gains += QStringLiteral("%1aformat=sample_fmts=fltp,pan=stereo|c0=%2c0|c1=%3c1%4;")
+                             .arg(track, takes[0] ? factor + QLatin1Char('*') : QString(),
+                                  takes[1] ? factor + QLatin1Char('*') : QString(), label);
+            }
+            inputs += label;
+        } else {
+            inputs += track;
+        }
+        for (int c = 0; c < count; ++c) {
             if (!map.isEmpty())
                 map += QLatin1Char('|');
             map += QStringLiteral("%1.%2-%3").arg(i).arg(c).arg(layout.channels[channel++]);
         }
     }
-    return QStringLiteral("%1join=inputs=%2:channel_layout=%3:map=%4[ao]")
-        .arg(inputs)
+    return QStringLiteral("%1%2join=inputs=%3:channel_layout=%4:map=%5[ao]")
+        .arg(gains, inputs)
         .arg(n)
         .arg(nativeLayout(layout.channels), map);
 }

@@ -51,6 +51,16 @@ struct Layout {
     /// layers have sub-streams (and so tracks) of their own, after the base
     /// layer's. Never fewer than `substreams`.
     int total = 0;
+    /// The base layer's output gain (IAMF 1.1, 3.6.2, output_gain_flags and
+    /// output_gain), in dB: the level its encoder asks the decoder to give
+    /// back to some channels, which it made quieter (as a mix of the
+    /// further layers' channels, so as not to clip). 0 where there is none.
+    double gainDb = 0;
+    /// The channels that take `gainDb`, as FFmpeg names them, in the
+    /// layout's order: those of output_gain_flags that the layout has, as
+    /// the reference decoder (AOM's libiamf) reads the flags. Empty where
+    /// there is no gain.
+    QStringList gainChannels;
 
     bool isEmpty() const { return channels.isEmpty(); }
 };
@@ -90,7 +100,11 @@ bool hasSplitSound(const QVariantList &tracks);
 /// sub-streams (`total`), that holds every track mpv marks dependent and
 /// whose first ones, the base layer's, have the layout's channels (the
 /// coupled ones two, the rest one); those first ones are joined, and a
-/// scalable element's further layers left out. Empty, and the file plays as
+/// scalable element's further layers left out. Where the layout has an
+/// output gain, each sub-stream with a channel that takes it passes through
+/// a filter that gives it the gain first, in floating point (nothing clips
+/// there): "volume" where all its channels take it, "pan" where only one of
+/// a pair does; every other graph is as without the gain. Empty, and the file plays as
 /// mpv chooses, where no run or more than one fits: a graph that names a
 /// track mpv lacks would stop the file playing.
 QString graphFor(const Layout &layout, const QVariantList &tracks);
