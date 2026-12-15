@@ -11,12 +11,12 @@
 #
 # It changes the machine's package setup (use a throwaway machine or
 # container, or --no-apt after installing its step 1 packages yourself): it adds
-# the i386 architecture (Wine's 32-bit part, which Inno Setup needs), turns
-# on Ubuntu's source lists (deb-src, for apt-get source), installs the
-# packages, and creates /run/user/<uid> if it is missing.
+# the i386 architecture (Wine's 32-bit part, which Inno Setup needs), installs
+# the packages, and creates /run/user/<uid> if it is missing.
 #
 # Work folder: build-wine/ in the checkout (VP_WINE_WORK changes it). Qt and
-# the downloads are kept there, so a second run skips them.
+# the downloads are kept there, so a second run skips them (a cold run builds
+# Qt twice, for Linux and for Windows: about 25 minutes on 4 cores).
 #
 # What it uses, all fetched by this script and checked against SHA-256 pins:
 #   - llvm-mingw (clang, lld, libc++, Universal C runtime) from its own
@@ -24,11 +24,17 @@
 #   - libmpv: the same shinchiro package and pin as the Windows builds
 #     (scripts/ci/get-libmpv-windows.ps1)
 #   - Inno Setup from its own GitHub releases (jrsoftware/issrc)
-#   - Qt 6.4.2 built here for Windows from Ubuntu's qt6-base source package
-#     (apt-get source; Qt's download site, which aqtinstall uses, is not
-#     reachable from every machine), with the fixes in scripts/wine/qt-patches. The owner's installers use Qt 6.10.1
-#     for MSVC: this build proves the code, the packaging and the installer
-#     script, not that exact binary.
+#   - Qt 6.10.1, the installers' Qt (scripts/local/build-windows.ps1), built
+#     here from Qt's own qtbase source at the v6.10.1 tag (git, from Qt's
+#     GitHub mirror, checked against the tag's commit; Qt's download site,
+#     which aqtinstall uses, is not reachable from every machine): once for
+#     Linux, for its build tools (moc, rcc, uic), and once for Windows, with
+#     the fixes in scripts/wine/qt-patches. The installers use Qt's own MSVC
+#     build of that source: this one has Qt's code and Windows feature
+#     choices (DirectWrite fonts, dynamic OpenGL, native child windows), but
+#     another compiler and C++ runtime, so it proves the code, the packaging
+#     and the installer script against the installers' Qt, not that exact
+#     binary.
 #   - Wine, FFmpeg, Xvfb, openbox from Ubuntu.
 #
 # This is a test build: the installer it makes is not for release (its Qt,
@@ -62,9 +68,14 @@ LLVM_MINGW_ASSET="llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
 LLVM_MINGW_SHA256=0f21ff3be90311092fe32e0e30878ef3ae9d9437b8d9ac25ef279e0d84e9bb8e
 INNO_VERSION=6.6.1
 INNO_SHA256=d243ce440c02705530699554fb9612b9b2bd7a2a90629cdb7f41e66f5faeb91f
-QT_SRC_VERSION=6.4.2+dfsg-21.1build5           # Ubuntu 24.04's qt6-base
-QT_ORIG_SHA256=4f14b89a9463a540fd84a6718b8519a2297119b454ef547721015a9e9019ae9e
-QT_DEBIAN_SHA256=80dcad2d79766b9dabe69b507f4622e7225be34d2c0ca6bdab77791f720f21fd
+QT_VERSION=6.10.1                                # the installers' Qt (scripts/local/build-windows.ps1)
+QT_GIT_URL=https://github.com/qt/qtbase.git      # as packaging/third-party/tools/import-qt.py reads it
+QT_GIT_TAG=v$QT_VERSION
+QT_GIT_COMMIT=90b845d15ffb97693dba527385db83510ebd121a   # what the tag names
+# The colour emoji font Wine offers the app (emoji_font): Mozilla's Twemoji,
+# a COLR font with outlines, as Windows' own Segoe UI Emoji is.
+TWEMOJI_TAG=v0.7.0
+TWEMOJI_SHA256=6d90152ee0d29e82fe2a87793af5aa4b7ad13e6538360889e141e81ed299ee8e
 MPV_GETTER="$REPO/scripts/ci/get-libmpv-windows.ps1"
 MPV_ASSET=$(sed -n "s/^\$PinnedAsset *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
 MPV_SHA256=$(sed -n "s/^\$PinnedSha256 *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
@@ -75,7 +86,9 @@ DL="$WORK/downloads"
 DEPS="$WORK/deps"
 LLVM_MINGW="$DEPS/llvm-mingw-$LLVM_MINGW_TAG"
 MPV_DIR="$DEPS/mpv-$MPV_TAG"
-QT_WIN="$DEPS/qt-6.4.2-windows-llvm-mingw"
+QT_SRC="$DL/qtbase-$QT_VERSION"         # the git checkout, kept as fetched
+QT_HOST="$DEPS/qt-$QT_VERSION-linux"     # moc, rcc, uic for the Windows build
+QT_WIN="$DEPS/qt-$QT_VERSION-windows-llvm-mingw"
 BUILD="$WORK/build"
 STAGE="$WORK/stage"
 DIST="$WORK/dist"
@@ -100,34 +113,21 @@ step() {   # step "name" command...  (times it; stops the script if it fails)
 # ---- 1. Ubuntu packages ------------------------------------------------------------
 packages() {
     # wine: the wine, wineserver and wineboot commands (wine64 and wine32
-    # are only the loaders); xz-utils:
-    # llvm-mingw's .tar.xz; fonts-noto-color-emoji: the colour emoji font
-    # that the emoji-named starts of check-wine.py need (Wine offers the
-    # machine's fonts through fontconfig, and only such a font makes Qt's
-    # unpatched GDI font code crash, so without it that check proves nothing)
+    # are only the loaders); xz-utils: llvm-mingw's .tar.xz; g++ and git:
+    # Qt's source and its Linux build (the build tools). The colour emoji
+    # font comes with the downloads (emoji_font).
     local pkgs=(wine wine64 wine32:i386 xz-utils p7zip-full patch xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
-                qt6-base-dev qt6-base-dev-tools libgl1-mesa-dri ffmpeg dpkg-dev cmake ninja-build
-                python3 python3-pil curl ca-certificates fontconfig fonts-noto-color-emoji)
+                libgl1-mesa-dri ffmpeg cmake ninja-build g++ git
+                python3 python3-pil curl ca-certificates fontconfig)
     if [ $DO_APT -eq 1 ]; then
         grep -qx i386 <<<"$(dpkg --print-foreign-architectures)" || $SUDO dpkg --add-architecture i386
-        # apt-get source needs the deb-src lines
-        if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && ! grep -q '^Types:.*deb-src' /etc/apt/sources.list.d/ubuntu.sources; then
-            $SUDO sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-        fi
         $SUDO apt-get update -qq
         DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
     fi
-    for c in wine wineserver wineboot xz curl 7z patch Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja dpkg-source fc-list; do
+    for c in wine wineserver wineboot xz curl 7z patch Xvfb openbox tint2 wmctrl xdotool xwininfo xprop import ffmpeg cmake ninja g++ git fc-list; do
         command -v "$c" >/dev/null || { echo "missing: $c (run without --no-apt, or install it)"; exit 1; }
     done
     /usr/bin/python3 -c 'import PIL' || { echo "missing: python3-pil"; exit 1; }
-    # The emoji-named starts (check-wine.py, open phase) must run for real:
-    # stop here, before the long build, if no colour emoji font is visible.
-    # sed reads the whole list: head would leave fc-list writing into a
-    # closed pipe, and pipefail would end the run here.
-    local colour; colour=$(fc-list :color=true family | sed -n 1p)
-    [ -n "$colour" ] || { echo "missing: a colour emoji font (fonts-noto-color-emoji; run without --no-apt, or install it)"; exit 1; }
-    echo "colour emoji font: $colour"
     # Ubuntu's Wine 9.0 crashes at start ("free(): invalid pointer" in
     # wineserver) when the user's runtime folder is missing, as on servers
     # and containers. A desktop session always has it.
@@ -167,78 +167,184 @@ downloads() {
     fi
     "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" --version | head -1
     ls "$MPV_DIR"
+    emoji_font
+}
+# Wine offers Windows programs the machine's fonts, through fontconfig, and
+# the app draws file names: an emoji in one is drawn with the colour emoji
+# font in view. On Windows that is Segoe UI Emoji (COLR: outlines with
+# colour layers). On Ubuntu it is usually Noto Color Emoji
+# (fonts-noto-color-emoji), which has colour bitmaps only (CBDT), and Wine
+# 9.0's DirectWrite, which Qt 6.10 draws text with, measures every glyph of
+# that font as nonsense (advance 32767, left side bearing -31457872, height
+# 1073754476 font units; Windows' DirectWrite reads the font's own
+# metrics): Qt then reads past its glyph cache and crashes as it draws an
+# emoji, as tst_odd_names and the emoji-named starts of check-wine.py did.
+# So the checks run with a fontconfig setup of their own (FONTCONFIG_FILE,
+# exported for every later step): the machine's fonts without its colour
+# fonts, plus Mozilla's Twemoji, a COLR font with outlines like Segoe UI
+# Emoji, which Wine measures properly. Hiding a font with fontconfig's
+# rejectfont is not enough: Wine reads each font folder's fontconfig cache
+# itself, rejected fonts included, and then offered Noto Color Emoji to
+# every other program start. So the machine's fonts are offered as links in
+# a folder of their own, the colour ones left out, and Wine sees no other
+# font folder. The emoji-named starts need a colour emoji font to mean
+# anything, so the run stops here unless Twemoji is the one colour font in
+# view.
+emoji_font() {
+    local font="$DL/twemoji/Twemoji.Mozilla-$TWEMOJI_TAG.ttf" fc="$WORK/fontconfig"
+    local conf="$fc/fonts.conf" sys="$fc/system"
+    fetch "https://github.com/mozilla/twemoji-colr/releases/download/$TWEMOJI_TAG/Twemoji.Mozilla.ttf" \
+          "$font" "$TWEMOJI_SHA256"
+    mkdir -p "$fc/fonts"
+    cp "$font" "$fc/fonts/Twemoji.Mozilla.ttf"
+    # The machine's own fonts, as its own fontconfig lists them.
+    local all colour keep
+    all=$(env -u FONTCONFIG_FILE fc-list --format '%{file}\n' | grep -v "^$fc/" | sort -u)
+    colour=$(env -u FONTCONFIG_FILE fc-list --format '%{file}\n' :color=true | sort -u)
+    keep=$(comm -23 <(printf '%s\n' "$all") <(printf '%s\n' "$colour") | grep -v '^$' || true)
+    [ -n "$keep" ] || { echo "fontconfig lists no fonts on this machine" >&2; exit 1; }
+    printf '%s\n' "$colour" | grep -v '^$' > "$fc/left-out.txt" || true
+    if [ "$(cat "$fc/system.list" 2>/dev/null)" != "$keep" ]; then
+        rm -rf "$sys"; mkdir -p "$sys"
+        local i=0 f
+        while IFS= read -r f; do i=$((i + 1)); ln -s "$f" "$sys/$i-${f##*/}"; done <<< "$keep"
+        printf '%s\n' "$keep" > "$fc/system.list"
+    fi
+    cat > "$conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<!-- Written by scripts/wine/build-and-test.sh (emoji_font): the machine's
+     fonts, as links, without its colour fonts, plus Twemoji. The machine's
+     conf.d still sets the families and rendering. -->
+<fontconfig>
+  <dir>$sys</dir>
+  <dir>$fc/fonts</dir>
+  <cachedir>$fc/cache</cachedir>
+  <include ignore_missing="yes">/etc/fonts/conf.d</include>
+</fontconfig>
+EOF
+    export FONTCONFIG_FILE="$conf"
+    fc-cache "$sys" "$fc/fonts" >/dev/null
+    local seen; seen=$(fc-list :color=true family | sort -u)
+    [ "$seen" = "Twemoji Mozilla" ] || { echo "colour fonts in view: ${seen:-none}; want Twemoji Mozilla alone ($conf)" >&2; exit 1; }
+    echo "colour emoji font: $seen; $(wc -l < "$fc/system.list") of the machine's font files in view, $(grep -c . "$fc/left-out.txt" || true) colour ones left out (FONTCONFIG_FILE=$conf)"
 }
 
-# ---- 3. Qt for Windows, from Ubuntu's source package --------------------------
+# ---- 3. Qt 6.10.1, from Qt's own source: for Linux (tools), then Windows ----
+qt_source() {
+    # One shallow clone of the tag, kept in downloads/ and never changed (the
+    # builds work on a copy): its commit must be the pinned one.
+    if [ "$(git -C "$QT_SRC" rev-parse HEAD 2>/dev/null)" != "$QT_GIT_COMMIT" ]; then
+        rm -rf "$QT_SRC"
+        git -c advice.detachedHead=false clone -q --depth 1 --branch "$QT_GIT_TAG" "$QT_GIT_URL" "$QT_SRC"
+    fi
+    local got; got=$(git -C "$QT_SRC" rev-parse HEAD)
+    [ "$got" = "$QT_GIT_COMMIT" ] || { echo "Qt source: $QT_GIT_TAG is commit $got, not the pinned $QT_GIT_COMMIT" >&2; exit 1; }
+    [ -z "$(git -C "$QT_SRC" status --porcelain)" ] || { echo "Qt source: $QT_SRC has local changes; delete it to fetch it again" >&2; exit 1; }
+    echo "ok: qtbase $QT_GIT_TAG is the pinned commit $QT_GIT_COMMIT"
+}
+qt_copy_source() {   # qt_copy_source <dir>: a clean copy of the checkout, without .git
+    rm -rf "$1"; mkdir -p "$1"
+    tar -C "$QT_SRC" --exclude=.git -cf - . | tar -C "$1" -xf -
+}
+qt_for_linux() {
+    # Only for the build tools that the Windows build runs here (moc, rcc,
+    # uic, ...): a cross-build of Qt, and of the app, needs them from a Qt of
+    # the same version for this machine (QT_HOST_PATH). So: Core, Gui and
+    # Widgets, with no platform plugin or OpenGL, and nothing else.
+    local stamp="$QT_HOST/.built-$QT_GIT_COMMIT"
+    if [ -f "$stamp" ]; then echo "Qt $QT_VERSION for Linux (tools) already built: $QT_HOST"; return; fi
+    qt_copy_source "$WORK/qt-src-linux"
+    rm -rf "$QT_HOST"
+    cmake --fresh -G Ninja -S "$WORK/qt-src-linux" -B "$WORK/qt-build-linux" \
+        -DCMAKE_INSTALL_PREFIX="$QT_HOST" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+        -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
+        -DFEATURE_sql=OFF -DFEATURE_network=OFF -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
+        -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_testlib=OFF \
+        -DINPUT_opengl=no -DFEATURE_vulkan=OFF -DFEATURE_xcb=OFF -DFEATURE_wayland=OFF \
+        -DFEATURE_glib=OFF -DFEATURE_icu=OFF -DINPUT_openssl=no >"$WORK/qt-configure-linux.log" 2>&1 \
+        || { tail -40 "$WORK/qt-configure-linux.log"; exit 1; }
+    cmake --build "$WORK/qt-build-linux" --parallel "$JOBS" >"$WORK/qt-build-linux.log" 2>&1 \
+        || { grep -B2 -A12 FAILED "$WORK/qt-build-linux.log" | head -60; exit 1; }
+    cmake --install "$WORK/qt-build-linux" >/dev/null
+    touch "$stamp"
+    rm -rf "$WORK/qt-src-linux" "$WORK/qt-build-linux"
+    ls "$QT_HOST/libexec"
+}
 qt_for_windows() {
     # "-network": Qt Network is built too (the app's single-instance
-    # hand-off); a Qt built here before it was needs building again.
+    # hand-off).
     # The stamp also names the patches in scripts/wine/qt-patches (their
     # SHA-256), so a Qt built without one of them is built again.
     local patches="$REPO/scripts/wine/qt-patches"
-    # no .patch file (or no folder) means no fixes: Ubuntu's Qt as it is
+    # no .patch file (or no folder) means no fixes: Qt's source as it is
     local patch_files=() patch_id=none p
     for p in "$patches"/*.patch; do [ -f "$p" ] && patch_files+=("$p"); done
     if [ ${#patch_files[@]} -gt 0 ]; then
         patch_id=$(cat "${patch_files[@]}" | sha256sum | cut -c1-12)
     fi
     echo "Qt patches: ${#patch_files[@]} (stamp id $patch_id)"
-    local stamp="$QT_WIN/.built-$QT_SRC_VERSION-network-patches-$patch_id"
-    if [ -f "$stamp" ]; then echo "Qt for Windows already built: $QT_WIN"; return; fi
-    local src="$WORK/qt-src"
-    rm -rf "$src"; mkdir -p "$src"
-    ( cd "$src" && apt-get source --download-only "qt6-base=$QT_SRC_VERSION" )
-    local orig="$src/qt6-base_${QT_SRC_VERSION%%-*}.orig.tar.xz" deb="$src/qt6-base_${QT_SRC_VERSION}.debian.tar.xz"
-    [ "$(sha256sum "$orig" | cut -d' ' -f1)" = "$QT_ORIG_SHA256" ] || { echo "Qt source checksum mismatch" >&2; exit 1; }
-    [ "$(sha256sum "$deb" | cut -d' ' -f1)" = "$QT_DEBIAN_SHA256" ] || { echo "Qt patches checksum mismatch" >&2; exit 1; }
-    # unpack with Ubuntu's patches (security fixes) applied
-    ( cd "$src" && dpkg-source -x "qt6-base_${QT_SRC_VERSION}.dsc" qtbase >/dev/null )
-    # and this project's own fixes to that Qt (each file says what and why)
+    local stamp="$QT_WIN/.built-$QT_GIT_COMMIT-network-patches-$patch_id"
+    if [ -f "$stamp" ]; then echo "Qt $QT_VERSION for Windows already built: $QT_WIN"; return; fi
+    local src="$WORK/qt-src-windows"
+    qt_copy_source "$src"
+    # this project's own fixes to that Qt (each file says what and why)
     for p in ${patch_files[@]+"${patch_files[@]}"}; do
-        patch -p1 --forward --batch -d "$src/qtbase" < "$p" >/dev/null || { echo "Qt patch failed: $p" >&2; exit 1; }
+        patch -p1 --forward --batch -d "$src" < "$p" >/dev/null || { echo "Qt patch failed: $p" >&2; exit 1; }
     done
     rm -rf "$QT_WIN"   # an older build's files, if any, don't stay beside the new ones
-    # Ubuntu's host Qt (same 6.4.2) provides moc, rcc and uic.
+    # Qt's Windows defaults otherwise, as in the installers' Qt: DirectWrite
+    # fonts, dynamic OpenGL (opengl32.dll, else a software one), tablets.
     # Off: modules the app doesn't use (Qt Network stays on: the app's
-    # single-instance hand-off uses its local sockets); tablet support (its header,
-    # wintab.h, is not in Ubuntu's source); DirectWrite 3 (fails to link
-    # with MinGW in 6.4.2).
+    # single-instance hand-off uses its local sockets).
     # --fresh: settings cached by an earlier, failed attempt don't count.
-    cmake --fresh -G Ninja -S "$src/qtbase" -B "$WORK/qt-build" \
+    cmake --fresh -G Ninja -S "$src" -B "$WORK/qt-build-windows" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
-        -DQT_HOST_PATH=/usr -DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake \
+        -DQT_HOST_PATH="$QT_HOST" -DQT_HOST_PATH_CMAKE_DIR="$QT_HOST/lib/cmake" \
         -DCMAKE_INSTALL_PREFIX="$QT_WIN" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
         -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
         -DFEATURE_sql=OFF -DFEATURE_network=ON -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
-        -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_tabletevent=OFF \
-        -DFEATURE_direct2d=OFF -DFEATURE_directwrite3=OFF -DFEATURE_vulkan=OFF \
-        -DFEATURE_opengl_desktop=ON >"$WORK/qt-configure.log" 2>&1 \
-        || { tail -40 "$WORK/qt-configure.log"; exit 1; }
-    cmake --build "$WORK/qt-build" --parallel "$JOBS" >"$WORK/qt-build.log" 2>&1 \
-        || { grep -B2 -A12 FAILED "$WORK/qt-build.log" | head -60; exit 1; }
-    cmake --install "$WORK/qt-build" >/dev/null
+        -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_vulkan=OFF >"$WORK/qt-configure-windows.log" 2>&1 \
+        || { tail -40 "$WORK/qt-configure-windows.log"; exit 1; }
+    # the Windows choices that matter for the app, from configure's summary
+    grep -E "DirectWrite|Dynamic OpenGL|Desktop OpenGL|Direct 2D" "$WORK/qt-build-windows/config.summary" || true
+    cmake --build "$WORK/qt-build-windows" --parallel "$JOBS" >"$WORK/qt-build-windows.log" 2>&1 \
+        || { grep -B2 -A12 FAILED "$WORK/qt-build-windows.log" | head -60; exit 1; }
+    cmake --install "$WORK/qt-build-windows" >/dev/null
     touch "$stamp"
-    rm -rf "$src" "$WORK/qt-build"
+    rm -rf "$src" "$WORK/qt-build-windows"
     ls "$QT_WIN/bin"
 }
 
 # ---- 4. the app ------------------------------------------------------------------------
 app() {
     # VP_QT_DEPLOY=OFF: there is no windeployqt here; stage() copies Qt.
-    # --no-zstd: Ubuntu's rcc compresses with zstd, which this Qt can't read.
+    # --no-zstd: the Linux rcc may compress with zstd, which this Qt can't read.
     # VP_UI_TESTS=ON: the window tests are built too (the owner's Windows
     # source build runs them), and check-wine.py runs the big-folder,
     # odd-names and HDR colour tests;
     # VP_TEST_DATA_DRIVE=Z: gives the tests their data path with Wine's drive
     # letter, as a real Windows path has one (tests/CMakeLists.txt).
-    cmake -G Ninja -S "$REPO" -B "$BUILD" \
+    # A build folder configured against another Qt (an earlier run's Qt
+    # 6.4.2, say) keeps that Qt's package folders in CMake's cache, and a new
+    # CMAKE_PREFIX_PATH doesn't replace them: such a folder is configured
+    # afresh, and the run stops unless every Qt package of the build is this
+    # Qt's.
+    local qt_mark="$BUILD/.vp-qt-for-windows" fresh=()
+    [ "$(cat "$qt_mark" 2>/dev/null)" = "$QT_WIN $QT_GIT_COMMIT" ] || fresh=(--fresh)
+    cmake ${fresh[@]+"${fresh[@]}"} -G Ninja -S "$REPO" -B "$BUILD" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
         "-DVP_FIND_ROOTS=$QT_WIN;$MPV_DIR" -DCMAKE_PREFIX_PATH="$QT_WIN" \
-        -DQT_HOST_PATH=/usr -DQT_HOST_PATH_CMAKE_DIR=/usr/lib/x86_64-linux-gnu/cmake \
+        -DQT_HOST_PATH="$QT_HOST" -DQT_HOST_PATH_CMAKE_DIR="$QT_HOST/lib/cmake" \
         -DMPV_DIR="$MPV_DIR" -DCMAKE_BUILD_TYPE=Release -DVP_QT_DEPLOY=OFF \
         -DVP_UI_TESTS=ON -DVP_TEST_DATA_DRIVE=Z: \
         -DCMAKE_AUTORCC_OPTIONS=--no-zstd >"$WORK/app-configure.log" 2>&1 \
         || { tail -30 "$WORK/app-configure.log"; exit 1; }
+    # (its build tools' packages come from the Linux build of the same Qt)
+    local other; other=$(sed -n 's/^Qt6[A-Za-z]*_DIR:PATH=//p' "$BUILD/CMakeCache.txt" | grep -v -e "^$QT_WIN/" -e "^$QT_HOST/" || true)
+    [ -z "$other" ] || { echo "the app's build finds Qt outside $QT_WIN and $QT_HOST: $other" >&2; exit 1; }
+    echo "$QT_WIN $QT_GIT_COMMIT" > "$qt_mark"
+    echo "Qt for the app: $(sed -n 's/^Qt6_DIR:PATH=//p' "$BUILD/CMakeCache.txt")${fresh[@]+ (configured afresh)}"
     cmake --build "$BUILD" --parallel "$JOBS" 2>&1 | tail -3
     ls "$BUILD/bin"
 }
@@ -248,11 +354,18 @@ pe_imports() { "$LLVM_MINGW/bin/llvm-readobj" --coff-imports "$1" | sed -n 's/^ 
 stage() {
     rm -rf "$STAGE"
     cmake --install "$BUILD" --prefix "$STAGE" >/dev/null
-    # Qt plugins, as windeployqt picks them for a Widgets app
-    mkdir -p "$STAGE/platforms" "$STAGE/styles" "$STAGE/imageformats"
+    # Qt plugins, as Qt 6.10's windeployqt picks them for this app (Gui,
+    # Widgets, Network): the Windows platform plugin alone of its kind, and
+    # each plugin of the other kinds those modules use, as built here (Qt
+    # SVG's are not: the installers carry them, but the app has no SVG).
+    mkdir -p "$STAGE/platforms"
     cp "$QT_WIN/plugins/platforms/qwindows.dll" "$STAGE/platforms/"
-    cp "$QT_WIN/plugins/styles/qwindowsvistastyle.dll" "$STAGE/styles/"
-    cp "$QT_WIN/plugins/imageformats/"{qico,qjpeg,qgif}.dll "$STAGE/imageformats/"
+    local kind
+    for kind in styles imageformats iconengines generic networkinformation tls; do
+        [ -d "$QT_WIN/plugins/$kind" ] || continue
+        mkdir -p "$STAGE/$kind"
+        cp "$QT_WIN/plugins/$kind/"*.dll "$STAGE/$kind/"
+    done
     # every DLL the programs and plugins load from Qt or the toolchain, until
     # nothing new is needed (Windows' own DLLs stay out)
     local runtime="$LLVM_MINGW/x86_64-w64-mingw32/bin" changed=1
@@ -310,6 +423,19 @@ xstop() {
 }
 wine_prefix() {
     if [ ! -f "$WINEPREFIX/system.reg" ]; then wineboot -i >/dev/null 2>&1; wineserver -w; fi
+    # Wine keeps the fonts it found in the registry, and a prefix that an
+    # earlier run used without emoji_font's setup still lists Noto Color
+    # Emoji there. Two program starts with this run's fonts, then the
+    # registry must name none of the fonts emoji_font left out.
+    local i f fonts
+    for i in 1 2; do wine cmd /c exit >/dev/null 2>&1 || true; wineserver -w; done
+    fonts=$(wine reg query 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' 2>/dev/null; wine reg query 'HKCU\Software\Wine\Fonts\External Fonts' 2>/dev/null)
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if grep -qiF "${f##*/}" <<< "$fonts"; then
+            echo "Wine still lists ${f##*/}, which emoji_font left out (FONTCONFIG_FILE=${FONTCONFIG_FILE:-unset})" >&2; exit 1
+        fi
+    done < "$WORK/fontconfig/left-out.txt"
     local iscc="$WINEPREFIX/drive_c/InnoSetup/ISCC.exe"
     if [ ! -f "$iscc" ]; then
         wine "$DL/inno/innosetup-$INNO_VERSION.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS '/DIR=C:\InnoSetup'
@@ -373,8 +499,10 @@ checks() {
 
 T_START=$SECONDS
 step "Ubuntu packages (Wine, FFmpeg, Xvfb, host Qt tools)" packages
-step "Downloads (llvm-mingw, libmpv, Inno Setup; SHA-256)" downloads
-step "Qt 6.4.2 for Windows (built once, then kept)" qt_for_windows
+step "Downloads (llvm-mingw, libmpv, Inno Setup, emoji font; SHA-256)" downloads
+step "Qt $QT_VERSION source (git tag, pinned commit)" qt_source
+step "Qt $QT_VERSION for Linux, its tools (built once)" qt_for_linux
+step "Qt $QT_VERSION for Windows (built once, then kept)" qt_for_windows
 step "App and unit tests for Windows" app
 step "Install folder (app, libmpv, Qt, C++ runtime)" stage
 step "Sample clips" clips
