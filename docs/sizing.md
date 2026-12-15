@@ -679,7 +679,21 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     measured it: a window manager that gave the borders back only after
     the Fit's wait for them, with other borders than the window had when
     it was last normal, which would leave the window past the screen's
-    edges.
+    edges. A frame heard only after that check (0.6-0.8 s late on a busy
+    computer) does the same when it comes, for up to 10 s after the Fit,
+    while the window keeps the Fit's size and place. If the person resized
+    or moved it first, or another video started (the window keeps its
+    size for it), the window is not fitted again; it is checked against
+    the screen with its new frame instead: an edge that was on the screen
+    by the frame the Fit used, and reaches past it with the new one (the
+    title bar 6 px above the screen's top, under openbox, for a window
+    whose Fit spanned the screen's height), comes back, the window moved
+    at the size it has. It is not placed as after a monitor change,
+    unless the monitors changed too: a window as tall as the screen
+    after a Fit to a 16:9 video counts as larger than it with the new
+    title bar, and so was pulled back from where the person had just
+    moved it, and shrunk. An edge the person had put past the screen
+    stays.
   - Until that check has run, and while a Fit waits for its look for bars,
     the check after a monitor change waits too (it runs again 0.3 s later).
     Run first, it took a window that the borders given back had pushed

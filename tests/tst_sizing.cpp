@@ -211,6 +211,7 @@ private slots:
     void steppedMinimumSize();
     void stepsMovedToTheFitSize();
     void refitForNewFrameKeepsAMove();
+    void placedForNewFrameKeepsTheTitleBarOnScreen();
 
     // ---- Rules 3 and 4: remembered placement ---------------------------------
     void restoreUnchangedWhenOnScreen();
@@ -2454,6 +2455,44 @@ void TestSizing::refitForNewFrameKeepsAMove()
     QVERIFY(!refitForNewFrame(fitted, normal, fitted, normal));
     QVERIFY(!refitForNewFrame(fitted, maximised, fitted, QMargins()));
     QVERIFY(!refitForNewFrame(fitted, maximised, QRect(fitted.topLeft(), QSize(600, 350)), normal));
+}
+
+void TestSizing::placedForNewFrameKeepsTheTitleBarOnScreen()
+{
+    // openbox, 1920 x 1080 with no panel: a Fit placed the window by a
+    // frame narrower than the one openbox gives back after the person's
+    // resize (title bar 6 px taller, borders 1 px wider, the bottom one 2).
+    Screen s;
+    s.geometry = s.available = QRect(0, 0, 1920, 1080);
+    const Screens screens{s};
+    const QMargins fitFrame(3, 20, 3, 2), given(4, 26, 4, 4);
+    // Placed with its title bar at the screen's top: the new one would
+    // reach 6 px above it. Moved down by that, at its size.
+    const QRect resized(3, 20, 1500, 700);
+    QCOMPARE(placedForNewFrame(resized, fitFrame, given, QMargins(), screens), resized.translated(1, 6));
+    // The same at the right and bottom: moved back in by as much.
+    const QRect lowRight(1920 - 3 - 900, 1080 - 2 - 500, 900, 500);
+    QCOMPARE(placedForNewFrame(lowRight, fitFrame, given, QMargins(), screens), lowRight.translated(-1, -2));
+    // Within the screen with the new frame too: unchanged.
+    const QRect inside(400, 300, 800, 450);
+    QCOMPARE(placedForNewFrame(inside, fitFrame, given, QMargins(), screens), inside);
+    // Too tall now (the Fit's own size, kept for a new file): the title
+    // bar comes back, the bottom border stays past the screen.
+    const QRect fitted(3, 20, 1500, 1080 - 22);
+    QCOMPARE(placedForNewFrame(fitted, fitFrame, given, QMargins(), screens), fitted.translated(1, 6));
+    // An edge the person left past the screen stays there: a window
+    // dragged half off the left, or below the bottom, is theirs.
+    const QRect draggedLeft(-300, 20, 900, 500);
+    QCOMPARE(placedForNewFrame(draggedLeft, fitFrame, given, QMargins(), screens), draggedLeft.translated(0, 6));
+    const QRect draggedDown(500, 900, 900, 500);
+    QCOMPARE(placedForNewFrame(draggedDown, fitFrame, given, QMargins(), screens), draggedDown);
+    // A taskbar at the top: the available area is what counts.
+    Screen panel = s;
+    panel.available = QRect(0, 40, 1920, 1040);
+    QCOMPARE(placedForNewFrame(resized.translated(0, 40), fitFrame, given, QMargins(), Screens{panel}),
+             resized.translated(1, 46));
+    // No screens: unchanged.
+    QCOMPARE(placedForNewFrame(resized, fitFrame, given, QMargins(), Screens()), resized);
 }
 
 void TestSizing::steppedMinimumSize()

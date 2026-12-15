@@ -114,8 +114,11 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
                   kFrameToComeMs);
             m_frameToCome = false;
         }
-        if (m_frameToCome)
-            refitForLateFrame();
+        // The frame came, and the window wasn't fitted again with it (the
+        // person's size or place, or another video, wins): check the window
+        // against the screen, once the window manager is done with it.
+        if (m_frameToCome && !refitForLateFrame() && m_frameCameUnfitted)
+            m_screensTimer.start();
         if (!m_frameToCome)
             m_frameToComeTimer.stop();
     });
@@ -213,9 +216,9 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     connect(&m_screensTimer, &QTimer::timeout, this, &WindowSizer::keepOnScreen);
     connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *screen) {
         watchScreen(screen);
-        m_screensTimer.start();
+        onScreensChanged();
     });
-    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this] { m_screensTimer.start(); });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, &WindowSizer::onScreensChanged);
     const QList<QScreen *> screens = QGuiApplication::screens();
     for (QScreen *screen : screens)
         watchScreen(screen);
@@ -251,8 +254,14 @@ void WindowSizer::alignSizeSteps(const QSize &client)
 
 void WindowSizer::watchScreen(QScreen *screen)
 {
-    connect(screen, &QScreen::geometryChanged, this, [this] { m_screensTimer.start(); });
-    connect(screen, &QScreen::availableGeometryChanged, this, [this] { m_screensTimer.start(); });
+    connect(screen, &QScreen::geometryChanged, this, &WindowSizer::onScreensChanged);
+    connect(screen, &QScreen::availableGeometryChanged, this, &WindowSizer::onScreensChanged);
+}
+
+void WindowSizer::onScreensChanged()
+{
+    m_screensChanged = true;
+    m_screensTimer.start();
 }
 
 void WindowSizer::keepOnScreen()
@@ -305,13 +314,43 @@ void WindowSizer::keepOnScreen()
     }
     const sizing::Screens screens = sizing::currentScreens();
     const QMargins margins = marginsForFit();
+    // The frame a Fit was made without came, and the window kept another
+    // size or place than the Fit's (refitForLateFrame()): placed by the
+    // frame the Fit used, it may reach past the screen with this one.
+    const bool frameCameUnfitted = std::exchange(m_frameCameUnfitted, false);
+    const bool screensChanged = std::exchange(m_screensChanged, false);
     // Lost, or now larger than the screen it is on (that screen got
     // smaller under it): what a start-up would place anew. The client area
-    // and title bar are what start-up keeps on screen.
-    const bool lost = sizing::isWindowLost(visibleWindow(), margins.top(), screens);
+    // and title bar are what start-up keeps on screen. Not for the frame
+    // alone, with the screens as they were: the window's size and place
+    // are the person's (they moved or resized it), or the Fit's kept for
+    // another video, and the new borders change them by a few pixels at
+    // most. A window that a Fit to a 16:9 video made as tall as the
+    // screen counts as larger than it with the new title bar, and placed
+    // as after a monitor change it was pulled back from where the person
+    // had just moved it, and shrunk. Only the move back below, then.
+    const bool frameAlone = frameCameUnfitted && !screensChanged;
+    const bool lost = !frameAlone && sizing::isWindowLost(visibleWindow(), margins.top(), screens);
     const QRect clientAndTitle = m_window->geometry().marginsAdded(QMargins(0, margins.top(), 0, 0));
-    if (!lost && !sizing::isWindowTooLarge(clientAndTitle, screens))
+    if (!lost && (frameAlone || !sizing::isWindowTooLarge(clientAndTitle, screens))) {
+        // Neither, but the new borders may still put the title bar a few
+        // pixels above the screen's top, where nobody can grab it, or an
+        // edge just past the screen's: moved back, at the size it has (the
+        // person's own, or the one it keeps for another video).
+        const QMargins now = measuredMargins();
+        if (!frameCameUnfitted || now.isNull() || now == m_frameCameFrom)
+            return;
+        const QRect placed =
+            sizing::placedForNewFrame(m_window->geometry(), m_frameCameFrom, now, hiddenFrame(), screens);
+        if (placed == m_window->geometry())
+            return;
+        qInfo("Window: its new frame %d,%d,%d,%d reached past the screen; moved from %d,%d to %d,%d at its size "
+              "%dx%d",
+              now.left(), now.top(), now.right(), now.bottom(), m_window->geometry().x(), m_window->geometry().y(),
+              placed.x(), placed.y(), placed.width(), placed.height());
+        m_window->setGeometry(placed);
         return;
+    }
     // Placed as at start-up: on the screen holding most of it, else the
     // primary one; shrunk only if it is larger than that screen.
     sizing::WindowPlacement here;
@@ -321,8 +360,10 @@ void WindowSizer::keepOnScreen()
         sizing::restorePlacement(here, screens, kDefaultSize, ownMinimum());
     if (!placed.geometry.isValid() || placed.geometry == m_window->geometry())
         return;
-    qInfo("Window: %s after a monitor change; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
-          lost ? "off the screens" : "larger than its screen", here.geometry.x(), here.geometry.y(),
+    qInfo("Window: %s %s; moved from %d,%d %dx%d to %d,%d %dx%d on %s",
+          lost ? "off the screens" : "larger than its screen",
+          frameCameUnfitted ? "with the frame it got after a Fit" : "after a monitor change", here.geometry.x(),
+          here.geometry.y(),
           here.geometry.width(), here.geometry.height(),
           placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
           placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
@@ -494,6 +535,12 @@ bool WindowSizer::refitForLateFrame()
     m_frameToCome = false;
     if (now == m_lastFit.frameMargins)
         return false;   // the one the Fit used
+    // Not fitted again below: the window was placed by the frame the Fit
+    // used, and the check of the window against the screen (keepOnScreen())
+    // looks whether it is still on it with this one. The caller starts it,
+    // or is it.
+    m_frameCameUnfitted = true;
+    m_frameCameFrom = m_lastFit.frameMargins;
     // Moved or resized meanwhile (refitForNewFrame() allows the move by
     // the border's change that X11 makes): the person's.
     if (!sizing::refitForNewFrame(m_lastFit.geometry, m_lastFit.frameMargins, m_window->geometry(), now)) {
@@ -502,12 +549,12 @@ bool WindowSizer::refitForLateFrame()
         return false;
     }
     // Another video started since, and the window keeps its size for it
-    // (Keep my size): nothing to fit again, and the caller does its own
-    // check (keepOnScreen()).
+    // (Keep my size): nothing to fit again.
     if (m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid()) {
         qInfo("Fit: the window got a normal window's frame after another video started; not fitting again");
         return false;
     }
+    m_frameCameUnfitted = false;
     qInfo("Fit: the window's frame changed from %d,%d,%d,%d to %d,%d,%d,%d after the check after the Fit; fitting "
           "again",
           m_lastFit.frameMargins.left(), m_lastFit.frameMargins.top(), m_lastFit.frameMargins.right(),
@@ -620,6 +667,7 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
     if (state & kNotNormal) {
         m_frameOfStateLeftValid = false;
         m_frameToCome = false;
+        m_frameCameUnfitted = false;
     } else if (!event->spontaneous() && (oldState & kSizeStates) && m_window->isVisible()) {
         m_frameOfStateLeft = measuredMargins();
         m_frameOfStateLeftValid = !m_margins.isNull() && m_frameOfStateLeft != m_margins;
@@ -918,6 +966,7 @@ void WindowSizer::fitVideo(bool lookForBars)
     m_fitSourceHeight = m_player->videoSourceHeight();
     m_fitRetried = false;
     m_frameToCome = false;
+    m_frameCameUnfitted = false;
     m_verifyTimer.stop();
     m_frameTimer.stop();
     m_frameWaitEnding = false;

@@ -249,6 +249,22 @@ struct FitResult
 /// left and top border's change, and a pixel of its own.
 bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect &now, const QMargins &nowFrame);
 
+/// The window manager gave the window another frame after a Fit, and the
+/// window is not fitted again with it (the person resized or moved it
+/// first, or another video started and the window keeps its size): with
+/// the new borders it may reach past its screen, its title bar a few pixels
+/// above the top, where nobody can grab it. Returns `geometry` (the client
+/// area now) moved, at its size, so that each edge of the window as seen
+/// (visiblePart()) that lay on its screen's available area with `before`,
+/// the frame it was placed by, and lies past it with `after`, the one it
+/// has now, is back on it. An edge already past the area with `before` was
+/// put there by the person: it stays. Where both of two opposite edges go
+/// past (the window, frame included, is now larger than the area that
+/// way), the top and the left one come back: the title bar stays in reach.
+/// `geometry` itself when nothing went past.
+QRect placedForNewFrame(const QRect &geometry, const QMargins &before, const QMargins &after,
+                        const QMargins &hiddenFrame, const Screens &screens);
+
 /// FitRequest::logicalPixelSteps for a platform (QGuiApplication::
 /// platformName()): true for X11 ("xcb"). Qt sets an X11 window's resize
 /// increment to one logical pixel in physical ones, qRound(dpr), with a base

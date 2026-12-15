@@ -3341,18 +3341,44 @@ private slots:
     // test here still passed (review of #435). The frame is held back until
     // the person has acted, and the player is seen still looking for it
     // then, so each row reaches the guard itself.
+    //
+    // Not fitted again, the window still ends on the screen: a Fit to a
+    // 16:9 video spans the screen's height, its title bar at the screen's
+    // top, placed by the frame remembered. openbox's own frame, a few
+    // pixels taller, then put the title bar above the top, where nobody
+    // can grab it, and nothing checked the window against the screen
+    // again (review of #435, its third note). Now the frame's arrival does
+    // (sizing::placedForNewFrame(), and the check for a window larger than
+    // its screen), keeping the person's size.
     void whatThePersonDoesBeforeTheLateFrameWins_data()
     {
         QTest::addColumn<QString>("action");
-        QTest::newRow("resized") << QStringLiteral("resize");
-        QTest::newRow("moved") << QStringLiteral("move");
+        // The video fitted: a 2.39:1 film spans the screen's width, a
+        // 16:9 one its height, with the title bar at the screen's top.
+        QTest::addColumn<bool>("sixteenNine");
+        QTest::newRow("resized") << QStringLiteral("resize") << false;
+        QTest::newRow("moved") << QStringLiteral("move") << false;
         // These end the look themselves (a state change): the frame that
         // comes after them is not the Fit's to finish.
-        QTest::newRow("Fit undone") << QStringLiteral("undo");
-        QTest::newRow("maximised and back") << QStringLiteral("maximise and back");
+        QTest::newRow("Fit undone") << QStringLiteral("undo") << false;
+        QTest::newRow("maximised and back") << QStringLiteral("maximise and back") << false;
         // Nothing to fit again: the player said "fitting again" and so
         // skipped its own check of the window against the screen that once.
-        QTest::newRow("new file of another size") << QStringLiteral("other file");
+        QTest::newRow("new file of another size") << QStringLiteral("other file") << false;
+        QTest::newRow("resized, title bar at the screen's top") << QStringLiteral("resize") << true;
+        QTest::newRow("new file of another size, title bar at the screen's top")
+            << QStringLiteral("other file") << true;
+        // Moved by the person after such a Fit: with the new title bar the
+        // window, as tall as the screen, counts as larger than it, and was
+        // placed as after a monitor change: pulled back from where the
+        // person put it, and shrunk (review of #443). The frame alone moves
+        // the title bar back down, no more. Mostly past the screen's edge,
+        // it counts as lost, and stays too: the person put it there.
+        QTest::newRow("moved down, title bar at the screen's top") << QStringLiteral("move down") << true;
+        QTest::newRow("moved past the right edge, title bar at the screen's top")
+            << QStringLiteral("move right") << true;
+        QTest::newRow("moved mostly past the right edge, title bar at the screen's top")
+            << QStringLiteral("move far right") << true;
     }
 
     void whatThePersonDoesBeforeTheLateFrameWins()
@@ -3361,6 +3387,7 @@ private slots:
         VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
 #else
         QFETCH(QString, action);
+        QFETCH(bool, sixteenNine);
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
@@ -3402,17 +3429,31 @@ private slots:
         connect(sizer, &WindowSizer::fitted, &watch, [&] { measured << sizer->lastFit().frameMargins; });
         LateFrame late(m_window.get(), -1);
         // A 2.39:1 film: as good as a 4K one here, at a quarter of the
-        // pixels to decode and draw.
-        STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+        // pixels to decode and draw. For the screen's height, a small 16:9
+        // one: Fit makes it as large.
+        const QString film = QStringLiteral("color_1920x804.mp4"), sixteenNineFilm = QStringLiteral("color_640x360.mkv");
+        if (sixteenNine)
+            STEP(playAlone(sixteenNineFilm, {640, 360}));
+        else
+            STEP(playAlone(film, {1920, 804}));
         QVERIFY2(m_window->isMaximized(), "a new video keeps the window's size");
         m_window->fitWindowToVideo();
         VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
         QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 3000);
+        // The check of the window against the screen that the Fit started
+        // is done too: only the frame's arrival can start another.
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), WindowSizer::kScreenSettleMs + 3000);
         QVERIFY2(!late.released(), "the frame is still held back");
         QCOMPARE(measured.size(), 1);
         QCOMPARE(measured.first(), remembered);
         QVERIFY2(sizer->looksForLateFrame(), "the player looks for the frame still to come");
         const QRect fittedAt = m_window->geometry();
+        const QRect available = m_window->screen()->availableGeometry();
+        if (sixteenNine)
+            QVERIFY2(m_window->frameGeometry().top() <= available.top() + 1,
+                     qPrintable(QStringLiteral("the Fit put the title bar at %1, not the screen's top %2")
+                                    .arg(m_window->frameGeometry().top())
+                                    .arg(available.top())));
 
         // The person's turn, before the frame comes.
         if (action == QLatin1String("resize")) {
@@ -3421,6 +3462,12 @@ private slots:
         } else if (action == QLatin1String("move")) {
             m_window->move(fittedAt.topLeft() + QPoint(-120, 40));
             QTRY_VERIFY_WITH_TIMEOUT(m_window->pos() != fittedAt.topLeft(), 3000);
+        } else if (action.startsWith(QLatin1String("move "))) {
+            const QPoint by = action == QLatin1String("move down") ? QPoint(0, 150)
+                : action == QLatin1String("move right")            ? QPoint(200, 0)
+                                                                   : QPoint(fittedAt.width() * 3 / 5, 0);
+            m_window->setGeometry(fittedAt.translated(by));
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() == fittedAt.translated(by), 3000);
         } else if (action == QLatin1String("undo")) {
             QVERIFY(sizer->canUndoFit());
             m_window->undoFit();
@@ -3431,7 +3478,10 @@ private slots:
             m_window->showNormal();
             QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized() && !sizer->stateChangePending(), 3000);
         } else {
-            STEP(playAlone(QStringLiteral("color_640x360.mkv"), {640, 360}));
+            if (sixteenNine)
+                STEP(playAlone(film, {1920, 804}));
+            else
+                STEP(playAlone(sixteenNineFilm, {640, 360}));
             QCOMPARE(m_window->geometry(), fittedAt);   // Keep my size
         }
         const bool stateChanged = action == QLatin1String("undo") || action == QLatin1String("maximise and back");
@@ -3452,6 +3502,9 @@ private slots:
         } else {
             QTRY_VERIFY_WITH_TIMEOUT(!sizer->looksForLateFrame(), 5000);
             QTRY_VERIFY_WITH_TIMEOUT(windowFrame() == normalFrame, 3000);
+            // The player's check of the window against the screen, which
+            // the frame's arrival starts, and the window manager's move.
+            QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), WindowSizer::kScreenSettleMs + 3000);
             QTest::qWait(200);   // what the window manager does with that
         }
         const QRect end = m_window->geometry();
@@ -3459,9 +3512,28 @@ private slots:
                                 .arg(describe(fittedAt), describe(personAt), describe(end), describeFrame(normalFrame));
         QVERIFY2(measured.size() == fits, qPrintable(QStringLiteral("fitted again: ") + why));
         QVERIFY2(m_window->isMaximized() == maximisedThen, qPrintable(why));
-        if (action == QLatin1String("resize")) {
+        if (!stateChanged) {
+            // The title bar in reach, whatever the person did: on the
+            // screen's available area, its whole height.
+            const QRect seen = m_window->frameGeometry();
+            QVERIFY2(seen.top() >= available.top(),
+                     qPrintable(QStringLiteral("title bar %1 px above the screen's top %2: ")
+                                    .arg(available.top() - seen.top())
+                                    .arg(available.top())
+                                + why));
+            // Resized smaller by the person: the whole window, frame
+            // included, on the screen (it was, by the frame it was placed by).
+            if (action == QLatin1String("resize"))
+                QVERIFY2(available.contains(seen),
+                         qPrintable(QStringLiteral("window %1 past the screen %2: ")
+                                        .arg(describe(seen), describe(available))
+                                    + why));
+        }
+        if (action == QLatin1String("resize") || action.startsWith(QLatin1String("move"))) {
             // openbox may move the window by the border's change as the
-            // frame comes back; it keeps the person's size. (Moved, or
+            // frame comes back, and the player by as much to keep the title
+            // bar on the screen; it keeps the person's size, and their
+            // place, however far past the screen's edges they moved it. (Moved, or
             // kept at the Fit's size for the new file, the window with
             // its real frame is a few pixels too tall for the screen, and
             // the player's check of the window against the screen may

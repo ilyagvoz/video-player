@@ -690,6 +690,28 @@ bool refitForNewFrame(const QRect &fitted, const QMargins &fitFrame, const QRect
         && std::abs(moved.y()) <= 1 + std::abs(nowFrame.top() - fitFrame.top());
 }
 
+QRect placedForNewFrame(const QRect &geometry, const QMargins &before, const QMargins &after,
+                        const QMargins &hiddenFrame, const Screens &screens)
+{
+    const QRect was = visiblePart(geometry, before, hiddenFrame);
+    const int index = screenIndexFor(was, screens);
+    if (index < 0 || !geometry.isValid())
+        return geometry;
+    const QRect &area = screens[index].available;
+    const QRect now = visiblePart(geometry, after, hiddenFrame);
+    // How far to move along one axis: the near edge (top, left) first.
+    const auto shift = [](int wasNear, int wasFar, int nowNear, int nowFar, int areaNear, int areaFar) {
+        if (wasNear >= areaNear && nowNear < areaNear)
+            return areaNear - nowNear;
+        if (wasFar <= areaFar && nowFar > areaFar)
+            return std::max(areaFar - nowFar, std::min(0, areaNear - nowNear));   // never the near edge out
+        return 0;
+    };
+    const int dx = shift(was.left(), was.right(), now.left(), now.right(), area.left(), area.right());
+    const int dy = shift(was.top(), was.bottom(), now.top(), now.bottom(), area.top(), area.bottom());
+    return geometry.translated(dx, dy);
+}
+
 bool usesLogicalPixelSteps(const QString &platformName)
 {
     return platformName == QLatin1String("xcb");
