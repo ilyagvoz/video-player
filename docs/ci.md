@@ -261,6 +261,15 @@ How the time is kept down, all inside the one job:
   file's date into the code it makes, and a checkout gives every file a new
   date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so
   the 20 programs' resource code no longer misses ccache on every run.
+- **A change to the media file rules rebuilds 7 files, not 24.**
+  `main` can't read a pull request's compiler cache, so after a merge it
+  compiles again whatever the change touched. `playlist/MediaFiles.h`
+  changed in four of the merges of 15 December 2026, and reached most of the
+  window tests through `FolderScan.h` and `MainWindow.h`: 24 files to
+  compile (40 misses and a 65 s build on `266d992`). `FolderScan.h` needs
+  only `media::LeftOut`, now in `playlist/LeftOut.h`; a change to
+  `MediaFiles.h` now compiles its own code, `FolderScan.cpp`,
+  `Playlist.cpp`, `MainWindow.cpp` and the three tests that use it.
 
 ## Caches
 

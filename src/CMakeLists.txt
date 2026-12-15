@@ -74,6 +74,7 @@ add_library(vp_core_parts OBJECT
     playlist/Playlist.h
     playlist/MediaFiles.cpp
     playlist/MediaFiles.h
+    playlist/LeftOut.h
     playlist/MediaSniff.cpp
     playlist/MediaSniff.h
     playlist/FolderScan.cpp

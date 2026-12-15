@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MediaFiles.h"
+#include "LeftOut.h"
 
 #include <QElapsedTimer>
 #include <QObject>
