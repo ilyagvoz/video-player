@@ -45,6 +45,9 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // and HEVC (.264, .265); HDTV recorders' and capture cards' .tp
         // (MPEG-TS); broadcast servers' GXF
         "dav", "264", "265", "tp", "gxf",
+        // 360-degree cameras' own names for their MP4 clips: Insta360's
+        // .insv, GoPro MAX's .360 (each lens's picture, or both side by side)
+        "insv", "360",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",

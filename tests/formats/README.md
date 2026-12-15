@@ -7,7 +7,7 @@ list in [docs/ci.md](../../docs/ci.md): one job, about 2-3 minutes). GitHub's ma
 and Windows machines are not used for this repository; on those systems the
 same scripts run on the owner's own computers (see "Run it yourself").
 
-1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 194
+1. **Make clips.** `generate_clips.py` uses FFmpeg on Ubuntu to make 219
    sample files, 1–3 seconds each (about 80 MB in all), plus on CI one of
    every other type the app offers (82 more, below), and copies 10
    ready-made ones from `samples/` (formats that FFmpeg plays but can't make:
@@ -344,6 +344,33 @@ Two of them failed before the app was changed:
   there, as it does for MP3, Matroska and MP4 files (src/player/MediaLength.h,
   `countAvi()`).
 
+A fifth round (added 14 December 2026): files people meet that nothing
+above covered, most often met first; video 1-2 s, sound 3 s, all made with
+FFmpeg (about 5 s of the run). Each was checked the same way: with the
+app's video switched off (`vid=no`) every new video clip fails, with its
+sound off (`aid=no`) every new clip fails, and with rotation ignored
+(`video-rotate=no`) the two turned to portrait fail (the clip turned 180°
+keeps its shape, so only its playing is checked):
+
+| Video | Audio-only |
+|---|---|
+| Phone video stored turned 270° (front camera) and 180° (phone upside down); the iPhone's default: HEVC 10-bit HLG in MOV, turned, with a timecode track | YouTube's sound alone as yt-dlp and browsers save it: Opus in a .webm |
+| Phone and screen recording in MP4 at a variable frame rate (30, 5, then 60 pictures a second) | Raw AAC named .mp3 |
+| MPEG-TS stream download saved as .mp4 | A WAV whose header a crashed recorder never finished (sizes zero) |
+| TV recording with reception errors (packets lost and damaged across the middle) | A song recorded from internet radio, starting inside an MP3 frame |
+| Unfinished download or torrent: an MKV and an MP4 with a 16 KB piece of zeros in the middle | 32-bit whole-number WAV (extensible); AIFF-C with little-endian sound ('sowt', Mac exports) |
+| MP3 sound in MP4; AAC sound in AVI; HEVC in FLV (enhanced RTMP: OBS streams, Chinese video sites) | FLAC with an ID3v2 tag in front; sound alone in a .mkv |
+| US TV recording (ATSC): MPEG-2 1080i and AC-3 5.1 in MPEG-TS | Opus with its cover as yt-dlp embeds it; Matroska audio with its cover as an attachment |
+| 360° cameras: Insta360 .insv (a track per lens) and GoPro MAX .360 (two HEVC tracks), which the app didn't offer before: the Open dialog hid them and folders left them out | An album ripped to one FLAC, opened by its .cue sheet |
+
+One more was tried and left out, as it fails today: two MPEG-TS pieces
+of a stream download joined into one file, the second's clock starting
+again from the first's start. mpv plays all of it, but its position falls
+back to 0 halfway, so the check sees half of it played (and the seek bar
+shows the first piece's length). mpv's own remedy
+(`demuxer-lavf-linearize-timestamps`) mends the timeline, but breaks every
+other TS file after a seek back, so it isn't turned on.
+
 Every other file type the app offers (`offered_clips.py`, made only with
 `--offered`, as the Linux CI check does; 1–3 s each, 82 files, about 40 s of
 the run): the Open dialog and folder reading take every type in
@@ -372,7 +399,7 @@ Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
-check doesn't play them.
+check plays one CUE sheet (an album ripped to one FLAC), not the playlists.
 
 Not covered, because FFmpeg can't make them (no encoder) and no sample
 files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
