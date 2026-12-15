@@ -146,12 +146,23 @@ constexpr int kSharedNameTrustAfter = 8;
 
 /// The most such files (above) that one open or drop, or one look beside an
 /// opened video, looks inside in all: a tree of thousands of program
-/// sources (.ts) costs a bounded time. Past it the rest are judged by what
-/// those reads found for their type name: kept at their names if no more
-/// were another program's than not, left out unread otherwise (and the
-/// window says so: LeftOut::unread). A TypeScript declaration (".d.ts") is
-/// a program's by its name, unread.
+/// sources (.ts) costs a bounded time. Past it each folder has
+/// kSharedNameFolderLooks of its own (below). A TypeScript declaration
+/// (".d.ts") is a program's by its name, unread.
 constexpr int kMaxSharedNameLooks = 256;
+
+/// Past kMaxSharedNameLooks, the reads each folder still has of its own, so
+/// a folder of clips or a stream read after a code project in one drop is
+/// judged by its own files: one read for each name shape not read in that
+/// folder yet; a file whose shape was read there is judged by those reads,
+/// and one with neither by its folder's reads (left out unread where more
+/// were programs' than not, and the window says so: LeftOut::programs;
+/// else kept at its name).
+constexpr int kSharedNameFolderLooks = 32;
+
+/// All reads of files under a shared type name that one open or drop, or
+/// one look beside an opened video, makes, the folders' own included.
+constexpr int kMaxSharedNameLooksInAll = 1024;
 
 /// What a scan left out because it reached one of its bounds. Nothing is
 /// left out quietly: the window tells the person (MainWindow).
@@ -160,8 +171,9 @@ struct LeftOut
     bool files = false;     ///< it stopped at `limit` files: more were there
     bool folders = false;   ///< it stopped after `maxFolders` folders: more were there
     bool deep = false;      ///< folders more than kMaxFolderDepth levels down weren't read
-    bool unread = false;    ///< more than kMaxLooksInside files whose names don't say, or kMaxSharedNameLooks under a shared name that proved programs': the rest weren't looked inside
-    bool any() const { return files || folders || deep || unread; }
+    bool unread = false;    ///< more than kMaxLooksInside files whose names don't say: the rest weren't looked inside
+    bool programs = false;  ///< files under a type name of media that programs use too (.ts), left out unread as their folder's reads found programs' files
+    bool any() const { return files || folders || deep || unread || programs; }
 };
 
 /// Expands `paths` (files, folders, or URLs given as text) into an ordered
@@ -176,8 +188,9 @@ struct LeftOut
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
 ///    Office file (one read of 1084 bytes, for such files under 16 MB, until
 ///    kSharedNameTrustAfter of one type name and name shape in a row in a
-///    folder are media, and kMaxSharedNameLooks in all; past that, left
-///    out unread where those reads found more programs' files than media);
+///    folder are media, and kMaxSharedNameLooks in all; past that, each
+///    folder reads a few of its own, by name shape, and leaves out unread
+///    what its reads found to be programs');
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
 ///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;
