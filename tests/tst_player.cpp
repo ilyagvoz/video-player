@@ -5265,8 +5265,20 @@ private slots:
     // meets that end first, where it waits as above). Played at twice the
     // speed, the download coming as fast as it plays, at half: the same,
     // in half the time.
+    //
+    // Under Wine it is left out, both cases, and says so (skipped), for the
+    // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: Wine's C runtime
+    // (9.0) answers every read of a file after one that met its end with
+    // nothing, until a seek, however much has come since; Microsoft's reads
+    // on in a file opened as binary, as mpv opens it. There the song stands
+    // still at 6.7 s and plays on only to 6.8 s. (The film, read through
+    // the app's own Matroska reader, plays on there as here; under Wine 9.0
+    // both pass with only that line of Wine's runtime taken out.)
     void steadySlowDownloadWaitsAFewSecondsAndSaysSo()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         struct Case {
             const char *file = nullptr;
             double stated = 0;
@@ -5417,8 +5429,18 @@ private slots:
     // to its end. Each file grows once while it plays (mpv's reader meets
     // the end of what has come, and waits there for more), then comes
     // whole a moment before playback is there.
+    //
+    // Under Wine it is left out, both cases, and says so (skipped), for the
+    // reason steadySlowDownloadWaitsAFewSecondsAndSaysSo is: Wine's C
+    // runtime (9.0) gives nothing more of a file once a read has met its
+    // end, until a seek, so neither plays to its end there (the AVI to 4.1
+    // of 6.1 s, the song to 5.0 of 6.1 s). (Under Wine 9.0 both pass with
+    // only that line of Wine's runtime taken out.)
     void aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         struct Case {
             const char *file = nullptr;
             double grownTo = 0;    // of the file, at the start of playback
