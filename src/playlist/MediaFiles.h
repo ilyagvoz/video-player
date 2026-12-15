@@ -130,6 +130,22 @@ constexpr int kMaxFolders = 50000;
 /// (LeftOut::unread).
 constexpr int kMaxLooksInside = 256;
 
+/// Files under a type name of media that other programs use too (a .ts,
+/// .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
+/// spreadsheet or web page under such a name is left out of a folder: one
+/// read of 64 bytes each (media::looksLikeOtherAppsFile()), a round trip on
+/// a network drive. Once this many of one type name in a row in a folder
+/// have proved to be media, the rest of that type in that folder are taken
+/// at their names unread: a saved web stream's thousands of small .ts
+/// pieces cost this many reads, not one each.
+constexpr int kSharedNameTrustAfter = 8;
+
+/// The most such files (above) that one open or drop, or one look beside an
+/// opened video, looks inside in all: a tree of thousands of program
+/// sources (.ts) costs a bounded time. Past it the rest are taken at their
+/// names, as all of them were before they were looked inside.
+constexpr int kMaxSharedNameLooks = 256;
+
 /// What a scan left out because it reached one of its bounds. Nothing is
 /// left out quietly: the window tells the person (MainWindow).
 struct LeftOut
@@ -151,7 +167,9 @@ struct LeftOut
 ///  - a file in a folder under a type name that other programs use too
 ///    (a .dif spreadsheet, an .stm web page, a .ts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
-///    Office file (one read of 64 bytes, for such files under 16 MB);
+///    Office file (one read of 64 bytes, for such files under 16 MB, until
+///    kSharedNameTrustAfter of one type name in a row in a folder are
+///    media, and kMaxSharedNameLooks in all);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
 ///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;
@@ -235,6 +253,14 @@ void setHiddenCheckForTests(std::function<bool(const QFileInfo &entry)> isHidden
 /// the calls: a big list must cost few. Empty (the default) turns it off.
 /// Set it while nothing is read.
 void setDiskLookHookForTests(std::function<void(const QString &path)> hook);
+
+/// Tests only: called each time a file under a type name that other
+/// programs share is read to tell whether it is theirs (see
+/// kSharedNameTrustAfter), with its path, by a folder's scan or a look
+/// beside an opened video. A test counts the calls: a folder of thousands
+/// of small .ts pieces must cost few. Empty (the default) turns it off.
+/// Set it while nothing is read.
+void setSharedNameLookHookForTests(std::function<void(const QString &path)> hook);
 
 /// The order the items of one drop play in (or of one pick in a file dialog,
 /// or one batch opened from Finder), whatever order the file manager handed
