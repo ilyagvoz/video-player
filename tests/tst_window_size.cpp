@@ -438,6 +438,53 @@ private:
     QList<QSize> m_sizes;
 };
 
+/// The lines the program logs while this lives (qInfo() and the rest),
+/// each passed on as before, to the test's own log.
+class LogLines
+{
+public:
+    LogLines()
+    {
+        s_self = this;
+        m_previous = qInstallMessageHandler(&LogLines::handle);
+    }
+    ~LogLines()
+    {
+        qInstallMessageHandler(m_previous);
+        const std::lock_guard<std::mutex> lock(s_mutex);
+        s_self = nullptr;
+    }
+    /// The lines so far that `pattern` matches.
+    QStringList matching(const QRegularExpression &pattern) const
+    {
+        const std::lock_guard<std::mutex> lock(s_mutex);
+        QStringList found;
+        for (const QString &line : m_lines)
+            if (pattern.match(line).hasMatch())
+                found << line;
+        return found;
+    }
+
+private:
+    static void handle(QtMsgType type, const QMessageLogContext &context, const QString &message)
+    {
+        QtMessageHandler previous = nullptr;
+        {
+            const std::lock_guard<std::mutex> lock(s_mutex);
+            if (s_self) {
+                s_self->m_lines << message;
+                previous = s_self->m_previous;
+            }
+        }
+        if (previous)
+            previous(type, context, message);
+    }
+    inline static std::mutex s_mutex;
+    inline static LogLines *s_self = nullptr;
+    QtMessageHandler m_previous = nullptr;
+    QStringList m_lines;
+};
+
 #ifdef VP_HAVE_XCB
 /// Plays a window manager that reports a window normal again before it
 /// gives the window its normal frame and geometry, as openbox did on a
@@ -3282,6 +3329,152 @@ private slots:
             cleanup();
         }
         QFAIL("the player never heard the frame given back in time");
+#endif
+    }
+
+    // After a Fit made without a normal window's frame (openbox gave it
+    // back only after the Fit and its check), the player fits once more
+    // when the frame comes, but only while the window keeps the Fit's size
+    // and place (refitForLateFrame()). What the person does meanwhile wins:
+    // a resize or move is theirs, and a new file of another size keeps the
+    // window's size (Keep my size). With that guard taken out, every other
+    // test here still passed (review of #435). The frame is held back until
+    // the person has acted, and the player is seen still looking for it
+    // then, so each row reaches the guard itself.
+    void whatThePersonDoesBeforeTheLateFrameWins_data()
+    {
+        QTest::addColumn<QString>("action");
+        QTest::newRow("resized") << QStringLiteral("resize");
+        QTest::newRow("moved") << QStringLiteral("move");
+        // These end the look themselves (a state change): the frame that
+        // comes after them is not the Fit's to finish.
+        QTest::newRow("Fit undone") << QStringLiteral("undo");
+        QTest::newRow("maximised and back") << QStringLiteral("maximise and back");
+        // Nothing to fit again: the player said "fitting again" and so
+        // skipped its own check of the window against the screen that once.
+        QTest::newRow("new file of another size") << QStringLiteral("other file");
+    }
+
+    void whatThePersonDoesBeforeTheLateFrameWins()
+    {
+#ifndef VP_HAVE_XCB
+        VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
+#else
+        QFETCH(QString, action);
+        if (QGuiApplication::platformName() != QLatin1String("xcb")
+            || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
+            VP_SKIP("plays an X11 window manager: needs the X11 platform");
+        // A first start learns this window manager's frames, and closes
+        // maximised; the frame remembered is narrower than openbox's, so
+        // the frame given back late is another than the Fit's.
+        STEP(openWindow(true));
+        if (!hasWindowManager()) {
+            if (qEnvironmentVariable("VP_XVFB_WM") == QLatin1String("openbox"))
+                QFAIL("openbox should frame the window here (VP_XVFB_WM=openbox)");
+            VP_SKIP("needs a window manager that frames the window (VP_XVFB_WM=openbox)");
+        }
+        STEP(setUserGeometry());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QMargins normalFrame = windowFrame();
+        bool ownFrame = false;
+        STEP(maximiseWithItsOwnFrame(normalFrame, &ownFrame));
+        if (!ownFrame)
+            VP_SKIP("this window manager draws a maximised window with the frame of a normal one");
+        m_window->close();
+        cleanupWindow();
+        sizing::WindowPlacement saved = sizing::loadPlacement(QSettings());
+        QVERIFY(saved.isValid() && saved.maximized);
+        const QMargins remembered = normalFrame + QMargins(-1, -6, -1, -2);
+        saved.frameMargins = remembered;
+        {
+            QSettings settings;
+            sizing::savePlacement(settings, saved);
+        }
+
+        STEP(openWindow(true));
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && windowFrame() != normalFrame
+                                     && !m_window->sizer()->stateChangePending(),
+                                 WindowSizer::kStateChangeTimeoutMs + 3000);
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        QList<QMargins> measured;   // the frame each Fit sized the window by
+        QObject watch;
+        connect(sizer, &WindowSizer::fitted, &watch, [&] { measured << sizer->lastFit().frameMargins; });
+        LateFrame late(m_window.get(), -1);
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        QVERIFY2(m_window->isMaximized(), "a new video keeps the window's size");
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 3000);
+        QVERIFY2(!late.released(), "the frame is still held back");
+        QCOMPARE(measured.size(), 1);
+        QCOMPARE(measured.first(), remembered);
+        QVERIFY2(sizer->looksForLateFrame(), "the player looks for the frame still to come");
+        const QRect fittedAt = m_window->geometry();
+
+        // The person's turn, before the frame comes.
+        if (action == QLatin1String("resize")) {
+            m_window->resize(fittedAt.width() - 300, fittedAt.height() - 200);
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->size() != fittedAt.size(), 3000);
+        } else if (action == QLatin1String("move")) {
+            m_window->move(fittedAt.topLeft() + QPoint(-120, 40));
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->pos() != fittedAt.topLeft(), 3000);
+        } else if (action == QLatin1String("undo")) {
+            QVERIFY(sizer->canUndoFit());
+            m_window->undoFit();
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !sizer->stateChangePending(), 3000);
+        } else if (action == QLatin1String("maximise and back")) {
+            m_window->showMaximized();
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->isMaximized() && !sizer->stateChangePending(), 3000);
+            m_window->showNormal();
+            QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized() && !sizer->stateChangePending(), 3000);
+        } else {
+            STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+            QCOMPARE(m_window->geometry(), fittedAt);   // Keep my size
+        }
+        const bool stateChanged = action == QLatin1String("undo") || action == QLatin1String("maximise and back");
+        QVERIFY2(sizer->looksForLateFrame() != stateChanged,
+                 stateChanged ? "a state change ends the look for the frame"
+                              : "the player still looks for the frame when the person has acted");
+        const QRect personAt = m_window->geometry();
+        const bool maximisedThen = m_window->isMaximized();
+        const int fits = int(measured.size());
+
+        // The frame comes; the player hears it, and decides.
+        const LogLines log;
+        late.release();
+        if (stateChanged) {
+            // Nothing to wait for: a look wrongly still on would refit
+            // within its next round or two (kFrameToComePollMs).
+            QTest::qWait(5 * WindowSizer::kFrameToComePollMs);
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(!sizer->looksForLateFrame(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(windowFrame() == normalFrame, 3000);
+            QTest::qWait(200);   // what the window manager does with that
+        }
+        const QRect end = m_window->geometry();
+        const QString why = QStringLiteral("fitted at %1, the person's %2, now %3 (frame %4 given back)")
+                                .arg(describe(fittedAt), describe(personAt), describe(end), describeFrame(normalFrame));
+        QVERIFY2(measured.size() == fits, qPrintable(QStringLiteral("fitted again: ") + why));
+        QVERIFY2(m_window->isMaximized() == maximisedThen, qPrintable(why));
+        if (action == QLatin1String("resize")) {
+            // openbox may move the window by the border's change as the
+            // frame comes back; it keeps the person's size. (Moved, or
+            // kept at the Fit's size for the new file, the window with
+            // its real frame is a few pixels too tall for the screen, and
+            // the player's check of the window against the screen may
+            // shrink it to fit: that is not a Fit.)
+            QVERIFY2(std::abs(end.width() - personAt.width()) <= 2 && std::abs(end.height() - personAt.height()) <= 2,
+                     qPrintable(QStringLiteral("size not kept: ") + why));
+            const QMargins change = normalFrame - remembered;
+            QVERIFY2(std::abs(end.x() - personAt.x()) <= std::abs(change.left()) + 2
+                         && std::abs(end.y() - personAt.y()) <= std::abs(change.top()) + 2,
+                     qPrintable(QStringLiteral("place not kept: ") + why));
+        }
+        // Says only what it did: nothing fitted, so the check of the window
+        // against the screen goes on.
+        const QStringList said = log.matching(QRegularExpression(QStringLiteral("^Fit: .*; fitting again$")));
+        QVERIFY2(said.isEmpty(), qPrintable(QStringLiteral("said \"%1\" and fitted nothing").arg(said.value(0))));
 #endif
     }
 
