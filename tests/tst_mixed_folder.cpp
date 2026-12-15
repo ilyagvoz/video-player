@@ -472,10 +472,15 @@ private:
         QObject scope;
         QVariant paused;
         QVariant at;
+        QVariant path;
         int answers = 0;
         player->readMpvProperty(QStringLiteral("pause"), &scope, [&](const QVariant &v) { paused = v, ++answers; });
         player->readMpvProperty(QStringLiteral("time-pos"), &scope, [&](const QVariant &v) { at = v, ++answers; });
-        QTRY_COMPARE_WITH_TIMEOUT(answers, 2, 5000);
+        // ...of this song: one that played on could have ended by now, the
+        // next held paused at its start in its place.
+        player->readMpvProperty(QStringLiteral("path"), &scope, [&](const QVariant &v) { path = v, ++answers; });
+        QTRY_COMPARE_WITH_TIMEOUT(answers, 3, 5000);
+        QCOMPARE(QFileInfo(path.toString()).fileName(), song);
         QVERIFY2(paused.isValid() && paused.toBool(),
                  qPrintable(QStringLiteral("%1 plays once its first sound is ready").arg(song)));
         QVERIFY2(at.isValid() && at.toDouble() < 0.1,
