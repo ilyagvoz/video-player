@@ -15,6 +15,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -257,18 +258,41 @@ struct Found {
 // The PES times of one PID, nearest first.
 using Times = std::vector<qint64>;
 
+// Two clocks of a piece next to each other, where it ends or starts: the
+// last and the one before it, or the first and the one after it. One of
+// them may be damaged, taken for one of the piece as it jumped on a
+// little.
+struct Near {
+    qint64 clock = 0;
+    qint64 other = 0;
+};
+
+// Whether the frame time `t` is one of the piece whose clock reads `clock`
+// near it: within kNearClock of it. A damaged one, far off, isn't.
+bool nearClock(qint64 t, qint64 clock)
+{
+    return std::abs(signedTicks(t - clock)) <= kNearClock;
+}
+
+bool nearClock(qint64 t, const Near &near)
+{
+    return nearClock(t, near.clock) || nearClock(t, near.other);
+}
+
 // Where the frames of the piece that ends at events[cut] end: for each
 // PID, its latest time among its last few PES packets there, and one
 // frame more (the least step between them: a video frame, or a PES packet
-// of sound frames). The latest of these, against `ref` (a time of that
-// piece). Events from `from` on.
-qint64 endBefore(const std::vector<Event> &events, size_t from, size_t cut, qint64 ref)
+// of sound frames). The latest of these, against the piece's last clock.
+// Events from `from` on; only times near its last clocks. None if the
+// piece has none there.
+std::optional<qint64> endBefore(const std::vector<Event> &events, size_t from, size_t cut, const Near &near)
 {
     constexpr size_t kLook = 16;
+    const qint64 ref = near.clock;
     QHash<int, Times> byPid;
     for (size_t i = cut; i-- > from;) {
         const Event &e = events[i];
-        if (!e.pcr && byPid[e.pid].size() < kLook)
+        if (!e.pcr && nearClock(e.time, near) && byPid[e.pid].size() < kLook)
             byPid[e.pid].push_back(signedTicks(e.time - ref));
     }
     std::optional<qint64> end;
@@ -285,78 +309,165 @@ qint64 endBefore(const std::vector<Event> &events, size_t from, size_t cut, qint
             step = 0;
         end = std::max(end.value_or(t.back() + step), t.back() + step);
     }
-    return (ref + end.value_or(0)) & kMask;
+    if (!end)
+        return std::nullopt;
+    return (ref + *end) & kMask;
 }
 
 // Where the frames of the piece that starts at events[cut] start: the
 // earliest time among each PID's first few PES packets (with B-frames the
-// first to come is not the first shown), against `ref`. Events up to `to`.
-qint64 startFrom(const std::vector<Event> &events, size_t cut, size_t to, qint64 ref)
+// first to come is not the first shown), against the piece's first clock.
+// Events up to `to`; only times near its first clocks. None if the piece
+// has none there.
+std::optional<qint64> startFrom(const std::vector<Event> &events, size_t cut, size_t to, const Near &near)
 {
     constexpr size_t kLook = 8;
+    const qint64 ref = near.clock;
     QHash<int, size_t> seen;
     std::optional<qint64> start;
     for (size_t i = cut; i < to; ++i) {
         const Event &e = events[i];
-        if (e.pcr || seen[e.pid]++ >= kLook)
+        if (e.pcr || !nearClock(e.time, near) || seen[e.pid]++ >= kLook)
             continue;
         const qint64 t = signedTicks(e.time - ref);
         start = std::min(start.value_or(t), t);
     }
-    return (ref + start.value_or(0)) & kMask;
+    if (!start)
+        return std::nullopt;
+    return (ref + *start) & kMask;
 }
+
+// The clocks of one piece as they come: each PID's last two, and the last
+// two of all.
+struct Clocks {
+    // Two, so that a damaged clock that jumped on a little (within
+    // kForwardJump), taken for one of the piece, hides nothing: the clocks
+    // after it go on from the one before it. (A clock that starts again a
+    // little behind, by under kBackJump and a clock's step, is then no
+    // join; FFmpeg plays across that much as it is.)
+    static constexpr size_t kKept = 2;
+    QHash<int, std::vector<qint64>> ofPid;
+    std::vector<qint64> all;
+
+    // Whether the clock `e` goes on from one of these: of its PID, or, the
+    // first of its PID (the piece after a join may carry its clock in
+    // another), of all. The first of all does.
+    bool goOn(const Event &e) const
+    {
+        const auto mine = ofPid.constFind(e.pid);
+        const std::vector<qint64> &before = mine != ofPid.cend() ? *mine : all;
+        if (before.empty())
+            return true;
+        return std::any_of(before.begin(), before.end(), [&](qint64 t) {
+            const qint64 d = signedTicks(e.time - t);
+            return d >= -kBackJump && d <= kForwardJump;
+        });
+    }
+    void add(const Event &e)
+    {
+        for (std::vector<qint64> *kept : {&ofPid[e.pid], &all}) {
+            if (kept->size() == kKept)
+                kept->erase(kept->begin());
+            kept->push_back(e.time);
+        }
+    }
+};
 
 // The joins among `events`, read from one stretch of the file without a
 // gap, in order.
 void findJoins(const std::vector<Event> &events, std::vector<Found> &found)
 {
-    // Each clock reference against the one before it of its PID, or, the
-    // first of a PID (the piece after a join may carry its clock in
-    // another), against the clock before it.
-    std::vector<std::pair<size_t, size_t>> jumps;   // the last clock of a piece, the first of the next
-    QHash<int, size_t> lastOfPid;
-    std::optional<size_t> last;
+    std::vector<size_t> clocks;
     for (size_t i = 0; i < events.size(); ++i) {
-        const Event &e = events[i];
-        if (!e.pcr)
+        if (events[i].pcr)
+            clocks.push_back(i);
+    }
+    // A clock that doesn't go on from the ones before it starts a new piece
+    // if the clock keeps to it: the next kConfirmClocks clocks go on from
+    // it, the first of them from it alone. Else it is a damaged one (a byte
+    // changed by a reception error or a bad sector, a packet cut short),
+    // passed over: the clock after it goes on from the old ones, or from
+    // neither (another damaged one, passed over too). (After the first,
+    // the new piece's clocks may reach the old ones' times, and go on from
+    // both.)
+    struct Jump {
+        size_t before = 0;   // the clock before the piece's last
+        size_t last = 0;     // the piece's last clock
+        size_t first = 0;    // the next piece's first
+        size_t second = 0;   // and the one after it
+    };
+    std::vector<Jump> jumps;
+    Clocks piece;
+    std::optional<size_t> last;   // the piece's last clock
+    size_t before = 0;            // the one before it
+    for (size_t k = 0; k < clocks.size(); ++k) {
+        const Event &e = events[clocks[k]];
+        if (piece.goOn(e)) {
+            piece.add(e);
+            before = last.value_or(clocks[k]);
+            last = clocks[k];
             continue;
-        const auto mine = lastOfPid.constFind(e.pid);
-        const std::optional<size_t> before = mine != lastOfPid.cend() ? std::optional<size_t>(*mine) : last;
-        if (before) {
-            const qint64 d = signedTicks(e.time - events[*before].time);
-            if (d < -kBackJump || d > kForwardJump) {
-                jumps.emplace_back(*last, i);
-                lastOfPid.clear();
-            }
         }
-        lastOfPid[e.pid] = i;
-        last = i;
+        Clocks next;
+        next.add(e);
+        int keptTo = 0;
+        size_t second = clocks[k];
+        for (size_t m = k + 1; m < clocks.size() && keptTo < kConfirmClocks && m <= k + 2 * kConfirmClocks; ++m) {
+            const Event &f = events[clocks[m]];
+            const bool old = piece.goOn(f);
+            const bool fresh = next.goOn(f);
+            if (!old && !fresh)
+                continue;   // damaged
+            if (!fresh || (old && keptTo == 0))
+                break;      // the old clock goes on
+            if (keptTo == 0)
+                second = clocks[m];
+            next.add(f);
+            ++keptTo;
+        }
+        if (keptTo < kConfirmClocks)
+            continue;
+        jumps.push_back({before, *last, clocks[k], second});
+        piece = Clocks();
+        piece.add(e);
+        before = clocks[k];
+        last = clocks[k];
     }
 
     size_t pieceStart = 0;   // the first event of the piece before the join
     for (size_t j = 0; j < jumps.size(); ++j) {
-        const auto [a, b] = jumps[j];
-        const size_t nextA = j + 1 < jumps.size() ? jumps[j + 1].first + 1 : events.size();
-        // The packets between the last clock of the old piece and the first
-        // of the new: the new piece may start before its first clock (with
-        // a frame before it), so each frame's time there is put beside its
-        // PID's last before (the old piece) and first after (the new). One
-        // nearer the new piece's goes with it, and so does every packet
-        // after it; a PID that the old piece hasn't, goes with the new.
+        const size_t a = jumps[j].last;
+        const size_t b = jumps[j].first;
+        const Near oldEnd{events[a].time, events[jumps[j].before].time};
+        const Near newStart{events[b].time, events[jumps[j].second].time};
+        const size_t nextA = j + 1 < jumps.size() ? jumps[j + 1].last + 1 : events.size();
+        // The packets between the clock before the old piece's last (which
+        // may be a damaged clock of the new piece, taken for one of the old
+        // as it jumped on a little) and the first clock of the new: the new
+        // piece may start before its first clock (with a frame before it),
+        // so each frame's time there is put beside its PID's last before
+        // (the old piece) and first after (the new). One nearer the new
+        // piece's goes with it, and so does every packet after it; a PID
+        // that the old piece hasn't, goes with the new. (The other clocks
+        // there are damaged ones, passed over, and so are times far from
+        // both pieces' clocks.)
+        const size_t before = jumps[j].before;
         QHash<int, qint64> lastOld, firstNew;
-        for (size_t i = pieceStart; i <= a; ++i) {
-            if (!events[i].pcr)
+        for (size_t i = pieceStart; i <= before; ++i) {
+            if (!events[i].pcr && nearClock(events[i].time, oldEnd))
                 lastOld[events[i].pid] = events[i].time;
         }
         for (size_t i = b; i < nextA; ++i) {
-            if (!events[i].pcr && !firstNew.contains(events[i].pid))
+            if (!events[i].pcr && nearClock(events[i].time, newStart) && !firstNew.contains(events[i].pid))
                 firstNew[events[i].pid] = events[i].time;
         }
         size_t cut = b;
-        for (size_t i = b; i-- > a + 1;) {
+        for (size_t i = b; i-- > before + 1;) {
             const Event &e = events[i];
-            if (e.at <= events[a].at)
-                break;   // the old piece's last clock's own packet
+            if (e.at <= events[before].at)
+                break;   // that clock's own packet
+            if (e.pcr || (!nearClock(e.time, oldEnd) && !nearClock(e.time, newStart)))
+                continue;   // a damaged time says nothing
             const auto old = lastOld.constFind(e.pid);
             const auto next = firstNew.constFind(e.pid);
             const bool isNew = old == lastOld.cend()
@@ -366,8 +477,14 @@ void findJoins(const std::vector<Event> &events, std::vector<Found> &found)
                 break;
             cut = i;
         }
-        found.push_back({events[cut].at, endBefore(events, pieceStart, cut, events[a].time),
-                         startFrom(events, cut, nextA, events[b].time)});
+        // Each piece moves by its frames' times. Where a side has none
+        // (only clocks, or damage), nothing says by how much: no join, and
+        // the next join's old piece reaches back over it.
+        const std::optional<qint64> endOld = endBefore(events, pieceStart, cut, oldEnd);
+        const std::optional<qint64> startNew = startFrom(events, cut, nextA, newStart);
+        if (!endOld || !startNew)
+            continue;
+        found.push_back({events[cut].at, *endOld, *startNew});
         pieceStart = cut;
     }
 }
@@ -561,6 +678,9 @@ struct Looked {
     Fix fix;
 };
 
+// kMostLookMs, or a test's (setMostLookMsForTest()).
+std::atomic<qint64> g_mostLookMs{kMostLookMs};
+
 std::mutex g_lookedMutex;
 std::vector<Looked> g_looked;   // newest last
 constexpr size_t kLookedKept = 4;
@@ -692,7 +812,7 @@ bool isTsFileName(const QString &path)
     return kSuffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
-Fix checkFile(const QString &path)
+Fix checkFile(const QString &path, const std::function<bool()> &goOn)
 {
     const QFileInfo info(path);
     // Only in the cloud, a read would wait for all of it to come (the
@@ -716,9 +836,18 @@ Fix checkFile(const QString &path)
         return {};
     QElapsedTimer looking;
     looking.start();
-    const Fix fix = check(file, [&] { return looking.elapsed() < kMostLookMs; });
-    if (looking.elapsed() >= kMostLookMs)
-        return fix;   // given up (a slow drive): not kept, looked at again next time
+    bool stopped = false;
+    const Fix fix = check(file, [&] {
+        if (goOn && !goOn()) {
+            stopped = true;
+            return false;
+        }
+        // Given up (a slow drive): no fix, kept as an answer, so that the
+        // next open doesn't wait again.
+        return looking.elapsed() < g_mostLookMs.load();
+    });
+    if (stopped)
+        return {};   // nobody waits for it: not kept, looked at again next time
     const std::lock_guard<std::mutex> lock(g_lookedMutex);
     g_looked.erase(std::remove_if(g_looked.begin(), g_looked.end(), [&](const Looked &l) { return l.path == path; }),
                    g_looked.end());
@@ -726,6 +855,11 @@ Fix checkFile(const QString &path)
         g_looked.erase(g_looked.begin());
     g_looked.push_back({path, size, written, fix});
     return fix;
+}
+
+void setMostLookMsForTest(qint64 ms)
+{
+    g_mostLookMs = ms;
 }
 
 void apply(const Fix &fix, qint64 at, char *bytes, qint64 n)

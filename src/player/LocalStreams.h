@@ -4,6 +4,7 @@
 
 #include <QString>
 
+#include <functional>
 #include <memory>
 #include <thread>
 
@@ -169,8 +170,10 @@ bool isSoundOnlyRoq(const QString &path);
 
 /// Whether the file at `path` (a local path, as the player hands it to
 /// mpv) goes through one of the streams. Reads its headers, which can take
-/// as long as the drive does: never call it on the window's thread.
-Route routeFor(const QString &path);
+/// as long as the drive does: never call it on the window's thread. A look
+/// that reads more than headers (a .ts file's, TsJoins.h) asks `goOn`
+/// before each read, and stops when it says no.
+Route routeFor(const QString &path, const std::function<bool()> &goOn = {});
 
 /// Opens `path` to read. On Windows not with QFile's own open, which lets
 /// others read and write the file but not rename, move or delete it: with

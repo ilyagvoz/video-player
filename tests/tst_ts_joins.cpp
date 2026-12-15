@@ -8,6 +8,7 @@
 // plays one.
 
 #include "player/CloudFiles.h"
+#include "player/LocalStreams.h"
 #include "player/TsJoins.h"
 
 #include <QBuffer>
@@ -18,6 +19,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <optional>
 
@@ -47,6 +49,7 @@ struct Piece {
     int packetsPerFrame = 40; ///< 7.5 KB a frame, 188 KB a second
     int programs = 1;
     bool soundFirst = false;  ///< a sound packet before the first clock
+    bool clocksOnly = false;  ///< its clock alone, no frames (no PES)
 };
 
 QByteArray timeField(int prefix, qint64 t)
@@ -178,9 +181,13 @@ QByteArray makePiece(const Piece &piece)
             put(tsPacket(0, true, -1, patSection(piece.programs), cc[0]));
             put(tsPacket(0x1000, true, -1, pmtSection(piece), cc[0x1000]));
         }
+        const qint64 pcr = dts - 63000;
+        if (piece.clocksOnly) {
+            put(tsPacket(piece.clockPid, false, pcr, {}, cc[piece.clockPid]));
+            continue;
+        }
         if (n % 4 == 0 && (n > 0 || piece.soundFirst))
             put(tsPacket(piece.audioPid, true, -1, pesHeader(0xC0, dts + 3000, -1), cc[piece.audioPid]));
-        const qint64 pcr = dts - 63000;
         const bool clockHere = piece.clockPid == piece.videoPid;
         if (!clockHere)
             put(tsPacket(piece.clockPid, false, pcr, {}, cc[piece.clockPid]));
@@ -234,6 +241,48 @@ std::vector<Time> timesIn(const QByteArray &file, int packetSize, qint64 first =
             times.push_back({at, pid, 'd', field(p + payload + 14)});
     }
     return times;
+}
+
+/// Writes `value` as the clock of the 188-byte packet at `at`, as a
+/// damaged byte can change it.
+void setClock(QByteArray &file, qint64 at, qint64 value)
+{
+    value &= kWrap - 1;
+    auto *f = reinterpret_cast<uchar *>(file.data()) + at + 6;
+    Q_ASSERT(f[-6] == 0x47 && (f[-3] & 0x20) && (f[-1] & 0x10));
+    f[0] = uchar(value >> 25);
+    f[1] = uchar(value >> 17);
+    f[2] = uchar(value >> 9);
+    f[3] = uchar(value >> 1);
+    f[4] = uchar((f[4] & 0x7F) | ((value & 1) << 7));
+}
+
+/// Writes `value` as the PTS of the PES packet that starts in the 188-byte
+/// packet at `at`.
+void setShown(QByteArray &file, qint64 at, qint64 value)
+{
+    value &= kWrap - 1;
+    auto *p = reinterpret_cast<uchar *>(file.data()) + at;
+    const int payload = (p[3] & 0x20) ? 5 + p[4] : 4;
+    uchar *f = p + payload + 9;
+    Q_ASSERT(f[-9] == 0 && f[-8] == 0 && f[-7] == 1 && (f[-2] & 0x80));
+    f[0] = uchar((f[0] & 0xF1) | ((value >> 29) & 0x0E));
+    f[1] = uchar(value >> 22);
+    f[2] = uchar((f[2] & 0x01) | ((value >> 14) & 0xFE));
+    f[3] = uchar(value >> 7);
+    f[4] = uchar((f[4] & 0x01) | ((value << 1) & 0xFE));
+}
+
+/// The times of one kind ('c', 'p') of `file` (188-byte packets) from byte
+/// `from` on, of `pid` (any where it is -1).
+std::vector<Time> timesOf(const QByteArray &file, char kind, qint64 from = 0, int pid = -1)
+{
+    std::vector<Time> out;
+    for (const Time &t : timesIn(file, 188)) {
+        if (t.kind == kind && t.at >= from && (pid < 0 || t.pid == pid))
+            out.push_back(t);
+    }
+    return out;
 }
 
 qint64 ticks(qint64 d)
@@ -702,6 +751,175 @@ private slots:
         QVERIFY(!fix.needed());
         QCOMPARE(asked, readsLet + 1);   // none after the no
         QCOMPARE(device.pos(), qint64(1000));
+    }
+
+    // An ordinary file with a damaged clock (a byte changed by a reception
+    // error or a bad sector): a clock that jumps and comes back is no join,
+    // and the file is read as it is. Read whole, and looked at in places
+    // with the damage at a place looked at. (The review of #409 found such
+    // a file shown 26 hours long.)
+    void aDamagedClockIsNoJoin_data()
+    {
+        QTest::addColumn<QList<qint64>>("changes");   // to the clocks one after another
+        QTest::addColumn<double>("seconds");
+        QTest::addColumn<int>("packetsPerFrame");
+        QTest::addColumn<double>("where");             // the first clock from there, as a part of the file
+        const qint64 zeroed = std::numeric_limits<qint64>::min();
+        QTest::newRow("a bit flipped: 373 s on") << QList<qint64>{qint64(1) << 25} << 20.0 << 40 << 0.4;
+        QTest::newRow("0.4 s on") << QList<qint64>{36000} << 20.0 << 40 << 0.4;
+        QTest::newRow("0.3 s back") << QList<qint64>{-27000} << 20.0 << 40 << 0.4;
+        QTest::newRow("an hour back") << QList<qint64>{-3600 * kSecond} << 20.0 << 40 << 0.4;
+        QTest::newRow("zeroed") << QList<qint64>{zeroed} << 20.0 << 40 << 0.4;
+        QTest::newRow("two in a row") << QList<qint64>{qint64(1) << 25, -(qint64(1) << 30)} << 20.0 << 40 << 0.4;
+        QTest::newRow("in the first second") << QList<qint64>{qint64(1) << 25} << 20.0 << 40 << 0.01;
+        QTest::newRow("in the last second") << QList<qint64>{qint64(1) << 25} << 20.0 << 40 << 0.99;
+        QTest::newRow("looked at in places, damaged where looked at")
+            << QList<qint64>{qint64(1) << 25} << 400.0 << 10 << 0.5;
+    }
+    void aDamagedClockIsNoJoin()
+    {
+        QFETCH(QList<qint64>, changes);
+        QFETCH(double, seconds);
+        QFETCH(int, packetsPerFrame);
+        QFETCH(double, where);
+        Piece piece;
+        piece.seconds = seconds;
+        piece.packetsPerFrame = packetsPerFrame;
+        QByteArray file = makePiece(piece);
+        QVERIFY(!fixOf(file).needed());
+        const std::vector<Time> clocks = timesOf(file, 'c', qint64(double(file.size()) * where));
+        QVERIFY(clocks.size() > size_t(changes.size()));
+        for (qsizetype i = 0; i < changes.size(); ++i) {
+            const qint64 value =
+                changes[i] == std::numeric_limits<qint64>::min() ? 0 : clocks[size_t(i)].value + changes[i];
+            setClock(file, clocks[size_t(i)].at, value);
+            QCOMPARE(timesOf(file, 'c', clocks[size_t(i)].at).front().value, value & (kWrap - 1));
+        }
+        const Fix fix = fixOf(file);
+        QCOMPARE(fix.packetSize, 188);
+        QCOMPARE(fix.joins.size(), size_t(0));
+    }
+
+    // The test data's ordinary file, with one bit of a clock 40% in flipped
+    // (373 s on), as the review of #409 made it: no join.
+    void theTestDatasOrdinaryFileWithADamagedClock()
+    {
+        QFile seek(kData + QStringLiteral("/seek_gop10s.ts"));
+        QVERIFY(seek.open(QIODevice::ReadOnly));
+        QByteArray file = seek.readAll();
+        const std::vector<Time> clocks = timesOf(file, 'c', file.size() * 2 / 5);
+        QVERIFY(!clocks.empty());
+        file[clocks.front().at + 6] = char(file[clocks.front().at + 6] ^ 0x01);
+        QCOMPARE(timesOf(file, 'c', clocks.front().at).front().value, clocks.front().value + (qint64(1) << 25));
+        QVERIFY(!fixOf(file).needed());
+    }
+
+    // A joined file with a damaged clock or frame time (PTS) near its join:
+    // the join is where it was, and moves the second piece as much.
+    void aDamagedTimeNearAJoinLeavesItRight_data()
+    {
+        QTest::addColumn<char>("kind");     // 'c' a clock, 'p' a video frame's time
+        QTest::addColumn<bool>("after");    // in the second piece, else the first
+        QTest::addColumn<int>("nth");       // from the join: 1 the nearest
+        QTest::addColumn<qint64>("change");
+        QTest::newRow("a clock before: 373 s on") << 'c' << false << 3 << (qint64(1) << 25);
+        QTest::newRow("the clock before last: 0.4 s on") << 'c' << false << 2 << qint64(36000);
+        QTest::newRow("the last clock: 0.3 s back") << 'c' << false << 1 << qint64(-27000);
+        QTest::newRow("a clock after: 373 s on") << 'c' << true << 2 << (qint64(1) << 25);
+        QTest::newRow("the first clock after: 0.3 s back") << 'c' << true << 1 << qint64(-27000);
+        // 50 s past the first piece's last clock: taken for one of the first
+        // piece, with the frames before it 50 s behind it.
+        QTest::newRow("the first clock after: on from the last before")
+            << 'c' << true << 1 << qint64(50 * kSecond + 99 * kFrame);
+        QTest::newRow("a frame before: 373 s on") << 'p' << false << 5 << (qint64(1) << 25);
+        QTest::newRow("a frame after: 373 s back") << 'p' << true << 3 << -(qint64(1) << 25);
+    }
+    void aDamagedTimeNearAJoinLeavesItRight()
+    {
+        QFETCH(char, kind);
+        QFETCH(bool, after);
+        QFETCH(int, nth);
+        QFETCH(qint64, change);
+        Piece one;
+        const QByteArray first = makePiece(one);
+        QByteArray file = first + makePiece(one);
+        const Fix whole = fixOf(file);
+        QCOMPARE(whole.joins.size(), size_t(1));
+        const std::vector<Time> times = timesOf(file, kind, 0, one.videoPid);
+        const auto join = std::find_if(times.begin(), times.end(), [&](const Time &t) { return t.at >= first.size(); });
+        QVERIFY(join - times.begin() >= nth && times.end() - join >= nth);
+        const Time t = after ? *(join + (nth - 1)) : *(join - nth);
+        if (kind == 'c')
+            setClock(file, t.at, t.value + change);
+        else
+            setShown(file, t.at, t.value + change);
+        QCOMPARE(timesOf(file, kind, t.at, one.videoPid).front().value, (t.value + change) & (kWrap - 1));
+        const Fix fix = fixOf(file);
+        QCOMPARE(fix.joins.size(), size_t(1));
+        QCOMPARE(fix.joins[0].at, whole.joins[0].at);
+        QCOMPARE(fix.joins[0].shift, whole.joins[0].shift);
+    }
+
+    // A piece with its clock alone and no frames: nothing says how far to
+    // move it, so no join there. A piece with frames after it still
+    // follows the last frames before it.
+    void aPieceWithNoFramesIsNoJoin()
+    {
+        Piece one;
+        Piece clocks;
+        clocks.clocksOnly = true;
+        clocks.seconds = 1;
+        const QByteArray file = makePiece(one) + makePiece(clocks);
+        QVERIFY(!fixOf(file).needed());
+
+        Piece three;
+        const QByteArray before = makePiece(one) + makePiece(clocks);
+        const QByteArray joined = before + makePiece(three);
+        const Fix fix = fixOf(joined);
+        QCOMPARE(fix.joins.size(), size_t(1));
+        QCOMPARE(fix.joins[0].at, before.size() + 2 * 188);
+        QCOMPARE(fix.joins[0].shift, (one.start + 102 * kFrame) - (three.start + 3000));
+    }
+
+    // A look that gives up (a slow drive: here, given no time at all) is
+    // kept, so that the next open doesn't wait for it again, until the
+    // file changes; one stopped as nobody waits for it any more (the person
+    // went on to another file, the app quits) isn't kept, and stops at
+    // once, also as routeFor() looks.
+    void aLookThatGivesUpIsKeptButOneStoppedIsNot()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("joined.ts"));
+        Piece a;
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QVERIFY(f.write(makePiece(a) + makePiece(a)) > 0);
+        }
+        const auto writtenAgo = [&](int seconds) {
+            QFile f(path);
+            return f.open(QIODevice::ReadWrite)
+                   && f.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-seconds), QFileDevice::FileModificationTime);
+        };
+        QVERIFY(writtenAgo(60));
+        const auto back = qScopeGuard([] { setMostLookMsForTest(kMostLookMs); });
+        setMostLookMsForTest(0);
+        QVERIFY(!checkFile(path).needed());
+        setMostLookMsForTest(kMostLookMs);
+        QVERIFY(!checkFile(path).needed());   // kept
+        QVERIFY(writtenAgo(120));
+        QCOMPARE(checkFile(path).joins.size(), size_t(1));
+
+        QVERIFY(writtenAgo(180));
+        int asked = 0;
+        QVERIFY(!checkFile(path, [&] { return ++asked > 1; }).needed());
+        QVERIFY(asked >= 1);
+        QCOMPARE(checkFile(path).joins.size(), size_t(1));   // not kept
+
+        QVERIFY(writtenAgo(240));
+        QVERIFY(localstreams::routeFor(path, [] { return false; }).url.isEmpty());
+        QCOMPARE(localstreams::routeFor(path).url, streamUrl(path));
     }
 
     // A pay-TV packet whose payload is scrambled holds no PES header that

@@ -44,8 +44,10 @@ struct mpv_handle;
 /// clocks don't follow on are read whole, to find the join's very packet.
 /// A piece that lies wholly between two places (under 1/256 of the file),
 /// after which the clock goes on from before it (an ad in a film), can be
-/// missed: its own times stay as they are. A look that takes more than
-/// kMostLookMs (a slow network drive) gives up. A file whose clock never
+/// missed: its own times stay as they are. A clock that jumps only for a
+/// moment is no join (kConfirmClocks): an ordinary file with a damaged
+/// byte plays as it always did. A look that takes more than kMostLookMs
+/// (a slow network drive) gives up. A file whose clock never
 /// starts again, the usual TV recording or download, isn't read through
 /// this stream. Nor are a file with more than one programme (a whole TV
 /// multiplex, each programme with a clock of its own), and a file written
@@ -83,27 +85,53 @@ constexpr qint64 kWholeLookBytes = 16LL * 1024 * 1024;
 constexpr int kSamples = 256;
 
 /// A clock reference (PCR) that goes back more than this (in 90 kHz ticks:
-/// 0.1 s), or on more than kForwardJump, from the one before it, starts a
-/// new piece. Within a piece it never goes back, and comes at least every
-/// 0.1 s (the MPEG standard's most).
+/// 0.1 s), or on more than kForwardJump, from the two before it (of its
+/// PID), may start a new piece (kConfirmClocks says whether it does).
+/// Within a piece it never goes back, and comes at least every 0.1 s (the
+/// MPEG standard's most). (From both of the two: a damaged clock that
+/// jumped on a little is one of them, and the next goes on from the other.
+/// So a piece that starts again less than 0.1 s and a clock's step behind
+/// is no join; FFmpeg plays across that much as it is.)
 constexpr qint64 kBackJump = 9000;
 /// 60 s: a recording that lost seconds of a broadcast, or a stream that
 /// skipped a while, has a gap in its clock that FFmpeg plays across as it
 /// is; a jump of more is a clock that started anew.
 constexpr qint64 kForwardJump = 60LL * 90000;
 
+/// A clock that jumps so starts a new piece only if the clock keeps to it:
+/// the next this many clocks go on from it (damaged ones among them, that
+/// go on from neither, passed over, up to as many again), the first of
+/// them not from the clocks before the jump too. One that jumps alone, as
+/// one damaged byte makes it (a reception error, a bad sector, a download
+/// with a packet cut short), is passed over: the file is no joined one for
+/// it. The clock comes at least every 0.1 s, so a new piece is known by its
+/// first 0.3 s at most.
+constexpr int kConfirmClocks = 3;
+
+/// A frame's time (PTS) counts for where its piece starts or ends only
+/// within this of the piece's clock there (10 s, in 90 kHz ticks): a muxer
+/// stamps a frame a second or so ahead of the clock (the MPEG standard's
+/// buffer holds about that much), and a damaged time is far off. Each piece
+/// moves by its frames' times alone; where one side of a jump has none
+/// that count, nothing says by how much, and there is no join there.
+constexpr qint64 kNearClock = 10LL * 90000;
+
 /// A look at a file (checkFile()) that takes longer than this, on a slow
 /// network drive or a disk that has to wake, gives up: the file opens as
-/// it is, as it did before, and is looked at again the next time it opens.
-/// mpv waits for the look before it opens the file, and a look at a file
-/// bigger than kWholeLookBytes reads at kSamples + 1 places (8-64 KB each,
-/// by how often its clock comes), each a round trip on a network drive.
+/// it is, as it did before, and so it does the next times it opens, with
+/// no look (the answer is kept as checkFile() keeps its others), until it
+/// has changed. mpv waits for the look before it opens the file, and a
+/// look at a file bigger than kWholeLookBytes reads at kSamples + 1 places
+/// (8-64 KB each, by how often its clock comes), each a round trip on a
+/// network drive.
 constexpr qint64 kMostLookMs = 2000;
 
 /// A file last written to this recently may still be being written: a
 /// download still coming in. It is read as it is: mpv's own reader waits
-/// for more at its end, which the app's stream doesn't.
-constexpr qint64 kStillWritingMs = 10000;
+/// for more at its end, which the app's stream doesn't. (The player's own
+/// wait for a download that has stalled, kDownloadStallMs in MpvPlayer.cpp,
+/// is as long.)
+constexpr qint64 kStillWritingMs = 30000;
 
 /// Finds where the clock of the TS file `file` (open, any position) starts
 /// again. Asks `goOn` before each read, and stops (no fix) when it says no.
@@ -117,11 +145,17 @@ bool isTsFileName(const QString &path);
 /// check() on the file at `path`; no fix if it can't be read, is only in
 /// the cloud (CloudFiles.h), was written to within kStillWritingMs (a time
 /// of writing in the future, as a camera with its clock wrong sets it, is
-/// no recent one), or the look took more than kMostLookMs. The last
-/// answers for files of the same size and time of writing are kept, so
-/// that the stream, opening the file right after OnLoad looked at it,
-/// doesn't look again.
-Fix checkFile(const QString &path);
+/// no recent one), the look took more than kMostLookMs, or `goOn` said no
+/// (asked before each read: mpv no longer waits for the look, as the
+/// person went on to another file or the app quits). The last answers for
+/// files of the same size and time of writing are kept, so that the
+/// stream, opening the file right after OnLoad looked at it, doesn't look
+/// again; so is a look that gave up, but not one that `goOn` stopped.
+Fix checkFile(const QString &path, const std::function<bool()> &goOn = {});
+
+/// For tests: the time a look may take, in place of kMostLookMs (set
+/// kMostLookMs again when done).
+void setMostLookMsForTest(qint64 ms);
 
 /// Moves the times in `n` bytes read from the file at offset `at`, as `fix`
 /// says. The bytes hold whole packets from `at` on, where a packet starts

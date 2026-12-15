@@ -78,7 +78,7 @@ started):
 | `batch complete`, `open` | 353 | ... and ends (0.3 s after main()) |
 | `files looked at` | 353 | the file's folder read, to fill the list (sorted biggest first) |
 | `file asked of mpv` | 357 | |
-| `header look starts`, `header look done` | 357 | the crop and stream look at the file's header (ContainerCrop, WAV and RealMedia fixes): under 1 ms here, on mpv's thread |
+| `header look starts`, `header look done` | 357 | the crop and stream look at the file's header (ContainerCrop, WAV and RealMedia fixes): under 1 ms here, on mpv's thread. A .ts file is also looked at for joins (TsJoins.h): 5 ms for a 16 MB one, read whole, and 2-3 ms for a 1 GB one, looked at in places (8 and 21 ms with nothing in the disk cache, 15 December 2026); a look gives up after 2 s |
 | `mpv: file opened` | 383 | mpv probes the file and opens its tracks (25-40 ms; 45 ms for the 5.5 GB MP4, whose index is at its end) |
 | `mpv: first picture ready` | 457 | the first frame decoded and handed over |
 | `picture on screen` | 460 | drawn in the window |
@@ -269,7 +269,8 @@ reached after one that failed (the list moves on by itself).
   The rest of the busy time is the program loading (about 0.15 s before
   `main()`) and, for 4K and 10-bit HEVC, mpv decoding on starved cores.
 - Next: the player's part, from the press to asking mpv for the file, is
-  1.5 ms (median, idle and busy; header looks under 1 ms). Then mpv: about
+  1.5 ms (median, idle and busy; header looks under 1 ms, a few ms more
+  for a .ts file's look for joins). Then mpv: about
   5-20 ms to start the file, 8-30 ms to read its header, 15-70 ms to decode
   and start the sound, and for some files one or two frame times more
   (40-90 ms, with no sound output too) before mpv asks for the first
