@@ -407,4 +407,7 @@ private:
     BeforeFit m_undoFit;           // the applied Fit's, while canUndoFit()
     bool m_buttonFitOnItsWay = false;
     bool m_couldUndoFit = false;   // canUndoFit() when last told
+    // Fits undone so far: the check after a Fit (kSettleCheckMs) says
+    // nothing once that Fit was undone.
+    int m_fitsUndone = 0;
 };
