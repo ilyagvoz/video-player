@@ -14,11 +14,13 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
+#include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -8236,6 +8238,89 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seeker.position() - 2.2) < 0.15,
                                   qPrintable(QString::number(seeker.position())), kTimeoutMs);
+    }
+
+    // An MPEG-TS file joined byte-wise from pieces whose clocks start again
+    // at each join (a stream download stitched together; here the test
+    // data's 2 s at 640x360, then 20 s at 480x360, each piece's times from
+    // 1.4 s). FFmpeg takes its length from the head and the tail: 20.2 s.
+    // mpv's clock fell back at the join, and a skip into the second piece
+    // landed in the first. Read through the stream that moves each later
+    // piece's times on (TsJoins.h), it shows all 22 s; skips past the join,
+    // and back before it, land where they were asked to, on that piece's
+    // picture; and played through the join, its clock runs on.
+    void aJoinedTsKeepsOneClock()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString joined = dir.filePath(QStringLiteral("download.ts"));
+        QVERIFY(QFile::copy(media("color_640x360_then_480x360.ts"), joined));
+        const auto writtenAgo = [&](qint64 seconds) {
+            QFile file(joined);
+            return file.open(QIODevice::ReadWrite)
+                && file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-seconds),
+                                    QFileDevice::FileModificationTime);
+        };
+        // Just written, it may still be growing (a download): read as it is.
+        QVERIFY(writtenAgo(0));
+        QVERIFY(localstreams::routeFor(joined).url.isEmpty());
+        QVERIFY(writtenAgo(60));
+        QVERIFY(tsjoin::checkFile(joined).needed());
+        QCOMPARE(localstreams::routeFor(joined).url, tsjoin::streamUrl(joined));
+        QVERIFY(localstreams::routeFor(media("seek_gop10s.ts")).url.isEmpty());   // an ordinary one
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(joined);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), joined);   // by its own name
+        const QString opened = player.getMpvProperty(QStringLiteral("stream-open-filename")).toString();
+        QVERIFY2(tsjoin::isStreamUrl(opened), qPrintable(opened));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 22.0) < 0.6,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        QVERIFY(player.clockRuns());
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+
+        // Each skip in turn, paused: where it lands, and the picture there.
+        for (const double to : {10.0, 21.0, 1.0, 15.5, 0.6, 3.0}) {
+            restarted.clear();
+            player.seekTo(to, /*exact=*/true);
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            // A picture every 0.2 s before the join, every 0.5 s after.
+            QVERIFY2(std::abs(player.position() - to) < 0.3,
+                     qPrintable(QStringLiteral("a skip to %1 s landed at %2 s").arg(to).arg(player.position())));
+            const QSize picture = to < 2.0 ? QSize(640, 360) : QSize(480, 360);
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), picture, kTimeoutMs);
+        }
+
+        // From 1 s on, four times as fast, through the join: the clock never
+        // falls back, and it plays to the end (where the time goes: 0).
+        restarted.clear();
+        player.seekTo(1.0, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QSignalSpy clock(&player, &MpvPlayer::positionChanged);
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        player.play();
+        QVERIFY(ended.wait(3 * kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QList<double> times{1.0};
+        for (const QList<QVariant> &signal : clock)
+            times.append(signal.first().toDouble());
+        while (times.size() > 1 && times.last() == 0.0)
+            times.removeLast();
+        QStringList shown;
+        for (const double at : times)
+            shown.append(QString::number(at, 'f', 2));
+        for (qsizetype i = 1; i < times.size(); ++i)
+            QVERIFY2(times[i] >= times[i - 1] - 0.05, qPrintable(QStringLiteral("the clock fell back: ") + shown.join(' ')));
+        QVERIFY2(times.last() > 21.0, qPrintable(QStringLiteral("the clock stopped short: ") + shown.join(' ')));
     }
 
     /// An HDR10 file that lost its colour tags gets its colours back for

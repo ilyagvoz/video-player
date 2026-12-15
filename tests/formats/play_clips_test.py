@@ -159,7 +159,9 @@ as the app's --mpv-option, make it misbehave:
   ended and quits (stand-in-length-at-end=3: in the write that answers a
   request, so read only once the app has closed the connection). One whose player says 0.2 s more
   than the list (real files said up to 0.12 s more), or no length at all,
-  must pass.
+  must pass. A clip marked "whole_length" (a TS file joined from pieces
+  whose clock starts again) must fail, by name, played whole, if its player
+  says half its length, or none; with all of it, or 0.2 s less, it passes.
 - A clip whose blocks are long (its "block" in the manifest, as the TTA,
   WavPack and 8 kHz WAV samples have, generate_clips.py) is allowed more
   (play_clips.block_limits). As one with TTA's 1.04 s frames, a 3 s clip
@@ -1117,9 +1119,11 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
-        def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None, decoder=None):
+        def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None, decoder=None,
+                 whole=False):
             # listed: the clip's length in the list, if not the file's (duration);
-            # decoder: the one sound decoder the list allows it (audio_decoder)
+            # decoder: the one sound decoder the list allows it (audio_decoder);
+            # whole: its player must say all of its length (whole_length)
             clip = {"name": name, "file": "song.flac", "kind": kind, "container": "flac",
                     "video_codec": "mpeg2video" if kind == "video" else "", "audio_codec": "flac",
                     "duration": duration if listed is None else listed, "display_w": 0, "display_h": 0}
@@ -1127,6 +1131,8 @@ def main():
                 clip["block"] = block
             if decoder:
                 clip["audio_decoder"] = decoder
+            if whole:
+                clip["whole_length"] = True
             if duration != 1.0:
                 options = options + [f"stand-in-duration={duration}"]
             r = play_clips.play_clip(app, clip, clips, out, options, timeout, PLAYED_BAR)
@@ -1283,6 +1289,18 @@ def main():
                       "length-over-plays": ([f"stand-in-length={SOUND_SECONDS + 0.2}"], 30.0, "audio",
                                             SOUND_SECONDS),
                       "no-length-plays": (["stand-in-no-length"], 30.0, "audio", SOUND_SECONDS)})
+        # A clip that must have its whole length (a TS file joined from
+        # pieces whose clock starts again, generate_clips.py
+        # ts_joined_clock_reset): played whole, but its player says the
+        # length of its last piece alone, or none; and one that says all of
+        # it, and a little less.
+        cases.update({"whole-said-half": ([f"stand-in-length={half}"], 30.0, "audio", SOUND_SECONDS,
+                                          None, None, None, True),
+                      "whole-said-none": (["stand-in-no-length"], 30.0, "audio", SOUND_SECONDS,
+                                          None, None, None, True),
+                      "whole-said-all": ([], 30.0, "audio", SOUND_SECONDS, None, None, None, True),
+                      "whole-said-nearly": ([f"stand-in-length={SOUND_SECONDS - 0.2}"], 30.0, "audio",
+                                            SOUND_SECONDS, None, None, None, True)})
         # A file whose sound must go to one decoder (a DTS music CD's WAV,
         # generate_clips.py audio_wav_dts_cd): played by it, and played
         # whole by another, as a player that takes it for plain CD audio
@@ -1423,6 +1441,15 @@ def main():
                            ("no-length-plays", "says no length, as for a raw H.264 stream,")):
             r = res[name]
             expect(f"... but a file whose player {what} passes", r["passed"], show(r))
+        whole = "the seek bar spans only part of it"
+        for name, what in (("whole-said-half", f"says {half:g} s of {SOUND_SECONDS:g}"),
+                           ("whole-said-none", "says no length")):
+            r = res[name]
+            expect(f"a clip that must have its whole length (a joined TS file) fails, by name, played whole, "
+                   f"if its player {what}", not r["passed"] and any(whole in p for p in r["problems"]), show(r))
+        for name, what in (("whole-said-all", "says all of it"), ("whole-said-nearly", "says 0.2 s less")):
+            r = res[name]
+            expect(f"... and passes if its player {what}", r["passed"], show(r))
 
         r = res["stall"]
         expect("a player that answers nothing for 11 s, then plays the whole file, passes",

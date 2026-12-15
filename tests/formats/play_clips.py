@@ -33,7 +33,10 @@ A clip passes when all of these hold:
     showed for longer than the rest of the file can play (tail_problem),
   * an audio decoder ran (every clip except the one with no sound track),
   * for video: a decoder ran and the frame is not black (mean brightness
-    above 20 of 255 and real contrast) with the expected aspect ratio.
+    above 20 of 255 and real contrast) with the expected aspect ratio,
+  * for a clip marked "whole_length" (a TS file joined from pieces whose
+    clock starts again): its player says it is as long as the list does,
+    less LENGTH_SLACK at most, so the seek bar spans all of it.
 
 Writes into --out: results.json, results.md (a Markdown table), one log per
 clip under logs/ and one frame per video clip under frames/. With
@@ -1358,6 +1361,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             f"the clip list says the file is {clip['duration']:g} s long, but its player says "
             f"{r['player_duration']:.2f} s: the list is wrong, and judged by it the clip would pass "
             f"on less than {min_played:.0%} of the file")
+    if clip.get("whole_length") and (r.get("player_duration") is None
+                                     or r["player_duration"] < clip["duration"] - LENGTH_SLACK):
+        # Joined from pieces whose clock starts again: FFmpeg takes a TS
+        # file's length from the times at its start and its end, the last
+        # piece's alone, unless the app moves them on (src/player/TsJoins.h).
+        said = "no length" if r.get("player_duration") is None else f"{r['player_duration']:.2f} s"
+        r["problems"].append(f"its player says {said} of the {clip['duration']:g} s the file holds: "
+                             "the seek bar spans only part of it")
     if clip.get("cut_short"):
         # Cut off halfway: it must play up to the cut, and the app must say
         # that the file ended early.

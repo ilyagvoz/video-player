@@ -24,7 +24,8 @@ struct mpv_handle;
 /// video plays frame by frame at the rate its header states, its times
 /// ignored (Route::ignoreTimes, rawDiracFrameRate()). And chained Ogg
 /// files are read straight through, held whole (isChainedOgg(),
-/// Route::holdAll).
+/// Route::holdAll). And MPEG-TS files joined from pieces whose clocks start
+/// again part-way have their times moved to run on ("vpts://", TsJoins.h).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled

@@ -11,6 +11,7 @@
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
+#include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 #include "player/WindowsPaths.h"
 #include "player/PlaybackPolicy.h"
@@ -626,21 +627,25 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     // mpv opens a file (LocalStreams.h).
     // And RealAudio's old format (".ra" 0xfd) through one that can't seek,
     // so that mpv's first seek doesn't lose its sound (RealAudio1.h).
+    // And MPEG-TS joined from pieces whose clocks start again, so that it
+    // has one clock and its whole length (TsJoins.h).
     const bool wav = wavfix::registerProtocol(m_mpv);
     const bool rm = ra144fix::registerProtocol(m_mpv);
     const bool ra1 = realaudio1::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the three, and a file
+    const bool ts = tsjoin::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the four, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these three don't.
-    if (wav && rm && ra1) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these four don't.
+    if (wav && rm && ra1 && ts) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
     }
     if (!m_localStreams)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
-                 "some RealVideo files lose their sound on a skip, and old RealAudio files may play nothing");
+                 "some RealVideo files lose their sound on a skip, old RealAudio files may play nothing, "
+                 "and joined MPEG-TS files show the length of their last piece");
     // Where mpv itself says a file ended (EndPlace.h): without it, the place
     // the window last read counts (MPV_EVENT_END_FILE).
     m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
