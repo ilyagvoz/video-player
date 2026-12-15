@@ -1035,6 +1035,15 @@ private slots:
             {"color_720x480_widepixels_rotated90.mp4", {480, 853}},   // both at once
             {"color_720x576_43pixels.mp4", {768, 576}},     // 4:3 PAL DVD: 720 columns shown as 768
             {"color_1440x1080_anamorphic.mp4", {1920, 1080}},   // HDV camcorder: 1440 shown as 1920
+            // A phone's full HD video, stored 1920x1080 with a note to turn
+            // it either way (the back and the front camera): shown upright.
+            {"color_1920x1080_rotated90.mp4", {1080, 1920}},
+            {"color_1920x1080_rotated270.mp4", {1080, 1920}},
+            // The shape from the container alone: a 4:3 picture an MP4's
+            // pasp box says is 16:9, and a 16:9 picture a Matroska display
+            // size says is 4:3.
+            {"color_640x480_flagged169.mp4", {853, 480}},
+            {"color_640x360_aspect43.mkv", {640, 480}},
             // Audio with cover art: the cover is the picture.
             {"tone_cover.mp3", {300, 300}},
             {"tone_cover.m4a", {320, 240}},
@@ -1085,6 +1094,10 @@ private slots:
         QTest::newRow("wide pixels and turned") << "color_720x480_widepixels_rotated90.mp4" << QSize(480, 853);
         QTest::newRow("4:3 PAL DVD with wide pixels") << "color_720x576_43pixels.mp4" << QSize(768, 576);
         QTest::newRow("HDV 1440x1080 shown 16:9") << "color_1440x1080_anamorphic.mp4" << QSize(1920, 1080);
+        QTest::newRow("phone full HD, turned 90 degrees") << "color_1920x1080_rotated90.mp4" << QSize(1080, 1920);
+        QTest::newRow("phone full HD, turned 270 degrees") << "color_1920x1080_rotated270.mp4" << QSize(1080, 1920);
+        QTest::newRow("4:3 picture an MP4 says is 16:9") << "color_640x480_flagged169.mp4" << QSize(853, 480);
+        QTest::newRow("16:9 picture a Matroska file says is 4:3") << "color_640x360_aspect43.mkv" << QSize(640, 480);
         QTest::newRow("mp3 with square cover art") << "tone_cover.mp3" << QSize(300, 300);
         QTest::newRow("m4a with 4:3 cover art") << "tone_cover.m4a" << QSize(320, 240);
         QTest::newRow("flac with cover art") << "tone_cover.flac" << QSize(500, 500);
@@ -1101,6 +1114,8 @@ private slots:
             QCOMPARE(m_window->player()->videoSourceHeight(), 480);   // DVD: 480 lines, shown 540 or 853 wide
         if (file == QLatin1String("color_1280x720_rotated270.mp4"))
             QCOMPARE(m_window->player()->videoSourceHeight(), 1280);   // stored 1280 wide, turned upright
+        if (video == QSize(1080, 1920))
+            QCOMPARE(m_window->player()->videoSourceHeight(), 1920);
         if (video == QSize(480, 853))
             QCOMPARE(m_window->player()->videoSourceHeight(), 720);
         if (video == QSize(768, 576))
@@ -2317,18 +2332,51 @@ private slots:
     void fitTrimsBarsInThePicture_data()
     {
         QTest::addColumn<QString>("file");
-        QTest::addColumn<QMargins>("bars");   // in the clip's 640x360 frames
+        QTest::addColumn<QMargins>("bars");   // in the clip's 640x360 frames, as stored
         // The look's second round runs to its end before the checks: what
         // it finds later must leave the window clean too.
         QTest::addColumn<bool>("lookToTheEnd");
-        QTest::newRow("2.39:1 film letterboxed in 16:9") << "bars_letterbox.mp4" << QMargins(0, 46, 0, 46) << false;
-        QTest::newRow("4:3 show pillarboxed in 16:9") << "bars_pillarbox.mp4" << QMargins(80, 0, 80, 0) << false;
-        QTest::newRow("night scene, black at its top") << "bars_dark_scene.mp4" << QMargins() << false;
+        // How the frames are shown: their pixels' shape (1:1 square), and
+        // turned a quarter by the file's note or not.
+        QTest::addColumn<QSize>("pixel");
+        QTest::addColumn<bool>("turned");
+        const QSize square(1, 1);
+        QTest::newRow("2.39:1 film letterboxed in 16:9")
+            << "bars_letterbox.mp4" << QMargins(0, 46, 0, 46) << false << square << false;
+        QTest::newRow("4:3 show pillarboxed in 16:9")
+            << "bars_pillarbox.mp4" << QMargins(80, 0, 80, 0) << false << square << false;
+        QTest::newRow("night scene, black at its top") << "bars_dark_scene.mp4" << QMargins() << false << square << false;
         // 10-bit HEVC whose picture later reaches 1-2 rows into the bars:
         // within the margin cut beyond them, so the trim stays, and no thin
         // black line comes back at the top and bottom.
         QTest::newRow("10-bit HEVC letterboxed, an uneven edge later")
-            << "bars_edge_hevc10.mkv" << QMargins(0, 46, 0, 46) << true;
+            << "bars_edge_hevc10.mkv" << QMargins(0, 46, 0, 46) << true << square << false;
+        // A phone's file stored on its side with a note to turn it: the
+        // bars are found in the frames as stored (above and below), shown
+        // at the sides, and the window takes the turned picture's shape.
+        QTest::newRow("letterboxed, turned 90 degrees")
+            << "bars_letterbox_rotated90.mp4" << QMargins(0, 46, 0, 46) << false << square << true;
+        QTest::newRow("letterboxed, turned 270 degrees")
+            << "bars_letterbox_rotated270.mp4" << QMargins(0, 46, 0, 46) << false << square << true;
+        // Pixels not square (an anamorphic DVD, a camcorder): the trimmed
+        // picture keeps their shape, wider or taller than its pixel count.
+        QTest::newRow("letterboxed, wide pixels (4:3)")
+            << "bars_letterbox_widepixels.mp4" << QMargins(0, 46, 0, 46) << false << QSize(4, 3) << false;
+        QTest::newRow("letterboxed, tall pixels (3:4)")
+            << "bars_letterbox_tallpixels.mp4" << QMargins(0, 46, 0, 46) << false << QSize(3, 4) << false;
+    }
+
+    /// The size mpv shows `part` of a frame at, for pixels of shape `pixel`
+    /// (width:height) and a quarter turn or none: wider pixels make it
+    /// wider, taller ones taller (mpv's mp_image_params_get_dsize(), which
+    /// truncates), then turned.
+    static QSize shownSize(QSize part, QSize pixel, bool turned)
+    {
+        if (pixel.width() > pixel.height())
+            part.setWidth(int(qint64(part.width()) * pixel.width() / pixel.height()));
+        else if (pixel.height() > pixel.width())
+            part.setHeight(int(qint64(part.height()) * pixel.height() / pixel.width()));
+        return turned ? part.transposed() : part;
     }
 
     void fitTrimsBarsInThePicture()
@@ -2336,15 +2384,19 @@ private slots:
         QFETCH(QString, file);
         QFETCH(QMargins, bars);
         QFETCH(bool, lookToTheEnd);
+        QFETCH(QSize, pixel);
+        QFETCH(bool, turned);
         const QSize frame(640, 360);
+        const QSize shown = shownSize(frame, pixel, turned);
         STEP(openWindow());
         STEP(setUserGeometry());
-        STEP(play(file, frame));   // opening trims nothing
+        STEP(play(file, shown));   // opening trims nothing
         MpvPlayer *player = m_window->player();
         QVERIFY(!player->isPictureTrimmed());
+        QCOMPARE(player->videoFrameSize(), frame);   // the frames as stored: the look's pixels
 
         FitSpy fitted(m_window->sizer());
-        STEP(pressFit(fitted, file, !bars.isNull()));
+        STEP(pressFit(fitted, file, !bars.isNull(), shown));
         if (lookToTheEnd) {
             const PictureTrim *picTrim = m_window->sizer()->trim();
             const QMargins first = picTrim->trim();
@@ -2362,7 +2414,7 @@ private slots:
               trim.bottom(), picture.width(), picture.height());
         if (bars.isNull()) {
             QCOMPARE(trim, QMargins());
-            QCOMPARE(picture, frame);
+            QCOMPARE(picture, shown);
             QVERIFY(!player->isPictureTrimmed());
         } else {
             // Each bar found, to the row (an encoder's dimmer edge row may
@@ -2374,7 +2426,10 @@ private slots:
             QVERIFY2(barAndMargin(trim.left(), bars.left()) && barAndMargin(trim.top(), bars.top())
                          && barAndMargin(trim.right(), bars.right()) && barAndMargin(trim.bottom(), bars.bottom()),
                      "the trim is the bars and kEdgeMargin rows or columns");
-            QCOMPARE(picture, QSize(640 - trim.left() - trim.right(), 360 - trim.top() - trim.bottom()));
+            // The part of the frames left, shown in its pixels' shape and
+            // turned as the file says: not the stored shape.
+            const QSize part(640 - trim.left() - trim.right(), 360 - trim.top() - trim.bottom());
+            QCOMPARE(picture, shownSize(part, pixel, turned));
             QVERIFY(player->isPictureTrimmed());
         }
 
@@ -4689,7 +4744,7 @@ private:
     /// meant, also on later presses for that file), the file is opened
     /// again and Fit pressed again. A file without bars needs no retry: a
     /// look cut short trims nothing either.
-    void pressFit(FitSpy &fitted, const QString &file, bool hasBars)
+    void pressFit(FitSpy &fitted, const QString &file, bool hasBars, QSize shown = {640, 360})
     {
         for (int attempt = 1;; ++attempt) {
             const int before = fitted.count();
@@ -4705,7 +4760,7 @@ private:
             const quint64 generation = m_window->player()->fileGeneration();
             m_window->openFiles({data(file)});
             QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->fileGeneration() != generation, 10000);
-            waitForPicture(file, {640, 360});
+            waitForPicture(file, shown);
             if (QTest::currentTestFailed())
                 return;
         }

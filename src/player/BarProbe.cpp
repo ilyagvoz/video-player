@@ -171,8 +171,17 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     setOption(m_mpv, "video-crop", "+0+0");
     setOption(m_mpv, "video-rotate", "no");
     setOption(m_mpv, "video-aspect-override", "no");
-    if (!videoFilters.isEmpty())
-        setOption(m_mpv, "vf", videoFilters.toUtf8().constData());
+    // Newer mpv (0.41, as on Windows and macOS) scales a screenshot to the
+    // pixels' shape whatever video-aspect-override says: a 16:9 DVD's
+    // 720x480 frames came as 853x480, so the look trimmed nothing for any
+    // video with pixels not square. The last filter says each frame's
+    // pixels are square, so the picture taken is the frame as stored, at
+    // any size the frames have (mpv 0.37 took it so already).
+    QByteArray filters = videoFilters.toUtf8();
+    if (!filters.isEmpty())
+        filters += ',';
+    filters += "lavfi-setsar=sar=1";
+    setOption(m_mpv, "vf", filters.constData());
 
     mpv_set_wakeup_callback(m_mpv, [](void *ctx) {
         auto *self = static_cast<BarProbe *>(ctx);
