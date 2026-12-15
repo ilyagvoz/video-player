@@ -1286,7 +1286,11 @@ def wrap_dss(out, tmp):
 # header gives where the block's first frame starts (byte 1, in words; a
 # frame starting at an odd byte of its pair shows in bit 7 of byte 0) and
 # how many start in it (byte 2).
-DSS_SP_FRAMES = 148    # 148 frames of 41 bytes end 4 bytes short of the 12th block's end: no part-frame there
+# 126 frames: 3.02 s, near the other sound samples' 3 s (play_clips_test.py
+# holds them to about that length). The last block ends with its last frame:
+# padded with zeros, as a recorder pads it, FFmpeg 8.0 and older read the
+# padding as a frame, at full scale.
+DSS_SP_FRAMES = 126
 DSS_SP_SECONDS = DSS_SP_FRAMES * 264 / 11000
 DSS_SP_PEAKS = [["FC", -12.7]]   # as FFmpeg 6.1, 8.0 and the Windows engine decode it
 
@@ -1339,7 +1343,7 @@ def dss_sp_file(frames=DSS_SP_FRAMES):
         k = next((k for k, i in enumerate(starts) if i >= at), None)
         first, odd = (starts[k] - at, k % 2) if k is not None else (len(stream) - at, 0)
         count = sum(1 for i in starts if at <= i < at + 506)
-        body += bytes([0x80 * odd, (6 + first) // 2 - odd, count, 0, 0, 0]) + piece + bytes(506 - len(piece))
+        body += bytes([0x80 * odd, (6 + first) // 2 - odd, count, 0, 0, 0]) + piece
     return _dss_head(0) + bytes(body)
 
 
