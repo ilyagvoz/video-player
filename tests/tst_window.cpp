@@ -1249,6 +1249,52 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && player->position() > 0.2, 5000);
     }
 
+    // The same, with Play pressed in the very moment the paused song is
+    // taken to its end: the person's last word is Play, so the next file
+    // plays. mpv says that pause changed only once its other reports are
+    // read, the end among them, so the window must go by what it last asked
+    // for, not by what mpv last said. "held": the window reads nothing until
+    // mpv has ended the song, then Play is pressed, as on a busy computer
+    // (it was lost every time); "at once": Play right after the seek, which
+    // on a busy computer lost it about one time in two.
+    void aPlayPressedAsAPausedSongEndsIsKept_data()
+    {
+        QTest::addColumn<QString>("when");
+        QTest::addColumn<int>("key");
+        QTest::newRow("Space, held") << QStringLiteral("held") << int(Qt::Key_Space);
+        QTest::newRow("the Play key, held") << QStringLiteral("held") << int(Qt::Key_MediaPlay);
+        QTest::newRow("Space, at once") << QStringLiteral("at once") << int(Qt::Key_Space);
+    }
+
+    void aPlayPressedAsAPausedSongEndsIsKept()
+    {
+        QFETCH(QString, when);
+        QFETCH(int, key);
+        MpvPlayer *player = m_window->player();
+        const QString song = QStringLiteral("song_6s_320k.mp3");
+        const QString next = QStringLiteral("tone.flac");
+        m_window->openFiles({data("song_6s_320k.mp3"), data("tone.flac")});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == song && !player->isIdle()
+                                     && !player->isStarting() && player->duration() > 5,
+                                 10000);
+        QTest::keyClick(m_window.get(), Qt::Key_Space);   // Pause
+        QTRY_VERIFY(player->isPaused());
+        const double length = player->duration();
+
+        player->seek(length - 0.1);
+        if (when == QLatin1String("held")) {
+            // mpv ends the song at once; its report of the end waits unread.
+            QVERIFY(holdmpv::untilIdle(*player));
+            QVERIFY(player->isPaused());   // as mpv last said
+        }
+        QTest::keyClick(m_window.get(), Qt::Key(key));   // Play
+
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), next, 10000);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && player->position() > 0.2,
+                                  "Play pressed as the paused song ended: the next file waits paused", 5000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+    }
+
     void filesAddedAtTheEndPlay()
     {
         // Held on the last frame, the list has finished: what is added plays.
@@ -3856,7 +3902,12 @@ private slots:
                                   qPrintable(QStringLiteral("on row %1, %2 at %3 s, not forward from the start")
                                                  .arg(list->currentIndex()).arg(playing()).arg(player->position())),
                                   10000);
-        QVERIFY(!player->isPaused());
+        // Paused as it failed, the Pause holds: the next file waits at its
+        // start, as after any end while paused
+        // (aSongPausedAtItsEndLeavesTheNextPaused). Not paused where the move
+        // back started, at 12 s.
+        QTRY_VERIFY(player->isPaused());
+        QVERIFY2(player->position() < 1, qPrintable(QStringLiteral("paused at %1 s").arg(player->position())));
     }
 
     void altEnterInThePlaylistIsFullscreen()
