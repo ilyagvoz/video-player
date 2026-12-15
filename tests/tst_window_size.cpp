@@ -3429,6 +3429,9 @@ private slots:
         m_window->fitWindowToVideo();
         VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
         QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 3000);
+        // The check of the window against the screen that the Fit started
+        // is done too: only the frame's arrival can start another.
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), WindowSizer::kScreenSettleMs + 3000);
         QVERIFY2(!late.released(), "the frame is still held back");
         QCOMPARE(measured.size(), 1);
         QCOMPARE(measured.first(), remembered);
