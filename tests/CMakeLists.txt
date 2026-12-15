@@ -744,7 +744,7 @@ if(VP_UI_TESTS)
         # maximised, the window manager may give the window's borders back
         # after it reports the window normal, and a Fit with the maximised
         # frame would leave the window past the screen's edges (WindowSizer
-        # waits for the frame; tst_window_size_openbox below).
+        # waits for the frame; tst_window_size_openbox_1of2 below).
         if(scale STREQUAL "2")
             set(extra fitOnAPhoneVideoKeepsVolumeInReach automaticFitThroughAPlaylist)
         endif()
@@ -792,15 +792,35 @@ if(VP_UI_TESTS)
     # needs a window manager to maximise at all (undoFitByKeyAndFromMaximised,
     # about 2 s; it skips on the bare display). Only on a display of its
     # own, whose size it sets.
+    #
+    # Two processes, each on a display of its own, the six functions shared
+    # by their seconds: alone here (4 cores) 2.8, 10.4 and 6.1 s in the
+    # first, 3.4, 11.1 and 2.0 s in the second. As one process it took
+    # 59 s on CI on a normal runner and 110 s on a slow one, and on 15
+    # December 2026 a slow runner stopped it at its 120 s limit in its last
+    # function (900bdb6; the re-run took 59 s). Its output showed every
+    # function passing, only late: the machine was slow throughout (a share
+    # of tst_window took 145 s on that run), and the retries of
+    # fitUsesTheFrameItGetsBackWhenItComes, when the player hears openbox's
+    # frame too late to tell, repeat whole cases there. Here, the whole of
+    # CI's tests on 2 of the 4 cores stopped it the same way. Each share keeps
+    # the 120 s limit, so a hang still ends in its name.
     if(VP_TEST_OWN_DISPLAY)
-        add_test(NAME tst_window_size_openbox
-                 COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size>
-                         automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame
-                         automaticFitWaitsForTheFrameItGetsBack aFrameThatStaysCountsOnceTheWindowIsPlaced
-                         fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised)
-        set_tests_properties(tst_window_size_openbox PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
-            TIMEOUT 120 COST 50)
+        set(vp_openbox_shares
+            "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame automaticFitWaitsForTheFrameItGetsBack"
+            "aFrameThatStaysCountsOnceTheWindowIsPlaced fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised")
+        list(LENGTH vp_openbox_shares vp_openbox_count)
+        set(i 0)
+        foreach(functions IN LISTS vp_openbox_shares)
+            math(EXPR i "${i} + 1")
+            set(test "tst_window_size_openbox_${i}of${vp_openbox_count}")
+            separate_arguments(functions UNIX_COMMAND "${functions}")
+            add_test(NAME ${test}
+                     COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size> ${functions})
+            set_tests_properties(${test} PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
+                TIMEOUT 120 COST 50)
+        endforeach()
     endif()
 
     # The same rules on a small laptop's screen, 1600 x 1000, where Qt's
@@ -1092,6 +1112,8 @@ endif()
 # person chose added about 9 s to it alone (23 to 32 s here), and
 # tst_window_size's resize during the Fit's offer about 5 s.
 # Its Undo to a lost window that only moves, about 2 s more.
+# tst_window_size_openbox runs as two shares since 15 December 2026, each
+# counted at half its 68 s, as a sharded program's are.
 set(vp_test_seconds
     tst_window 230 tst_window_size 229 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 68 pc_kit_explorer_open 66
