@@ -115,15 +115,19 @@ function(vp_add_test name)
     # more, their rows side by side), which took the six to 42 s each
     # alone. Eight since the steady download's next stop and the stop as a
     # download comes whole near its end (15 December 2026, about 10 s more:
-    # the slowest of seven was at 44 s here). A new function counts as the
-    # program's average until tests/shard-seconds.txt has its time. The
-    # shares start
+    # the slowest of seven was at 44 s here). Nine since a Matroska
+    # download is read a whole cluster at a time (15 December 2026: about
+    # 28 s more, a test of its own and up to 3 s at the end of a
+    # just-written cut film in six others), which would take each of eight
+    # to about 45 s by tests/shard-seconds.txt; nine took 20-40 s beside a
+    # full run here. A new function counts as the program's average until
+    # tests/shard-seconds.txt has its time. The shares start
     # first (their COST, below vp_test_seconds), and three long-radio
     # functions count by their time beside the other tests
     # (tests/shard-seconds-busy.txt).
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        set(shards 8)
-        if(VP_TEST_SHARDS GREATER 8)
+        set(shards 9)
+        if(VP_TEST_SHARDS GREATER 9)
             set(shards ${VP_TEST_SHARDS})
         endif()
         foreach(i RANGE 1 ${shards})

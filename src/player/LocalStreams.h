@@ -15,9 +15,11 @@ struct mpv_handle;
 /// they play right: ADPCM WAVs whose header misstates their bytes per
 /// second ("vpwav://", WavHeaderFix.h), RealMedia videos whose RealAudio
 /// 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h), and
-/// RealAudio's old format, read with no seek ("vpra1://", RealAudio1.h). And
-/// RealMedia files with no index, those included, are read whole ahead of
-/// play, for skips to land (Route::readWhole, RealMediaIndex.h). And MP4,
+/// RealAudio's old format, read with no seek ("vpra1://", RealAudio1.h), and
+/// Matroska files still being written, read a whole cluster at a time
+/// ("vpgrowmkv://", GrowingMatroska.h). And RealMedia files with no index,
+/// those included, are read whole ahead of play, for skips to land
+/// (Route::readWhole, RealMediaIndex.h). And MP4,
 /// QuickTime and Matroska files whose container says to show only a part
 /// of the picture show that part alone (Route::crop, ContainerCrop.h). And
 /// Matroska files whose first frames come before their first cluster's time

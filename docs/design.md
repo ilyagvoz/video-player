@@ -390,7 +390,9 @@ A download that comes on steadily, but slower than it plays, never meets
 such an end: mpv's reader waits at the end of a file that grows, and mpv
 stood playback still until a second more was in (its paused-for-cache),
 for about 2 s every 3 s, with no word of why. While such a file grows at
-each look (two in a row), mpv now waits until 4 s are in, as at the edge,
+each look (two in a row; a look that finds it no bigger breaks the row only
+once it last grew 3 s or more before, so a download written in pieces 2 s
+apart still counts as coming), mpv now waits until 4 s are in, as at the edge,
 reading that far ahead meanwhile (as before once a look finds it no
 bigger: a download that stopped meets the edge, and waits there as above),
 and the message line says "Waiting for more of film.mkv to download"
@@ -408,7 +410,43 @@ wait, so playback stood still up to 4 s a moment short of the end, unsaid
 (a 60 s AVI coming at 0.6 times the speed: 1.3-2.6 s at 59.8 s). It is
 said now, "Making sure film.avi has finished downloading", until mpv plays
 on (`MpvPlayer::isWaitingForDownloadEnd()`; tst_player
-`aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill`). An
+`aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill`).
+A Matroska film written in pieces 2 s or more apart (one every 2 s, at 0.6
+times the playing speed) met mpv's own reader in the middle of a cluster
+(the part of the file that holds a few seconds of picture and sound): that
+reader waits 2 s at the end of a file that grows, then takes what it has
+for the end, and when the rest came mpv's Matroska reader read on from the
+middle of a frame, took it for damage ("Corrupt file detected"), and
+skipped to the next cluster. A 60 s film jumped seconds ahead 4-5 times a
+minute, stood still 23 times unsaid, and ended a second short, told as cut
+short, though all of it had come. Such a film (a Matroska or WebM file
+whose Segment, of a size it states, ends past the file's end, written to
+within the last 30 s as it opens) is now read through a stream of the app's
+own ("vpgrowmkv://", `growingmkv`, GrowingMatroska.h): mpv reads only up to
+the end of the last whole top-level element (each cluster, counted by the
+sizes in its headers, never by its frames), and there the read waits while
+the file grew within the last 3 s; mpv's playback waits meanwhile, said as
+above. Once the file has stood still 3 s, all of it can be read, its end as
+mpv's own reader takes one, so a download that stopped meets the edge as
+before; once its Segment is all there, its end is the end at once (mpv's
+own reader waits 2 s there too; tst_player
+`matroskaDownloadThatComesWholeEndsWithNoWait`: a film that comes whole
+as playback waits at its edge ends half a second later, not 3 s); a cut file last written a moment before it
+opens is taken for one still coming, so its end shows up to 3 s later than
+before (mpv's own reader ends at once on a file it hasn't seen grow). A
+seek of the player's ends such a wait at once (`growingmkv::wake()`), so a
+jump back doesn't wait for the next piece; so does one that first drops
+what mpv read ahead, whose drop starts mpv's reader again at the end it
+had met, after the seek is sent: that read waited until the file stood
+still, and the seek 3 s with it (tst_player
+`downloadInBurstsPlaysWholeAndReadsOnOnce`, a seek in what mpv holds). The same film now plays to its
+end, its 11 stops each said, nothing skipped (tst_player
+`matroskaDownloadInPiecesSecondsApartSkipsNothing`, in 7 s: a 30 s clip at
+twice the speed, written at 0.4 times that, with a jump back during a wait;
+the walk over the parts and which files go through the stream:
+tst_matroska_start `growingFileWholeParts`, `stillBeingWritten`). A whole
+file, one cut short long ago, a live recording (a Segment of no stated
+size) and every other format are read by mpv as before. An
 MP4 or MOV whose index comes last, as cameras and phones write them, can't play
 at all once cut off before it; the reason says so ("the file is cut off
 before its index (an unfinished download or copy?)"), or that its index is
