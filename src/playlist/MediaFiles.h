@@ -164,7 +164,9 @@ constexpr int kMaxSharedNameLooks = 256;
 /// Two, so one note at the head of a run of clips ("part1.ts" text,
 /// "part2.ts" to "part20.ts" clips) doesn't take them with it, while a
 /// folder of numbered sources costs two reads. Looks that prove nothing
-/// (a file only in the cloud, or unreadable) count up to this many too.
+/// (a file only in the cloud, or unreadable) stop at this many for a
+/// shape too, and its files then are kept at their names, as those were:
+/// three looks at most for a shape.
 constexpr int kSharedNameShapeReads = 2;
 
 /// All reads of files under a shared type name that one open or drop, or
@@ -199,7 +201,7 @@ struct LeftOut
 ///    Office file (one read of 1084 bytes, for such files under 16 MB, until
 ///    kSharedNameTrustAfter of one type name and name shape in a row in a
 ///    folder are media, and kMaxSharedNameLooks in all; past that, each
-///    name shape in each folder gets a read or two of its own
+///    name shape in each folder gets up to three looks of its own
 ///    (kSharedNameShapeReads) while kMaxSharedNameLooksInAll last, and
 ///    what its reads found to be programs' is left out unread);
 ///  - a file in a folder whose name doesn't say what it is (no extension,

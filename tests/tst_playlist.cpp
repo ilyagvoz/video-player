@@ -1853,8 +1853,9 @@ private slots:
             looked.clear();
             QCOMPARE(media::expandPaths({project.path()}).size(), 0);
             // (At most kSharedNameShapeReads more for each shape in each
-            // folder the first reads didn't cover all of.)
-            QVERIFY2(looked.size() > media::kMaxSharedNameLooks
+            // folder the first reads didn't cover all of, and that many for
+            // each in the seven they didn't reach.)
+            QVERIFY2(looked.size() >= media::kMaxSharedNameLooks + 7 * int(words.size()) * media::kSharedNameShapeReads
                          && looked.size() <= media::kMaxSharedNameLooks + 8 * int(words.size()) * media::kSharedNameShapeReads,
                      qPrintable(QString::number(looked.size())));
             QVERIFY(media::scanPaths({project.path()}, [](const QStringList &) {}, [] { return true; }).programs);
@@ -2190,20 +2191,41 @@ private slots:
 
             // Clips only in the cloud aren't read (a read would download
             // each), and looks that prove nothing stop at two for their
-            // shape too: the rest are kept at their names, as their folder
-            // has no read to judge them by.
+            // shape too: the rest of it are kept at their names, as those
+            // were, also where a program's file read in the folder (a note
+            // of another name, or of theirs) would otherwise judge them.
             QVERIFY(top.mkpath(QStringLiteral("d")));
+            QVERIFY(top.mkpath(QStringLiteral("e")));
+            QVERIFY(top.mkpath(QStringLiteral("f")));
+            const QStringList inTheCloud = {"e/clip2.ts", "e/clip3.ts", "f/clip1.ts", "f/clip2.ts"};
             QStringList cloud;
             for (int i = 1; i <= 30; ++i) {
                 cloud << QStringLiteral("d/clip%1.ts").arg(i);
                 QVERIFY(write(top.filePath(cloud.last()), source));   // text: kept, so not read
             }
-            cloudfiles::setForTest([](const QString &path) { return path.contains(QLatin1String("/d/clip")); });
+            QVERIFY(write(top.filePath(QStringLiteral("e/clip1.ts")), source));
+            QVERIFY(write(top.filePath(QStringLiteral("f/about.ts")), source));
+            for (const char *folder : {"e", "f"}) {
+                for (int i = 1; i <= 9; ++i) {
+                    const QString name = QStringLiteral("%1/clip%2.ts").arg(QLatin1String(folder)).arg(i);
+                    if (name == QLatin1String("e/clip1.ts"))
+                        continue;
+                    cloud << name;
+                    QVERIFY(write(top.filePath(name), inTheCloud.contains(name) ? source : piece));
+                }
+            }
+            cloudfiles::setForTest([inTheCloud](const QString &path) {
+                return path.contains(QLatin1String("/d/clip"))
+                       || std::any_of(inTheCloud.cbegin(), inTheCloud.cend(),
+                                      [&](const QString &name) { return path.endsWith(QLatin1Char('/') + name); });
+            });
             const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
             looked.clear();
             QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips + cloud);
             QCOMPARE(relative(drop.path(), looked.mid(media::kMaxSharedNameLooks)),
-                     QStringList({"b/part1.ts", "b/part2.ts", "c/migration1.ts", "c/migration2.ts", "d/clip1.ts", "d/clip2.ts"}));
+                     QStringList({"b/part1.ts", "b/part2.ts", "c/migration1.ts", "c/migration2.ts", "d/clip1.ts",
+                                  "d/clip2.ts", "e/clip1.ts", "e/clip2.ts", "e/clip3.ts", "f/about.ts", "f/clip1.ts",
+                                  "f/clip2.ts"}));
         }
 
         // Once all the drop's reads are spent, a file of a shape that no

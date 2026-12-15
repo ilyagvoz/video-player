@@ -501,20 +501,26 @@ bool isTypeScriptDeclaration(const QString &fileName)
 //  - the first kMaxSharedNameLooks reads go to whichever files come first
 //    (a tree of program sources may take them all). Past them, reads go by
 //    name shape, so a folder of clips or a stream read after a code
-//    project is judged by its own files, not starved: a file is read only
-//    while its shape's reads in its folder don't tell yet
-//    (Reads::tellNothingYet(): none yet, or kSharedNameShapeReads at most
-//    of programs' files and none of media), however many other shapes that
-//    folder read before it (five clips after 40 sources of other names are
-//    each read). Then its shape's reads judge it: kept unless more were
-//    programs' than not (a source "a300.ts" after "a0.ts" to "a255.ts"
-//    goes, a stream's "segment0002.ts" after "segment0001.ts" stays, and
-//    so do "part3.ts" to "part20.ts" after a note "part1.ts" and a clip
-//    "part2.ts"). kMaxSharedNameLooksInAll bound all reads;
-//  - once all are spent, a file of a shape that no read reached in its
-//    folder is judged by its folder's reads: left out unread if more were
-//    programs' than not (Verdict::Unread: the window says so), else kept at
-//    its name, as before these looks (a folder no read reached).
+//    project is judged by its own files, not starved: a file is looked at
+//    only while its shape's reads in its folder don't tell yet
+//    (Reads::tells(): a media file's among them, or kSharedNameShapeReads
+//    programs'), however many other shapes that folder read before it
+//    (five clips after 40 sources of other names are each read), and
+//    while all reads last (kMaxSharedNameLooksInAll). Looks that prove
+//    nothing stop at kSharedNameShapeReads for a shape too, so a shape
+//    takes three looks at most: two that found programs' files, one that
+//    proved nothing. Once a shape's reads tell, they judge the rest of it:
+//    kept unless more were programs' than not (a source "a300.ts" after
+//    "a0.ts" to "a255.ts" goes, a stream's "segment0002.ts" after
+//    "segment0001.ts" stays, and so do "part3.ts" to "part20.ts" after a
+//    note "part1.ts" and a clip "part2.ts");
+//  - a shape whose reads never told (judged()): kept at its names if a
+//    look at it proved nothing, as that file was (clips only in the cloud
+//    at the head of a run of local ones); else, with all reads spent, by
+//    its one program's file if it had one, or by its folder's reads where
+//    no look reached it: left out unread if more were programs' than not
+//    (Verdict::Unread: the window says so), else kept at its name, as
+//    before these looks (a folder no read reached).
 // A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name, unread.
 // A folder's files are asked about in the order of their names, so which
 // are read is the same on every system, whatever order its disk lists
@@ -545,20 +551,19 @@ public:
         const QString shape = nameShape(name);
         if (type.inARow.value(shape) >= kSharedNameTrustAfter)
             return Verdict::Keep;
-        Reads &seen = type.shapes[shape];
         if (m_left <= 0) {
-            // Past the first reads: by name shape, while all reads last;
-            // then by the shape's reads, or by the folder's where it has none.
-            if (m_allLeft <= 0 || !seen.tellNothingYet()) {
-                const bool programs = seen.any() ? seen.programs > seen.media : type.programs > type.media;
-                return programs ? Verdict::Unread : Verdict::Keep;
-            }
+            // Past the first reads: by name shape, while all reads last.
+            const Reads seen = type.shapes.value(shape);
+            if (m_allLeft <= 0 || !seen.worthALook())
+                return judged(seen, type);
         } else {
             --m_left;
         }
         --m_allLeft;
         if (const auto &hook = sharedNameLookHook())
             hook(path);
+        // Only a shape looked at has its Reads: one with none had no look.
+        Reads &seen = type.shapes[shape];
         switch (lookForOtherApps(path)) {
         case OtherAppsLook::OtherApps:
             type.inARow.clear();   // "in a row": a program's file among them starts every count of its type again
@@ -584,15 +589,15 @@ private:
         int media = 0;      ///< read, and not programs'
         int unread = 0;     ///< looked at, but not read: only in the cloud, or unreadable
         bool any() const { return programs > 0 || media > 0; }
-        /// Past the first reads, whether these reads of one name shape in
-        /// a folder don't judge the rest of it yet: a media file's among
-        /// them does, and so do kSharedNameShapeReads programs' files (one
-        /// alone may be a note at the head of a run of clips); looks that
-        /// proved nothing stop at as many.
-        bool tellNothingYet() const
-        {
-            return media == 0 && programs < kSharedNameShapeReads && unread < kSharedNameShapeReads;
-        }
+        /// Whether these reads of one name shape in a folder judge the rest
+        /// of it: a media file's among them does, and so do
+        /// kSharedNameShapeReads programs' files (one alone may be a note at
+        /// the head of a run of clips).
+        bool tells() const { return media > 0 || programs >= kSharedNameShapeReads; }
+        /// Past the first reads, whether the shape's next file is looked
+        /// at: its reads don't tell yet, and fewer than
+        /// kSharedNameShapeReads looks at it proved nothing.
+        bool worthALook() const { return !tells() && unread < kSharedNameShapeReads; }
     };
     struct Type   // one type name, in the folder being read
     {
@@ -601,6 +606,20 @@ private:
         int programs = 0;              // programs' files, by their first bytes or names
         int media = 0;                 // read, and not programs'
     };
+
+    /// Past the first reads, a file not looked at: by its shape's reads,
+    /// where they tell or (all reads spent) are all there is; kept at its
+    /// name where a look at its shape proved nothing, as that file was;
+    /// else, where no look reached its shape, by its folder's reads.
+    static Verdict judged(const Reads &seen, const Type &type)
+    {
+        bool programs = false;
+        if (seen.tells() || (seen.any() && seen.unread == 0))
+            programs = seen.programs > seen.media;
+        else if (seen.unread == 0)
+            programs = type.programs > type.media;
+        return programs ? Verdict::Unread : Verdict::Keep;
+    }
 
     int m_left = kMaxSharedNameLooks;            // the first reads, for any folder
     int m_allLeft = kMaxSharedNameLooksInAll;    // all reads
