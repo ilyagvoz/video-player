@@ -266,6 +266,9 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
     // ZIP: a local file header, or an empty archive's end record
     if (at(head, 0, "PK\x03\x04", 4) || at(head, 0, "PK\x05\x06", 4))
         return true;
+    // Java's serialized objects (a .ser a Java program saved)
+    if (at(head, 0, "\xac\xed\x00\x05", 4))
+        return true;
     // An Office compound file (Microsoft Project's .mpp, old Office files)
     return at(head, 0, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8);
 }
