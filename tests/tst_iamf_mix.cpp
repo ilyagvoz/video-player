@@ -11,6 +11,8 @@
 #include <QBuffer>
 #include <QTest>
 
+#include <tuple>
+
 using namespace iamfmix;
 
 namespace {
@@ -468,10 +470,26 @@ private slots:
         QFETCH(bool, any);
         Layer layer{2, 4, 2, true};
         layer.gain = gain;
-        const Layout l = layoutOfDescriptors(descriptors(audioElement(1, {layer})));
+        const Layout l = layoutOfDescriptors(descriptors(audioElement(1, {layer, {7, 1, 1}}, true)));
         QCOMPARE(l.channels, k51);
         QCOMPARE(l.gainDb, dB);
         QCOMPARE(l.gainChannels, any ? QStringList({QStringLiteral("SL"), QStringLiteral("SR")}) : QStringList());
+    }
+
+    // A single-layer element takes no output gain: the spec forbids one
+    // there, and AOM's libiamf plays such a file as if it had none.
+    void outputGainSingleLayer()
+    {
+        Layer layer{8, 4, 2, true};
+        layer.gainFlags = 35;   // L Ltf Rtf, as the format check's sample
+        layer.gain = 1152;      // +4.5 dB
+        const Layout one = layoutOfDescriptors(descriptors(audioElement(1, {layer})));
+        QVERIFY(!one.isEmpty());
+        QVERIFY(one.gainChannels.isEmpty());
+        QCOMPARE(one.gainDb, 0.0);
+        const Layout two = layoutOfDescriptors(descriptors(audioElement(1, {layer, {3, 1, 1}}, true)));
+        QCOMPARE(two.gainChannels.join(QLatin1Char(' ')), QStringLiteral("FL TFL TFR"));
+        QCOMPARE(two.gainDb, 4.5);
     }
 
     // The graph gives the gain to the sub-streams that carry its channels,
@@ -513,21 +531,27 @@ private slots:
         base = {2, 4, 2, true};
         base.gainFlags = 4;   // Rs
         base.gain = -1536;
-        const Layout rs = layoutOfDescriptors(descriptors(audioElement(1, {base})));
-        QCOMPARE(graphFor(rs, {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true)}),
+        const Layout rs = layoutOfDescriptors(descriptors(audioElement(1, {base, {7, 1, 1}}, true)));
+        QCOMPARE(graphFor(rs, {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true),
+                               track(5, 2, true)}),
                  QStringLiteral("[aid2]aformat=sample_fmts=fltp,pan=stereo|c0=c0|c1=0.5011872336*c1[iamfgain1];"
                                 "[aid1][iamfgain1][aid3][aid4]join=inputs=4:channel_layout=FL+FR+FC+LFE+SL+SR:"
                                 "map=0.0-FL|0.1-FR|1.0-SL|1.1-SR|2.0-FC|3.0-LFE[ao]"));
 
-        // A gain of 0, or flags for none of the layout's channels: the
-        // graph as without it, to the byte.
-        for (const auto &[flags, gain] : {std::pair{63, 0}, std::pair{51, 359}, std::pair{0, 359}}) {
+        // A gain of 0, flags for none of the layout's channels, or a single
+        // layer (which takes no gain): the graph as without it, to the byte.
+        for (const auto &[flags, gain, layers] :
+             {std::tuple{63, 0, 2}, std::tuple{51, 359, 2}, std::tuple{0, 359, 2}, std::tuple{63, 359, 1}}) {
             base = {2, 4, 2, true};
             base.gainFlags = flags;
             base.gain = gain;
-            QCOMPARE(graphFor(layoutOfDescriptors(descriptors(audioElement(1, {base}))),
-                              {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true)}),
-                     k51Graph);
+            QList<Layer> element = {base};
+            QVariantList tracks = {track(1, 2, true), track(2, 2, true), track(3, 1, true), track(4, 1, true)};
+            if (layers == 2) {
+                element << Layer{7, 1, 1};
+                tracks << track(5, 2, true);
+            }
+            QCOMPARE(graphFor(layoutOfDescriptors(descriptors(audioElement(1, element, true))), tracks), k51Graph);
         }
     }
 

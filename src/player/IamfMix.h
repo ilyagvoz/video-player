@@ -54,7 +54,9 @@ struct Layout {
     /// The base layer's output gain (IAMF 1.1, 3.6.2, output_gain_flags and
     /// output_gain), in dB: the level its encoder asks the decoder to give
     /// back to some channels, which it made quieter (as a mix of the
-    /// further layers' channels, so as not to clip). 0 where there is none.
+    /// further layers' channels, so as not to clip). 0 where there is none,
+    /// and for an element of one layer, which the spec forbids to carry one
+    /// and the reference decoder plays without it.
     double gainDb = 0;
     /// The channels that take `gainDb`, as FFmpeg names them, in the
     /// layout's order: those of output_gain_flags that the layout has, as

@@ -721,6 +721,11 @@ CLIPS = [
     # sub-streams are tracks too; the app joins the base layer's six channels.
     dict(name="audio_iamf_scalable_mp4", dur=SOUND_SECONDS, file="audio_iamf_scalable_mp4.mp4", container="MP4", ac="IAMF, Opus scalable (5.1 base, 7.1.4 layer)", kind="audio",
          channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf_scalable_mp4.mp4")),
+    # The same, raw: mpv by itself can't open it (it seeks to the start, and
+    # FFmpeg can't seek in raw IAMF); the app reads it through a stream that
+    # can't seek (src/player/LocalStreams.cpp, isIamfFileName()).
+    dict(name="audio_iamf_scalable", dur=SOUND_SECONDS, file="audio_iamf_scalable.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus scalable (5.1 base, 7.1.4 layer), raw", kind="audio",
+         channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf_scalable.iamf")),
     # Scalable IAMF whose base layer asks for an output gain, as AOM's own
     # test files 225, 226, 228 and 229 do: the app must raise those channels
     # (src/player/IamfMix.h, graphFor), each to within 0.3 dB of the
