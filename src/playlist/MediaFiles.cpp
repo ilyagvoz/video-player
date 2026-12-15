@@ -159,16 +159,17 @@ bool mayBeOtherAppsFile(const QFileInfo &info)
     return size > 0 && size < kOtherAppsFileMaxBytes;
 }
 
-// A file named as media under a shared name (sharedExtensions()) whose
-// first bytes are plainly another program's (looksLikeOtherAppsFile()): a
-// .dif spreadsheet, an .stm web page. One read of 1084 bytes, only for such
-// names under kOtherAppsFileMaxBytes; an empty file isn't read, nor one
-// only in the cloud, and is kept as before. For the one file opened; a
+// The one file opened, if named as media under a shared name
+// (sharedExtensions()): OtherApps where its first bytes are plainly another
+// program's (looksLikeOtherAppsHead()), a .dif spreadsheet, an .stm web
+// page; NotOtherApps where they were read and aren't. One read of 1084
+// bytes, only for such names under kOtherAppsFileMaxBytes; Unread for any
+// other file, an empty one or one only in the cloud, kept as before. A
 // folder's, or an opened video's neighbours, are looked at through
 // SharedNameLooks, which bounds the reads.
-bool isOtherAppsFile(const QFileInfo &info)
+OtherAppsLook lookAtOpenedFile(const QFileInfo &info)
 {
-    return mayBeOtherAppsFile(info) && looksLikeOtherAppsFile(info.absoluteFilePath());
+    return mayBeOtherAppsFile(info) ? lookForOtherApps(info.absoluteFilePath()) : OtherAppsLook::Unread;
 }
 
 // Playlists that name the files to play: opened or dropped, the files they
@@ -486,7 +487,7 @@ bool isTypeScriptDeclaration(const QString &fileName)
 
 // The files of a folder, or beside an opened video, named as media under
 // a shared name whose first bytes are plainly another program's
-// (isOtherAppsFile()): left out there, as they would only fail to play;
+// (looksLikeOtherAppsHead()): left out there, as they would only fail to play;
 // picked by hand (opened, dropped, "Open with") such a file is still
 // tried. Each look is a read, a round trip on a network drive, so they
 // are bounded:
@@ -545,6 +546,10 @@ bool isTypeScriptDeclaration(const QString &fileName)
 class SharedNameLooks
 {
 public:
+    /// `allReads`: all reads it makes (kMaxSharedNameLooksInAll for a scan,
+    /// kMaxSharedNameLooksBeside beside one opened video).
+    explicit SharedNameLooks(int allReads = kMaxSharedNameLooksInAll) : m_allLeft(allReads) {}
+
     enum class Verdict {
         Keep,        ///< media, or judged by its name as before these looks
         OtherApps,   ///< another program's, by its first bytes or its name
@@ -571,6 +576,17 @@ public:
             if (judgedBeside(suffix))
                 ++m_shapes[suffix + QLatin1Char(':') + nameShape(name)];
         }
+    }
+
+    /// The opened video, `name` in this folder: read already (videosBeside())
+    /// and found not to be another program's. That read is proof that its
+    /// name shape and type name are media, as one of these looks would be,
+    /// at no read of their own; it isn't "in a row", as no look took it.
+    void openedMedia(const QString &name)
+    {
+        Type &type = m_types[lowerSuffix(name)];
+        ++type.shapes[nameShape(name)].media;
+        ++type.media;
     }
 
     /// `path` is a file that mayBeOtherAppsFile() (that look is made while
@@ -2554,9 +2570,12 @@ bool isVideoFile(const QFileInfo &info)
 QStringList videosBeside(const QString &file)
 {
     const QFileInfo info(file);
+    if (!info.isFile() || !isVideoFile(info))
+        return {file};
     // A spreadsheet opened under a video's type name (budget.dif) brings
     // no videos with it.
-    if (!info.isFile() || !isVideoFile(info) || isOtherAppsFile(info))
+    const OtherAppsLook openedLook = lookAtOpenedFile(info);
+    if (openedLook == OtherAppsLook::OtherApps)
         return {file};
     const QDir dir = info.absoluteDir();
     QStringList names{info.fileName()};
@@ -2574,8 +2593,14 @@ QStringList videosBeside(const QString &file)
     }
     std::sort(names.begin(), names.end(), naturalLess);
     // A spreadsheet or a material under a video's type name is left out
-    // by its first bytes, looked at in the order of the names.
-    SharedNameLooks sharedNameLooks{};
+    // by its first bytes, looked at in the order of the names. The opened
+    // video waits for these reads, so they are fewer than a drop's.
+    SharedNameLooks sharedNameLooks{kMaxSharedNameLooksBeside};
+    // The opened one, read above and media, counts as one read of its
+    // shape: past the reads, a numbered stream behind many small programs'
+    // files of other names is then judged by it, not by those files.
+    if (openedLook == OtherAppsLook::NotOtherApps)
+        sharedNameLooks.openedMedia(info.fileName());
     QStringList files;
     for (const QString &name : std::as_const(names)) {
         const QString path = name == info.fileName() ? file : dir.absoluteFilePath(name);
