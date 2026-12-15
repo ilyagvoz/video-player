@@ -9,7 +9,7 @@ the video ones 1 s each, the sound-only ones (IAMF, AMR-WB) 3 s, as long as
 the other sound clips, so the format check judges them as strictly; none
 comes from anyone else's site. The LC3 one is 1 s: the test expects it to
 be refused, so its length doesn't matter, and the FFmpeg that made the 3 s
-ones (Ubuntu 26.04's 8.0.1, `AUDIO_ONLY=1`) has no liblc3. 723 KB in all.
+ones (Ubuntu 26.04's 8.0.1, `AUDIO_ONLY=1`) has no liblc3. 877 KB in all.
 
 | File | What it is | Made with |
 |---|---|---|
