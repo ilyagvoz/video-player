@@ -557,7 +557,12 @@ bool isCodeName(const QString &fileName)
 //    folder above it judges: a package's "src" beside its "dist" of
 //    declarations, by the packages beside it; a camcorder's card beside
 //    one code project, by the drop's folders above, and kept where they
-//    are fewer, or one of them is media. Only
+//    are fewer, or one of them is media. A package manager's folder of
+//    packages ("node_modules") on the way up, with no branch of media,
+//    tells by its name: its files are left out, however few packages
+//    beside theirs were read (a second project's, after the first spent
+//    the reads), and there of any size, not only small ones, but for
+//    a size of whole packets (below). Only
 //    .ts and .mts, the type names of code trees of thousands of files
 //    (a .mod beside Go tools' "go.mod" is a tracker song), and only for
 //    a name shape with fewer than kSharedNameTrustAfter files in the
@@ -608,6 +613,9 @@ public:
         m_folder = folder.isEmpty() ? QString() : QDir::cleanPath(folder);
         if (m_folder.endsWith(QLatin1Char('/')))
             m_folder.chop(1);   // "/" or "C:/": its branches are "" and "C:"
+        m_packages = false;
+        for (QStringView part : QStringView(m_folder).split(QLatin1Char('/')))
+            m_packages = m_packages || isPackagesFolderName(part);
         if (m_folder.isEmpty())
             return;
         for (auto i = files.cbegin(); i != files.cend(); ++i) {
@@ -743,15 +751,24 @@ private:
         else if (seen.unread == 0) {
             if (type.programs > 0 || type.media > 0)
                 programs = type.programs > type.media;
-            else if (type.unread == 0 && smallEnough(size) && judgedBeside(suffix)
+            else if (type.unread == 0 && judgedBeside(suffix)
                      && m_shapes.value(suffix + QLatin1Char(':') + shape) < kSharedNameTrustAfter
-                     && !packetsHere(suffix, size))
+                     && (smallEnough(size) ? !packetsHere(suffix, size) : m_packages && size > 0 && !wholePackets(size)))
                 programs = inherited(type, suffix);
         }
         return programs ? Verdict::Unread : Verdict::Keep;
     }
 
-    /// Small enough to be judged by the folders beside its own.
+    /// A package manager's folder of installed packages, by its name
+    /// ("node_modules"): what is under it is programs' (inherited()).
+    static bool isPackagesFolderName(QStringView name)
+    {
+        return name.compare(QLatin1String("node_modules"), Qt::CaseInsensitive) == 0;
+    }
+
+    /// Small enough to be judged by the folders beside its own; inside a
+    /// package manager's tree (m_packages) a file of any size is, unless
+    /// its size is whole packets (judged()).
     static bool smallEnough(qint64 size) { return size > 0 && size < kSharedNameFoldersJudgeMaxBytes; }
 
     /// A size of whole transport stream packets: 188 bytes each (.ts), or
@@ -814,7 +831,13 @@ private:
     /// files are kept; one with fewer branches of programs' and none of
     /// media doesn't tell, so the folder above it judges: a package's
     /// "src" beside its "dist" of declarations is judged by the packages
-    /// beside it. Asked once for each type in a folder.
+    /// beside it. A package manager's folder of installed packages
+    /// ("node_modules") on the way up tells by its name, where no branch
+    /// below it found media: what is under it is programs', however few
+    /// packages beside this one were read. A project's packages read after
+    /// another project spent the reads ("z-proj/node_modules/@trpc/server/
+    /// src") are judged so, as no branch higher up would tell (the drop
+    /// holds two projects, not three). Asked once for each type in a folder.
     bool inherited(Type &type, const QString &suffix)
     {
         if (type.inherited < 0) {
@@ -829,12 +852,14 @@ private:
                 const QString branch = folder.mid(slash + 1);
                 folder.truncate(slash);
                 const auto it = m_below.constFind(suffix + QLatin1Char(':') + folder);
-                if (it == m_below.constEnd() || it->programs + it->media == 0)
-                    continue;
-                if (it->media > 0)
+                const bool reads = it != m_below.constEnd() && it->programs + it->media > 0;
+                if (reads && it->media > 0)
                     break;
-                const int beside = it->programs - (it->byName.value(branch).vote() > 0 ? 1 : 0);
-                if (beside >= kSharedNameFoldersThatTell) {
+                if (reads && it->programs - (it->byName.value(branch).vote() > 0 ? 1 : 0) >= kSharedNameFoldersThatTell) {
+                    type.inherited = 1;
+                    break;
+                }
+                if (isPackagesFolderName(QStringView(folder).mid(folder.lastIndexOf(QLatin1Char('/')) + 1))) {
                     type.inherited = 1;
                     break;
                 }
@@ -851,6 +876,7 @@ private:
     QHash<QString, int> m_small;                 // small files in this folder (smallEnough()), by type name; no declarations
     QHash<QString, int> m_packets;               // of those, the ones of whole packets (wholePackets())
     bool m_code = false;                         // a program's file in this folder by its name (newFolder())
+    bool m_packages = false;                     // this folder is in a package manager's tree ("node_modules")
     // What each folder's branches found, by type name and folder
     // ("ts:/a/b"): only folders above one where something was found.
     QHash<QString, Branches> m_below;

@@ -205,7 +205,11 @@ constexpr int kMaxSharedNameLooksInAll = 1024;
 /// and none media, don't tell: the folder above judges, so a package's
 /// "src" beside its own "dist" of declarations is judged by the packages
 /// beside it, and a camcorder's card dropped beside one code project is
-/// kept unless the drop holds this many more above it. Only .ts
+/// kept unless the drop holds this many more above it. A package
+/// manager's folder of packages ("node_modules") on the way up, with no
+/// branch of media, tells by its name alone, and there files of any size
+/// are judged, but for a size of whole packets: a second project's
+/// packages, read after the first project spent the reads. Only .ts
 /// and .mts files are judged so (a tracker song's .mod beside Go tools'
 /// "go.mod" isn't), and only those of a name shape with fewer than
 /// kSharedNameTrustAfter files in their folder: a saved stream's pieces,
@@ -220,7 +224,9 @@ constexpr int kSharedNameFoldersThatTell = 3;
 /// folders beside its own (kSharedNameFoldersThatTell): a program's
 /// source is text of a few kilobytes, and a second of video is more than
 /// this, so a folder of real clips after spent reads is kept, even among
-/// code projects.
+/// code projects. Inside a package manager's tree ("node_modules"), a
+/// package's source may be bigger ("effect/src/Effect.ts", 900 KB): there
+/// any size is judged, but a size of whole packets, a clip's, is kept.
 constexpr qint64 kSharedNameFoldersJudgeMaxBytes = 128 * 1024;
 
 /// What a scan left out because it reached one of its bounds. Nothing is
