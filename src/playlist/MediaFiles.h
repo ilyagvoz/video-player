@@ -188,7 +188,11 @@ constexpr int kMaxSharedNameLooksInAll = 1024;
 /// ("node_modules/pkg700/dist" after "pkg0" to "pkg204"). Fewer, or any
 /// branch of media among them, and they are kept at their names, as
 /// before: a camcorder's card dropped beside one code project, or a
-/// folder of clips beside projects and a folder of other clips.
+/// folder of clips beside projects and a folder of other clips. Only .ts
+/// and .mts files are judged so (a tracker song's .mod beside Go tools'
+/// "go.mod" isn't), and only those of a name shape with fewer than
+/// kSharedNameTrustAfter files in their folder: a saved stream's pieces,
+/// or a recorder's numbered clips, are kept at their names, as before.
 constexpr int kSharedNameFoldersThatTell = 3;
 
 /// The size from which a file is kept at its name, not judged by the
