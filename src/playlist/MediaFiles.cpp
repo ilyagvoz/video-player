@@ -520,7 +520,17 @@ bool isTypeScriptDeclaration(const QString &fileName)
 //    its one program's file if it had one, or by its folder's reads where
 //    no look reached it: left out unread if more were programs' than not
 //    (Verdict::Unread: the window says so), else kept at its name, as
-//    before these looks (a folder no read reached).
+//    before these looks;
+//  - a folder no read of that type reached, once all reads are spent: by
+//    the folders beside it (inherited()): the nearest folder above it
+//    whose other branches (its subfolders, or its own files) had reads of
+//    that type. Where kSharedNameFoldersThatTell or more of them were
+//    programs' and none media, its files under
+//    kSharedNameFoldersJudgeMaxBytes are left out unread (a code tree's
+//    600th package, after the first 200 were read); else kept at their
+//    names, as before (a camcorder's card beside one code project). This
+//    costs no read: what each folder's reads found is kept, by folder,
+//    for the folders above it.
 // A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name, unread.
 // A folder's files are asked about in the order of their names, so which
 // are read is the same on every system, whatever order its disk lists
@@ -535,17 +545,30 @@ public:
         Unread,      ///< not read, but its shape's or folder's reads were programs': left out unread
     };
 
-    void newFolder() { m_types.clear(); }
+    /// Before each folder's files. `folder` is its path, for the folders
+    /// below it to be judged by it, and by the folders beside them, once
+    /// all reads are spent (inherited()); none, as beside one video, and
+    /// its files are judged by their own folder alone.
+    void newFolder(const QString &folder = {})
+    {
+        m_types.clear();
+        m_folder = folder.isEmpty() ? QString() : QDir::cleanPath(folder);
+        if (m_folder.endsWith(QLatin1Char('/')))
+            m_folder.chop(1);   // "/" or "C:/": its branches are "" and "C:"
+    }
 
     /// `path` is a file that mayBeOtherAppsFile() (that look is made while
-    /// the folder is listed, which tells its size for nothing).
-    Verdict look(const QString &path)
+    /// the folder is listed, which tells its size for nothing); `size` is
+    /// its size, or -1 where not known.
+    Verdict look(const QString &path, qint64 size = -1)
     {
         const QString name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
-        Type &type = m_types[lowerSuffix(name)];
+        const QString suffix = lowerSuffix(name);
+        Type &type = m_types[suffix];
         if (isTypeScriptDeclaration(name)) {
             type.inARow.clear();   // a program's file, as one found by its first bytes (below)
             ++type.programs;
+            found(suffix, true);
             return Verdict::OtherApps;
         }
         const QString shape = nameShape(name);
@@ -555,7 +578,7 @@ public:
             // Past the first reads: by name shape, while all reads last.
             const Reads seen = type.shapes.value(shape);
             if (m_allLeft <= 0 || !seen.worthALook())
-                return judged(seen, type);
+                return judged(seen, type, suffix, size);
         } else {
             --m_left;
         }
@@ -569,14 +592,17 @@ public:
             type.inARow.clear();   // "in a row": a program's file among them starts every count of its type again
             ++type.programs;
             ++seen.programs;
+            found(suffix, true);
             return Verdict::OtherApps;
         case OtherAppsLook::NotOtherApps:
             ++type.inARow[shape];
             ++seen.media;
             ++type.media;
+            found(suffix, false);
             return Verdict::Keep;
         case OtherAppsLook::Unread:
             ++seen.unread;   // judged by its name, as before; proves nothing either way
+            ++type.unread;
             break;
         }
         return Verdict::Keep;
@@ -605,25 +631,104 @@ private:
         QHash<QString, Reads> shapes;  // by name shape
         int programs = 0;              // programs' files, by their first bytes or names
         int media = 0;                 // read, and not programs'
+        int unread = 0;                // looked at, but not read
+        int inherited = -1;            // inherited(), once asked: 1 programs', 0 not
+    };
+    /// What one branch below a folder (a subfolder's tree, or "" for the
+    /// folder's own files) found of one type name.
+    struct Found
+    {
+        int programs = 0;
+        int media = 0;
+        /// 1 programs', -1 media, 0 nothing found
+        int vote() const { return programs > media ? 1 : media > 0 ? -1 : 0; }
+    };
+    struct Branches   // one folder's, for one type name
+    {
+        QHash<QString, Found> byName;   // by the branch's name: "" for the folder's own files
+        int programs = 0;               // branches that vote programs'
+        int media = 0;                  // branches that vote media
     };
 
     /// Past the first reads, a file not looked at: by its shape's reads,
     /// where they tell or (all reads spent) are all there is; kept at its
     /// name where a look at its shape proved nothing, as that file was;
-    /// else, where no look reached its shape, by its folder's reads.
-    static Verdict judged(const Reads &seen, const Type &type)
+    /// else, where no look reached its shape, by its folder's reads; and
+    /// where its folder had none, by the folders beside it (inherited()).
+    Verdict judged(const Reads &seen, Type &type, const QString &suffix, qint64 size)
     {
         bool programs = false;
         if (seen.tells() || (seen.any() && seen.unread == 0))
             programs = seen.programs > seen.media;
-        else if (seen.unread == 0)
-            programs = type.programs > type.media;
+        else if (seen.unread == 0) {
+            if (type.programs > 0 || type.media > 0)
+                programs = type.programs > type.media;
+            else if (type.unread == 0 && size > 0 && size < kSharedNameFoldersJudgeMaxBytes)
+                programs = inherited(type, suffix);
+        }
         return programs ? Verdict::Unread : Verdict::Keep;
+    }
+
+    /// Records what a look (or a declaration's name) found in this folder,
+    /// for it and each folder above it, as a branch of theirs.
+    void found(const QString &suffix, bool programs)
+    {
+        if (m_folder.isEmpty())
+            return;
+        QString folder = m_folder;
+        QString branch;   // the folder's own files
+        for (;;) {
+            Branches &branches = m_below[suffix + QLatin1Char(':') + folder];
+            Found &f = branches.byName[branch];
+            const int before = f.vote();
+            ++(programs ? f.programs : f.media);
+            const int after = f.vote();
+            if (before != after) {
+                (before > 0 ? branches.programs : branches.media) -= before != 0;
+                (after > 0 ? branches.programs : branches.media) += after != 0;
+            }
+            const qsizetype slash = folder.lastIndexOf(QLatin1Char('/'));
+            if (slash < 0)
+                return;
+            branch = folder.mid(slash + 1);
+            folder.truncate(slash);
+        }
+    }
+
+    /// Whether the folders beside this one say its files of `type` are
+    /// programs': the nearest folder above it whose other branches found
+    /// anything of that type had kSharedNameFoldersThatTell or more found
+    /// programs', and none media. Asked once for each type in a folder.
+    bool inherited(Type &type, const QString &suffix)
+    {
+        if (type.inherited < 0) {
+            type.inherited = 0;
+            QString folder = m_folder;
+            for (qsizetype slash; !folder.isEmpty() && (slash = folder.lastIndexOf(QLatin1Char('/'))) >= 0;) {
+                const QString branch = folder.mid(slash + 1);   // this folder's, there
+                folder.truncate(slash);
+                const auto it = m_below.constFind(suffix + QLatin1Char(':') + folder);
+                if (it == m_below.constEnd())
+                    continue;
+                const int own = it->byName.value(branch).vote();
+                const int programs = it->programs - (own > 0);
+                const int media = it->media - (own < 0);
+                if (programs + media == 0)
+                    continue;
+                type.inherited = media == 0 && programs >= kSharedNameFoldersThatTell ? 1 : 0;
+                break;
+            }
+        }
+        return type.inherited == 1;
     }
 
     int m_left = kMaxSharedNameLooks;            // the first reads, for any folder
     int m_allLeft = kMaxSharedNameLooksInAll;    // all reads
     QHash<QString, Type> m_types;                // by type name, in this folder
+    QString m_folder;                            // this folder's path, "" if none
+    // What each folder's branches found, by type name and folder
+    // ("ts:/a/b"): only folders above one where something was found.
+    QHash<QString, Branches> m_below;
 };
 
 bool isHidden(const QFileInfo &entry)
@@ -1231,7 +1336,7 @@ struct Scan
         using Named = std::pair<QString, QString>;   // name, absolute path
         std::vector<Named> files;
         std::vector<Named> dirs;
-        QSet<QString> sharedNamed;   // files that may be another program's: looked at once sorted
+        QHash<QString, qint64> sharedNamed;   // files that may be another program's, and their sizes: looked at once sorted
         QDirIterator it(folder.path, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
         while (it.hasNext()) {
             if (!keepGoing())
@@ -1245,7 +1350,7 @@ struct Scan
                 if (!isHidden(entry) && !isPicked(entry)) {
                     files.emplace_back(name, entry.absoluteFilePath());
                     if (mayBeOtherAppsFile(entry))
-                        sharedNamed.insert(entry.absoluteFilePath());
+                        sharedNamed.insert(entry.absoluteFilePath(), entry.size());
                 }
             } else if (mayBeMediaInside(name) && entry.isFile()) {
                 // No extension, one the app doesn't know, or a text file's:
@@ -1271,15 +1376,16 @@ struct Scan
         // A spreadsheet or web page under a type name of media (budget.dif,
         // page.stm) is left out by its first bytes.
         if (!sharedNamed.isEmpty()) {
-            sharedNameLooks.newFolder();
+            sharedNameLooks.newFolder(folder.path);
             std::vector<Named> kept;
             kept.reserve(files.size());
             for (Named &f : files) {
-                const bool looked = sharedNamed.contains(f.second);
+                const auto shared = sharedNamed.constFind(f.second);
+                const bool looked = shared != sharedNamed.constEnd();
                 if (looked && !keepGoing())
                     return {};   // stopped: each look is a round trip on a slow drive
                 const SharedNameLooks::Verdict verdict =
-                    looked ? sharedNameLooks.look(f.second) : SharedNameLooks::Verdict::Keep;
+                    looked ? sharedNameLooks.look(f.second, *shared) : SharedNameLooks::Verdict::Keep;
                 if (verdict == SharedNameLooks::Verdict::Keep)
                     kept.push_back(std::move(f));
                 else if (verdict == SharedNameLooks::Verdict::Unread)
