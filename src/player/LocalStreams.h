@@ -30,6 +30,8 @@ struct mpv_handle;
 /// files are read straight through, held whole (isChainedOgg(),
 /// Route::holdAll). And MPEG-TS files joined from pieces whose clocks start
 /// again part-way have their times moved to run on ("vpts://", TsJoins.h).
+/// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, is read
+/// straight through, held whole (isPs2Stream(), Route::holdAll).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -63,7 +65,8 @@ struct Route {
     /// Hold all of it that has been read, up to kHoldAllBytes, not mpv's
     /// usual 150 MB ahead and 50 MB behind (with readWhole): a file read
     /// through a stream that can't seek, whose every part must stay in
-    /// mpv's cache for a seek back to land there (isChainedOgg()).
+    /// mpv's cache for a seek back to land there (isChainedOgg(),
+    /// isPs2Stream()).
     bool holdAll = false;
     /// IAMF surround sound: its sub-streams' channels, joined back into
     /// one sound as the file's tracks are chosen (IamfMix.h; OnLoad, mpv's
@@ -190,6 +193,34 @@ double rawDiracFrameRate(const QByteArray &head);
 /// through the stream that reads a file as it is and can't seek
 /// (RealAudio1.h), and plays whole on every mpv. Reads its first chunks.
 bool isSoundOnlyRoq(const QString &path);
+
+/// Whether `path` is named as PlayStation 2 music or sound: .ss2 or .ads,
+/// the names FFmpeg's reader of Sony's "SShd"/"SSbd" streams ("ads") takes.
+bool isPs2StreamFileName(const QString &path);
+
+/// Whether the file at `path` is a PS2 stream as FFmpeg's "ads" reader
+/// tells one: "SShd" at its start and "SSbd" at byte 32. That reader can't
+/// seek (no seek of its own, no index): FFmpeg's search for a place reads
+/// on from the start of the sound, past where it was asked to go, then
+/// gives up ("Operation not permitted") and leaves the reading there. mpv
+/// newer than 0.37 (Ubuntu 26.04's 0.41, and the Windows and Mac builds'
+/// libmpv) seeks to the start as it turns the sound on (RealAudio1.h), so
+/// the sound started late, and the decoder, missing the samples before,
+/// played it off its level: a stereo song with Sony's usual 1 KB interleave
+/// started 0.06 s in, its right channel 2.4 dB too loud, and a mono sound
+/// lost its first 56 samples (mpv 0.41 with FFmpeg 8.0.1, and the Windows
+/// build's libmpv under Wine, 15 December 2026). And a seek landed late,
+/// 30.15 s for 30, with the sound off its level after it. So such a file
+/// is read straight through, by the stream that can't seek (RealAudio1.h,
+/// linearStreamUrl()), and held whole by mpv (Route::readWhole,
+/// Route::holdAll), which plays it from its first sample and seeks among
+/// what it holds, where it is asked to. Reads the file's first 36 bytes.
+bool isPs2Stream(const QString &path);
+
+/// Whether `path` is named as a file that may be read straight through
+/// and held whole (isChainedOgg(), isPs2Stream()): by its name alone,
+/// without a look inside.
+bool mayBeReadStraight(const QString &path);
 
 /// Whether the file at `path` (a local path, as the player hands it to
 /// mpv) goes through one of the streams. Reads its headers, which can take
