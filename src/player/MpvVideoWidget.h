@@ -91,6 +91,12 @@ public:
     /// isDirect() may still change without anything else happening. For
     /// tests that time something once the way to the screen has settled.
     bool directPending() const;
+    /// Frames drawn in the native window (renderDirect()) since the video
+    /// last moved there: 0 from the moment isDirect() turns true until the
+    /// first draw there, so a test that waits on it never misses that first
+    /// draw or counts a frame Qt put together around it (frameSwapped()
+    /// comes for both).
+    quint64 framesDrawnDirect() const { return m_framesDrawnDirect; }
     /// True where the native window takes the mouse itself and hands it on
     /// to this widget, from the start (macOS, VP_VIDEO_DIRECT=forward) or
     /// since the system gave it the mouse in spite of its asking to let it
@@ -171,6 +177,7 @@ private:
     std::atomic<quint64> m_framesAsked{0};   // counted on a thread of mpv's
     std::atomic<bool> m_redrawPosted{false}; // a redraw() is on its way
     quint64 m_framesAnswered = 0;
+    quint64 m_framesDrawnDirect = 0;         // framesDrawnDirect()
 
     const bool m_directAllowed;               // not VP_VIDEO_DIRECT=0
     const bool m_overlaysAllowed;             // not VP_VIDEO_DIRECT=bare
