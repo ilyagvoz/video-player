@@ -1839,7 +1839,7 @@ private slots:
 
         // 1,000 sources of all sorts of names in ten folders: none listed,
         // and bounded reads: past the first ones, each later folder reads
-        // one file of each name shape, and judges the rest by it.
+        // two files of each name shape, and judges the rest by them.
         {
             QTemporaryDir project;
             QVERIFY(project.isValid());
@@ -1852,10 +1852,11 @@ private slots:
             }
             looked.clear();
             QCOMPARE(media::expandPaths({project.path()}).size(), 0);
-            // (At most one more read for each shape in each folder the first
-            // reads didn't cover all of.)
-            QVERIFY2(looked.size() > media::kMaxSharedNameLooks
-                         && looked.size() <= media::kMaxSharedNameLooks + 8 * int(words.size()),
+            // (At most kSharedNameShapeReads more for each shape in each
+            // folder the first reads didn't cover all of, and that many for
+            // each in the seven they didn't reach.)
+            QVERIFY2(looked.size() >= media::kMaxSharedNameLooks + 7 * int(words.size()) * media::kSharedNameShapeReads
+                         && looked.size() <= media::kMaxSharedNameLooks + 8 * int(words.size()) * media::kSharedNameShapeReads,
                      qPrintable(QString::number(looked.size())));
             QVERIFY(media::scanPaths({project.path()}, [](const QStringList &) {}, [] { return true; }).programs);
         }
@@ -1985,10 +1986,11 @@ private slots:
             QCOMPARE(listed.size(), 2020);
             QCOMPARE(listed.mid(0, 20), clips);
             QVERIFY(listed.filter(QStringLiteral("a-project")).isEmpty());
-            // The first reads, one more for the project's last name shape
-            // ("utils#.ts", none of which the first reads reached), the 20
-            // clips, and one piece.
-            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + 1 + 20 + 1);
+            // The first reads, two more for the project's last name shape
+            // ("utils#.ts", none of which the first reads reached: one
+            // program's file alone doesn't judge a shape), the 20 clips,
+            // and one piece.
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + media::kSharedNameShapeReads + 20 + 1);
             const media::LeftOut leftOut = media::scanPaths({drop.path()}, [](const QStringList &) {}, [] { return true; });
             QVERIFY(leftOut.programs && !leftOut.unread);
             // So too dropped as three folders at once.
@@ -2033,8 +2035,8 @@ private slots:
             QCOMPARE(looked.size(), media::kMaxSharedNameLooks);
         }
 
-        // A later folder of sources under names of no one shape: once its
-        // own looks are spent, the rest are judged by what they found.
+        // A later folder of sources under names of no one shape: each name
+        // is read once, as all reads last, and left out by its read.
         {
             QTemporaryDir drop;
             QVERIFY(drop.isValid());
@@ -2047,7 +2049,7 @@ private slots:
                 QVERIFY(write(top.filePath(QStringLiteral("b/m%1%2.ts").arg(QChar(u'g' + i / 20)).arg(QChar(u'g' + i % 20))), source));
             looked.clear();
             QCOMPARE(media::expandPaths({drop.path()}).size(), 0);
-            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + media::kSharedNameFolderLooks);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + 60);
         }
 
         // All reads of one drop are bounded, the folders' own included: a
@@ -2068,22 +2070,205 @@ private slots:
             QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
         }
 
-        // Pieces under names of no one shape: read up to the bound and the
-        // folder's own looks, and the rest kept at their names, as the
-        // reads in their folder found them media.
+        // Pieces under names of no one shape: each read while all reads
+        // last, and the rest kept at their names, as the reads in their
+        // folder found them media.
         {
             QTemporaryDir stream;
             QVERIFY(stream.isValid());
-            const int made = media::kMaxSharedNameLooks + 44;
+            const int made = media::kMaxSharedNameLooksInAll + 44;
             for (int i = 0; i < made; ++i) {
-                const QString name = QStringLiteral("take-%1%2.ts").arg(QChar(u'g' + i / 20)).arg(QChar(u'g' + i % 20));
+                const QString name = QStringLiteral("take-") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
+                                     + QChar(u'g' + i % 20) + QStringLiteral(".ts");
                 QVERIFY(write(QDir(stream.path()).filePath(name), piece));
             }
             looked.clear();
             QCOMPARE(media::expandPaths({stream.path()}).size(), made);
-            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + media::kSharedNameFolderLooks);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
             const media::LeftOut leftOut = media::scanPaths({stream.path()}, [](const QStringList &) {}, [] { return true; });
             QVERIFY(!leftOut.any());
+        }
+    }
+
+    // Short clips beside program files in a later folder of one drop, past
+    // the first reads, are still listed: each name shape that no read has
+    // reached in a folder gets a read of its own while all the drop's reads
+    // last, however many other shapes that folder read before it; one
+    // program's file of a shape doesn't judge the rest of it alone, two do;
+    // and once all the reads are spent, a file of a shape no read reached
+    // is judged by its folder's reads: kept unless more were programs'.
+    void clipsBesideProgramFilesPastTheLookBound()
+    {
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        QByteArray piece;   // transport stream packets: a sync byte each 188, binary between
+        for (int i = 0; i < 4; ++i)
+            piece += QByteArray("\x47\x41\x00\x10", 4) + QByteArray(184, '\xff');
+        const QByteArray source = "export interface Options {\n  name: string;\n}\n";
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(path); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+        // A code project's sources of one name shape, more than the first reads.
+        const auto project = [&](const QDir &top, const QString &dir) {
+            if (!top.mkpath(dir))
+                return false;
+            for (int i = 0; i < media::kMaxSharedNameLooks + 44; ++i) {
+                if (!write(top.filePath(QStringLiteral("%1/module%2.ts").arg(dir).arg(i)), source))
+                    return false;
+            }
+            return true;
+        };
+
+        // A code project read first takes the first reads; a later folder
+        // holds 40 sources of all sorts of names, then five short clips.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(project(top, QStringLiteral("a-project/src")));
+            QVERIFY(top.mkpath(QStringLiteral("b-mixed")));
+            const QStringList words = {"account", "admin",     "alerts",   "analytics", "api",      "app",      "auth",
+                                       "billing", "cache",     "cart",     "checkout",  "client",   "config",   "constants",
+                                       "dashboard", "database", "editor",  "events",    "filters",  "format",   "guards",
+                                       "hooks",   "http",      "index",    "logger",    "main",     "middleware", "models",
+                                       "notifications", "orders", "payments", "profile", "router",  "search",   "server",
+                                       "session", "settings",  "store",    "theme",     "users"};
+            QCOMPARE(words.size(), 40);
+            for (const QString &word : words)
+                QVERIFY(write(top.filePath(QStringLiteral("b-mixed/%1.ts").arg(word)), source));
+            QStringList clips;
+            for (int i = 0; i < 5; ++i) {
+                clips << QStringLiteral("b-mixed/zz Holiday %1.ts").arg(QChar(u'A' + i));
+                QVERIFY(write(top.filePath(clips.last()), piece));
+            }
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips);
+            // The first reads, all the project's, and one for each of the
+            // folder's 45 names; the project's sources past the first
+            // reads are judged by those, unread.
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + 45);
+            QCOMPARE(relative(drop.path(), looked).filter(QStringLiteral("b-mixed/")).size(), 45);
+            QStringList scanned;
+            const media::LeftOut leftOut =
+                media::scanPaths({drop.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+            QCOMPARE(relative(drop.path(), scanned), clips);
+            QVERIFY(leftOut.programs && !leftOut.unread);
+            // So too dropped as two folders at once.
+            QCOMPARE(relative(drop.path(), media::expandPaths({top.filePath(QStringLiteral("a-project")),
+                                                               top.filePath(QStringLiteral("b-mixed"))})),
+                     clips);
+        }
+
+        // Past the first reads, one program's file at the head of a run of
+        // clips of its name shape ("part1.ts" a note, "part2.ts" to
+        // "part20.ts" clips) doesn't take them with it: the shape gets a
+        // second read, a clip's, and the rest are kept at their names. Two
+        // programs' files of a shape do judge the rest: a later folder's
+        // numbered sources cost two reads, and stay out unread.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(project(top, QStringLiteral("a")));
+            QVERIFY(top.mkpath(QStringLiteral("b")));
+            QVERIFY(top.mkpath(QStringLiteral("c")));
+            QVERIFY(write(top.filePath(QStringLiteral("b/part1.ts")), source));
+            QStringList clips;
+            for (int i = 2; i <= 20; ++i) {
+                clips << QStringLiteral("b/part%1.ts").arg(i);
+                QVERIFY(write(top.filePath(clips.last()), piece));
+            }
+            for (int i = 1; i <= 50; ++i)
+                QVERIFY(write(top.filePath(QStringLiteral("c/migration%1.ts").arg(i)), source));
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips);
+            QCOMPARE(relative(drop.path(), looked.mid(media::kMaxSharedNameLooks)),
+                     QStringList({"b/part1.ts", "b/part2.ts", "c/migration1.ts", "c/migration2.ts"}));
+            const media::LeftOut leftOut = media::scanPaths({drop.path()}, [](const QStringList &) {}, [] { return true; });
+            QVERIFY(leftOut.programs && !leftOut.unread);
+
+            // Clips only in the cloud aren't read (a read would download
+            // each), and looks that prove nothing stop at two for their
+            // shape too: the rest of it are kept at their names, as those
+            // were, also where a program's file read in the folder (a note
+            // of another name, or of theirs) would otherwise judge them.
+            QVERIFY(top.mkpath(QStringLiteral("d")));
+            QVERIFY(top.mkpath(QStringLiteral("e")));
+            QVERIFY(top.mkpath(QStringLiteral("f")));
+            const QStringList inTheCloud = {"e/clip2.ts", "e/clip3.ts", "f/clip1.ts", "f/clip2.ts"};
+            QStringList cloud;
+            for (int i = 1; i <= 30; ++i) {
+                cloud << QStringLiteral("d/clip%1.ts").arg(i);
+                QVERIFY(write(top.filePath(cloud.last()), source));   // text: kept, so not read
+            }
+            QVERIFY(write(top.filePath(QStringLiteral("e/clip1.ts")), source));
+            QVERIFY(write(top.filePath(QStringLiteral("f/about.ts")), source));
+            for (const char *folder : {"e", "f"}) {
+                for (int i = 1; i <= 9; ++i) {
+                    const QString name = QStringLiteral("%1/clip%2.ts").arg(QLatin1String(folder)).arg(i);
+                    if (name == QLatin1String("e/clip1.ts"))
+                        continue;
+                    cloud << name;
+                    QVERIFY(write(top.filePath(name), inTheCloud.contains(name) ? source : piece));
+                }
+            }
+            cloudfiles::setForTest([inTheCloud](const QString &path) {
+                return path.contains(QLatin1String("/d/clip"))
+                       || std::any_of(inTheCloud.cbegin(), inTheCloud.cend(),
+                                      [&](const QString &name) { return path.endsWith(QLatin1Char('/') + name); });
+            });
+            const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips + cloud);
+            QCOMPARE(relative(drop.path(), looked.mid(media::kMaxSharedNameLooks)),
+                     QStringList({"b/part1.ts", "b/part2.ts", "c/migration1.ts", "c/migration2.ts", "d/clip1.ts",
+                                  "d/clip2.ts", "e/clip1.ts", "e/clip2.ts", "e/clip3.ts", "f/about.ts", "f/clip1.ts",
+                                  "f/clip2.ts"}));
+        }
+
+        // Once all the drop's reads are spent, a file of a shape that no
+        // read reached is judged by its folder's reads: kept where as many
+        // were media as programs' (a source and a clip read, two more clips
+        // after them), left out unread where more were programs' (two
+        // sources read, two more after them).
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            // Sources of a name shape each, all read: all reads but two.
+            QVERIFY(top.mkpath(QStringLiteral("a")));
+            for (int i = 0; i < media::kMaxSharedNameLooksInAll - 2; ++i) {
+                // Letters past "f" alone: no part of a name reads as a
+                // number or a hash (nameShape()), so each is a shape of its own.
+                const QString name = QStringLiteral("a/m") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
+                                     + QChar(u'g' + i % 20) + QStringLiteral(".ts");
+                QVERIFY(write(top.filePath(name), source));
+            }
+            QVERIFY(top.mkpath(QStringLiteral("tie")));
+            QVERIFY(write(top.filePath(QStringLiteral("tie/notes.ts")), source));
+            const QStringList clips = {"tie/opening.ts", "tie/zz Holiday A.ts", "tie/zz Holiday B.ts"};
+            for (const QString &clip : clips)
+                QVERIFY(write(top.filePath(clip), piece));
+            QVERIFY(top.mkpath(QStringLiteral("more")));
+            for (const char *name : {"index.ts", "main.ts", "router.ts", "store.ts"})
+                QVERIFY(write(top.filePath(QStringLiteral("more/") + QLatin1String(name)), source));
+
+            looked.clear();
+            const QStringList tie = {top.filePath(QStringLiteral("a")), top.filePath(QStringLiteral("tie"))};
+            QCOMPARE(relative(drop.path(), media::expandPaths(tie)), clips);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(relative(drop.path(), looked.mid(looked.size() - 2)), QStringList({"tie/notes.ts", "tie/opening.ts"}));
+            QVERIFY(!media::scanPaths(tie, [](const QStringList &) {}, [] { return true; }).any());
+
+            looked.clear();
+            const QStringList more = {top.filePath(QStringLiteral("a")), top.filePath(QStringLiteral("more"))};
+            QCOMPARE(media::expandPaths(more), QStringList());
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(relative(drop.path(), looked.mid(looked.size() - 2)), QStringList({"more/index.ts", "more/main.ts"}));
+            const media::LeftOut leftOut = media::scanPaths(more, [](const QStringList &) {}, [] { return true; });
+            QVERIFY(leftOut.programs && !leftOut.unread);
         }
     }
 
