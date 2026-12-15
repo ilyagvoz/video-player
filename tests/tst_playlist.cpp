@@ -1478,6 +1478,123 @@ private slots:
                  QStringList({"a.mp4", "AVSEQ01.DAT", "clip", "Show.S01E02", "song", "video.txt", "Season.1/Episode.1"}));
     }
 
+    // Type names of media that other programs use too: a folder holds a
+    // DV clip (.dif) and a spreadsheet saved as DIF, Scream Tracker music
+    // (.stm) and a web page with server-side includes, a Korean phone's 3GP
+    // (.skm) and a SketchUp material (a ZIP), a TV recording (.ts) and a
+    // TypeScript source, tracker music (.mod) and Go's go.mod, Musepack
+    // (.mpp) and a Microsoft Project plan. Only the media play: the others'
+    // first bytes are text, a ZIP or an Office file. Picked by hand, such a
+    // file is still tried; a big one, an empty one or one only in the cloud
+    // is taken at its name, unread.
+    void sharedTypeNamesAreLookedInside()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto copy = [&](const char *from, const char *to) {
+            return QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(from), dir.filePath(QLatin1String(to)));
+        };
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        // The reviewer's folder: a film, a spreadsheet and a web page.
+        QVERIFY(copy("noindex.avi", "a_movie.xvid"));
+        QVERIFY(write("budget.dif", "TABLE\r\n0,1\r\n\"EXCEL\"\r\nVECTORS\r\n0,3\r\n\"\"\r\nTUPLES\r\n0,2\r\n\"\"\r\n"
+                                    "DATA\r\n0,0\r\n\"\"\r\n-1,0\r\nBOT\r\n1,0\r\n\"Rent\"\r\n0,1200\r\nV\r\n"));
+        QVERIFY(write("page.stm", "<!DOCTYPE html>\n<html><head><title>Home</title></head>\n<body>\n"
+                                  "<!--#include virtual=\"/header.html\" -->\n<p>Welcome</p>\n</body></html>\n"));
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), QStringList({"a_movie.xvid"}));
+
+        // Media under each shared name, beside another program's file of it.
+        QVERIFY(copy("dv_1frame.dif", "Capture 01.dif"));
+        QVERIFY(copy("clip_160x90.mp4", "phone.skm"));   // an MP4 brand, as a 3GP is
+        QVERIFY(write("Brick.skm", QByteArray::fromHex(
+            "504b030414000000000097528f5d68b8efb413000000130000000c000000646f63756d656e742e786d6c3c6d6174657269616c"
+            "446f63756d656e742f3e504b0102140314000000000097528f5d68b8efb413000000130000000c0000000000000000000000"
+            "800100000000646f63756d656e742e786d6c504b050600000000010001003a0000003d0000000000")));
+        QVERIFY(write("tune.stm", QByteArray("Song", 4) + QByteArray(16, '\0') + "!Scream!\x1a\x02\x02\x00"
+                                      + QByteArray(1024, '\0')));
+        // The same page in UTF-16, as Windows' Notepad saves "Unicode".
+        QByteArray utf16("\xff\xfe", 2);
+        for (const char c : QByteArray("<html><body><!--#include file=\"menu.inc\" --></body></html>\r\n")) {
+            utf16 += c;
+            utf16 += '\0';
+        }
+        QVERIFY(write("menu.stm", utf16));
+        QVERIFY(copy("seek_gop10s.ts", "News 2026-12-14.ts"));
+        QVERIFY(write("player.ts", "import { Player } from './player';\n\nexport function play(p: Player): void {\n  p.start();\n}\n"));
+        QVERIFY(copy("tune.mod", "tune.mod"));
+        QVERIFY(write("go.mod", "module example.com/player\n\ngo 1.22\n\nrequire github.com/x/y v1.0.0\n"));
+        QVERIFY(write("song.mpp", QByteArray("MP+\x07", 4) + QByteArray(1020, '\x40')));   // Musepack SV7
+        QVERIFY(write("Plan.mpp", QByteArray::fromHex("d0cf11e0a1b11ae1") + QByteArray(504, '\0')));
+        QVERIFY(write("empty.ts", {}));   // nothing to tell by: as before
+        // A big one is taken at its name unread (a recording on a network
+        // drive costs no round trip): text first, but 16 MB.
+        {
+            QFile big(dir.filePath(QStringLiteral("Recording.ts")));
+            QVERIFY(big.open(QIODevice::WriteOnly) && big.write(QByteArray(100, 'x') + "\n") > 0);
+            QVERIFY(big.resize(16 * 1024 * 1024));
+        }
+        // Names no other program shares are read as before: by name alone.
+        QVERIFY(write("notes.669", "if this were a song it would play: Composer 669 starts with text\n"));
+        const QStringList media = {"a_movie.xvid", "Capture 01.dif", "empty.ts", "News 2026-12-14.ts", "notes.669",
+                                   "phone.skm", "Recording.ts", "song.mpp", "tune.mod", "tune.stm"};
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
+        // So too read in the background, as a dropped folder is.
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        QCOMPARE(relative(dir.path(), scanned), media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"budget.dif", "page.stm", "Brick.skm", "player.ts"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // Beside an opened video: its videos, not a spreadsheet, a page or
+        // a material; a spreadsheet opened brings no videos.
+        const QStringList videos = {dir.filePath("a_movie.xvid"), dir.filePath("Capture 01.dif"),
+                                    dir.filePath("empty.ts"), dir.filePath("News 2026-12-14.ts"),
+                                    dir.filePath("phone.skm"), dir.filePath("Recording.ts")};
+        QCOMPARE(media::videosBeside(dir.filePath("Capture 01.dif")), videos);
+        QCOMPARE(media::videosBeside(dir.filePath("a_movie.xvid")), videos);
+        for (const char *name : {"budget.dif", "Brick.skm", "player.ts"}) {
+            const QString one = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::videosBeside(one), QStringList{one});
+        }
+
+        // One only in the cloud isn't read (that would fetch all of it
+        // first): it is taken at its name, as before.
+        cloudfiles::setForTest([](const QString &path) { return QFileInfo(path).fileName() == "budget.dif"; });
+        const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+        QVERIFY(relative(dir.path(), media::expandPaths({dir.path()})).contains("budget.dif"));
+    }
+
+    // The start of other programs' files, against the media that share
+    // their type names (sharedTypeNamesAreLookedInside()).
+    void otherProgramsFilesByTheirFirstBytes()
+    {
+        const auto head = [](const QString &name) {
+            QFile file(QStringLiteral(VP_TEST_DATA_DIR "/") + name);
+            return file.open(QIODevice::ReadOnly) ? file.read(media::kOtherAppsSniffBytes) : QByteArray();
+        };
+        for (const char *name : {"dv_1frame.dif", "seek_gop10s.ts", "tune.mod", "clip_160x90.mp4", "tone.mp3",
+                                 "tone.flac", "noindex.avi"})
+            QVERIFY2(!media::looksLikeOtherAppsHead(head(QLatin1String(name))), name);
+        QVERIFY(media::looksLikeMediaHead(head(QStringLiteral("dv_1frame.dif"))));
+        QVERIFY(!media::looksLikeOtherAppsHead({}));
+        QVERIFY(!media::looksLikeOtherAppsHead(QByteArray::fromHex("fffe9044") + QByteArray(60, '\0')));   // MPEG audio's bytes
+        for (const QByteArray &other : {QByteArray("TABLE\r\n0,1\r\n\"\"\r\n"),
+                                        QByteArray("\xef\xbb\xbf<!DOCTYPE html><html lang=\"ru\">\xd0\x94\xd0\xbe\xd0\xbc"),
+                                        QByteArray("\xfe\xff\0<\0h\0t\0m\0l\0>", 14),
+                                        QByteArray("PK\x03\x04\x14\0\0\0\x08\0", 10),
+                                        QByteArray("PK\x05\x06", 4) + QByteArray(18, '\0'),
+                                        QByteArray::fromHex("d0cf11e0a1b11ae10000000000000000")})
+            QVERIFY2(media::looksLikeOtherAppsHead(other), other.left(12).toHex().constData());
+        QVERIFY(!media::looksLikeOtherAppsFile(QStringLiteral(VP_TEST_DATA_DIR "/no such file")));
+    }
+
     // A tree of thousands of files with names that don't tell (a home
     // folder dropped by mistake) costs a bounded number of reads: past
     // kMaxLooksInside such files, the rest are left out unread.

@@ -126,6 +126,41 @@ const QSet<QString> &nonMediaExtensions()
 QString lowerSuffix(const QString &fileName);
 QString baseName(const QString &path);
 
+// Type names of media that other programs give files of their own too, and
+// that a folder of videos or songs may hold beside them: raw DV (.dif) and
+// a spreadsheet in Data Interchange Format; Scream Tracker 2 music (.stm)
+// and a web page with server-side includes; Korean phones' 3GP (.skm) and a
+// SketchUp material; MPEG transport streams (.ts) and TypeScript sources or
+// Qt translations; tracker music and camcorders' MPEG-2 (.mod) and Go's
+// "go.mod"; Musepack (.mpp) and a Microsoft Project plan. A folder's or
+// neighbour's file under such a name is looked inside (isOtherAppsFile()).
+const QSet<QString> &sharedExtensions()
+{
+    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mod", "mpp"};   // never destroyed, as above
+    return set;
+}
+
+// The size from which a file under a shared name is taken at its name
+// unread: the other programs' files are small (a spreadsheet, a page, a
+// plan), and a TV recording's .ts or a camcorder's .mod, hundreds of them
+// on a network drive, then costs no round trip each.
+constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
+
+// A file in a folder, or beside an opened video, named as media under a
+// shared name (sharedExtensions()) whose first bytes are plainly another
+// program's (looksLikeOtherAppsFile()): a .dif spreadsheet, an .stm web
+// page. Left out there, as it would only fail to play; picked by hand
+// (opened, dropped, "Open with") it is still tried. One read of 64 bytes,
+// only for such names under kOtherAppsFileMaxBytes; an empty file isn't
+// read, nor one only in the cloud, and is kept as before.
+bool isOtherAppsFile(const QFileInfo &info)
+{
+    if (!sharedExtensions().contains(lowerSuffix(info.fileName())))
+        return false;
+    const qint64 size = info.size();
+    return size > 0 && size < kOtherAppsFileMaxBytes && looksLikeOtherAppsFile(info.absoluteFilePath());
+}
+
 // Playlists that name the files to play: opened or dropped, the files they
 // name take their place in the list (readPlaylist()). mpv could read them
 // itself, but it would then play the files in a list of its own, behind the
@@ -995,7 +1030,9 @@ struct Scan
             if (name.startsWith(QLatin1Char('.')))
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
             if (hasMediaExtension(name) && entry.isFile()) {
-                if (!isHidden(entry) && !isPicked(entry))
+                // A spreadsheet or web page under a type name of media
+                // (budget.dif, page.stm) is left out by its first bytes.
+                if (!isHidden(entry) && !isPicked(entry) && !isOtherAppsFile(entry))
                     files.emplace_back(name, entry.absoluteFilePath());
             } else if (mayBeMediaInside(name) && entry.isFile()) {
                 // No extension, one the app doesn't know, or a text file's:
@@ -2148,7 +2185,9 @@ bool isVideoFile(const QFileInfo &info)
 QStringList videosBeside(const QString &file)
 {
     const QFileInfo info(file);
-    if (!info.isFile() || !isVideoFile(info))
+    // A spreadsheet opened under a video's type name (budget.dif) brings
+    // no videos with it.
+    if (!info.isFile() || !isVideoFile(info) || isOtherAppsFile(info))
         return {file};
     const QDir dir = info.absoluteDir();
     QStringList names{info.fileName()};
@@ -2157,7 +2196,8 @@ QStringList videosBeside(const QString &file)
         // `file` itself is there already, spelled the way it was given (which
         // may differ in case from the folder's listing).
         if (entry.fileName().startsWith(QLatin1Char('.')) || !isVideoFile(entry) || isHidden(entry)
-            || (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info))
+            || (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info)
+            || isOtherAppsFile(entry))
             continue;
         names.append(entry.fileName());
     }
