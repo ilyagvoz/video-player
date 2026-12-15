@@ -51,6 +51,18 @@ bool looksLikeOtherAppsHead(const QByteArray &head);
 /// the window's thread (a network drive's round trip).
 bool looksLikeOtherAppsFile(const QString &path);
 
+/// What one look inside a file (lookForOtherApps()) found.
+enum class OtherAppsLook {
+    Unread,         ///< not read: only in the cloud, can't be opened, or empty
+    OtherApps,      ///< read, and plainly another program's (looksLikeOtherAppsHead())
+    NotOtherApps,   ///< read, and not another program's: media, as far as its name and first bytes tell
+};
+
+/// looksLikeOtherAppsFile(), telling a file that was read and found not to
+/// be another program's from one that wasn't read at all: only the first
+/// is any proof that the files named like it are media. One read, as there.
+OtherAppsLook lookForOtherApps(const QString &path);
+
 /// looksLikeMediaHead() of the first kSniffBytes of the file at `path`:
 /// one read. False if it can't be read, or is only in the cloud (iCloud
 /// Drive, OneDrive: cloudfiles::isCloudOnly()), where a read would download
