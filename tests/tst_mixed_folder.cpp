@@ -560,13 +560,20 @@ private:
             QTRY_VERIFY2_WITH_TIMEOUT(movedOrElsewhere(),
                                       qPrintable(QStringLiteral("sent to %1 s and played, stands at %2 s")
                                                      .arg(target).arg(at.toDouble())), 5000);
+            QVERIFY2(in == song && at.isValid(),
+                     qPrintable(QStringLiteral("sent to %1 s in %2 and played, mpv is %3")
+                                    .arg(target)
+                                    .arg(song, in.isEmpty() ? QStringLiteral("between files: the song ended")
+                                                            : QStringLiteral("in %1 at %2 s").arg(in, at.toString()))));
+            QVERIFY2(at.toDouble() >= target - 0.02 && at.toDouble() < target + 0.5,
+                     qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at.toDouble())));
             // Read on: in the same song, never back from the read before,
             // until 300 ms after Play and 0.1 s of the song on; or in
             // another file, the song played to its end. (Kept once found,
             // as above.)
             double last = at.toDouble();
             QString wentBack;
-            bool readOn = !(in == song && at.isValid());   // the checks below say why
+            bool readOn = false;
             const auto playedOn = [&] {
                 if (readOn)
                     return true;
@@ -589,13 +596,6 @@ private:
                                                      .arg(target).arg(last)), 5000);
             player->pause();
             QVERIFY2(wentBack.isEmpty(), qPrintable(wentBack));
-            QVERIFY2(in == song && at.isValid(),
-                     qPrintable(QStringLiteral("sent to %1 s in %2 and played, mpv is %3")
-                                    .arg(target)
-                                    .arg(song, in.isEmpty() ? QStringLiteral("between files: the song ended")
-                                                            : QStringLiteral("in %1 at %2 s").arg(in, at.toString()))));
-            QVERIFY2(at.toDouble() >= target - 0.02 && at.toDouble() < target + 0.5,
-                     qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at.toDouble())));
             QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
         }
         player->setVolume(volume);
