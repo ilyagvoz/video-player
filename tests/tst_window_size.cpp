@@ -1495,6 +1495,60 @@ private slots:
         STEP(waitForSettleCheck());   // the warning, once
     }
 
+    // ... nor is an Undo within that second (Ctrl+Z, the bar's Undo): the
+    // window has the person's own size again, not one the window system
+    // made instead of the Fit's. (It was said to be: "the window system made
+    // the video area 820x380, not the 1600x670 asked for".) A Fit after the
+    // Undo is checked as any other: another size right after it is said.
+    void undoRightAfterAFitIsNoMismatch()
+    {
+        const QRegularExpression mismatch(QStringLiteral("^Fit: the window system made"));
+        QTest::failOnWarning(mismatch);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        STEP(play(QStringLiteral("color_1920x804.mp4"), QSize(1920, 804)));
+        WindowSizer *sizer = m_window->sizer();
+        // Undone as soon as it can be: the window has the Fit's geometry,
+        // with the video area Fit asked for. So always before the check,
+        // unless the window system took over a second to give that size.
+        int checksAtUndo = -1;
+        QObject scope;   // ends the connection with this function
+        connect(sizer, &WindowSizer::canUndoFitChanged, &scope, [&](bool can) {
+            if (!can || checksAtUndo >= 0)
+                return;
+            checksAtUndo = m_settleChecks->count();
+            m_window->undoLast();
+        });
+        sizing::FitResult fit;
+        STEP(fitAndAtOnce(fit, [] {}));
+        QTRY_VERIFY_WITH_TIMEOUT(checksAtUndo >= 0, 5000);
+        QCOMPARE(checksAtUndo, 0);   // the Undo came before the check
+        QVERIFY(!sizer->canUndoFit());
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_video->size() != fit.videoArea, 5000);
+        STEP(waitForSettleCheck());   // and no warning from it
+        QCOMPARE(m_window->geometry(), own);
+
+        // The next Fit, made narrower right after, is still said.
+        QSize other;
+        QSize area;
+        STEP(fitAndAtOnce(fit, [&] {
+            const sizing::FitResult made = sizer->lastFit();
+            other = made.geometry.size() - QSize(40, 0);
+            area = made.videoArea - QSize(40, 0);
+            QTest::ignoreMessage(QtWarningMsg,
+                                 qPrintable(QStringLiteral("Fit: the window system made the video area %1x%2, not "
+                                                           "the %3x%4 asked for")
+                                                .arg(area.width()).arg(area.height())
+                                                .arg(made.videoArea.width()).arg(made.videoArea.height())));
+            m_window->resize(other);
+        }));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), other, 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_video->size(), area, 2000);
+        STEP(waitForSettleCheck());   // the warning, once
+    }
+
     // The automatic Fit, turned on, with the playlist open: each video gets
     // the picture's part beside the panel in its shape, as the Fit button
     // gives it.

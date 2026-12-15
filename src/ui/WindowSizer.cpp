@@ -759,6 +759,9 @@ void WindowSizer::undoFit()
     if (!canUndoFit())
         return;
     const BeforeFit before = std::exchange(m_undoFit, {});
+    // The check a second after the Fit (kSettleCheckMs) would take the
+    // person's own size for one the window system made instead of the Fit's.
+    ++m_fitsUndone;
     // The check after a Fit from maximised or full screen would take the
     // size from before for the system's and fit again: it is the person's.
     m_verifyTimer.stop();
@@ -1178,10 +1181,13 @@ void WindowSizer::applyFit(bool afterStateChange)
     // window has the layout this Fit sized: the playlist opened or closed
     // since gives the picture another part of the window by the person's
     // hand, not the window system's (closed within the second, it was said
-    // to be the window system's doing).
-    QTimer::singleShot(kSettleCheckMs, this, [this, asked = fit.videoArea, panel = m_sidePanel] {
-        if (m_lastFit.valid && m_lastFit.videoArea == asked && m_sidePanel == panel && m_videoArea->size() != asked
-            && isNormal())
+    // to be the window system's doing). Nor once the person has undone the
+    // Fit in that second (undoFit()): the window then has their own size
+    // again, not one the window system made instead of the Fit's.
+    QTimer::singleShot(kSettleCheckMs, this,
+                       [this, asked = fit.videoArea, panel = m_sidePanel, undos = m_fitsUndone] {
+        if (m_lastFit.valid && m_lastFit.videoArea == asked && m_sidePanel == panel && m_fitsUndone == undos
+            && m_videoArea->size() != asked && isNormal())
             qWarning("Fit: the window system made the video area %dx%d, not the %dx%d asked for",
                      m_videoArea->width(), m_videoArea->height(), asked.width(), asked.height());
         emit settleChecked();
