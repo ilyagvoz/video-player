@@ -183,7 +183,33 @@ constexpr int kSharedNameShapeReads = 2;
 /// they are spent, a file of a shape no read reached in its folder is
 /// judged by that folder's reads: left out unread where more were
 /// programs' than media, else kept at its name, as before these looks.
+/// A folder with no reads of its type there is judged by the folders
+/// beside it (kSharedNameFoldersThatTell, below).
 constexpr int kMaxSharedNameLooksInAll = 1024;
+
+/// Once all reads of a drop are spent (kMaxSharedNameLooksInAll), a folder
+/// that had no read of a type name is judged by the folders beside it:
+/// the nearest folder above it whose other subfolders (or own files) had
+/// reads of that type. Where at least this many of those branches were
+/// found programs' and none media, its small files of that type
+/// (kSharedNameFoldersJudgeMaxBytes) are left out unread, as a package
+/// of a code tree's thousands is like the packages read before it
+/// ("node_modules/pkg700/dist" after "pkg0" to "pkg204"). Fewer, or any
+/// branch of media among them, and they are kept at their names, as
+/// before: a camcorder's card dropped beside one code project, or a
+/// folder of clips beside projects and a folder of other clips. Only .ts
+/// and .mts files are judged so (a tracker song's .mod beside Go tools'
+/// "go.mod" isn't), and only those of a name shape with fewer than
+/// kSharedNameTrustAfter files in their folder: a saved stream's pieces,
+/// or a recorder's numbered clips, are kept at their names, as before.
+constexpr int kSharedNameFoldersThatTell = 3;
+
+/// The size from which a file is kept at its name, not judged by the
+/// folders beside its own (kSharedNameFoldersThatTell): a program's
+/// source is text of a few kilobytes, and a second of video is more than
+/// this, so a folder of real clips after spent reads is kept, even among
+/// code projects.
+constexpr qint64 kSharedNameFoldersJudgeMaxBytes = 128 * 1024;
 
 /// What a scan left out because it reached one of its bounds. Nothing is
 /// left out quietly: the window tells the person (MainWindow).
