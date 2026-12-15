@@ -3304,6 +3304,12 @@ private slots:
         looked.clear();
         QCOMPARE(media::videosBeside(opened), pieces);
         QCOMPARE(looked.size(), media::kMaxSharedNameLooksBeside);
+
+        // Only a read proves it: an empty piece opened tells nothing, and
+        // the stream behind the sources is judged by them, as before.
+        QVERIFY(write(top.filePath(QStringLiteral("dl/seg00000.ts")), {}));
+        const QString empty = top.filePath(QStringLiteral("dl/seg00000.ts"));
+        QCOMPARE(media::videosBeside(empty), QStringList{empty});
     }
 
     void camcorderModBringsItsFolder()
