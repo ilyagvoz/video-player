@@ -533,13 +533,18 @@ bool isCodeName(const QString &fileName)
 //    (Verdict::Unread: the window says so), else kept at its name, as
 //    before these looks;
 //  - a folder no read of that type reached, once all reads are spent: by
-//    the folders beside it (inherited()): the nearest folder above it
-//    whose branches (its subfolders, or its own files) had reads of that
-//    type. Where kSharedNameFoldersThatTell or more of them were
-//    programs' and none media, its files under
+//    the folders beside it (inherited()): going up from it, the first
+//    folder whose branches (its subfolders, or its own files) had reads
+//    of that type and tell. Where kSharedNameFoldersThatTell or more of
+//    those beside its own were programs' and none media, its files under
 //    kSharedNameFoldersJudgeMaxBytes are left out unread (a code tree's
-//    600th package, after the first 200 were read); else kept at their
-//    names, as before (a camcorder's card beside one code project). Only
+//    600th package, after the first 200 were read); a branch of media
+//    there keeps them at their names, as before. A folder with fewer
+//    branches of programs', and none of media, doesn't tell, and the
+//    folder above it judges: a package's "src" beside its "dist" of
+//    declarations, by the packages beside it; a camcorder's card beside
+//    one code project, by the drop's folders above, and kept where they
+//    are fewer, or one of them is media. Only
 //    .ts and .mts, the type names of code trees of thousands of files
 //    (a .mod beside Go tools' "go.mod" is a tracker song), and only for
 //    a name shape with fewer than kSharedNameTrustAfter files in the
@@ -789,23 +794,37 @@ private:
     }
 
     /// Whether the folders beside this one say its files of `type` are
-    /// programs': the nearest folder above it whose branches found
-    /// anything of that type had kSharedNameFoldersThatTell or more found
-    /// programs', and none media. Asked once for each type in a folder.
+    /// programs': going up from it, the first folder whose branches found
+    /// anything of that type and tell, by kSharedNameFoldersThatTell or
+    /// more branches beside its own that found programs', and none
+    /// media. A folder with a branch of media stops the walk, and its
+    /// files are kept; one with fewer branches of programs' and none of
+    /// media doesn't tell, so the folder above it judges: a package's
+    /// "src" beside its "dist" of declarations is judged by the packages
+    /// beside it. Asked once for each type in a folder.
     bool inherited(Type &type, const QString &suffix)
     {
         if (type.inherited < 0) {
             type.inherited = 0;
             QString folder = m_folder;
-            // Its own branch there found nothing: its files are read
-            // before its subfolders, and it read none of this type.
+            // The first folder up with reads: its branch that holds this
+            // one found nothing, as its files are read before its
+            // subfolders, and it read none of this type. Higher up, that
+            // branch found programs' alone, so it doesn't count among
+            // those beside it.
             for (qsizetype slash; (slash = folder.lastIndexOf(QLatin1Char('/'))) >= 0;) {
+                const QString branch = folder.mid(slash + 1);
                 folder.truncate(slash);
                 const auto it = m_below.constFind(suffix + QLatin1Char(':') + folder);
                 if (it == m_below.constEnd() || it->programs + it->media == 0)
                     continue;
-                type.inherited = it->media == 0 && it->programs >= kSharedNameFoldersThatTell ? 1 : 0;
-                break;
+                if (it->media > 0)
+                    break;
+                const int beside = it->programs - (it->byName.value(branch).vote() > 0 ? 1 : 0);
+                if (beside >= kSharedNameFoldersThatTell) {
+                    type.inherited = 1;
+                    break;
+                }
             }
         }
         return type.inherited == 1;
