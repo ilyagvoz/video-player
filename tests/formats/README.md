@@ -184,6 +184,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
      quiet passes once it gets loud. The app's volume and mute act after the
      measure, so the player must also not be muted or at volume 0. A level
      never measured fails too;
+   - for the IAMF 5.1 samples, **every channel plays as itself**: each
+     channel holds its own tone at its own level (front left -14 dB, front
+     right -18, centre -22, LFE -26, left surround -30, right surround
+     -34), and the same filter keeps each channel's peak
+     (`lavfi.astats.N.Peak_level`). All six must reach the output, each
+     within 1.5 dB of its level: the front pair alone (all that FFmpeg and
+     mpv play of such a file by themselves, 2 channels), a silent channel
+     or two swapped fail. The app joins the file's sub-streams back into
+     one sound (src/player/IamfMix.h);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
      framebuffer, the pixels the user sees. The picture inside the black
@@ -327,7 +336,7 @@ about 15 s of the run):
 
 | Video | Audio-only |
 |---|---|
-| H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf) and IAMF in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
+| H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf), in MP4, and in MP4 beside an H.264 picture, every channel checked; IAMF stereo in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
 | APV 4:2:2 10-bit (Samsung's camera codec, ready-made) | Opus 7.1; Opus ambisonics (refused with a message: mpv can't take its channel layout) |
 | AV1 10-bit HDR10 with film grain (MKV) | FLAC in MP4 |
 | Dolby Vision profile 5 (MP4) and 8.1 (MKV, E-AC-3 5.1), ready-made | DSD: DSF and DFF (written byte by byte) |
