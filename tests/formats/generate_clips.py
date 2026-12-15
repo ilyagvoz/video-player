@@ -161,6 +161,20 @@ def tune_mod(rows):
 # front right at -18, 700 Hz in the centre at -22, 60 Hz in the LFE at -26,
 # 1100 Hz in the left surround at -30, 1300 Hz in the right at -34).
 IAMF_51_PEAKS = [["FL", -14], ["FR", -18], ["FC", -22], ["LFE", -26], ["SL", -30], ["SR", -34]]
+# The IAMF sample whose base layer asks for an output gain (samples/
+# make_samples.sh, audio_iamf_gain_mp4.mp4): a 3.1.2 base layer whose front
+# left and top front pair the decoder must raise by IAMF_GAIN_DB. Each
+# channel's peak at the output, as AOM's reference decoder (libiamf) renders
+# the file's base layout: its tone's level (the sine source's 1/8, -18.06 dB,
+# then 300 Hz +4 dB in FL, 500 Hz 0 in FR, 700 Hz -4 in FC, 60 Hz -8 in the
+# LFE, 1500 Hz -6 in TFL, 1700 Hz -10 in TFR), plus the gain in FL, TFL and
+# TFR. FLAC, so nothing moves a peak: the format check holds each channel to
+# IAMF_GAIN_SLACK, and a gain that is missing, or off by more than that,
+# fails it.
+IAMF_GAIN_DB = 4.5
+IAMF_GAIN_CHANNELS = ["FL", "TFL", "TFR"]
+IAMF_GAIN_PEAKS = [["FL", -9.56], ["FR", -18.06], ["FC", -22.06], ["LFE", -26.06], ["TFL", -19.56], ["TFR", -23.56]]
+IAMF_GAIN_SLACK = 0.3
 
 
 def sample(name):
@@ -712,6 +726,13 @@ CLIPS = [
     # can't seek (src/player/LocalStreams.cpp, isIamfFileName()).
     dict(name="audio_iamf_scalable", dur=SOUND_SECONDS, file="audio_iamf_scalable.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus scalable (5.1 base, 7.1.4 layer), raw", kind="audio",
          channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf_scalable.iamf")),
+    # Scalable IAMF whose base layer asks for an output gain, as AOM's own
+    # test files 225, 226, 228 and 229 do: the app must raise those channels
+    # (src/player/IamfMix.h, graphFor), each to within 0.3 dB of the
+    # reference decoder's level.
+    dict(name="audio_iamf_gain_mp4", dur=SOUND_SECONDS, file="audio_iamf_gain_mp4.mp4", container="MP4", ac="IAMF, FLAC scalable (3.1.2 base with output gain, 5.1.2 layer)", kind="audio",
+         channel_peaks=IAMF_GAIN_PEAKS, channel_peak_slack=IAMF_GAIN_SLACK,
+         output_gain=dict(db=IAMF_GAIN_DB, channels=IAMF_GAIN_CHANNELS), data=lambda: sample("audio_iamf_gain_mp4.mp4")),
     # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
     # neither the Windows nor the Mac build has, so the app must refuse it at
     # once, with a message. (1 s: refused, it is never judged by its playing
@@ -1567,7 +1588,7 @@ def manifest_entry(c, nbytes):
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
     for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
-                "audio_decoder", "whole_length", "channel_peaks"):
+                "audio_decoder", "whole_length", "channel_peaks", "channel_peak_slack", "output_gain"):
         if key in c:
             entry[key] = c[key]
     return entry
