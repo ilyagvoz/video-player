@@ -5243,6 +5243,149 @@ private slots:
         QCOMPARE(cacheSecs(), asAny);
     }
 
+    // A download that comes on steadily, but slower than it plays (here at
+    // half the speed, a piece every half second): mpv runs out of what it
+    // read and stands still until a second more is in (its cache-pause),
+    // never at an end it reports (its reader waits at the end of a file
+    // that grows). It stood still for 2 s every 3 s, saying nothing. Now it
+    // waits until a few seconds are in, and says so (onPausedForCache()):
+    // said within the stop, gone as it plays on, and it plays on for
+    // seconds, not one, before it may stop again. A song and a film, as on
+    // a local disk (mpv's cache off: on, as on a network drive, mpv's cache
+    // reads all that is there as it opens, and playback meets that end
+    // first, where it waits as above). Played at twice the speed, the
+    // download coming as fast as it plays, at half: the same, in half the
+    // time.
+    void steadySlowDownloadWaitsAFewSecondsAndSaysSo()
+    {
+        struct Case {
+            const char *file = nullptr;
+            double stated = 0;
+            double opened = 0;     // what has come as it opens
+            QString path;
+            QByteArray all;
+            qsizetype written = 0;
+            std::unique_ptr<MpvPlayer> player;
+            double lastPos = -1;
+            QElapsedTimer still;   // since position last moved
+            bool stopped = false;  // standing still a while now
+            double stoppedAt = -1; // where it first stood still a while
+            int stopTicks = 0, saidTicks = 0;   // looks within that stop (once still a while), and saying it waits
+            double playedOnTo = -1;   // as far as it played on from there, before it stood still again
+            bool stoppedAgain = false;
+            double saidFrom = -1;  // played on from there: where it was first seen saying it waits since (< 0: not)
+            QString wordStayed;    // still said, a second on from there
+            bool done() const { return stoppedAgain || playedOnTo - stoppedAt >= 5; }
+        };
+        Case cases[2];
+        cases[0].file = "song_24s_96k.mp3";
+        cases[0].stated = 24.03;
+        // Less, and mpv's reader would meet the end of what had come before
+        // the file first grew, and take it as the end: where playback waits
+        // as above, or, for a film, reads on as it grows, standing still a
+        // moment as it does.
+        cases[0].opened = 0.2;
+        cases[1].file = "clip_30s_sound.mkv";
+        cases[1].stated = 30.0;
+        cases[1].opened = 0.2;
+        constexpr double kSpeed = 2.0;
+        constexpr double kRate = 0.5;   // of playback's speed
+        constexpr int kTickMs = 500;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            c.path = dir.filePath(QStringLiteral("download %1").arg(QLatin1String(c.file)));
+            c.written = qsizetype(c.all.size() * c.opened);
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(c.all.left(c.written)), c.written);
+            out.close();
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("speed"), kSpeed);
+        }
+        QTimer grow;
+        grow.setInterval(kTickMs);
+        connect(&grow, &QTimer::timeout, &grow, [&] {
+            for (Case &c : cases) {
+                const qsizetype to = std::min<qsizetype>(
+                    c.all.size(), c.written + qsizetype(c.all.size() / c.stated * kRate * kSpeed * kTickMs / 1000));
+                QFile out(c.path);
+                if (to > c.written && out.open(QIODevice::WriteOnly | QIODevice::Append)) {
+                    out.write(c.all.mid(c.written, to - c.written));
+                    c.written = to;
+                }
+            }
+        });
+        QTimer look;
+        look.setInterval(100);
+        connect(&look, &QTimer::timeout, &look, [&] {
+            for (Case &c : cases) {
+                if (c.done())
+                    continue;
+                const double at = c.player->position();
+                if (at != c.lastPos) {
+                    c.lastPos = at;
+                    c.still.start();
+                    if (c.stopped) {
+                        c.stopped = false;
+                        c.playedOnTo = at;
+                    } else if (c.playedOnTo >= 0) {
+                        c.playedOnTo = at;
+                        // (Said as it stops again, a moment before it stands still.)
+                        c.saidFrom = !c.player->isWaitingForDownload() ? -1 : c.saidFrom < 0 ? at : c.saidFrom;
+                        if (c.wordStayed.isEmpty() && c.saidFrom >= 0 && at - c.saidFrom > 1)
+                            c.wordStayed = QStringLiteral("%1: still said at %2 s, since %3 s, played on from %4 s")
+                                               .arg(QLatin1String(c.file))
+                                               .arg(at)
+                                               .arg(c.saidFrom)
+                                               .arg(c.stoppedAt);
+                    }
+                    continue;
+                }
+                // mpv stood still for 1 s (at twice the speed) each time.
+                if (!c.still.isValid() || at <= 0 || c.still.elapsed() < 600)
+                    continue;
+                if (!c.stopped) {
+                    c.stopped = true;
+                    if (c.stoppedAt < 0)
+                        c.stoppedAt = at;
+                    else
+                        c.stoppedAgain = true;
+                }
+                if (c.playedOnTo < 0) {
+                    ++c.stopTicks;
+                    if (c.player->isWaitingForDownload())
+                        ++c.saidTicks;
+                }
+            }
+        });
+        // Growing as it opens, as a download does.
+        grow.start();
+        for (Case &c : cases)
+            c.player->load(c.path);
+        look.start();
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(std::begin(cases), std::end(cases), [](const Case &c) { return c.done(); }),
+                                 40000);
+        for (const Case &c : cases) {
+            qInfo("%s: stood still at %.1f s, saying it waits at %d of %d looks; played on to %.1f s%s", c.file,
+                  c.stoppedAt, c.saidTicks, c.stopTicks, c.playedOnTo, c.stoppedAgain ? ", then stood still again" : "");
+        }
+        for (const Case &c : cases) {
+            QVERIFY2(c.stoppedAt > 0, c.file);
+            // Said within the stop (the look may come a moment before the word).
+            QVERIFY2(c.stopTicks > 0 && c.saidTicks >= c.stopTicks * 8 / 10, c.file);
+            // A few seconds in before it plays on: it plays on for seconds.
+            QVERIFY2(c.playedOnTo - c.stoppedAt >= 4, c.file);
+            QVERIFY2(c.wordStayed.isEmpty(), qPrintable(c.wordStayed));
+        }
+    }
+
     // A download that playback catches up with waits at the end of what has
     // come, with no end and no word that it is cut short, and plays on as
     // more comes: a film (Matroska, MP4) on a network drive (mpv's cache on)
