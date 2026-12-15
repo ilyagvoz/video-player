@@ -3,6 +3,7 @@
 #include "player/EndPlace.h"
 #include "player/EngineClose.h"
 #include "player/LocalStreams.h"
+#include "player/PlaybackPolicy.h"
 
 #include <mpv/client.h>
 
@@ -165,6 +166,8 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     setOption(m_mpv, "osc", "no");
     setOption(m_mpv, "ytdl", "no");
     setOption(m_mpv, "load-scripts", "no");
+    for (const QString &name : playback::builtinScriptOffOptions())
+        mpv_set_option_string(m_mpv, name.toUtf8().constData(), "no");   // as MpvPlayer
     setOption(m_mpv, "input-default-bindings", "no");
     // The frames as stored: all of each (video-crop over the whole frame
     // takes the place of a crop in the file), not turned, square pixels.

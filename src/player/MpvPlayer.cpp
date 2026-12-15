@@ -554,6 +554,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     setOption(m_mpv, "input-default-bindings", "no");
     setOption(m_mpv, "input-vo-keyboard", "no");
     setOption(m_mpv, "ytdl", "no");
+    // mpv's other built-in scripts too (PlaybackPolicy.h): none can be
+    // reached here, and each cost a Lua interpreter per player. A name this
+    // libmpv doesn't know is left out.
+    for (const QString &name : playback::builtinScriptOffOptions())
+        mpv_set_option_string(m_mpv, name.toUtf8().constData(), "no");
     setOption(m_mpv, "audio-client-name", "Video Player");
     // IAMF sound (YouTube's and Android's 3D audio, raw .iamf or in an MP4)
     // reaches mpv as an IAMF audio element's sub-streams, which mpv 0.42 and

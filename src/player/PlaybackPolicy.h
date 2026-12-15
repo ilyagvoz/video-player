@@ -46,6 +46,16 @@ QString decoderDescription(const QString &hwdecCurrent);
 /// first failed frame" (renamed in mpv 0.38; the old name is an alias there).
 QStringList softwareFallbackOptionNames();
 
+/// mpv options that keep its built-in Lua scripts from loading, each set to
+/// "no": the stats overlay, the console and its commands, the auto-profile
+/// watcher, the track menu, panning and the context menu. The app has its
+/// own controls and passes no key to mpv (input-default-bindings=no), so
+/// none of them could be reached, yet each started a Lua interpreter of its
+/// own in every player and took part of mpv's messages (the console keeps
+/// mpv's log). Names differ across mpv versions (0.37 on Linux, 0.41+ in
+/// the Windows and Mac builds): a version sets those it knows.
+QStringList builtinScriptOffOptions();
+
 /// `codecs` (mpv's comma-separated hwdec-codecs list) without the codecs in
 /// `remove`. Order is kept. "all" is returned as is: mpv has no "all but"
 /// form, and the player never sets "all" itself.

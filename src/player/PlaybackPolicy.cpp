@@ -66,6 +66,14 @@ QStringList softwareFallbackOptionNames()
             QStringLiteral("vd-lavc-software-fallback")};
 }
 
+QStringList builtinScriptOffOptions()
+{
+    return {QStringLiteral("load-stats-overlay"), QStringLiteral("load-osd-console"),
+            QStringLiteral("load-console"), QStringLiteral("load-commands"),
+            QStringLiteral("load-auto-profiles"), QStringLiteral("load-select"),
+            QStringLiteral("load-positioning"), QStringLiteral("load-context-menu")};
+}
+
 QString codecListWithout(const QString &codecs, const QStringList &remove)
 {
     if (codecs.trimmed() == QLatin1String("all") || remove.isEmpty())
