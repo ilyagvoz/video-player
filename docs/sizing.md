@@ -688,8 +688,11 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
     by the frame the Fit used, and reaches past it with the new one (the
     title bar 6 px above the screen's top, under openbox, for a window
     whose Fit spanned the screen's height), comes back, the window moved
-    at the size it has; a window now larger than the screen is placed as
-    after a monitor change. An edge the person had put past the screen
+    at the size it has. It is not placed as after a monitor change,
+    unless the monitors changed too: a window as tall as the screen
+    after a Fit to a 16:9 video counts as larger than it with the new
+    title bar, and so was pulled back from where the person had just
+    moved it, and shrunk. An edge the person had put past the screen
     stays.
   - Until that check has run, and while a Fit waits for its look for bars,
     the check after a monitor change waits too (it runs again 0.3 s later).

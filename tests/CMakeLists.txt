@@ -814,10 +814,10 @@ if(VP_UI_TESTS)
     # normal frame, before openbox gives that frame back (a resize, a move,
     # Undo, maximise and back, a new file of another size), wins over the
     # Fit once more with that frame, and the window still ends on the
-    # screen with it (whatThePersonDoesBeforeTheLateFrameWins, about 17 s
-    # alone here, 4 cores, and 12 s of CPU: it fits a 2.39:1 film, not a
-    # 4K one, which took twice the CPU, and a small 16:9 one for the rows
-    # whose Fit spans the screen's height). Added to either share
+    # screen with it (whatThePersonDoesBeforeTheLateFrameWins, about 24 s
+    # alone here, 4 cores: it fits a 2.39:1 film, not a 4K one, which took
+    # twice the CPU, and a small 16:9 one for the rows whose Fit spans the
+    # screen's height). Added to either share
     # it would take that share past 50 s on CI, where main's own runs
     # already reach 54 s for the second; beside them it adds no share's
     # length (45 s on its first CI run, on a runner slow throughout).
