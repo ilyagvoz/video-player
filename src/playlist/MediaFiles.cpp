@@ -131,19 +131,21 @@ QString baseName(const QString &path);
 // a spreadsheet in Data Interchange Format; Scream Tracker 2 music (.stm)
 // and a web page with server-side includes; Korean phones' 3GP (.skm) and a
 // SketchUp material; MPEG transport streams (.ts) and TypeScript sources or
-// Qt translations; tracker music and camcorders' MPEG-2 (.mod) and Go's
+// Qt translations; camcorders' AVCHD clips (.mts) and TypeScript's ES
+// module sources; tracker music and camcorders' MPEG-2 (.mod) and Go's
 // "go.mod"; Musepack (.mpp) and a Microsoft Project plan. A folder's or
 // neighbour's file under such a name is looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
-    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mod", "mpp"};   // never destroyed, as above
+    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mts", "mod", "mpp"};   // never destroyed, as above
     return set;
 }
 
 // The size from which a file under a shared name is taken at its name
 // unread: the other programs' files are small (a spreadsheet, a page, a
-// plan), and a TV recording's .ts or a camcorder's .mod, hundreds of them
-// on a network drive, then costs no round trip each.
+// plan, a program's source), and a TV recording's .ts or a camcorder's
+// .mts or .mod, hundreds of them on a network drive, then costs no round
+// trip each: an AVCHD camcorder writes a minute of video in over 60 MB.
 constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 
 // A file named as media under a shared name (sharedExtensions()) that
@@ -473,12 +475,13 @@ QString nameShape(const QString &fileName)
     return shape;
 }
 
-// A TypeScript declaration file ("index.d.ts", "global.d.ts"): a
-// program's, by its name alone. A project's libraries hold thousands of
-// them, and no video or song is named so.
+// A TypeScript declaration file ("index.d.ts", "global.d.ts", and an ES
+// module's "index.d.mts"): a program's, by its name alone. A project's
+// libraries hold thousands of them, and no video or song is named so.
 bool isTypeScriptDeclaration(const QString &fileName)
 {
-    return fileName.endsWith(QLatin1String(".d.ts"), Qt::CaseInsensitive);
+    return fileName.endsWith(QLatin1String(".d.ts"), Qt::CaseInsensitive)
+           || fileName.endsWith(QLatin1String(".d.mts"), Qt::CaseInsensitive);
 }
 
 // The files of a folder, or beside an opened video, named as media under
@@ -508,7 +511,7 @@ bool isTypeScriptDeclaration(const QString &fileName)
 //    by its folder's reads: left out unread if more were programs' than
 //    not (Verdict::Unread: the window says so), else kept at its name, as
 //    before these looks (a folder no read reached).
-// A TypeScript declaration (".d.ts") is a program's by its name, unread.
+// A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name, unread.
 // A folder's files are asked about in the order of their names, so which
 // are read is the same on every system, whatever order its disk lists
 // them in. One for each scan, or each look beside a video; newFolder()

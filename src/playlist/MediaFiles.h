@@ -131,7 +131,7 @@ constexpr int kMaxFolders = 50000;
 constexpr int kMaxLooksInside = 256;
 
 /// Files under a type name of media that other programs use too (a .ts,
-/// .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
+/// .mts, .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
 /// spreadsheet or web page under such a name is left out of a folder: one
 /// read of 1084 bytes each (media::looksLikeOtherAppsFile()), a round trip on
 /// a network drive. Once this many of one type name and one name shape in
@@ -146,9 +146,9 @@ constexpr int kSharedNameTrustAfter = 8;
 
 /// The most such files (above) that one open or drop, or one look beside an
 /// opened video, looks inside in all: a tree of thousands of program
-/// sources (.ts) costs a bounded time. Past it each folder has
+/// sources (.ts, .mts) costs a bounded time. Past it each folder has
 /// kSharedNameFolderLooks of its own (below). A TypeScript declaration
-/// (".d.ts") is a program's by its name, unread.
+/// (".d.ts", ".d.mts") is a program's by its name, unread.
 constexpr int kMaxSharedNameLooks = 256;
 
 /// Past kMaxSharedNameLooks, the reads each folder still has of its own, so
@@ -172,7 +172,7 @@ struct LeftOut
     bool folders = false;   ///< it stopped after `maxFolders` folders: more were there
     bool deep = false;      ///< folders more than kMaxFolderDepth levels down weren't read
     bool unread = false;    ///< more than kMaxLooksInside files whose names don't say: the rest weren't looked inside
-    bool programs = false;  ///< files under a type name of media that programs use too (.ts), left out unread as their folder's reads found programs' files
+    bool programs = false;  ///< files under a type name of media that programs use too (.ts, .mts), left out unread as their folder's reads found programs' files
     bool any() const { return files || folders || deep || unread || programs; }
 };
 
@@ -184,7 +184,7 @@ struct LeftOut
 ///    hidden folders are skipped, and a folder reached twice (through a
 ///    link, or a link that loops back) is read once;
 ///  - a file in a folder under a type name that other programs use too
-///    (a .dif spreadsheet, an .stm web page, a .ts program source) is left
+///    (a .dif spreadsheet, an .stm web page, a .ts or .mts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
 ///    Office file (one read of 1084 bytes, for such files under 16 MB, until
 ///    kSharedNameTrustAfter of one type name and name shape in a row in a

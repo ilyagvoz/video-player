@@ -1767,7 +1767,7 @@ QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &le
                               : tr("Some files in %1 whose names don't say what they are were not looked inside").arg(name);
     }
     if (leftOut.programs && !leftOut.deep) {
-        // .ts files beside a program's sources, judged by them unread
+        // .ts or .mts files beside a program's sources, judged by them unread
         return name.isEmpty() ? tr("Some files named like videos were left out as program files")
                               : tr("Some files named like videos in %1 were left out as program files").arg(name);
     }
