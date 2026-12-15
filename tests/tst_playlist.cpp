@@ -2087,6 +2087,150 @@ private slots:
         }
     }
 
+    // Short clips beside program files in a later folder of one drop, past
+    // the first reads, are still listed: each name shape that no read has
+    // reached in a folder gets a read of its own while all the drop's reads
+    // last, however many other shapes that folder read before it; one
+    // program's file of a shape doesn't judge the rest of it alone, two do;
+    // and once all the reads are spent, a file of a shape no read reached
+    // is judged by its folder's reads: kept unless more were programs'.
+    void clipsBesideProgramFilesPastTheLookBound()
+    {
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        QByteArray piece;   // transport stream packets: a sync byte each 188, binary between
+        for (int i = 0; i < 4; ++i)
+            piece += QByteArray("\x47\x41\x00\x10", 4) + QByteArray(184, '\xff');
+        const QByteArray source = "export interface Options {\n  name: string;\n}\n";
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(path); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+        // A code project's sources of one name shape, more than the first reads.
+        const auto project = [&](const QDir &top, const QString &dir) {
+            if (!top.mkpath(dir))
+                return false;
+            for (int i = 0; i < media::kMaxSharedNameLooks + 44; ++i) {
+                if (!write(top.filePath(QStringLiteral("%1/module%2.ts").arg(dir).arg(i)), source))
+                    return false;
+            }
+            return true;
+        };
+
+        // A code project read first takes the first reads; a later folder
+        // holds 40 sources of all sorts of names, then five short clips.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(project(top, QStringLiteral("a-project/src")));
+            QVERIFY(top.mkpath(QStringLiteral("b-mixed")));
+            const QStringList words = {"account", "admin",     "alerts",   "analytics", "api",      "app",      "auth",
+                                       "billing", "cache",     "cart",     "checkout",  "client",   "config",   "constants",
+                                       "dashboard", "database", "editor",  "events",    "filters",  "format",   "guards",
+                                       "hooks",   "http",      "index",    "logger",    "main",     "middleware", "models",
+                                       "notifications", "orders", "payments", "profile", "router",  "search",   "server",
+                                       "session", "settings",  "store",    "theme",     "users"};
+            QCOMPARE(words.size(), 40);
+            for (const QString &word : words)
+                QVERIFY(write(top.filePath(QStringLiteral("b-mixed/%1.ts").arg(word)), source));
+            QStringList clips;
+            for (int i = 0; i < 5; ++i) {
+                clips << QStringLiteral("b-mixed/zz Holiday %1.ts").arg(QChar(u'A' + i));
+                QVERIFY(write(top.filePath(clips.last()), piece));
+            }
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips);
+            // The first reads, all the project's, and one for each of the
+            // folder's 45 names; the project's sources past the first
+            // reads are judged by those, unread.
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooks + 45);
+            QCOMPARE(relative(drop.path(), looked).filter(QStringLiteral("b-mixed/")).size(), 45);
+            QStringList scanned;
+            const media::LeftOut leftOut =
+                media::scanPaths({drop.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+            QCOMPARE(relative(drop.path(), scanned), clips);
+            QVERIFY(leftOut.programs && !leftOut.unread);
+            // So too dropped as two folders at once.
+            QCOMPARE(relative(drop.path(), media::expandPaths({top.filePath(QStringLiteral("a-project")),
+                                                               top.filePath(QStringLiteral("b-mixed"))})),
+                     clips);
+        }
+
+        // Past the first reads, one program's file at the head of a run of
+        // clips of its name shape ("part1.ts" a note, "part2.ts" to
+        // "part20.ts" clips) doesn't take them with it: the shape gets a
+        // second read, a clip's, and the rest are kept at their names. Two
+        // programs' files of a shape do judge the rest: a later folder's
+        // numbered sources cost two reads, and stay out unread.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(project(top, QStringLiteral("a")));
+            QVERIFY(top.mkpath(QStringLiteral("b")));
+            QVERIFY(top.mkpath(QStringLiteral("c")));
+            QVERIFY(write(top.filePath(QStringLiteral("b/part1.ts")), source));
+            QStringList clips;
+            for (int i = 2; i <= 20; ++i) {
+                clips << QStringLiteral("b/part%1.ts").arg(i);
+                QVERIFY(write(top.filePath(clips.last()), piece));
+            }
+            for (int i = 1; i <= 50; ++i)
+                QVERIFY(write(top.filePath(QStringLiteral("c/migration%1.ts").arg(i)), source));
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips);
+            QCOMPARE(relative(drop.path(), looked.mid(media::kMaxSharedNameLooks)),
+                     QStringList({"b/part1.ts", "b/part2.ts", "c/migration1.ts", "c/migration2.ts"}));
+            const media::LeftOut leftOut = media::scanPaths({drop.path()}, [](const QStringList &) {}, [] { return true; });
+            QVERIFY(leftOut.programs && !leftOut.unread);
+        }
+
+        // Once all the drop's reads are spent, a file of a shape that no
+        // read reached is judged by its folder's reads: kept where as many
+        // were media as programs' (a source and a clip read, two more clips
+        // after them), left out unread where more were programs' (two
+        // sources read, two more after them).
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            // Sources of a name shape each, all read: all reads but two.
+            QVERIFY(top.mkpath(QStringLiteral("a")));
+            for (int i = 0; i < media::kMaxSharedNameLooksInAll - 2; ++i) {
+                // Letters past "f" alone: no part of a name reads as a
+                // number or a hash (nameShape()), so each is a shape of its own.
+                const QString name = QStringLiteral("a/m") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
+                                     + QChar(u'g' + i % 20) + QStringLiteral(".ts");
+                QVERIFY(write(top.filePath(name), source));
+            }
+            QVERIFY(top.mkpath(QStringLiteral("tie")));
+            QVERIFY(write(top.filePath(QStringLiteral("tie/notes.ts")), source));
+            const QStringList clips = {"tie/opening.ts", "tie/zz Holiday A.ts", "tie/zz Holiday B.ts"};
+            for (const QString &clip : clips)
+                QVERIFY(write(top.filePath(clip), piece));
+            QVERIFY(top.mkpath(QStringLiteral("more")));
+            for (const char *name : {"index.ts", "main.ts", "router.ts", "store.ts"})
+                QVERIFY(write(top.filePath(QStringLiteral("more/") + QLatin1String(name)), source));
+
+            looked.clear();
+            const QStringList tie = {top.filePath(QStringLiteral("a")), top.filePath(QStringLiteral("tie"))};
+            QCOMPARE(relative(drop.path(), media::expandPaths(tie)), clips);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(relative(drop.path(), looked.mid(looked.size() - 2)), QStringList({"tie/notes.ts", "tie/opening.ts"}));
+            QVERIFY(!media::scanPaths(tie, [](const QStringList &) {}, [] { return true; }).any());
+
+            looked.clear();
+            const QStringList more = {top.filePath(QStringLiteral("a")), top.filePath(QStringLiteral("more"))};
+            QCOMPARE(media::expandPaths(more), QStringList());
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(relative(drop.path(), looked.mid(looked.size() - 2)), QStringList({"more/index.ts", "more/main.ts"}));
+            const media::LeftOut leftOut = media::scanPaths(more, [](const QStringList &) {}, [] { return true; });
+            QVERIFY(leftOut.programs && !leftOut.unread);
+        }
+    }
+
     // ".mts" is an AVCHD camcorder's clip and TypeScript's ES module source
     // ("index.mts") alike, and ".d.mts" its declaration. In a folder the
     // sources stay out and the camcorder's clips play: a small clip is
