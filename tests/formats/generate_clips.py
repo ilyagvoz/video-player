@@ -8,7 +8,7 @@ the clips describes each one for play_clips.py:
     {"clips": [{"name", "file", "kind": "video"|"audio", "container",
                 "video_codec", "audio_codec", "display_w", "display_h",
                 "duration", "note"}],
-     "controls": [same fields + "control": "black"|"unplayable"],
+     "controls": [same fields + "control": "black"|"unplayable"|"silent"],
      "skipped": [{"name", "reason"}]}
 
 display_w/display_h are the size the picture should be shown at (after
@@ -1288,13 +1288,19 @@ CLIPS = [
 
 # Controls: files that MUST fail, so every run also proves its checks can
 # fail on that machine. play_clips.py counts a control as passed only when it
-# fails for the expected reason ("black" or "unplayable").
+# fails for the expected reason ("black", "unplayable" or "silent").
 CONTROLS = [
     dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
          vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
          args=["-f", "lavfi", "-i", "color=c=black:size=640x360:rate=25:duration=2"] + asrc() + X264 + AAC),
     dict(name="control_not_media", file="control_not_media.mp4", container="(text file named .mp4)",
          vc="—", ac="—", expect="unplayable", text="This is not a video file.\n"),
+    # Plays to its end, decoded, but every sample is zero: it must be
+    # caught by the check that the sound can be heard (its peak level).
+    dict(name="control_silent_sound", dur=SOUND_SECONDS, file="control_silent_sound.wav", container="WAV",
+         ac="PCM 16-bit, silence", kind="audio", expect="silent",
+         args=["-f", "lavfi", "-i", "anullsrc=sample_rate=44100:channel_layout=stereo",
+               "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
 ]
 
 
