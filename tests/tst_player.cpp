@@ -4257,8 +4257,21 @@ private slots:
     // follows, to its own end, with nothing said about it being cut short.
     // (Before such edit lists were followed, it kept the length it states,
     // and ended where playback caught up with mpv's first read.)
+    //
+    // Under Wine it is left out, and says so (skipped): mpv can't read on
+    // there, as in grownAfterItsOldEndWasReadPlaysToItsEnd. The half that
+    // is there (67 KB) fits in mpv's own read buffer (128 KB): mpv reads it
+    // in one go, meets its end, and makes every later seek in that buffer,
+    // so none reaches the C runtime, and Wine's (9.0) answers each read
+    // after that end with nothing, however much has come since. (Under
+    // Wine 9.0 it passes with only that line of Wine's runtime taken out;
+    // a trace of it shows one read to the end, then only "already at
+    // EOF", with no seek between.)
     void cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         QFile in(media("clip_30s_sound_remuxed.mp4"));
         QVERIFY(in.open(QIODevice::ReadOnly));
         const QByteArray all = in.readAll();
@@ -4597,6 +4610,18 @@ private slots:
     // by mpv. (Side by side, as above.) Also with the window's thread
     // held for half a second right after mpv's read-ahead is dropped, as
     // on a busy computer: mpv must not end the playing film in that time.
+    //
+    // Under Wine it is left out, each case, and says so (skipped), for the
+    // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: Wine's C runtime
+    // (9.0) answers every read of a file after one that met its end with
+    // nothing, until a seek, and none of mpv's seeks reaches it here. Half
+    // of each film (65 to 67 KB) fits in mpv's own read buffer (128 KB): mpv
+    // reads it in one go and seeks in that buffer from then on, so the
+    // jump past the old end lands there, or not at all. Microsoft's runtime
+    // reads on in a file opened as binary, as mpv opens it. (Under Wine
+    // 9.0 all three cases pass with only that line of Wine's runtime taken
+    // out; a trace shows, for each film, one read to its end, then only
+    // "already at EOF", with no seek between.)
     void seekIntoWhatCameSinceMpvReadPlaysOn_data()
     {
         QTest::addColumn<int>("pauseAfterDrop");
@@ -4609,6 +4634,9 @@ private slots:
     }
     void seekIntoWhatCameSinceMpvReadPlaysOn()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         QFETCH(int, pauseAfterDrop);
         QFETCH(bool, rightAfterAnotherJump);
         MpvPlayer::setPauseAfterDropForTests(pauseAfterDrop);
@@ -4780,6 +4808,15 @@ private slots:
     // can't end before the drop (downloadWaitsAtItsEdgeAndPlaysOnAsItComes).
     // So too the growing one, once seen to grow: it plays on also with
     // the pause before the drop's own hold.
+    //
+    // Under Wine the growing one is left out, both ways, and says so
+    // (skipped), for the reason seekIntoWhatCameSinceMpvReadPlaysOn is: mpv
+    // read the half there in one go, and Wine's C runtime (9.0) gives no
+    // more of it with no seek between. (Both pass under Wine 9.0 with only
+    // that line of Wine's runtime taken out. The pause before the hold
+    // passed there too until the growing one was held at its edge from the
+    // start, as above: now it stops at its old end, 13.7 of 13.8 s.) The
+    // other two end the film, there as here, and run.
     void aDropAsTheFilmEndsEndsItOrPlaysOn_data()
     {
         QTest::addColumn<bool>("grows");
@@ -4793,6 +4830,9 @@ private slots:
     {
         QFETCH(bool, grows);
         QFETCH(bool, whileHeld);
+        if (grows && underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, whileHeld);
         const auto noPause = qScopeGuard([] { mpvtesthooks::setPauseBeforeDrop(0, false); });
         QFile in(media("clip_30s_sound.mp4"));
@@ -4960,8 +5000,21 @@ private slots:
     // resync while no seek runs (one while a seek runs is dropped with what
     // was read ahead: the seek reads from where it lands). (Side by side,
     // as above.)
+    //
+    // Under Wine it is left out, and says so (skipped), for the reason
+    // seekIntoWhatCameSinceMpvReadPlaysOn is: the first part of each film
+    // (78 to 80 KB) fits in mpv's own read buffer (128 KB), so mpv reads it
+    // in one go, meets its end, and makes no seek that reaches the C
+    // runtime, and Wine's (9.0) answers each read after that end with
+    // nothing, however much has come since. (Under Wine 9.0 it passes with
+    // only that line of Wine's runtime taken out; a trace shows, for each
+    // film, one read to its end, then only "already at EOF", with no seek
+    // between.)
     void downloadInBurstsPlaysWholeAndReadsOnOnce()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         struct Case {
             const char *file = nullptr;
             QString path;
@@ -5178,7 +5231,10 @@ private slots:
             p.load(next);
         }
         QTRY_VERIFY_WITH_TIMEOUT(loaded.size() == 2 && p.currentFile() == next, kTimeoutMs);
-        QCOMPARE(p.getMpvProperty(QStringLiteral("path")).toString(), next);
+        // On Windows mpv names it with backslashes: the Windows builds' mpv
+        // makes each path whole with GetFullPathNameW (mp_normalize_path(),
+        // since October 2026), on a PC as under Wine.
+        QCOMPARE(QDir::fromNativeSeparators(p.getMpvProperty(QStringLiteral("path")).toString()), next);
         // Said once mpv has taken all sent before (a read waits its turn).
         QTRY_COMPARE_WITH_TIMEOUT(cacheSecs(), asAny, kTimeoutMs);
         QTest::qWait(300);
@@ -5230,8 +5286,23 @@ private slots:
     // keep-open-pause), not even for a moment as the hold is taken or let
     // go: playback that reached it then would stay paused there. The hold is
     // gone as each file ends.
+    //
+    // Under Wine it is left out, all of it, and says so (skipped), for the
+    // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: Wine's C runtime
+    // (9.0) answers every read of a file after one that met its end with
+    // nothing, until a seek, however much has come since, and none of
+    // mpv's seeks reaches it here. Films and songs alike, with mpv's cache
+    // on or off, wait at an edge there with more come, or end before it.
+    // (Under Wine 9.0 as it ships, each followed to its end, 7 of the 13
+    // fail: 4 of the 6 films, the 24 s song and the AVI on a local disk,
+    // and that song on a network drive. All 13 pass, in three runs, with
+    // only that line of Wine's runtime taken out; rebuilt from its source
+    // unchanged, the runtime fails the first of them as it ships.)
     void downloadWaitsAtItsEdgeAndPlaysOnAsItComes()
     {
+        if (underWine())
+            VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
+                    "its end, until a seek, however it grows (see above)");
         constexpr int stallMs = 5000;
         MpvPlayer::setDownloadStallForTests(0);   // the app's, until every one waits
         const auto stall = qScopeGuard([] { MpvPlayer::setDownloadStallForTests(0); });
