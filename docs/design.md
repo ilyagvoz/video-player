@@ -563,6 +563,13 @@ When the last file ends, the player stays on its **last frame, paused**
 Play starts that file again. A seek past the end does the same. Files added
 then play at once.
 
+Paused before the end of any other file, a seek to its end (Right, the bar
+dragged there) keeps the pause: a film waits on its last frame, and a song,
+which mpv ends once its last sound is queued for the output (paused or not,
+within about 0.2 s of its end; mpv 0.37 and 0.41 alike), leaves the next
+file paused at its start, where Play plays it (`MainWindow::onEndOfFile()`,
+tst_window `aSongPausedAtItsEndLeavesTheNextPaused`).
+
 When the last file **can't be played**, the list stays, and so does what
 happened: in place of the start screen the window says "Can't play
 Song.mp3", the reason ("The sound device could not be opened") and "Space
