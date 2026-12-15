@@ -2424,13 +2424,17 @@ void MainWindow::waitForDownload(const QString &path)
             endDownloadWait();   // the list was replaced, and its new files are still to come
             return;
         }
-        // Undo's way back into it (undoClear()), which playCurrent() drops.
+        // Undo's way back into it (undoClear()), and a move back that asked
+        // for it (playCurrentBack()), which playCurrent() drops: it may
+        // still turn out not to play.
         const double resumeAt = m_resumeAt;
         const QString resumePath = m_resumePath;
+        MoveBack back = m_back;
         const bool paused = m_player->isPaused();
         playCurrent();
         m_resumeAt = resumeAt;
         m_resumePath = resumePath;
+        m_back = std::move(back);
         if (paused)
             m_player->pause();
     });

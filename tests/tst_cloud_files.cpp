@@ -163,6 +163,39 @@ private slots:
         QVERIFY(m_window->player()->isIdle());
     }
 
+    // Up onto a file in the cloud that, once here, can't play: the move
+    // goes on back to the file before it, as with a file on this computer,
+    // not forward again to the file Up was pressed in, from its start.
+    void upPastACloudFileThatCantPlay()
+    {
+        {
+            QFile damaged(m_files.at(1));
+            QVERIFY(damaged.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(damaged.write(QByteArray(4096, '\x5a')), 4096);
+        }
+        g_inCloud = {m_files.at(1)};
+        open(m_files);
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        pick(2);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && player->duration() > 25, 5000);
+        player->pause();
+        player->seek(12);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 0.5, 5000);
+        loaded.clear();
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        m_window->playPreviousItem();
+        QTRY_VERIFY(title().contains(QStringLiteral("Downloading")));
+        g_inCloud.clear();
+        QTRY_VERIFY2_WITH_TIMEOUT(!failed.isEmpty() && !loaded.isEmpty(), "the damaged file wasn't tried and passed",
+                                  5000);
+        QCOMPARE(loaded.first().first().toString(), m_files.at(0));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+    }
+
 private:
     void open(const QStringList &files, bool waitForFirst = true)
     {
