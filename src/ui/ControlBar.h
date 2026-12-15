@@ -56,7 +56,10 @@ public:
     /// part of `text`, a message too long for the bar shortens the name and
     /// keeps the rest whole. Shown over an Undo offer, it leaves the Undo
     /// button in place, and the offer's message returns after it.
-    void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString());
+    /// `shortText`, if given, shows instead where all of `text` doesn't fit
+    /// ("75 %" for "Volume 75 %").
+    void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString(),
+                     const QString &shortText = QString());
     /// Takes the message `text` away now, if it shows, or waits under a
     /// briefer one to show again.
     void endMessage(const QString &text);
@@ -200,10 +203,12 @@ private:
     QTimer *m_undoTimer;
     QString m_messageText;      // the short message, while it shows
     QString m_messageName;      // the file name in it, shortened first
+    QString m_messageShort;     // shown in its place where it doesn't fit
     QString m_undoText;         // the Undo offer's message, while offered
     QElapsedTimer m_undoPressed;   // the Undo button's last press taken
     QString m_heldText;         // a longer message a brief one interrupted
     QString m_heldName;
+    QString m_heldShort;        // and its short form
     QDeadlineTimer m_heldUntil; // when it would have ended
     int m_messageRoom = 0;      // room made for the message showing
     int m_labelNeed = 0;        // readableRoom() of what plays, for:

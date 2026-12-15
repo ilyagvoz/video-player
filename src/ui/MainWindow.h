@@ -279,6 +279,9 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    /// "Volume N %" on the bar, briefly (its short form "N %" where that
+    /// alone fits).
+    void showVolumeMessage();
     /// The Undo command and the menu's Undo Fit: enabled, and named, for what
     /// there is to undo now.
     void updateUndo();

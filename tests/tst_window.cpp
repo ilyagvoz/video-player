@@ -3410,14 +3410,18 @@ private slots:
 
     void addedMessageKeepsItsWordsInANarrowBar()
     {
-        // About 1000 px wide with the playlist open: the bar is narrow, and
-        // a long file name is shortened in the middle while "Added ... to
-        // the playlist" stays whole.
+        // About 1200 px wide with the playlist open: the bar has room for
+        // the message beside all its controls, but not for the whole name,
+        // which is shortened in the middle while "Added ... to the playlist"
+        // stays whole. Narrower (1000 px), the controls still stay where
+        // they are, and the message is cut in the room they leave, its
+        // start still reading; the tooltip has it all.
         const QuickerMessages quicker;
         const QString longName = QStringLiteral("A rather long episode name - Season 1 Episode 10 (Director's cut).mp4");
         const QString longPath = m_dir.path() + QLatin1Char('/') + longName;
         QVERIFY(QFile::exists(longPath) || QFile::copy(data("clip_160x90.mp4"), longPath));
-        m_window->resize(1000, 600);
+        m_window->resize(1200, 600);
+        QTRY_COMPARE(m_window->width(), 1200);
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         m_window->setPlaylistVisible(true);
@@ -3428,7 +3432,8 @@ private slots:
         auto *label = m_window->findChild<QLabel *>(QStringLiteral("MessageLabel"));
         QVERIFY(label);
         QTRY_VERIFY(label->isVisible());
-        const QString shown = bar->shownMessage();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QString shown = bar->shownMessage();
         qInfo("Message in a %d px label: \"%s\"", label->contentsRect().width(), qPrintable(shown));
         QVERIFY2(shown.startsWith(QStringLiteral("Added ")), qPrintable(shown));
         QVERIFY2(shown.endsWith(QStringLiteral(" to the playlist")), qPrintable(shown));
@@ -3438,14 +3443,115 @@ private slots:
         // some of it is still there.
         QVERIFY2(shown.contains(QChar(0x2026)), qPrintable(shown));
         QVERIFY2(shown.contains(QStringLiteral("Added A ")), qPrintable(shown));
-        // The bar made room for it with the least needed controls only:
-        // Fit, the playlist and fullscreen buttons stay.
-        for (const char *name : {"FitButton", "PlaylistButton", "FullscreenButton", "PlayPauseButton"})
-            QVERIFY2(m_window->findChild<QWidget *>(QLatin1String(name))->isVisible(), name);
-        // Once the message has gone, everything that fits is back.
+        // Nothing made way for it.
+        const QStringList controls = {"VolumeSlider", "TimeLabel", "FitButton", "PlaylistButton", "FullscreenButton", "PlayPauseButton"};
+        for (const QString &name : controls)
+            QVERIFY2(m_window->findChild<QWidget *>(name)->isVisible(), qPrintable(name));
+
+        // Narrower: the controls stay, the message is cut.
+        m_window->resize(1000, 600);
+        QTRY_COMPARE(m_window->width(), 1000);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QTRY_VERIFY(label->contentsRect().width() < 200);
+        shown = bar->shownMessage();
+        qInfo("At 1000 px, in a %d px label: \"%s\"", label->contentsRect().width(), qPrintable(shown));
+        QVERIFY2(shown.startsWith(QStringLiteral("Added A")), qPrintable(shown));
+        QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(), qPrintable(shown));
+        QCOMPARE(label->toolTip(), bar->message());
+        for (const QString &name : controls)
+            QVERIFY2(m_window->findChild<QWidget *>(name)->isVisible(), qPrintable(name));
         auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
         QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), uitiming::ms(ControlBar::kMessageMs) + 1000);
-        QTRY_VERIFY(time->isVisibleTo(bar));
+        QVERIFY(time->isVisibleTo(bar));
+    }
+
+    void volumeChangeKeepsTheSliderAndTimeInANarrowBar()
+    {
+        // The walk of 15 December: a 960 px window with the playlist open,
+        // a bar of about 660 px. Changing the volume there (Ctrl+Down, the
+        // wheel) hid the volume slider for as long as "Volume N %" showed,
+        // and the time moved left into its place; "Can't play" hid the time
+        // as well. A message now takes the room the row leaves it, shortened
+        // if need be: the slider, the time and the buttons stay where they
+        // were, and the slider shows the level as it changes.
+        const QuickerMessages quicker;
+        m_window->resize(960, 600);
+        QTRY_COMPARE(m_window->width(), 960);
+        m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("clip_211f_30fps.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
+        m_window->setPlaylistVisible(true);
+        ControlBar *bar = m_window->controls();
+        auto *slider = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *time = bar->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(slider && time);
+        QTRY_VERIFY(bar->width() < 700);
+        QTRY_VERIFY(slider->isVisible() && time->isVisible());
+        m_window->setVolumeLevel(80);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        qInfo("A %d px bar", bar->width());
+        const QStringList names = {"VolumeSlider", "TimeLabel", "MuteButton", "FitButton", "PlaylistButton", "FullscreenButton"};
+        QHash<QString, QRect> where;
+        for (const QString &name : names)
+            where.insert(name, bar->findChild<QWidget *>(name)->geometry());
+        const auto unmoved = [&](const QByteArray &after) {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            for (const QString &name : names) {
+                auto *w = bar->findChild<QWidget *>(name);
+                const QByteArray what = name.toUtf8() + " after " + after;
+                QVERIFY2(w->isVisible(), (what + ": hidden").constData());
+                QVERIFY2(w->geometry() == where.value(name), (what + ": moved").constData());
+            }
+        };
+
+        QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
+        QCOMPARE(bar->message(), QStringLiteral("Volume 75 %"));
+        unmoved("Ctrl+Down");
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(slider->value(), 75);
+        // The level reads beside them, in its short form where "Volume 75 %"
+        // doesn't fit (never cut to "Volume 7…").
+        const QString shown = bar->shownMessage();
+        qInfo("Beside them: \"%s\"", qPrintable(shown));
+        QVERIFY2(shown == QStringLiteral("Volume 75 %") || shown == QStringLiteral("75 %"), qPrintable(shown));
+
+        // The wheel over the video, towards you.
+        const QPointF middle(m_window->width() / 4.0, m_window->height() / 2.0);
+        QWheelEvent wheel(middle, m_window->mapToGlobal(middle), QPoint(), QPoint(0, -120), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(m_window.get(), &wheel);
+        QCOMPARE(bar->message(), QStringLiteral("Volume 70 %"));
+        unmoved("the wheel");
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(slider->value(), 70);
+
+        // Muting and back.
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(bar->message(), QStringLiteral("Muted"));
+        unmoved("muting");
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        unmoved("unmuting");
+        QVERIFY(!QTest::currentTestFailed());
+
+        // A long message is shortened in the room left, and the time stays.
+        bar->showMessage(QStringLiteral("Can't play i_broken.mp4: it is not a video or audio file"),
+                         ControlBar::kMessageMs, QStringLiteral("i_broken.mp4"));
+        unmoved("a long message");
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY2(bar->shownMessage().startsWith(QStringLiteral("Can't play")), qPrintable(bar->shownMessage()));
+        bar->showMessage(QString(), 0);
+
+        // Wide, as before: the whole of "Volume 65 %", and nothing moves.
+        m_window->setPlaylistVisible(false);
+        m_window->resize(1400, 600);
+        QTRY_COMPARE(m_window->width(), 1400);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QTRY_VERIFY(slider->isVisible() && time->isVisible());
+        for (const QString &name : names)
+            where.insert(name, bar->findChild<QWidget *>(name)->geometry());
+        QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
+        unmoved("Ctrl+Down, wide");
+        QCOMPARE(bar->shownMessage(), QStringLiteral("Volume 65 %"));
+        m_window->setVolumeLevel(100);
     }
 
     void dropAtTheEndOfTheListOffersOneChoice()
@@ -5743,6 +5849,68 @@ private slots:
         QCOMPARE(previouslyShown, 0);   // at the narrowest, only play, previous, next and volume
     }
 
+    void messageGivesWayToTheControls()
+    {
+        // At every width a message gives way first (the walk of 15 December:
+        // changing the volume on a 660 px bar hid the very slider in use).
+        // Where the volume slider shows without a message, it shows with
+        // one, and so do the time and the buttons, each where it was; the
+        // message has the room left. Only on a bar too narrow for the slider
+        // anyway does a message make room, hiding the next controls in the
+        // same order (the time first), and never showing one that wasn't.
+        QWidget host;
+        host.resize(1000, 200);
+        auto *bar = new ControlBar(&host);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setNowPlaying(QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4"));
+        bar->setDuration(600);
+        const QStringList order = {"FullscreenButton", "PlaylistButton", "FitButton", "TimeLabel", "VolumeSlider"};
+        const QList<std::pair<QString, QString>> messages = {
+            {QStringLiteral("Volume 75 %"), QString()},
+            {QStringLiteral("Can't play i_broken.mp4: it is not a video or audio file"), QStringLiteral("i_broken.mp4")},
+        };
+        int madeRoomAt = 0;   // the widest width where a message hid something
+        for (int width = 1000; width >= bar->essentialWidth(); width -= 4) {
+            bar->setGeometry(0, 0, width, bar->sizeHint().height());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            QHash<QString, QRect> before;
+            for (const QString &name : order) {
+                auto *w = bar->findChild<QWidget *>(name);
+                if (w->isVisible())
+                    before.insert(name, w->geometry());
+            }
+            const bool sliderShown = before.contains(QStringLiteral("VolumeSlider"));
+            for (const auto &[text, name] : messages) {
+                bar->showMessage(text, ControlBar::kMessageMs, name);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+                const QByteArray at = QByteArray::number(width) + " px, " + text.left(10).toUtf8();
+                int shown = 0;
+                while (shown < order.size() && bar->findChild<QWidget *>(order.at(shown))->isVisible())
+                    ++shown;
+                for (int i = 0; i < order.size(); ++i) {
+                    auto *w = bar->findChild<QWidget *>(order.at(i));
+                    const QByteArray what = order.at(i).toUtf8() + " at " + at;
+                    if (sliderShown) {
+                        QVERIFY2(w->isVisible(), (what + ": hidden").constData());
+                        QVERIFY2(w->geometry() == before.value(order.at(i)), (what + ": moved").constData());
+                    } else {
+                        // The most needed few, none that wasn't there, none
+                        // after a gap.
+                        QVERIFY2(!w->isVisible() || before.contains(order.at(i)), (what + ": came").constData());
+                        QVERIFY2(w->isVisible() == (i < shown), (what + ": out of order").constData());
+                    }
+                }
+                if (!sliderShown && shown < before.size() && madeRoomAt == 0)
+                    madeRoomAt = width;
+                bar->showMessage(QString(), 0);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+            }
+        }
+        qInfo("A message made room from %d px down", madeRoomAt);
+        QVERIFY2(madeRoomAt > 0, "a message never made room, even where the slider had none");
+    }
+
     void volumeInReachAtEveryWidth()
     {
         // The everyday walks: Fit on a phone video gives a window about
@@ -6145,40 +6313,9 @@ private slots:
         QVERIFY2(std::abs(seekAsked.last().first().toDouble() - seek->value() / 1000.0) < 0.01,
                  qPrintable(QString::number(seekAsked.last().first().toDouble())));
 
-        // Narrower, where a long message leaves the slider no room: while it
-        // is held, it stays; let go, the bar makes room as without a drag,
-        // and the volume button's pop-up stands in for it.
-        bar->showMessage(QString(), 0);
-        bar->setNowPlaying(first, QStringLiteral("Day 2 - Phone.mp4"));
-        int narrow = 0;
-        for (int width = 1000; width >= bar->essentialWidth(); width -= 4) {
-            place(width);
-            if (!volume->isVisible())
-                break;
-            bar->showMessage(longMessage);
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-            const bool hidden = !volume->isVisible();
-            bar->showMessage(QString(), 0);
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-            if (hidden) {
-                narrow = width;
-                break;
-            }
-        }
-        QVERIFY2(narrow > 0, "no width where a message hides the slider");
-        QVERIFY(volume->isVisible());
-        const auto onVolume = [&](int x) { return volume->mapTo(&host, QPoint(x, volume->height() / 2)); };
-        QTest::mousePress(window, Qt::LeftButton, {}, onVolume(volume->width() / 2));
-        bar->showMessage(longMessage);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-        QVERIFY2(volume->isVisible() && volume->isSliderDown(), QByteArray::number(narrow).constData());
-        QVERIFY(bar->rect().contains(volume->geometry()));
-        QVERIFY(!popup->isVisible());
-        QTest::mouseMove(window, onVolume(volume->width() * 9 / 10));
-        QTest::mouseRelease(window, Qt::LeftButton, {}, onVolume(volume->width() * 9 / 10));
-        QCOMPARE(volume->value(), volume->valueAt(volume->width() * 9 / 10));
-        QTRY_VERIFY2(!volume->isVisible(), "the slider kept after the drag, with no room for it");
-        QCOMPARE(volumeAsked.last().first().toDouble(), double(volume->value()));
+        // Narrower, a message no longer takes the slider's place at any
+        // width (messageGivesWayToTheControls); where the bar narrows under
+        // a held slider: heldSliderStaysThroughANarrowingWithAMessage.
     }
 
     void heldSliderStaysWholeOnANarrowingBar()
@@ -6357,10 +6494,14 @@ private slots:
             QTest::mouseMove(window, hand);
             QVERIFY2(volume->value() > before, qPrintable(at + ": the level didn't follow the hand"));
         }
-        QVERIFY(!bar->shownMessage().isEmpty());
+        // Held, nothing moves for the message either: it has the room left,
+        // maybe none, and the whole of it in its tooltip.
+        QCOMPARE(bar->message(), longMessage);
         QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
         QVERIFY(!volume->isSliderDown());
         QTRY_VERIFY2(!volume->isVisible(), "the slider kept after the drag, with no room for it");
+        // Let go, the bar makes room for the message as without a drag.
+        QTRY_VERIFY(!bar->shownMessage().isEmpty());
     }
 
     void heldSliderLetGoWithoutARelease_data()
