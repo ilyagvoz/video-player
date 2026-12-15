@@ -44,6 +44,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QMap>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QScreen>
@@ -3352,10 +3353,8 @@ private slots:
     // its screen), keeping the person's size.
     void whatThePersonDoesBeforeTheLateFrameWins_data()
     {
-        QTest::addColumn<QString>("action");
-        // The video fitted: a 2.39:1 film spans the screen's width, a
-        // 16:9 one its height, with the title bar at the screen's top.
-        QTest::addColumn<bool>("sixteenNine");
+        lateFrameColumns();
+        // The video fitted: a 2.39:1 film, spanning the screen's width.
         QTest::newRow("resized") << QStringLiteral("resize") << false;
         QTest::newRow("moved") << QStringLiteral("move") << false;
         // These end the look themselves (a state change): the frame that
@@ -3365,23 +3364,113 @@ private slots:
         // Nothing to fit again: the player said "fitting again" and so
         // skipped its own check of the window against the screen that once.
         QTest::newRow("new file of another size") << QStringLiteral("other file") << false;
-        QTest::newRow("resized, title bar at the screen's top") << QStringLiteral("resize") << true;
-        QTest::newRow("new file of another size, title bar at the screen's top")
-            << QStringLiteral("other file") << true;
+    }
+
+    void whatThePersonDoesBeforeTheLateFrameWins()
+    {
+        STEP(personActsBeforeTheLateFrame());
+    }
+
+    // The same after a Fit to a 16:9 video, which spans the screen's
+    // height, its title bar at the screen's top. A function of its own, so
+    // CI runs these rows beside the others (tst_window_size_openbox_*,
+    // tests/CMakeLists.txt): together they took one process to 47 s there.
+    void whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight_data()
+    {
+        lateFrameColumns();
+        QTest::newRow("resized") << QStringLiteral("resize") << true;
+        QTest::newRow("new file of another size") << QStringLiteral("other file") << true;
         // Moved by the person after such a Fit: with the new title bar the
         // window, as tall as the screen, counts as larger than it, and was
         // placed as after a monitor change: pulled back from where the
         // person put it, and shrunk (review of #443). The frame alone moves
         // the title bar back down, no more. Mostly past the screen's edge,
         // it counts as lost, and stays too: the person put it there.
-        QTest::newRow("moved down, title bar at the screen's top") << QStringLiteral("move down") << true;
-        QTest::newRow("moved past the right edge, title bar at the screen's top")
-            << QStringLiteral("move right") << true;
-        QTest::newRow("moved mostly past the right edge, title bar at the screen's top")
-            << QStringLiteral("move far right") << true;
+        QTest::newRow("moved down") << QStringLiteral("move down") << true;
+        QTest::newRow("moved past the right edge") << QStringLiteral("move right") << true;
+        QTest::newRow("moved mostly past the right edge") << QStringLiteral("move far right") << true;
     }
 
-    void whatThePersonDoesBeforeTheLateFrameWins()
+    void whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight()
+    {
+        STEP(personActsBeforeTheLateFrame());
+    }
+
+    // The person moves the fitted window onto a second monitor, and that
+    // monitor is unplugged as the frame comes: the window comes back onto
+    // the monitor that is left. The frame alone keeps the person's place
+    // (above), but not when the monitors changed too: only the check after
+    // a monitor change (WindowSizer::onScreensChanged() and its
+    // m_screensChanged) brings it back. With that guard broken (the flag
+    // never set, or not read), every other test here passed and the window
+    // stayed on the monitor that was gone, 191 px of it in sight (review of
+    // #443). The unplug and the frame reach the player together: one comes
+    // straight after the other, with no event heard between, as when a
+    // laptop is undocked while the window manager redraws, so both fall in
+    // the same wait of the check (WindowSizer::kScreenSettleMs) every time.
+    // Two monitors side by side, Left and Right, both 1920 x 1080
+    // (VP_XVFB_MONITORS; tests/CMakeLists.txt).
+    void aMonitorUnpluggedAsTheLateFrameComesStillBringsTheWindowBack_data()
+    {
+        lateFrameColumns();
+        QTest::newRow("unplugged just before the frame") << QStringLiteral("unplug before") << false;
+        QTest::newRow("unplugged just after the frame") << QStringLiteral("unplug after") << false;
+        QTest::newRow("unplugged just after the frame, title bar at the screen's top")
+            << QStringLiteral("unplug after") << true;
+    }
+
+    void aMonitorUnpluggedAsTheLateFrameComesStillBringsTheWindowBack()
+    {
+        STEP(personActsBeforeTheLateFrame());
+    }
+
+private:
+    static void lateFrameColumns()
+    {
+        QTest::addColumn<QString>("action");
+        // The video fitted: a 2.39:1 film spans the screen's width, a
+        // 16:9 one its height, with the title bar at the screen's top.
+        QTest::addColumn<bool>("sixteenNine");
+    }
+
+    static QString xrandrTool() { return qEnvironmentVariable("VP_XRANDR", QStringLiteral("xrandr")); }
+
+    static QScreen *screenNamed(const QString &name)
+    {
+        for (QScreen *s : QGuiApplication::screens())
+            if (s->name() == name)
+                return s;
+        return nullptr;
+    }
+
+    // The monitor named in VP_XVFB_MONITORS ("Right:1920x1080+1920+0"),
+    // plugged back in after a row that unplugged it. Not named there (a
+    // display of one monitor): nothing to plug in.
+    void plugBackIn(const QString &name)
+    {
+        if (screenNamed(name))
+            return;
+        QString geometry;
+        const QStringList monitors = qEnvironmentVariable("VP_XVFB_MONITORS").split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        for (const QString &m : monitors)
+            if (m.startsWith(name + QLatin1Char(':')))
+                geometry = m.mid(name.size() + 1);
+        if (geometry.isEmpty())
+            return;
+        const QRegularExpressionMatch parts =
+            QRegularExpression(QStringLiteral("^(\\d+)x(\\d+)\\+(\\d+)\\+(\\d+)$")).match(geometry);
+        QVERIFY2(parts.hasMatch(), qPrintable(QStringLiteral("no monitor %1 in VP_XVFB_MONITORS").arg(name)));
+        const int w = parts.captured(1).toInt(), h = parts.captured(2).toInt();
+        // Sizes in mm at 96 dpi, as tests/tools/with-xvfb.sh sets them.
+        const QString spec = QStringLiteral("%1/%2x%3/%4+%5+%6")
+                                 .arg(w).arg(w * 254 / 960).arg(h).arg(h * 254 / 960)
+                                 .arg(parts.captured(3), parts.captured(4));
+        QCOMPARE(QProcess::execute(xrandrTool(), {QStringLiteral("--setmonitor"), name, spec, QStringLiteral("none")}), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(screenNamed(name), 3000);
+    }
+
+    // One row of the three functions above.
+    void personActsBeforeTheLateFrame()
     {
 #ifndef VP_HAVE_XCB
         VP_SKIP("plays an X11 window manager that gives the frame back late: Linux only");
@@ -3391,6 +3480,19 @@ private slots:
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
+        const bool unplug = action.startsWith(QLatin1String("unplug"));
+        const QString kLeft = QStringLiteral("Left"), kRight = QStringLiteral("Right");
+        if (unplug) {
+            STEP(plugBackIn(kRight));   // after a row that failed
+            if (QGuiApplication::screens().size() != 2 || !screenNamed(kLeft) || !screenNamed(kRight)) {
+                const QString why = QStringLiteral("needs the monitors Left and Right of tests/tools/with-xvfb.sh "
+                                                   "(VP_XVFB_MONITORS), made with \"")
+                                    + xrandrTool() + QStringLiteral("\"");
+                if (qEnvironmentVariableIntValue("VP_REQUIRE_SCREENS"))
+                    QFAIL(qPrintable(why));
+                VP_SKIP(qPrintable(why));
+            }
+        }
         // A first start learns this window manager's frames, and closes
         // maximised; the frame remembered is narrower than openbox's, so
         // the frame given back late is another than the Fit's.
@@ -3468,6 +3570,12 @@ private slots:
                                                                    : QPoint(fittedAt.width() * 3 / 5, 0);
             m_window->setGeometry(fittedAt.translated(by));
             QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() == fittedAt.translated(by), 3000);
+        } else if (unplug) {
+            // Onto the other monitor, at the Fit's size.
+            QCOMPARE(m_window->screen()->name(), kLeft);
+            const QPoint by(screenNamed(kRight)->geometry().left() - screenNamed(kLeft)->geometry().left(), 0);
+            m_window->setGeometry(fittedAt.translated(by));
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() == fittedAt.translated(by), 3000);
         } else if (action == QLatin1String("undo")) {
             QVERIFY(sizer->canUndoFit());
             m_window->undoFit();
@@ -3494,7 +3602,18 @@ private slots:
 
         // The frame comes; the player hears it, and decides.
         const LogLines log;
+        // Unplugged: the unplug and the frame one straight after the other,
+        // with no event heard between (above).
+        const auto unplugRight = [&] {
+            QCOMPARE(QProcess::execute(xrandrTool(), {QStringLiteral("--delmonitor"), kRight}), 0);
+        };
+        if (action == QLatin1String("unplug before"))
+            STEP(unplugRight());
         late.release();
+        if (action == QLatin1String("unplug after"))
+            STEP(unplugRight());
+        if (unplug)
+            QTRY_VERIFY_WITH_TIMEOUT(QGuiApplication::screens().size() == 1, 3000);
         if (stateChanged) {
             // Nothing to wait for: a look wrongly still on would refit
             // within its next round or two (kFrameToComePollMs).
@@ -3521,6 +3640,17 @@ private slots:
                                     .arg(available.top() - seen.top())
                                     .arg(available.top())
                                 + why));
+            // Its monitor unplugged: back on the monitor left, as a start-up
+            // places it, the picture whole on it. (Its side borders may lie
+            // a pixel past the screen's edges, as after a Fit across its
+            // width, and its bottom one a few below, as after a Fit to its
+            // height.) With the guard broken, it stayed at 1729,143 there,
+            // 191 px of it on the screen.
+            if (unplug)
+                QVERIFY2(available.contains(end),
+                         qPrintable(QStringLiteral("picture %1 not on the monitor left %2: ")
+                                        .arg(describe(end), describe(available))
+                                    + why));
             // Resized smaller by the person: the whole window, frame
             // included, on the screen (it was, by the frame it was placed by).
             if (action == QLatin1String("resize"))
@@ -3552,6 +3682,7 @@ private slots:
 #endif
     }
 
+private slots:
     // Rule 3: the size and place the user gave the window come back after a
     // restart, and still don't change when a file is opened.
     void userSizeIsRememberedAcrossRestarts()
