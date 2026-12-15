@@ -154,6 +154,21 @@ public:
     /// window is resized or moved meanwhile: then it keeps that size and
     /// place.
     void fit();
+    /// True from a Fit by the button (fit()) until the window leaves the
+    /// size and place that Fit gave it (a resize or move by the person, a
+    /// state change, the automatic Fit) or undoFit(): there is a size to go
+    /// back to. Several Fits in a row, each for the video showing then, go
+    /// back to the window from before the first of them, the person's own.
+    /// A pixel or two of slack, for a window manager that rounds or nudges
+    /// the window (openbox). Not while a Fit is on its way.
+    bool canUndoFit() const;
+    /// Puts the window back as it was before that Fit: its normal size and
+    /// place, maximised again if it was (full screen is not put back, as
+    /// at a restart). That is then the remembered placement (rule 3).
+    /// Nothing if !canUndoFit(). The first-use walk of 14 December: one
+    /// Fit on a phone video left a narrow window for every film after it,
+    /// and after a restart, with no way back but dragging its edges.
+    void undoFit();
     /// True while a Fit waits for the look for bars in the picture.
     bool fitWaitsForTrim() const { return m_fitAfterTrim; }
     /// The Fit button's trim of black bars in the picture.
@@ -258,6 +273,10 @@ signals:
     /// will not come. Tests that wait for a Fit hook it, to fail there and
     /// then rather than wait out their time.
     void fitDropped(const QString &why);
+    /// A Fit by the button was applied, and can be undone (canUndoFit()).
+    void fittedByButton();
+    /// canUndoFit() changed.
+    void canUndoFitChanged(bool can);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -290,6 +309,7 @@ private:
     QSize minimumClientSize(const QMargins &frameMargins) const;
     bool isNormal() const;
     bool isSizeFromBeforeFit() const;
+    void updateCanUndoFit();
 
     QWidget *m_window;
     QWidget *m_videoArea;
@@ -369,4 +389,17 @@ private:
     QRect m_trimmedFitGeometry;
     sizing::FitResult m_lastFit;
     sizing::FitRequest m_lastRequest;
+    // The window as the person had it, to go back to after a Fit by the
+    // button (undoFit()): taken as Fit is pressed, and kept once that Fit
+    // is applied. Its normal geometry, and whether it was maximised.
+    struct BeforeFit
+    {
+        QRect normal;
+        bool maximized = false;
+        bool valid() const { return normal.isValid(); }
+    };
+    BeforeFit m_beforeButtonFit;   // taken at the press
+    BeforeFit m_undoFit;           // the applied Fit's, while canUndoFit()
+    bool m_buttonFitOnItsWay = false;
+    bool m_couldUndoFit = false;   // canUndoFit() when last told
 };

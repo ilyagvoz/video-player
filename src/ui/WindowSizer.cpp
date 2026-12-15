@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -179,6 +180,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
         // window by itself.
         if (m_player->loadSerial() != m_fitWhenSettledLoad) {
             qInfo("Fit: dropped, another file was opened before the picture's size was known");
+            m_buttonFitOnItsWay = false;
             emit fitDropped(QStringLiteral("another file was opened before the picture's size was known"));
             return;
         }
@@ -384,6 +386,7 @@ void WindowSizer::fitAhead(const QSize &video)
         return;
     m_lastFit = fit;
     m_lastRequest = request;
+    m_undoFit = {};   // the automatic Fit's size: no way back from a Fit by the button
     qInfo("Fit: the next video is %dx%d: the window fitted before its first picture, %d,%d %dx%d", video.width(),
           video.height(), fit.geometry.x(), fit.geometry.y(), fit.geometry.width(), fit.geometry.height());
     alignSizeSteps(fit.geometry.size());
@@ -393,6 +396,7 @@ void WindowSizer::fitAhead(const QSize &video)
     QSettings settings;
     sizing::savePlacement(settings, sizing::placementAfterFit(fit));
     emit fitted();
+    updateCanUndoFit();
 }
 
 void WindowSizer::showRestored()
@@ -599,6 +603,7 @@ void WindowSizer::confirmState(const char *how)
     // state: now that it is there, check again if it is normal.
     if (isNormal())
         m_screensTimer.start();
+    updateCanUndoFit();
     if (!m_fitPending)
         return;
     qInfo("Fit: window state changed after %lld ms (%s)", static_cast<long long>(m_waitingSince.elapsed()), how);
@@ -679,12 +684,85 @@ bool WindowSizer::isPlacedAfterTrimmedFit() const
 
 void WindowSizer::fit()
 {
+    // The window to go back to: as the person has it now, unless it still
+    // has the size a Fit gave it (the next video, fitted too), whose own
+    // way back is the person's window from before. A press while the last
+    // one is still on its way (leaving maximised or full screen, or the
+    // look for bars) keeps the window noted then: the window has already
+    // left that state, and its size may be one on the way.
+    if (m_buttonFitOnItsWay) {
+        // as noted at the first press
+    } else if (canUndoFit()) {
+        m_beforeButtonFit = m_undoFit;
+    } else {
+        m_beforeButtonFit.normal = m_window->normalGeometry();
+        m_beforeButtonFit.maximized =
+            m_window->isFullScreen() ? m_maximizedBeforeFullScreen : m_window->isMaximized();
+    }
+    m_buttonFitOnItsWay = true;
     fitVideo(true);
+    // Applied at once (applyFit() took it), or nothing to fit (no picture):
+    // nothing on its way.
+    if (!m_fitPending && !m_fitAfterTrim && !m_fitWhenSettled)
+        m_buttonFitOnItsWay = false;
+    updateCanUndoFit();
+}
+
+bool WindowSizer::canUndoFit() const
+{
+    if (!m_undoFit.valid() || !m_lastFit.valid || !isNormal() || m_stateUnconfirmed || m_fitPending
+        || m_fitAfterTrim || m_fitWhenSettled)
+        return false;
+    const QRect now = m_window->geometry();
+    const QRect &fitted = m_lastFit.geometry;
+    return std::abs(now.x() - fitted.x()) <= 2 && std::abs(now.y() - fitted.y()) <= 2
+        && std::abs(now.width() - fitted.width()) <= 2 && std::abs(now.height() - fitted.height()) <= 2;
+}
+
+void WindowSizer::updateCanUndoFit()
+{
+    // Read from the window as it is: right after a Fit the window system
+    // may still be on its way to the fitted size, so a window that isn't
+    // there yet (or no longer: the person's resize or move) only can't
+    // undo for now.
+    const bool can = canUndoFit();
+    if (can == m_couldUndoFit)
+        return;
+    m_couldUndoFit = can;
+    emit canUndoFitChanged(can);
+}
+
+void WindowSizer::undoFit()
+{
+    if (!canUndoFit())
+        return;
+    const BeforeFit before = std::exchange(m_undoFit, {});
+    // The check after a Fit from maximised or full screen would take the
+    // size from before for the system's and fit again: it is the person's.
+    m_verifyTimer.stop();
+    m_fitRetried = true;
+    qInfo("Fit: undone, back to %d,%d %dx%d%s", before.normal.x(), before.normal.y(), before.normal.width(),
+          before.normal.height(), before.maximized ? ", maximised" : "");
+    alignSizeSteps(before.normal.size());
+    m_window->setGeometry(before.normal);
+    if (before.maximized)
+        m_window->showMaximized();
+    // Rule 3: that is the remembered placement again (the move and resize
+    // save it too, once the window keeps still).
+    m_keepSaved = false;
+    m_saveTimer.start();
+    updateCanUndoFit();
 }
 
 void WindowSizer::fitVideo(bool lookForBars)
 {
     m_autoFitWaiting = false;
+    // The automatic Fit sizes the window for each video: no way back from
+    // a Fit by the button after it.
+    if (!lookForBars) {
+        m_buttonFitOnItsWay = false;
+        m_undoFit = {};
+    }
     const QSize video = m_player->videoSize();
     if (!video.isValid())
         return;   // audio only, or nothing loaded: nothing to fit
@@ -757,8 +835,10 @@ void WindowSizer::cancelFit(const char *why)
     m_verifyTimer.stop();
     m_frameTimer.stop();
     m_frameWaitEnding = false;
+    m_buttonFitOnItsWay = false;
     if (notMade)
         emit fitDropped(QString::fromUtf8(why));
+    updateCanUndoFit();
 }
 
 bool WindowSizer::isSizeFromBeforeFit() const
@@ -1006,6 +1086,7 @@ void WindowSizer::applyFit(bool afterStateChange)
     m_lastRequest = request;
     if (!fit.valid) {
         qInfo("Fit: nothing to do for a %dx%d video on this screen", m_fitVideo.width(), m_fitVideo.height());
+        m_buttonFitOnItsWay = false;
         return;
     }
 
@@ -1047,6 +1128,12 @@ void WindowSizer::applyFit(bool afterStateChange)
     if (afterStateChange)
         m_verifyTimer.start();
     emit fitted();
+    if (m_buttonFitOnItsWay) {
+        m_buttonFitOnItsWay = false;
+        m_undoFit = m_beforeButtonFit;
+        emit fittedByButton();
+    }
+    updateCanUndoFit();
 }
 
 void WindowSizer::checkFramebuffer()
@@ -1077,6 +1164,7 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
             if (event->spontaneous())
                 m_placedSinceStateLeft = true;
             onFrameMaybeBack();
+            updateCanUndoFit();
             break;
         case QEvent::Show:
             // From now on there is a QWindow: hear what the window system
@@ -1088,6 +1176,7 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
             break;
         case QEvent::WindowStateChange:
             onWindowStateChanged(event);
+            updateCanUndoFit();
             break;
         case QEvent::ScreenChangeInternal:
             alignSizeSteps(m_window->size());   // another scaling, other steps

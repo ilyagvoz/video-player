@@ -72,6 +72,7 @@ public:
 signals:
     void playRequested(int row);
     void addRequested();
+    void addFolderRequested();
     void clearRequested();
     void closeRequested();
     void removeRequested(const QList<int> &rows);
@@ -92,6 +93,7 @@ private:
     QLabel *m_count;
     QLabel *m_hint;
     QToolButton *m_add = nullptr;
+    QToolButton *m_addFolder = nullptr;
     QToolButton *m_clear = nullptr;
     QToolButton *m_close = nullptr;
 };
