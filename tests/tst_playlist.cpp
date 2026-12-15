@@ -2381,6 +2381,349 @@ private slots:
         }
     }
 
+    // A huge code tree with no declaration files spends all the reads of
+    // one drop: a folder that no read reached is judged by the folders
+    // beside it. Packages like the ones read before them stay out; a
+    // camcorder's card dropped beside the project, real clips among the
+    // packages, and clips beside a branch of clips are kept; and no read
+    // is added for it.
+    void bigCodeTreesStayOutPastAllReads_data()
+    {
+        QTest::addColumn<QString>("type");
+        QTest::newRow("mts") << QStringLiteral("mts");
+        QTest::newRow("ts") << QStringLiteral("ts");
+    }
+    void bigCodeTreesStayOutPastAllReads()
+    {
+        QFETCH(QString, type);
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+                return false;
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const QString avchd = QStringLiteral(VP_TEST_DATA_DIR "/avchd_160x90.mts");
+        const QByteArray source = "import { readFile } from 'node:fs/promises';\n\nexport async function load(path: string) {\n"
+                                  "  return JSON.parse(await readFile(path, 'utf8'));\n}\n";
+        QByteArray piece;   // transport stream packets: a sync byte each 188, binary between
+        for (int i = 0; i < 4; ++i)
+            piece += QByteArray("\x47\x41\x00\x10", 4) + QByteArray(184, '\xff');
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(path); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+        const QStringList modules = {"index", "utils", "client", "server", "types"};
+        // A package manager's tree: `packages` packages of five modules
+        // each, under names of no one shape, so each is read while reads last.
+        const auto codeTree = [&](const QDir &top, const QString &dir, int packages) {
+            for (int p = 0; p < packages; ++p) {
+                for (const QString &module : modules) {
+                    if (!write(top.filePath(QStringLiteral("%1/node_modules/pkg%2/dist/%3.%4").arg(dir).arg(p).arg(module, type)), source))
+                        return false;
+                }
+            }
+            return true;
+        };
+        const auto countIn = [](const QStringList &paths, const QString &prefix) {
+            return int(std::count_if(paths.begin(), paths.end(), [&](const QString &p) { return p.startsWith(prefix); }));
+        };
+
+        // 3,000 sources in 600 packages, then a camcorder's card: every
+        // clip listed, in order, no source, and no more reads than before,
+        // none of them at the card.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(codeTree(top, QStringLiteral("aaa-project"), 600));
+            QStringList clips;
+            for (int i = 0; i < 44; ++i) {
+                clips << QStringLiteral("zzz-card/PRIVATE/AVCHD/BDMV/STREAM/%1.MTS").arg(i, 5, 10, QLatin1Char('0'));
+                QVERIFY(top.mkpath(QFileInfo(top.filePath(clips.last())).path()));
+                QVERIFY(QFile::copy(avchd, top.filePath(clips.last())));
+                if (i >= 40) {   // some long ones, taken at their names
+                    QFile big(top.filePath(clips.last()));
+                    QVERIFY(big.open(QIODevice::ReadWrite) && big.resize(40 * 1024 * 1024));
+                }
+            }
+            QVERIFY(write(top.filePath(QStringLiteral("zzz-card/PRIVATE/AVCHD/BDMV/INDEX.BDM")), "INDX0200"));
+            QVERIFY(write(top.filePath(QStringLiteral("zzz-card/PRIVATE/AVCHD/BDMV/CLIPINF/00000.CPI")), "HDMV0200"));
+            QVERIFY(write(top.filePath(QStringLiteral("zzz-card/PRIVATE/AVCHD/BDMV/PLAYLIST/00000.MPL")), "MPLS0200"));
+
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), clips);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(countIn(relative(drop.path(), looked), QStringLiteral("zzz-card")), 0);
+            // So too read in the background, as a dropped folder is; the
+            // window says programs' files were left out.
+            looked.clear();
+            QStringList scanned;
+            const media::LeftOut leftOut =
+                media::scanPaths({drop.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+            QCOMPARE(relative(drop.path(), scanned), clips);
+            QVERIFY(leftOut.programs && !leftOut.unread);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+        }
+
+        // Among the packages past the reads, a folder of real clips (more
+        // than a program's source holds) is kept; tiny files there are
+        // judged by the packages beside them.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(codeTree(top, QStringLiteral("app"), 300));
+            const QString real = QStringLiteral("app/node_modules/zz-videos/take 1.") + type;
+            QVERIFY(top.mkpath(QStringLiteral("app/node_modules/zz-videos")));
+            QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/seek_gop10s.ts"), top.filePath(real)));
+            QVERIFY(QFileInfo(top.filePath(real)).size() >= media::kSharedNameFoldersJudgeMaxBytes);
+            QVERIFY(write(top.filePath(QStringLiteral("app/node_modules/zz-videos/tiny.") + type), piece));
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), QStringList{real});
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+        }
+
+        // A branch of clips among the packages read before the reads ran
+        // out: past them, packages and clips alike are kept at their
+        // names, as before, since the branches beside them don't agree.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QStringList clips;
+            for (int i = 1; i <= 3; ++i) {
+                clips << QStringLiteral("app/node_modules/aaa-clips/clip%1.%2").arg(i).arg(type);
+                QVERIFY(write(top.filePath(clips.last()), piece));
+            }
+            QVERIFY(codeTree(top, QStringLiteral("app"), 300));
+            QStringList later;
+            for (int i = 1; i <= 3; ++i) {
+                later << QStringLiteral("app/node_modules/zz-clips/clip%1.%2").arg(i).arg(type);
+                QVERIFY(write(top.filePath(later.last()), piece));
+            }
+            looked.clear();
+            const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(got.mid(0, 3), clips);
+            QCOMPARE(got.mid(got.size() - 3), later);
+            QVERIFY2(countIn(got, QStringLiteral("app/node_modules/pkg")) > 0, qPrintable(QString::number(got.size())));
+        }
+
+        // A folder whose looks proved nothing (clips only in the cloud,
+        // the drop's last two looks) keeps the rest of its clips at their
+        // names, as before: its own looks were all there was to go by.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            const int before = media::kMaxSharedNameLooksInAll - 2;
+            QVERIFY(codeTree(top, QStringLiteral("app"), before / int(modules.size())));
+            for (int i = 0; i < before % int(modules.size()); ++i)
+                QVERIFY(write(top.filePath(QStringLiteral("app/node_modules/pkgz/%1.%2").arg(modules[i], type)), source));
+            const QStringList clips = {"a.", "b.", "c.", "d."};
+            QStringList names;
+            for (const QString &clip : clips) {
+                names << QStringLiteral("app/node_modules/zz-cloud/") + clip + type;
+                QVERIFY(write(top.filePath(names.last()), piece));
+            }
+            cloudfiles::setForTest([](const QString &path) {
+                return path.contains(QLatin1String("/zz-cloud/a.")) || path.contains(QLatin1String("/zz-cloud/b."));
+            });
+            const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), names);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+        }
+
+        // A folder's own files are a branch beside its subfolders: a
+        // project's sources, then two folders of more, tell of a third.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            const int own = media::kMaxSharedNameLooksInAll - 4;
+            for (int i = 0; i < own; ++i) {
+                // Letters past "f" alone: no part of a name reads as a
+                // number or a hash (nameShape()), so each is a shape of its own.
+                const QString name = QStringLiteral("app/m") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
+                                     + QChar(u'g' + i % 20) + QLatin1Char('.') + type;
+                QVERIFY(write(top.filePath(name), source));
+            }
+            for (const char *dir : {"a", "b", "c"}) {
+                for (const QString &module : {QStringLiteral("index"), QStringLiteral("utils")})
+                    QVERIFY(write(top.filePath(QStringLiteral("app/%1/%2.%3").arg(QLatin1String(dir), module, type)), source));
+            }
+            looked.clear();
+            QCOMPARE(media::expandPaths({drop.path()}), QStringList());
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QVERIFY(!looked.contains(top.filePath(QStringLiteral("app/c/index.") + type)));
+        }
+    }
+
+    // Real media under 128 KB, walked after a big code tree spent all the
+    // drop's reads, beside three or more code folders: kept at its names,
+    // as before. A saved stream's pieces, a course's, a recorder's clips
+    // are a run of one name shape; tracker songs (.mod) beside Go tools'
+    // "go.mod" files are not TypeScript's. And only the nearest folder
+    // with reads judges: one higher up doesn't.
+    void realMediaBesideCodeTreesStaysPastAllReads()
+    {
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+                return false;
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        // A transport stream of `size` bytes: a sync byte each 188.
+        const auto tsOf = [](qint64 size) {
+            QByteArray out;
+            out.reserve(size);
+            while (out.size() < size)
+                out += QByteArray("\x47\x41\x00\x10", 4) + QByteArray(184, '\xff');
+            out.truncate(size);
+            return out;
+        };
+        // A ProTracker song: "M.K." at 1080.
+        const auto modOf = [](qint64 size) {
+            QByteArray out = QByteArray("space debris", 12) + QByteArray(8, '\0');
+            while (out.size() < 1080)
+                out += QByteArray("\x00\x10\x00\x40\x00\x00\x00\x01", 8);
+            out.truncate(1080);
+            out += "M.K.";
+            while (out.size() < size)
+                out += QByteArray("\x0c\x35\x10\x00", 4);
+            out.truncate(size);
+            return out;
+        };
+        const QByteArray source = "import { readFile } from 'node:fs/promises';\nexport const x = 1;\n";
+        const QByteArray declaration = "export declare function load(path: string): Promise<unknown>;\n";
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(path); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+        // A Node project: `src` sources, and `packages` packages of three
+        // modules and a declaration each.
+        const auto nodeProject = [&](const QDir &top, const QString &dir, int src, int packages) {
+            const QStringList words = {"app", "router", "store", "view", "api", "auth", "config", "main"};
+            for (int i = 0; i < src; ++i) {
+                if (!write(top.filePath(QStringLiteral("%1/src/%2%3.ts").arg(dir, words[i % words.size()]).arg(QChar(u'g' + i / 8))), source))
+                    return false;
+            }
+            for (int p = 0; p < packages; ++p) {
+                for (const char *module : {"client", "server", "utils"}) {
+                    if (!write(top.filePath(QStringLiteral("%1/node_modules/pkg%2/dist/%3.ts").arg(dir).arg(p).arg(QLatin1String(module))), source))
+                        return false;
+                }
+                if (!write(top.filePath(QStringLiteral("%1/node_modules/pkg%2/dist/index.d.ts").arg(dir).arg(p)), declaration))
+                    return false;
+            }
+            return true;
+        };
+        const auto pieces = [&](const QDir &top, const QString &dir, int n, qint64 size, qint64 other) {
+            QStringList names;
+            for (int i = 0; i < n; ++i) {
+                names << QStringLiteral("%1/seg%2.ts").arg(dir).arg(i, 5, 10, QLatin1Char('0'));
+                if (!write(top.filePath(names.last()), tsOf(i % 2 ? other : size)))
+                    return QStringList();
+            }
+            return names;
+        };
+        const auto sourcesIn = [](const QStringList &paths) {
+            return int(std::count_if(paths.begin(), paths.end(), [](const QString &p) { return p.contains(QLatin1String("node_modules/")); }));
+        };
+
+        // Downloads: two small projects, a big one that spends the reads,
+        // then a saved stream of pieces of 100 and 150 KB, and a course of
+        // 60 KB pieces in three lessons: all kept, the packages still out.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(nodeProject(top, QStringLiteral("a-site"), 12, 20));
+            QVERIFY(nodeProject(top, QStringLiteral("b-tool"), 12, 20));
+            QVERIFY(nodeProject(top, QStringLiteral("c-app"), 20, 400));
+            QStringList media;
+            for (int lesson = 1; lesson <= 3; ++lesson)
+                media += pieces(top, QStringLiteral("Course/lesson%1").arg(lesson), 12, 60 * 1024, 60 * 1024);
+            media += pieces(top, QStringLiteral("stream-capture"), 40, 100 * 1024, 150 * 1024);
+            QCOMPARE(media.size(), 3 * 12 + 40);
+            looked.clear();
+            const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(got.mid(got.size() - media.size()), media);
+            QCOMPARE(sourcesIn(got), 0);
+        }
+
+        // A work folder of three projects, then a day's recordings.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            QVERIFY(nodeProject(top, QStringLiteral("work/a-site"), 12, 20));
+            QVERIFY(nodeProject(top, QStringLiteral("work/b-tool"), 12, 20));
+            QVERIFY(nodeProject(top, QStringLiteral("work/c-app"), 20, 400));
+            QStringList recordings;
+            for (int i = 0; i < 12; ++i) {
+                recordings << QStringLiteral("work/d-recordings/2026-12-01 %1-%2.ts").arg(9 + i / 4, 2, 10, QLatin1Char('0')).arg(i % 4 * 15, 2, 10, QLatin1Char('0'));
+                QVERIFY(write(top.filePath(recordings.last()), tsOf(60 * 1024)));
+            }
+            looked.clear();
+            const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(got.mid(got.size() - recordings.size()), recordings);
+            QCOMPARE(sourcesIn(got), 0);
+        }
+
+        // A home folder: three Go tools (their "go.mod" read, and found a
+        // program's), a big project that spends the reads, then tracker songs.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            for (const char *tool : {"go-a", "go-b", "go-c"}) {
+                QVERIFY(write(top.filePath(QStringLiteral("%1/go.mod").arg(QLatin1String(tool))), "module example.com/tool\n\ngo 1.22\n"));
+                QVERIFY(nodeProject(top, QLatin1String(tool), 3, 0));
+            }
+            QVERIFY(nodeProject(top, QStringLiteral("j-big"), 10, 400));
+            QStringList songs;
+            for (int i = 0; i < 12; ++i) {
+                songs << QStringLiteral("Music/mods/song%1.mod").arg(QChar(u'g' + i));
+                QVERIFY(write(top.filePath(songs.last()), modOf(40 * 1024 + i * 5000)));
+            }
+            looked.clear();
+            const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(got.mid(got.size() - songs.size()), songs);
+            QCOMPARE(sourcesIn(got), 0);
+        }
+
+        // Only the nearest folder with reads judges: three small projects,
+        // then a folder whose one project spends the reads, then a few
+        // short clips of names of their own beside it. That folder has one
+        // branch of programs' files, not enough, and the drop's four above
+        // it don't count: the clips are kept.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            for (const char *dir : {"a", "b", "c"}) {
+                for (const char *module : {"index", "utils"})
+                    QVERIFY(write(top.filePath(QStringLiteral("%1/%2.ts").arg(QLatin1String(dir), QLatin1String(module))), source));
+            }
+            for (int i = 0; i < media::kMaxSharedNameLooksInAll; ++i) {
+                // Letters past "f" alone: each name a shape of its own (nameShape()).
+                const QString name = QStringLiteral("d/x/m") + QChar(u'g' + i / 400) + QChar(u'g' + i / 20 % 20)
+                                     + QChar(u'g' + i % 20) + QStringLiteral(".ts");
+                QVERIFY(write(top.filePath(name), source));
+            }
+            const QStringList clips = {"d/zz-clips/beach.ts", "d/zz-clips/garden.ts", "d/zz-clips/party.ts"};
+            for (const QString &clip : clips)
+                QVERIFY(write(top.filePath(clip), tsOf(60 * 1024)));
+            looked.clear();
+            const QStringList got = relative(drop.path(), media::expandPaths({drop.path()}));
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+            QCOMPARE(got.mid(got.size() - clips.size()), clips);
+        }
+    }
+
     // Named by themselves (opened, dropped, or given on the command line),
     // files whose names say they can't play are looked inside: a video
     // saved as .txt, a download still named ".part" play; a real text file
