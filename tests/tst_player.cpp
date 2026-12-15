@@ -5013,6 +5013,14 @@ private slots:
                    && out.write(all.mid(from, to - from)) == to - from;
         };
         QVERIFY(write(0, all.size() / 2));
+        // Last written 5 s ago: still a download (within 30 s), but one that
+        // has stood still longer than the stream waits (3 s), so mpv reads
+        // all there is as it opens, with no wait.
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-5), QFileDevice::FileModificationTime));
+        }
         QVERIFY(growingmkv::isStreamUrl(localstreams::routeFor(path).url));
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -5026,7 +5034,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
         QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 30 * 0.6,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
-        // mpv has read all there is (once the file stood still for 3 s).
+        // mpv has read all there is.
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
                                      .toMap()
                                      .value(QStringLiteral("eof"))
