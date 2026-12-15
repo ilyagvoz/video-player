@@ -3516,6 +3516,101 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isAtEnd() && player->position() < 1.5, 5000);
     }
 
+    // Previous (B) and Up go back past a file that can't play, to the one
+    // before it, as the list goes on past it forward: they bounced off it
+    // to the file they were pressed in, which started again from 0:00. With
+    // nothing before it, that file plays on where it was. A file's end still
+    // moves the list forward, also after a move back.
+    void previousGoesBackPastAFileThatCantPlay()
+    {
+        const auto brokenFile = [this](const char *name) {
+            const QString path = m_dir.path() + QLatin1Char('/') + QLatin1String(name);
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(QByteArray(4096, '\x5a')) != 4096)
+                return QString();
+            return path;
+        };
+        const QString one = brokenFile("damaged one.mp4");
+        const QString two = brokenFile("damaged two.mp4");
+        QVERIFY(!one.isEmpty() && !two.isEmpty());
+        MpvPlayer *player = m_window->player();
+        Playlist *list = m_window->playlist();
+        const QString shortClip = QStringLiteral("clip_160x90.mp4");   // 2 s
+        const QString longClip = QStringLiteral("clip_30s.mp4");
+        const auto playing = [player] { return QFileInfo(player->currentFile()).fileName(); };
+        // The last row's 30 s clip, loaded and paused at `at` s.
+        const auto lastRowAt = [&](double at) {
+            m_window->playRow(list->count() - 1);
+            QTRY_VERIFY_WITH_TIMEOUT(playing() == longClip && player->duration() > 25 && !player->isStarting(), 10000);
+            player->pause();
+            player->seek(at);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - at) < 0.5, 5000);
+        };
+
+        // Up, 12 s into the file after a damaged one: the file before that.
+        m_window->openFiles({data("clip_160x90.mp4"), one, data("clip_30s.mp4")});
+        QCOMPARE(names(list), QStringList({shortClip, QStringLiteral("damaged one.mp4"), longClip}));
+        lastRowAt(12);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTRY_VERIFY2_WITH_TIMEOUT(!loaded.isEmpty(), "nothing loaded after Up", 10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), shortClip);
+        QCOMPARE(list->currentIndex(), 0);
+        QVERIFY(!list->failureOf(one).isEmpty());   // tried, and said so
+
+        // That file's end moves the list forward, past the damaged file.
+        player->play();
+        loaded.clear();
+        QTRY_VERIFY2_WITH_TIMEOUT(!loaded.isEmpty(), "nothing loaded after the file's end", 10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), longClip);
+        QCOMPARE(list->currentIndex(), 2);
+
+        // B, at the start of the file after two damaged ones in a row: past
+        // both.
+        m_window->openFiles({data("clip_160x90.mp4"), one, two, data("clip_30s.mp4")});
+        QCOMPARE(names(list),
+                 QStringList({shortClip, QStringLiteral("damaged one.mp4"), QStringLiteral("damaged two.mp4"), longClip}));
+        lastRowAt(1);
+        loaded.clear();
+        QTest::keyClick(m_window.get(), Qt::Key_B);
+        QTRY_VERIFY2_WITH_TIMEOUT(!loaded.isEmpty(), "nothing loaded after B", 10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), shortClip);
+        QCOMPARE(list->currentIndex(), 0);
+        QVERIFY(!list->failureOf(one).isEmpty() && !list->failureOf(two).isEmpty());
+
+        // The damaged file first in the list: Up stays in the file it was
+        // pressed in, where it was, still paused.
+        m_window->openFiles({one, data("clip_30s.mp4")});
+        QCOMPARE(names(list), QStringList({QStringLiteral("damaged one.mp4"), longClip}));
+        lastRowAt(12);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        loaded.clear();
+        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTRY_VERIFY2_WITH_TIMEOUT(!failed.isEmpty() && !loaded.isEmpty(), "Up didn't try the damaged file and come back",
+                                  10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), longClip);
+        QCOMPARE(list->currentIndex(), 1);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 1,
+                                  qPrintable(QStringLiteral("back at %1 s, not at 12 s").arg(player->position())), 5000);
+        QVERIFY(player->isPaused());
+
+        // Up twice, the second before the first file has loaded: one move
+        // back, from the file it started in, and back there where it was.
+        m_window->openFiles({one, data("clip_160x90.mp4"), data("clip_30s.mp4")});
+        QCOMPARE(names(list), QStringList({QStringLiteral("damaged one.mp4"), shortClip, longClip}));
+        lastRowAt(12);
+        failed.clear();
+        loaded.clear();
+        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTest::keyClick(m_window.get(), Qt::Key_Up);
+        QTRY_VERIFY2_WITH_TIMEOUT(!failed.isEmpty() && !loaded.isEmpty(), "Up didn't try the damaged file and come back",
+                                  10000);
+        QCOMPARE(QFileInfo(loaded.first().first().toString()).fileName(), longClip);
+        QCOMPARE(list->currentIndex(), 2);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 1,
+                                  qPrintable(QStringLiteral("back at %1 s, not at 12 s").arg(player->position())), 5000);
+    }
+
     void altEnterInThePlaylistIsFullscreen()
     {
 #ifdef Q_OS_MACOS

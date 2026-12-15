@@ -457,6 +457,19 @@ private:
     /// passed: a Next, Previous or Up pressed now was meant in the file
     /// that ended, pressed in its last moment.
     bool movingOnByItself() const;
+    /// Where a move back (Previous, B, Up) starts from: the current row, and
+    /// whether its file plays, or is about to, and where it stands.
+    struct MoveBack;
+    MoveBack moveBackFrom() const;
+    /// The current file, just made current by a move back that started at
+    /// `from`, plays: remembered as such until it has loaded, so a file that
+    /// can't play passes the move on back (moveOnBack()), not forward.
+    void playCurrentBack(MoveBack from);
+    /// The file `failed` can't play. If a move back asked for it, the move
+    /// goes on to the file before it; with none, back where it started, as
+    /// it stood there, not from 0:00. False if no move back asked for it:
+    /// the list then goes on forward, as at any file's end.
+    bool moveOnBack(const QString &failed);
     /// A scripted run (--exit-on-end) at the end of its list: says so in the
     /// log (packaging/macos/finder-open-test.sh, which can't see the exit
     /// code, looks for the line), then quits, with 1 if any file failed.
@@ -650,6 +663,19 @@ private:
         QElapsedTimer since;
     };
     MoveAfterEnd m_afterEnd;
+    // playCurrentBack(): the file a move back asked for, and where the move
+    // started (moveBackFrom()). A file the list moved past, or that has
+    // loaded, ends it: an end after that moves forward as ever.
+    struct MoveBack
+    {
+        QString to;
+        QString from;        // the file it started on, and its row then
+        int fromRow = -1;
+        bool playing = false;   // that file played, or was asked for
+        double fromAt = 0.0;    // where it stood
+        bool paused = false;
+    };
+    MoveBack m_back;
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     double m_comebackVolume = 100.0;   // the last level above 0 that stood (toggleMute())
     bool m_wasMaximized = false;
