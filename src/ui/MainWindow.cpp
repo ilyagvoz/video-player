@@ -2599,19 +2599,21 @@ void MainWindow::onFileIncomplete(const QString &path)
     showCutShort(path);
 }
 
-void MainWindow::onWaitingForDownload(bool waiting)
+void MainWindow::onWaitingForDownload(bool waiting, bool atEnd)
 {
     // Playback has caught up with a file still being written (a download
     // or a copy): it waits for more, picture and time standing still, and
     // plays on as more comes (MpvPlayer::isWaitingForDownload()). Said for
     // as long as it waits; once it stops growing, it ends there as cut
-    // short (onFileIncomplete()).
+    // short (onFileIncomplete()). Or, short of the end of one that has
+    // just come whole, mpv makes sure it has ended (atEnd), for a moment.
     if (!waiting) {
         m_controls->endMessage(std::exchange(m_waitingMessage, QString()));
         return;
     }
     const QString name = QFileInfo(m_player->currentFile()).fileName();
-    m_waitingMessage = tr("Waiting for more of %1 to download").arg(name);
+    m_waitingMessage = atEnd ? tr("Making sure %1 has finished downloading").arg(name)
+                             : tr("Waiting for more of %1 to download").arg(name);
     m_controls->showMessage(m_waitingMessage, kWaitingForDownloadMessageMs, name);
 }
 

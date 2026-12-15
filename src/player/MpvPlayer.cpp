@@ -2237,6 +2237,7 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
         m_durationOverride = -1;
         m_cutGrowthTimer->stop();
         limitReadAhead(false);
+        m_cameWhole = true;
         readToTheEnd();
         mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
         return;
@@ -2323,6 +2324,7 @@ void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, q
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
         limitReadAhead(false);
+        m_cameWhole = true;
         readToTheEnd();
         setDurationOverride(std::max(seconds, m_position));
         return;
@@ -2443,12 +2445,13 @@ void MpvPlayer::onDownloadEdge()
         sayWaitingForDownload(true);
 }
 
-void MpvPlayer::sayWaitingForDownload(bool waiting)
+void MpvPlayer::sayWaitingForDownload(bool waiting, bool atEnd)
 {
     if (waiting)
         m_waitingSaidAt = position();
+    m_waitingForEnd = waiting && atEnd;
     if (std::exchange(m_saidWaiting, waiting) != waiting)
-        emit waitingForDownloadChanged(waiting);
+        emit waitingForDownloadChanged(waiting, m_waitingForEnd);
 }
 
 void MpvPlayer::readToTheEnd()
@@ -2458,6 +2461,10 @@ void MpvPlayer::readToTheEnd()
     // ahead now, it does so while playback goes on, not stopped short of
     // that end, still (as mpv found it, playing what it had read).
     setMpvProperty(QStringLiteral("file-local-options/demuxer-readahead-secs"), kCacheWaitReadAheadSeconds);
+    // Standing still already, short of that end (mpv's cache met it before
+    // this look found the file whole): said now (onPausedForCache()).
+    if (m_pausedForCache)
+        onPausedForCache(true);
 }
 
 void MpvPlayer::onPausedForCache(bool paused)
@@ -2472,14 +2479,32 @@ void MpvPlayer::onPausedForCache(bool paused)
     // few seconds are in, as at the edge (waitForCache()), and says it
     // waits: fewer, longer stops, each one said. The word goes as playback
     // moves on (applyTimePos()), or now if it stands still (paused).
+    //
+    // A download that is whole now stands still too, short of its end, if
+    // playback comes near that end within seconds of the file being whole:
+    // mpv's reader, which saw it grow, waits 2 s at that end each time it
+    // meets it, before it takes it as the end (an AVI's reader meets it
+    // twice: 4 s), and mpv's decoders give their last moment only then.
+    // Reading ahead (readToTheEnd()) can't make up for that wait, and no
+    // option of mpv's ends it, so it is said: mpv makes sure the download
+    // has ended (isWaitingForDownloadEnd()). The word goes as mpv plays on.
+    m_pausedForCache = paused;
     if (!paused) {
         waitForCache(false);
-        if (m_saidWaiting && m_paused && !m_waitingAtEdge)
+        if (m_saidWaiting && !m_waitingAtEdge && (m_paused || m_waitingForEnd))
             sayWaitingForDownload(false);
         return;
     }
-    if (m_cacheWaitReadAhead >= 0 || (m_cutShortStated < 0 && m_soundCutStated < 0)
-        || m_grewLooks < kStillComingLooks)
+    const bool whole = m_cutShortStated < 0 && m_soundCutStated < 0;
+    if (whole && m_cameWhole && !m_saidWaiting && !m_waitingAtEdge && m_duration > 0
+        && m_duration - m_position <= kCacheWaitReadAheadSeconds) {
+        qInfo("mpv: playback has caught up with what mpv read of a download that is whole now (%.1f s of %.1f s): "
+              "it waits for mpv's reader to take the end as the end",
+              m_position, m_duration);
+        sayWaitingForDownload(true, true);
+        return;
+    }
+    if (m_cacheWaitReadAhead >= 0 || whole || m_grewLooks < kStillComingLooks)
         return;
     qInfo("mpv: playback has caught up with what mpv read of a file still being written (%.1f s): it waits until "
           "%.0f s more are in",
@@ -3488,6 +3513,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_grownTo = 0;
         m_grewLooks = 0;
         m_grewClock.invalidate();
+        m_pausedForCache = false;
+        m_cameWhole = false;
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
