@@ -458,6 +458,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
+    connect(m_player, &MpvPlayer::positionChanged, this, &MainWindow::onPlayedSince);
     connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
     connect(m_player, &MpvPlayer::fileIncomplete, this, &MainWindow::onFileIncomplete);
@@ -1912,12 +1913,13 @@ void MainWindow::playPrevious()
         // that file below: more than 3 s in, it plays again from its start;
         // else the file before it, if there is one.
         const double endedAt = m_afterEnd.fromAt;
+        const MoveBack from = moveBackFrom();
         m_afterEnd = {};
         if (!m_playlist->previous())
             return;
         if (endedAt <= kRestartThreshold)
             m_playlist->previous();
-        playCurrent();
+        playCurrentBack(from);
         return;
     }
     const bool loaded = !m_player->isIdle();
@@ -1925,8 +1927,9 @@ void MainWindow::playPrevious()
         // The list has finished on the last file's last frame: Previous
         // plays the file before it at once, as it would have while that
         // file played its last seconds. A single file plays again.
+        const MoveBack from = moveBackFrom();
         if (m_playlist->previous())
-            playCurrent();
+            playCurrentBack(from);
         else
             playFromStart();
         return;
@@ -1938,8 +1941,9 @@ void MainWindow::playPrevious()
             playFromStart();
         return;
     }
+    const MoveBack from = moveBackFrom();
     if (m_playlist->previous()) {
-        playCurrent();
+        playCurrentBack(from);
         return;
     }
     if (loaded) {
@@ -1956,14 +1960,16 @@ void MainWindow::playPreviousItem()
     if (movingOnByItself()) {
         // Meant in the file that just ended: the item before that one. With
         // none, the list goes on as it was.
+        const MoveBack from = moveBackFrom();
         m_afterEnd = {};
         const int ended = m_playlist->currentIndex() - 1;
         if (ended > 0 && m_playlist->setCurrentIndex(ended - 1))
-            playCurrent();
+            playCurrentBack(from);
         return;
     }
+    const MoveBack from = moveBackFrom();
     if (m_playlist->previous())
-        playCurrent();
+        playCurrentBack(from);
 }
 
 void MainWindow::playFromStart()
@@ -2359,6 +2365,8 @@ void MainWindow::playCurrent()
     // Whatever asks for a file now, it is not the list moving on by itself
     // (playCurrentAfterEnd() says so again after this).
     m_afterEnd = {};
+    // Nor a move back (playCurrentBack() says so again after this).
+    m_back = {};
     // A check on the file before is of no use now.
     ++m_goneCheck;
     m_goneCheckPath.clear();
@@ -2417,13 +2425,17 @@ void MainWindow::waitForDownload(const QString &path)
             endDownloadWait();   // the list was replaced, and its new files are still to come
             return;
         }
-        // Undo's way back into it (undoClear()), which playCurrent() drops.
+        // Undo's way back into it (undoClear()), and a move back that asked
+        // for it (playCurrentBack()), which playCurrent() drops: it may
+        // still turn out not to play.
         const double resumeAt = m_resumeAt;
         const QString resumePath = m_resumePath;
+        MoveBack back = m_back;
         const bool paused = m_player->isPaused();
         playCurrent();
         m_resumeAt = resumeAt;
         m_resumePath = resumePath;
+        m_back = std::move(back);
         if (paused)
             m_player->pause();
     });
@@ -2432,7 +2444,8 @@ void MainWindow::waitForDownload(const QString &path)
         m_loadPending = false;
         onLoadFailed(path, tr("it couldn't be downloaded (%1)").arg(why));
         settleIfIdle();
-        advanceOrFinish();
+        if (!moveOnBack(path))
+            advanceOrFinish();
     });
     const QString name = QFileInfo(path).fileName();
     setWindowTitle(tr("%1 — Video Player").arg(name));
@@ -2509,6 +2522,92 @@ bool MainWindow::movingOnByItself() const
            && row > 0 && m_playlist->fileAt(row - 1) == m_afterEnd.from;
 }
 
+MainWindow::MoveBack MainWindow::moveBackFrom() const
+{
+    MoveBack from;
+    from.fromRow = m_playlist->currentIndex();
+    from.from = m_playlist->current();
+    if (!m_back.to.isEmpty() && m_back.to == from.from && m_loadPending) {
+        // A move back still on its way (Up pressed twice in a row): where
+        // that one started, if it has to go back there.
+        from = m_back;
+        from.to.clear();
+        return from;
+    }
+    // Its file plays, or is asked for and on its way (the list moving on by
+    // itself, a Next just pressed): back there, it plays again. Not one
+    // that is stopped, or that couldn't play: that stays so.
+    if (m_player->requestedFile() == from.from && (m_loadPending || !m_player->isIdle())) {
+        from.playing = true;
+        from.paused = m_player->isPaused();
+        // Where it stands, once it has loaded (until then the place is
+        // the last file's).
+        if (!m_loadPending && m_player->currentFile() == from.from)
+            from.fromAt = m_player->position();
+    }
+    return from;
+}
+
+void MainWindow::playCurrentBack(MoveBack from)
+{
+    playCurrent();
+    if (!m_loadPending)
+        return;   // nothing was asked for (waiting for a download is asked)
+    from.to = m_playlist->current();
+    m_back = std::move(from);
+}
+
+bool MainWindow::moveOnBack(const QString &failed)
+{
+    if (m_back.to.isEmpty() || m_back.to != failed || m_playlist->current() != failed)
+        return false;
+    const MoveBack back = std::exchange(m_back, {});
+    if (m_playlist->previous()) {
+        // The file before it: the move goes on, from the same start, past
+        // as many in a row as can't play.
+        qInfo("Going back past %s, which can't play", qPrintable(failed));
+        playCurrentBack(back);
+        return true;
+    }
+    // The first file of the list: back where the move started. Rows may
+    // have moved meanwhile: the same file, where it is now.
+    int row = back.fromRow;
+    if (m_playlist->fileAt(row) != back.from)
+        row = int(m_playlist->files().indexOf(back.from));
+    if (row < 0 || row == m_playlist->currentIndex())
+        return false;   // gone from the list: on from here, as ever
+    qInfo("Nothing before %s, which can't play: back to %s", qPrintable(failed), qPrintable(back.from));
+    m_playlist->setCurrentIndex(row);
+    if (!back.playing) {
+        // It was stopped there, and stays so: the screen says of it again.
+        updateTitle();
+        updatePictureState();
+        return true;
+    }
+    playCurrent();
+    // Set after playCurrent(), which drops any earlier way back: where it
+    // stood, as Undo does (onFileLoaded()), and paused if it was.
+    if (back.fromAt > 0) {
+        m_resumeAt = back.fromAt;
+        m_resumePath = back.from;
+    }
+    if (back.paused)
+        m_player->pause();
+    return true;
+}
+
+void MainWindow::onPlayedSince(double seconds)
+{
+    // The file a move back asked for plays: its time has moved. Any end of
+    // it from now on, even a failure part way in, moves forward, as at any
+    // file's end. (Only its own time: until it has loaded, the time said
+    // may still be the last file's.)
+    if (m_back.to.isEmpty() || seconds <= 0 || m_loadPending || m_player->isStarting()
+        || m_player->currentFile() != m_back.to)
+        return;
+    m_back = {};
+}
+
 void MainWindow::advanceOrFinish()
 {
     const QString ended = m_playlist->current();
@@ -2539,6 +2638,9 @@ void MainWindow::onFileLoaded(const QString &path)
     if (m_player->isStarting())
         return;
     m_loadPending = false;
+    // A move back that asked for it holds on (onPlayedSince()): a file can
+    // open and still hold nothing to play, as a download cut off after its
+    // index, which then fails.
     m_playlist->clearFailed(path);   // it plays after all
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
@@ -2648,6 +2750,10 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     if (reason != MpvPlayer::EndReason::Eof && reason != MpvPlayer::EndReason::Error)
         return;
     if (!ofCurrent)
+        return;
+    // Opened by a move back and can't play: the move goes on back, past it
+    // (the files after it that may be gone too say nothing of that way).
+    if (reason == MpvPlayer::EndReason::Error && moveOnBack(path))
         return;
     if (!m_goneCheckPath.isEmpty() && m_goneCheckPath == path) {
         // It may be no longer there, and the files after it with it: the
