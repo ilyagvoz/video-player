@@ -34,6 +34,8 @@ add_library(vp_core_parts OBJECT
     player/EndPlace.h
     player/EngineClose.cpp
     player/EngineClose.h
+    player/GrowingMatroska.cpp
+    player/GrowingMatroska.h
     player/LocalStreams.cpp
     player/LocalStreams.h
     player/MatroskaStart.cpp

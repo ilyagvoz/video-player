@@ -1,0 +1,116 @@
+#pragma once
+
+#include <QString>
+
+class QIODevice;
+struct mpv_handle;
+
+/// Matroska and WebM files still being written (a download or a copy that
+/// comes in as it plays), read through a stream of the app's own
+/// ("vpgrowmkv://", mpv's stream_cb API) that hands mpv only whole parts of
+/// the file, and waits at their end for more while the file still grows.
+///
+/// mpv's own reader waits 2 s at the end of a file that grows, and then
+/// takes what it has for the end. A download written in pieces 2 s or more
+/// apart (one every 2 s at 0.6 times the playing speed) met that end in the
+/// middle of a cluster, the part of the file that holds a few seconds of
+/// picture and sound: mpv's Matroska reader had read half a frame, and when
+/// the rest came it read on from the middle of it, took that for damage
+/// ("Corrupt file detected. Trying to resync"), and skipped to the next
+/// cluster. Playback jumped seconds ahead 4-5 times a minute, its sound's
+/// times jumped with it, it stood still 23 times without a word, and it
+/// ended a second short, told as cut short, though the whole file had come
+/// (mpv 0.37; mpv alone does the same). Pieces 0.5 s or 1 s apart never let
+/// mpv's 2 s wait run out, and other formats are read on at that end
+/// (MpvPlayer::onDownloadEdge()).
+///
+/// Through this stream mpv reads up to the end of the last whole top-level
+/// element (a cluster, as written, with its size: a download of any
+/// Matroska file; in a cluster of no stated size, written live, the end of
+/// its last whole frame), and there the read waits while the file still
+/// grows. mpv's playback meanwhile waits for it (its paused-for-cache,
+/// which the player says, MpvPlayer::onPausedForCache()). Once the file has
+/// not grown for kStillComingMs, all of it can be read, and its end is the
+/// end: as mpv's own reader takes it, a stalled download is met as an edge
+/// (MpvPlayer::onDownloadEdge()). Once its Segment is all there, its end
+/// is the end at once, with no wait. A seek of the player's ends a wait at
+/// once (wake()), so the seek doesn't wait for the next cluster; mpv's stop
+/// ends it too (the stream's cancel).
+///
+/// Only a file that states more than it holds (its Segment, of a size it
+/// states, ends past the file's end) and was written to within the last
+/// 30 s goes through it (isStillBeingWritten()); a whole file, or one cut
+/// short long ago, is read by mpv as before. The file on disk is never
+/// changed.
+namespace growingmkv {
+
+/// How long a file still being written may go without growing and still
+/// count as coming: a little more than the 2 s between the pieces of the
+/// download above. Past it, the stream lets mpv read all there is, and its
+/// end (a download that stopped). MpvPlayer's looks at a growing file
+/// count it as still coming as long (afterGrowthLook()).
+constexpr int kStillComingMs = 3000;
+
+/// How long ago a file may last have been written to and still be in
+/// the middle of being written as it opens (MpvPlayer's kDownloadStallMs).
+constexpr int kWrittenWithinMs = 30000;
+
+/// Where the whole parts of a Matroska file end, read as it grows: the
+/// EBML header, the Segment's header, then its top-level elements (each
+/// cluster, the cues, tags, ...) one after another, each counted once
+/// all its bytes are there; in a cluster of no stated size, its frames
+/// (and its other elements) one by one. update() reads on from where the
+/// last call stopped, the headers alone, never the frames.
+class WholeParts
+{
+public:
+    /// Reads on in `file` (`size` bytes long now), at most `maxElements`
+    /// headers, and returns where its whole part ends.
+    qint64 update(QIODevice &file, qint64 size, int maxElements = 4096);
+
+    /// Where the whole part ends, as the last update() found it.
+    qint64 wholeTo() const { return m_wholeTo; }
+
+    /// True once the file is all there (its Segment, of a size it states,
+    /// ends within it), or isn't Matroska as this reads it (not EBML, a
+    /// top-level element it doesn't know, a size that can't be): all of it
+    /// counts as whole then, as mpv's own reader takes a file.
+    bool allCounts() const { return m_state == State::Done || m_state == State::Lost; }
+
+    /// True once the file is all there, as allCounts() says: its end is
+    /// the end, though it grew a moment ago (not so a file this can't read).
+    bool isAllThere() const { return m_state == State::Done; }
+
+private:
+    enum class State { Header, Segment, Top, InCluster, Done, Lost };
+    State m_state = State::Header;
+    qint64 m_next = 0;          // where the next element to look at starts
+    qint64 m_wholeTo = 0;       // where the last whole one ends
+    qint64 m_segmentEnd = -1;   // where the Segment ends; -1: no size stated
+};
+
+/// Whether the Matroska or WebM file at `path` is still being written:
+/// its Segment, of a size it states, ends past the file's end, and the
+/// file was written to within kWrittenWithinMs. Reads its first headers,
+/// a few bytes each, itself: not as a look of MediaLength.h's, which a
+/// test may hold up (tst_player cutShortLengthFoundAfterNextIsNotShown).
+/// Never call it on the window's thread (a slow drive).
+bool isStillBeingWritten(const QString &path);
+
+/// Registers the "vpgrowmkv" protocol on this mpv core (call once). False
+/// if libmpv refused.
+bool registerProtocol(mpv_handle *mpv);
+
+/// The URL to hand mpv's loadfile for the file at `path`.
+QString streamUrl(const QString &path);
+
+/// True if mpv opened `url` (its stream-open-filename) through this stream.
+bool isStreamUrl(const QString &url);
+
+/// A seek of the player's on this mpv core is coming: a read of its
+/// stream that waits for more of the file returns now, at the end of a
+/// whole part (mpv's reader takes that as an end, which the seek then
+/// clears), so the seek doesn't wait for the next cluster to come.
+void wake(mpv_handle *mpv);
+
+} // namespace growingmkv

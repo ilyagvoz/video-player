@@ -788,7 +788,7 @@ private:
     double m_cacheWaitReadAhead = -1;     // waiting for mpv's cache (onPausedForCache()): its read-ahead before; < 0: not
     qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
     qint64 m_grownTo = 0;                 // the biggest a look found the file (afterGrowthLook())
-    int m_grewLooks = 0;                  // looks in a row that found it bigger
+    int m_grewLooks = 0;                  // looks that found it bigger, none not for long between (afterGrowthLook())
     QElapsedTimer m_grewClock;            // since a look found it bigger (invalid: none has)
     double m_cacheSeconds = 3600000;      // mpv's cache-secs, as for any file
     bool m_durationEstimated = false;

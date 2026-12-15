@@ -4,10 +4,16 @@
 // VVC sample of tests/formats, whose first 0.92 s mpv skipped, and
 // FFmpeg-made Matroska files of the test data, which start right. No
 // display or libmpv: tests/formats plays the VVC file.
+// And how much of a Matroska file still being written is whole
+// (src/player/GrowingMatroska.h), at each length it grows to.
 
+#include "player/GrowingMatroska.h"
 #include "player/MatroskaStart.h"
 
 #include <QBuffer>
+#include <QDateTime>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 
 using namespace mkvstart;
@@ -80,6 +86,45 @@ QByteArray matroska(quint32 clusterTime, const QList<qint16> &times, quint32 sca
     return ebml + element(0x18538067, info + tracks + cluster + next);
 }
 
+/// An element of no stated size (a Segment or cluster written live): its
+/// header alone, its body following.
+QByteArray openElement(quint32 id)
+{
+    QByteArray b;
+    for (int shift = 24; shift >= 0; shift -= 8)
+        b += char(id >> shift);
+    return b + QByteArray("\x01\xFF\xFF\xFF\xFF\xFF\xFF\xFF", 8);
+}
+
+/// growingmkv::WholeParts on `file` cut to each length, looked at afresh,
+/// and on the file growing a byte at a time, read on from where the last
+/// look stopped: each gives the last of `ends` that the length reaches (0
+/// before the first). Then the whole file: all of it, and allCounts()
+/// and isAllThere() as `whole` says.
+void checkWholeParts(const QByteArray &file, const QList<qint64> &ends, bool whole)
+{
+    QBuffer buffer;
+    buffer.setData(file);
+    QVERIFY(buffer.open(QIODevice::ReadOnly));
+    growingmkv::WholeParts growing;
+    for (qint64 size = 0; size < file.size(); ++size) {
+        qint64 expected = 0;
+        for (qint64 end : ends) {
+            if (end <= size)
+                expected = end;
+        }
+        growingmkv::WholeParts fresh;
+        const QByteArray at = QByteArray::number(size);
+        QVERIFY2(fresh.update(buffer, size) == expected, at.constData());
+        QVERIFY2(!fresh.allCounts(), at.constData());
+        QVERIFY2(growing.update(buffer, size) == expected, at.constData());
+        QVERIFY2(!growing.allCounts(), at.constData());
+    }
+    QCOMPARE(growing.update(buffer, file.size()), qint64(file.size()));
+    QCOMPARE(growing.allCounts(), whole);
+    QCOMPARE(growing.isAllThere(), whole);
+}
+
 bool late(const QByteArray &bytes)
 {
     QBuffer buffer;
@@ -137,6 +182,127 @@ private slots:
         QByteArray bad = whole;
         bad.replace(QByteArray("\x1F\x43\xB6\x75", 4), QByteArray("\x1F\x43\xB6\x75\x08", 5));
         late(bad);
+    }
+
+    // A Matroska file still being written (GrowingMatroska.h): at each
+    // length, mpv may read up to the end of the last top-level element that
+    // is all there (the EBML header, the Segment's header, each element in
+    // it), and in a cluster of no stated size (written live), up to the end
+    // of its last whole frame. Not into a part still being written: mpv's
+    // Matroska reader took the rest of one for damage, as it came, and
+    // skipped to the next cluster.
+    void growingFileWholeParts()
+    {
+        const QByteArray ebml = element(0x1A45DFA3, element(0x4282, "matroska"));
+        const QByteArray info = element(0x1549A966, uintElement(0x2AD7B1, 1000000));
+        const QByteArray tracks = element(0x1654AE6B, element(0xAE, uintElement(0xD7, 1) + uintElement(0x83, 1)));
+        const QByteArray first = element(0x1F43B675, uintElement(0xE7, 0) + element(0xA3, blockBody(0))
+                                                         + element(0xA3, blockBody(40)));
+        const QByteArray second = element(0x1F43B675, uintElement(0xE7, 1000) + element(0xA3, blockBody(0)));
+        const QByteArray cues = element(0x1C53BB6B, QByteArray(20, '\x11'));
+        const QByteArray voids = element(0xEC, QByteArray(6, '\0'));
+        // A download of a whole file: each element's size stated. All of it
+        // once whole, and allCounts().
+        {
+            const QList<QByteArray> parts{info, tracks, voids, first, second, cues};
+            const QByteArray file = ebml + element(0x18538067, parts.join());
+            QList<qint64> ends{ebml.size(), ebml.size() + 12};
+            for (const QByteArray &p : parts)
+                ends << ends.last() + p.size();
+            checkWholeParts(file, ends, true);
+        }
+        // Written live: the Segment and a cluster of no stated size, then a
+        // cluster of a size it states. Each frame of the open cluster on its
+        // own, and the next cluster only whole; never allCounts(): its end
+        // isn't known.
+        {
+            const QByteArray stamp = uintElement(0xE7, 0);
+            const QByteArray a = element(0xA3, blockBody(0));
+            const QByteArray b = element(0xA0, uintElement(0xFB, 0) + element(0xA1, blockBody(40)));
+            const QByteArray file = ebml + openElement(0x18538067) + info + tracks + openElement(0x1F43B675) + stamp
+                                    + a + b + second;
+            QList<qint64> ends{ebml.size(), ebml.size() + 12};
+            for (const QByteArray &p : {info, tracks, QByteArray(12, ' '), stamp, a, b, second})
+                ends << ends.last() + p.size();
+            checkWholeParts(file, ends, false);
+        }
+        // Not Matroska as it reads, past the first cluster: what came
+        // before, then all of it (as mpv's own reader takes a file), however
+        // it grows.
+        {
+            const QByteArray head = ebml + element(0x18538067, info + tracks + first + second);
+            for (const QByteArray &junk : {QByteArray(16, '\0'),   // an ID can't start with a zero byte
+                                           element(0x4282, "x"),     // not a top-level element
+                                           ebml}) {                  // a second file's start
+                QByteArray file = head;
+                file.insert(ebml.size() + 12 + info.size() + tracks.size() + first.size(), junk);
+                QBuffer buffer;
+                buffer.setData(file);
+                QVERIFY(buffer.open(QIODevice::ReadOnly));
+                growingmkv::WholeParts parts;
+                const qint64 whole = ebml.size() + 12 + info.size() + tracks.size() + first.size();
+                QCOMPARE(parts.update(buffer, whole + junk.size()), whole);
+                QVERIFY(parts.allCounts());
+            }
+            // A cluster that runs past the Segment's end.
+            QByteArray file = head;
+            file.replace(ebml.size() + 12 + info.size() + tracks.size() + 4, 8, vintSize(1000000));
+            QBuffer buffer;
+            buffer.setData(file);
+            QVERIFY(buffer.open(QIODevice::ReadOnly));
+            growingmkv::WholeParts parts;
+            QCOMPARE(parts.update(buffer, file.size()), qint64(ebml.size() + 12 + info.size() + tracks.size()));
+            QVERIFY(parts.allCounts());
+            QVERIFY(!parts.isAllThere());
+            // Not Matroska at all.
+            buffer.close();
+            buffer.setData(QByteArray("RIFF\0\0\0\0WAVEfmt ", 16));
+            QVERIFY(buffer.open(QIODevice::ReadOnly));
+            growingmkv::WholeParts wav;
+            QCOMPARE(wav.update(buffer, 16), qint64(0));
+            QVERIFY(wav.allCounts());
+            QVERIFY(!wav.isAllThere());
+        }
+    }
+
+    // Which files go through the stream: Matroska still being written (its
+    // Segment states more than the file holds, and it was written to
+    // within the last 30 s). Not a whole file, a live recording (a Segment
+    // of no stated size: its end can't be told), one cut long ago, or
+    // another format.
+    void stillBeingWritten()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto file = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile out(path);
+            if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        const QByteArray ebml = element(0x1A45DFA3, element(0x4282, "matroska"));
+        const QByteArray body = element(0x1549A966, uintElement(0x2AD7B1, 1000000))
+                                + element(0x1F43B675, uintElement(0xE7, 0) + element(0xA3, blockBody(0)));
+        const QByteArray whole = ebml + element(0x18538067, body);
+        const QByteArray voids = element(0xEC, QByteArray(6, '\0'));
+        const QString cut = file(QStringLiteral("cut.mkv"), whole.left(whole.size() - 3));
+        QVERIFY(growingmkv::isStillBeingWritten(cut));
+        QVERIFY(growingmkv::isStillBeingWritten(
+            file(QStringLiteral("void.webm"), ebml + voids + element(0x18538067, body).chopped(3))));
+        QVERIFY(!growingmkv::isStillBeingWritten(file(QStringLiteral("whole.mkv"), whole)));
+        QVERIFY(!growingmkv::isStillBeingWritten(file(QStringLiteral("live.mkv"), ebml + openElement(0x18538067) + body)));
+        QVERIFY(!growingmkv::isStillBeingWritten(file(QStringLiteral("wav.mkv"), QByteArray("RIFF\0\0\0\0WAVEfmt ", 16))));
+        QVERIFY(!growingmkv::isStillBeingWritten(file(QStringLiteral("header.mkv"), ebml.left(ebml.size() - 2))));
+        QVERIFY(!growingmkv::isStillBeingWritten(dir.filePath(QStringLiteral("none.mkv"))));
+        // The same cut file, last written a minute ago: a download that
+        // stopped, or a copy cut short, read by mpv as any file.
+        {
+            QFile old(cut);
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
+        }
+        QVERIFY(!growingmkv::isStillBeingWritten(cut));
     }
 
     void realFiles()

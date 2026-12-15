@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/DiskLooks.h"
+#include "player/GrowingMatroska.h"
 #include "player/MatroskaStart.h"
 #include "player/PlaybackPolicy.h"
 #include "player/Ra144TimeFix.h"
@@ -111,8 +112,14 @@ Route routeFor(const QString &path)
         route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in raw IAMF
     if (containercrop::mayHaveCrop(path))
         route.crop = containercrop::cropOf(path);
-    if (mkvstart::isMatroskaFileName(path))
+    if (mkvstart::isMatroskaFileName(path)) {
         route.mkvStartAtZero = mkvstart::startsLateFile(path);
+        // Still being written (a download that comes in as it plays): read
+        // a whole cluster at a time, waiting at the end of what has come
+        // (GrowingMatroska.h).
+        if (route.url.isEmpty() && growingmkv::isStillBeingWritten(path))
+            route.url = growingmkv::streamUrl(path);
+    }
     if (isRawDiracFileName(path))
         route.ignoreTimes = isRawDirac(path, &route.frameRate);
     if (isOggSoundFileName(path) && isChainedOgg(path)) {

@@ -6,6 +6,7 @@
 #include "HoldMpv.h"
 #include "Skip.h"
 #include "player/CloudFiles.h"
+#include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
@@ -5326,6 +5327,195 @@ private slots:
             QVERIFY2(c.playedOnTo - c.stoppedAt >= 4, c.file);
             QVERIFY2(c.wordStayed.isEmpty(), qPrintable(c.wordStayed));
         }
+    }
+
+    // A Matroska film downloaded in pieces seconds apart, longer than mpv's
+    // reader waits at the end of a file that grows (2 s), and slower than it
+    // plays: nothing skipped, each stop says it waits, and a seek while it
+    // waits goes at once. Before, mpv's reader met the end of each piece part
+    // way into a cluster, waited 2 s, took that for the end, and as the next
+    // piece came its Matroska reader read on from the middle of a frame,
+    // took it for damage ("Corrupt file detected") and skipped to the next
+    // cluster: a 60 s film coming every 2 s at 0.6 times the speed jumped
+    // seconds ahead 4-5 times a minute, stood still 23 times with no word,
+    // and ended a second short, told as cut short, though all of it had
+    // come. Now mpv reads it a whole cluster at a time, and waits for the
+    // next (GrowingMatroska.h), with no read on (a seek, and a gap in its
+    // sound); a download seen to grow only every other look still counts
+    // as coming (afterGrowthLook()), so its stops are said; and a seek of
+    // the player's lets go of a wait for the next cluster. At twice the
+    // speed, the pieces 2.4 s apart, three of them; then a few bytes at a
+    // time, so that the next cluster never comes whole, and a seek back.
+    // Read by mpv's own reader, that seek waited for the cluster to come
+    // whole, and took what it read for damage. (The whole 60 s film, to its
+    // end: the probe of the pull request's review.)
+    void matroskaDownloadInPiecesSecondsApartSkipsNothing()
+    {
+        constexpr double kSpeed = 2.0;
+        constexpr double kRate = 0.4;   // of playback's speed
+        constexpr int kPieceMs = 2400;
+        constexpr int kPieces = 3;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_30s_sound.mkv"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        constexpr double kStated = 30.0;
+        const QString path = dir.filePath(QStringLiteral("download clip_30s_sound.mkv"));
+        const qsizetype opened = all.size() / 10;   // its first 2 s cluster, and part of the next
+        qsizetype written = opened;
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QCOMPARE(out.write(all.left(written)), written);
+        }
+        // Read through the app's own stream; the whole file as mpv reads it.
+        QVERIFY(growingmkv::isStreamUrl(localstreams::routeFor(path).url));
+        QVERIFY(!growingmkv::isStreamUrl(localstreams::routeFor(media("clip_30s_sound.mkv")).url));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        int resyncs = 0;   // mpv's Matroska reader took a part for damage, and skipped on to the next cluster
+        connect(&player, &MpvPlayer::logMessage, &player, [&](const QString &, const QString &text) {
+            if (text.contains(QLatin1String("Corrupt file detected")))
+                ++resyncs;
+        });
+        int restarts = 0;   // the start, then seeks: the test's, and read ons
+        connect(&player, &MpvPlayer::playbackRestarted, &player, [&] { ++restarts; });
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("speed"), kSpeed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        const auto append = [&](qsizetype bytes) {
+            const qsizetype to = std::min<qsizetype>(all.size(), written + bytes);
+            QFile out(path);
+            if (to > written && out.open(QIODevice::WriteOnly | QIODevice::Append)) {
+                out.write(all.mid(written, to - written));
+                written = to;
+            }
+        };
+        const qsizetype pieceBytes = qsizetype(all.size() / kStated * kRate * kSpeed * kPieceMs / 1000);
+        QElapsedTimer clock;
+        // Said once the file has been seen to grow at two looks (a second
+        // apart), as for any download: from the second piece's next look on.
+        qint64 saidFrom = std::numeric_limits<qint64>::max();
+        int pieces = 0;
+        bool dribbling = false;
+        QTimer dribble;   // a few bytes at a time: still coming, never a whole cluster more
+        dribble.setInterval(300);
+        connect(&dribble, &QTimer::timeout, &dribble, [&] { append(16); });
+        QTimer grow;
+        grow.setInterval(kPieceMs);
+        connect(&grow, &QTimer::timeout, &grow, [&] {
+            if (pieces < kPieces) {
+                append(pieceBytes);
+                ++pieces;
+                return;
+            }
+            grow.stop();
+            dribbling = true;
+            dribble.start();
+        });
+        // Stops: its time standing still for 0.5 s or more (0.2 s of the
+        // film each 100 ms while it plays), and whether it says it waits
+        // there. Skips: its time moving on past the time that passed.
+        double lastAt = -1;
+        qint64 lastWall = 0;
+        QElapsedTimer still;
+        int stops = 0, stopLooks = 0, saidLooks = 0, stopSaid = 0, stopLooksNow = 0;
+        bool inStop = false;
+        qint64 stopFrom = 0;
+        double skipped = 0, skippedAt = 0, furthest = 0;
+        QStringList unsaid;
+        int counted = 0;   // stops since it was seen to grow twice
+        const auto endStop = [&] {
+            counted += inStop && stopFrom >= saidFrom ? 1 : 0;
+            if (inStop && stopFrom >= saidFrom && stopSaid * 10 < stopLooksNow * 8)
+                unsaid << QStringLiteral("%1 s (said at %2 of %3 looks)").arg(lastAt).arg(stopSaid).arg(stopLooksNow);
+            inStop = false;
+        };
+        QTimer look;
+        look.setInterval(100);
+        connect(&look, &QTimer::timeout, &look, [&] {
+            if (player.isSeeking()) {
+                lastAt = -1;
+                still.invalidate();
+                inStop = false;
+                return;
+            }
+            const double at = player.position();
+            const qint64 now = clock.elapsed();
+            if (at != lastAt) {
+                if (lastAt >= 0 && at - lastAt - (now - lastWall) / 1000.0 * kSpeed > skipped) {
+                    skipped = at - lastAt - (now - lastWall) / 1000.0 * kSpeed;
+                    skippedAt = lastAt;
+                }
+                endStop();
+                furthest = std::max(furthest, at);
+                lastAt = at;
+                lastWall = now;
+                still.start();
+                return;
+            }
+            if (at <= 0 || !still.isValid() || still.elapsed() < 500)
+                return;
+            if (!inStop) {
+                inStop = true;
+                ++stops;
+                stopSaid = stopLooksNow = 0;
+                stopFrom = now;
+            }
+            ++stopLooks;
+            ++stopLooksNow;
+            if (player.isWaitingForDownload()) {
+                ++saidLooks;
+                ++stopSaid;
+            }
+        });
+        clock.start();
+        player.load(path);
+        // Two pieces as it opens, so that it is seen to grow at two looks
+        // soon (a stop before that, as a download starts, is said only at
+        // an edge, as for any download), then a piece 2.4 s later.
+        QTimer::singleShot(300, &grow, [&] {
+            append(pieceBytes);
+            ++pieces;
+        });
+        QTimer::singleShot(1500, &grow, [&] {
+            append(pieceBytes);
+            ++pieces;
+            saidFrom = clock.elapsed() + 1500;
+            grow.start();
+        });
+        look.start();
+        // Then a few bytes at a time: it waits at the end of the last whole
+        // cluster (a second of it here), saying so.
+        QTRY_VERIFY_WITH_TIMEOUT((dribbling && inStop && stopLooksNow >= 5) || !ended.isEmpty(), 15000);
+        const qint64 waitedAt = clock.elapsed();
+        const int readOns = restarts - 1;
+        endStop();   // the stop it waits in now counts too
+        qInfo("played to %.1f s by %.1f s, %d stops (%d since it was seen to grow; said at %d of %d looks), %d resyncs, "
+              "%d read ons, skipped %.2f s at most, at %.2f",
+              furthest, waitedAt / 1000.0, stops, counted, saidLooks, stopLooks, resyncs, readOns, skipped, skippedAt);
+        QVERIFY2(ended.isEmpty(), qPrintable(QString::number(furthest)));
+        QVERIFY(incomplete.isEmpty());
+        QVERIFY2(resyncs == 0, qPrintable(QStringLiteral("%1 resyncs").arg(resyncs)));
+        QVERIFY2(skipped < 0.5, qPrintable(QStringLiteral("skipped %1 s at %2").arg(skipped).arg(skippedAt)));
+        QVERIFY2(readOns == 0, qPrintable(QStringLiteral("read on %1 times").arg(readOns)));
+        // It met the end of what had come, and played on as more came.
+        QVERIFY2(stops >= 1 && furthest > opened / double(all.size()) * kStated + 2,
+                 qPrintable(QStringLiteral("%1 stops, played to %2").arg(stops).arg(furthest)));
+        QVERIFY2(counted >= 1, qPrintable(QStringLiteral("%1 stops, none since it was seen to grow").arg(stops)));
+        QVERIFY2(unsaid.isEmpty(), qPrintable(unsaid.join(QLatin1String(", "))));
+        // A seek back as it waits: it goes at once, and plays on from there.
+        const double target = std::max(0.0, player.position() - 2);
+        player.seek(target);
+        const bool landed = QTest::qWaitFor([&] { return !player.isSeeking(); }, 3000);
+        qInfo("the seek back to %.1f s took %.2f s", target, (clock.elapsed() - waitedAt) / 1000.0);
+        QVERIFY2(resyncs == 0, qPrintable(QStringLiteral("%1 resyncs, with the seek back").arg(resyncs)));
+        QVERIFY(landed);
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > target + 1, 3000);
+        QVERIFY(ended.isEmpty());
     }
 
     // A download that playback catches up with waits at the end of what has

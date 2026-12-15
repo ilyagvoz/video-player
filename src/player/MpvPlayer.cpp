@@ -5,6 +5,7 @@
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/EndPlace.h"
+#include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
 #include "player/StartupTrace.h"
 #include "player/MediaLength.h"
@@ -226,9 +227,11 @@ constexpr double kDownloadResumeSeconds = 4;
 // plays, before it reaches the edge (onPausedForCache()): it waits until
 // that much is in, reading this much further ahead meanwhile.
 constexpr double kCacheWaitReadAheadSeconds = kDownloadResumeSeconds + 1;
-// ... if this many looks at it in a row saw it grow: one that has stopped
-// (or comes in bursts, seconds apart) meets the edge (onDownloadEdge()) once
-// mpv's reader has waited 2 s there, and waits there as above.
+// ... if this many looks at it saw it grow, none between finding it no
+// bigger for growingmkv::kStillComingMs (3 s; afterGrowthLook()): one that
+// has stopped (or comes in bursts, seconds apart) meets the edge
+// (onDownloadEdge()) once mpv's reader has waited 2 s there (the app's
+// reader of a Matroska one, 3 s), and waits there as above.
 constexpr int kStillComingLooks = 2;
 // mpv's own cache-pause-wait (the app sets none), set back to after that.
 constexpr double kMpvCachePauseWaitSeconds = 1;
@@ -636,15 +639,19 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     // (Ra144TimeFix.h): read through streams of the app's own, chosen as
     // mpv opens a file (LocalStreams.h).
     // And RealAudio's old format (".ra" 0xfd) through one that can't seek,
-    // so that mpv's first seek doesn't lose its sound (RealAudio1.h).
+    // so that mpv's first seek doesn't lose its sound (RealAudio1.h). And a
+    // Matroska film still being downloaded a whole cluster at a time, so
+    // that mpv doesn't take a cluster still being written for damage
+    // (GrowingMatroska.h).
     const bool wav = wavfix::registerProtocol(m_mpv);
     const bool rm = ra144fix::registerProtocol(m_mpv);
     const bool ra1 = realaudio1::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the three, and a file
+    const bool growing = growingmkv::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the four, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these three don't.
-    if (wav && rm && ra1) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these four don't.
+    if (wav && rm && ra1 && growing) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
@@ -1744,6 +1751,10 @@ void MpvPlayer::sendSeek(double target, bool exact)
     m_seekTaken = false;
     qCDebug(lcSeek, "[%05lld] #%llu sent: %.3f s %s%s", seekLogClock(), m_seekSerial, target,
             exact ? "exact" : "keyframe", readOn.drop ? ", what mpv read ahead dropped first" : "");
+    // A Matroska download's reader that waits for its next cluster lets go
+    // now, or mpv would run the seek only once that cluster has come
+    // (GrowingMatroska.h).
+    growingmkv::wake(m_mpv);
     int err;
     if (readOn.drop) {
         err = sendSeekAfterADrop(target, flags);
@@ -2370,9 +2381,16 @@ void MpvPlayer::holdAtDownloadEdgeIfWritten(qint64 writtenMsAgo)
 
 void MpvPlayer::afterGrowthLook(qint64 bytes)
 {
-    m_grewLooks = bytes > m_grownTo ? m_grewLooks + 1 : 0;
+    // Looks that saw it grow, with none between that found it no bigger
+    // for long: a download written every 2 s grows at every other look,
+    // and still comes (growingmkv::kStillComingMs, as long as the reader
+    // of a Matroska one waits for more, GrowingMatroska.h).
+    if (bytes > m_grownTo)
+        ++m_grewLooks;
+    else if (!m_grewClock.isValid() || m_grewClock.elapsed() >= growingmkv::kStillComingMs)
+        m_grewLooks = 0;
     if (m_grewLooks == 0)
-        waitForCache(false);   // not grown since the last look
+        waitForCache(false);   // not grown for a while
     if (bytes > m_grownTo) {
         m_grownTo = bytes;
         m_grewClock.start();
@@ -4010,6 +4028,7 @@ void MpvPlayer::checkPictureTrim()
         qInfo("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for: showing the frame again",
               m_videoCrop.width(), m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(),
               wanted.height(), wanted.x(), wanted.y());
+        growingmkv::wake(m_mpv);   // as for any seek (sendSeek())
         mpvCommand({QStringLiteral("seek"), QStringLiteral("0"), QStringLiteral("relative+exact")});
     }
     m_pictureTrimCheck->start();
