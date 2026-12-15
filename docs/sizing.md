@@ -584,7 +584,18 @@ Fit** in the menus) only while the window still has the fitted geometry,
 is normal and has no Fit on its way (`canUndoFit()`); moving or resizing
 the window ends it. Fits pressed one after another go back to the size
 from before the first. The automatic Fit can't be undone (its setting is
-the way back), and nothing of this is kept across a restart.
+the way back), and nothing of this is kept across a restart. If that
+window is no longer on a screen, or larger than its screen now (a monitor
+unplugged or made smaller since the Fit), Undo places it as a start-up
+would (`restorePlacement()`); shrunk onto a smaller screen, the person's
+own size stays the remembered one, as when a screen gets smaller under the
+window.
+
+With a playlist cleared just before the Fit, both can be undone: the bar,
+and **Ctrl+Z**, take the newer one first (the Fit), and then offer the list
+again for the rest of its own few seconds (`MainWindow::endFitUndoOffer()`).
+The other way round (Fit, then Clear), the list comes back first. A double
+click on the bar's **Undo** undoes one thing.
 
 ## In the app
 

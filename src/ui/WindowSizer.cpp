@@ -741,15 +741,55 @@ void WindowSizer::undoFit()
     // size from before for the system's and fit again: it is the person's.
     m_verifyTimer.stop();
     m_fitRetried = true;
-    qInfo("Fit: undone, back to %d,%d %dx%d%s", before.normal.x(), before.normal.y(), before.normal.width(),
-          before.normal.height(), before.maximized ? ", maximised" : "");
-    alignSizeSteps(before.normal.size());
-    m_window->setGeometry(before.normal);
+    // That window may no longer be on a screen (its monitor unplugged, or
+    // made smaller, since the Fit): placed as at start-up then (restore()).
+    // One the person left hanging partly off a screen's edge stays as it was.
+    QRect back = before.normal;
+    const sizing::Screens screens = sizing::currentScreens();
+    const QMargins margins = marginsForFit();
+    const QRect clientAndTitle = back.marginsAdded(QMargins(0, margins.top(), 0, 0));
+    const bool lost = sizing::isWindowLost(sizing::visiblePart(back, margins, hiddenFrame()), margins.top(), screens);
+    bool shrunk = false;
+    if (lost || sizing::isWindowTooLarge(clientAndTitle, screens)) {
+        sizing::WindowPlacement there;
+        there.geometry = back;
+        there.frameMargins = margins;
+        const sizing::RestoredPlacement placed = sizing::restorePlacement(there, screens, kDefaultSize, ownMinimum());
+        if (placed.geometry.isValid() && placed.geometry != back) {
+            back = placed.geometry;
+            shrunk = !lost;
+        }
+    }
+    qInfo("Fit: undone, back to %d,%d %dx%d%s%s", back.x(), back.y(), back.width(), back.height(),
+          before.maximized ? ", maximised" : "", back != before.normal ? " (placed on a screen)" : "");
+    alignSizeSteps(back.size());
+    m_window->setGeometry(back);
     if (before.maximized)
         m_window->showMaximized();
     // Rule 3: that is the remembered placement again (the move and resize
     // save it too, once the window keeps still).
     m_keepSaved = false;
+    if (shrunk) {
+        // Shrunk onto a screen that got smaller since: as when that happens
+        // under the window (keepOnScreen()), the size the person chose is
+        // the one remembered, until they change the window. With the larger
+        // screen back, the next start opens at it again.
+        sizing::WindowPlacement own;
+        own.geometry = before.normal;
+        own.frameMargins = m_margins;
+        own.maximized = before.maximized;
+        if (const QScreen *screen = QGuiApplication::screenAt(back.center())) {
+            own.screenName = screen->name();
+            own.scale = screen->devicePixelRatio();
+            own.screenOrigin = screen->geometry().topLeft();
+            own.hasScreenOrigin = true;
+        }
+        QSettings settings;
+        sizing::savePlacement(settings, own);
+        m_keepSaved = true;
+        m_restoredGeometry = back;
+        m_restoredMaximized = before.maximized;
+    }
     m_saveTimer.start();
     updateCanUndoFit();
 }
