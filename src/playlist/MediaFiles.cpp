@@ -521,11 +521,12 @@ public:
     {
         const QString name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1);
         const QString type = lowerSuffix(name);
+        QHash<QString, int> &inARow = m_inARow[type];   // by name shape
         if (isTypeScriptDeclaration(name)) {
+            inARow.clear();   // a program's file, as one found by its first bytes (below)
             ++m_programs[type];
             return Verdict::OtherApps;
         }
-        QHash<QString, int> &inARow = m_inARow[type];   // by name shape
         const QString shape = nameShape(name);
         if (inARow.value(shape) >= kSharedNameTrustAfter)
             return Verdict::Keep;

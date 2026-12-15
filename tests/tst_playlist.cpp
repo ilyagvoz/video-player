@@ -1877,6 +1877,28 @@ private slots:
         QVERIFY(!looked.contains(folder.filePath(QStringLiteral("clip9.ts"))));
         QVERIFY(QFile::remove(folder.filePath(QStringLiteral("clip9.ts"))));
 
+        // A declaration among the clips starts the run again too, as a
+        // program's file found by its first bytes does: a source after
+        // eight clips split by it is still read.
+        {
+            QTemporaryDir split;
+            QVERIFY(split.isValid());
+            const QDir dir(split.path());
+            QStringList names;
+            for (int i = 1; i <= media::kSharedNameTrustAfter + 1; ++i) {
+                if (i == media::kSharedNameTrustAfter / 2 + 1) {
+                    QVERIFY(write(dir.filePath(QStringLiteral("clip%1.d.ts").arg(i)), source));
+                    continue;
+                }
+                names << QStringLiteral("clip%1.ts").arg(i);
+                QVERIFY(write(dir.filePath(names.last()), piece));
+            }
+            QVERIFY(write(dir.filePath(QStringLiteral("clip%1.ts").arg(media::kSharedNameTrustAfter + 2)), source));
+            looked.clear();
+            QCOMPARE(relative(split.path(), media::expandPaths({split.path()})), names);
+            QCOMPARE(looked.size(), media::kSharedNameTrustAfter + 1);
+        }
+
         // Clips only in the cloud prove nothing: a program's file named
         // like them after eight of them is still read, and left out.
         {
