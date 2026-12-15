@@ -133,7 +133,7 @@ QString baseName(const QString &path);
 // SketchUp material; MPEG transport streams (.ts) and TypeScript sources or
 // Qt translations; tracker music and camcorders' MPEG-2 (.mod) and Go's
 // "go.mod"; Musepack (.mpp) and a Microsoft Project plan. A folder's or
-// neighbour's file under such a name is looked inside (isOtherAppsFile()).
+// neighbour's file under such a name is looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
     static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mod", "mpp"};   // never destroyed, as above
@@ -146,19 +146,27 @@ const QSet<QString> &sharedExtensions()
 // on a network drive, then costs no round trip each.
 constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 
-// A file in a folder, or beside an opened video, named as media under a
-// shared name (sharedExtensions()) whose first bytes are plainly another
-// program's (looksLikeOtherAppsFile()): a .dif spreadsheet, an .stm web
-// page. Left out there, as it would only fail to play; picked by hand
-// (opened, dropped, "Open with") it is still tried. One read of 1084 bytes,
-// only for such names under kOtherAppsFileMaxBytes; an empty file isn't
-// read, nor one only in the cloud, and is kept as before.
-bool isOtherAppsFile(const QFileInfo &info)
+// A file named as media under a shared name (sharedExtensions()) that
+// may be another program's, so is worth a look inside: one under
+// kOtherAppsFileMaxBytes, and not empty (nothing to tell by).
+bool mayBeOtherAppsFile(const QFileInfo &info)
 {
     if (!sharedExtensions().contains(lowerSuffix(info.fileName())))
         return false;
     const qint64 size = info.size();
-    return size > 0 && size < kOtherAppsFileMaxBytes && looksLikeOtherAppsFile(info.absoluteFilePath());
+    return size > 0 && size < kOtherAppsFileMaxBytes;
+}
+
+// A file named as media under a shared name (sharedExtensions()) whose
+// first bytes are plainly another program's (looksLikeOtherAppsFile()): a
+// .dif spreadsheet, an .stm web page. One read of 1084 bytes, only for such
+// names under kOtherAppsFileMaxBytes; an empty file isn't read, nor one
+// only in the cloud, and is kept as before. For the one file opened; a
+// folder's, or an opened video's neighbours, are looked at through
+// SharedNameLooks, which bounds the reads.
+bool isOtherAppsFile(const QFileInfo &info)
+{
+    return mayBeOtherAppsFile(info) && looksLikeOtherAppsFile(info.absoluteFilePath());
 }
 
 // Playlists that name the files to play: opened or dropped, the files they
@@ -418,6 +426,56 @@ void lookingAt(const QString &path)
         hook(path);
 }
 
+// Tests only (see setSharedNameLookHookForTests()).
+std::function<void(const QString &)> &sharedNameLookHook()
+{
+    static auto &f = *new std::function<void(const QString &)>;   // never destroyed, as above
+    return f;
+}
+
+// The files of a folder, or beside an opened video, named as media under
+// a shared name whose first bytes are plainly another program's
+// (isOtherAppsFile()): left out there, as they would only fail to play;
+// picked by hand (opened, dropped, "Open with") such a file is still
+// tried. Each look is a read, a round trip on a network drive, so they
+// are bounded twice: once kSharedNameTrustAfter files of one type name in
+// a row in a folder have proved to be media (a saved web stream's .ts
+// pieces), the rest of that type there are taken at their names; and past
+// kMaxSharedNameLooks reads in all (a tree of program sources), every
+// such file is, as before these looks. A folder's files are asked about in
+// the order of their names, so which are read is the same on every
+// system, whatever order its disk lists them in. One for each scan, or
+// each look beside a video; newFolder() before each folder's files.
+class SharedNameLooks
+{
+public:
+    void newFolder() { m_mediaInARow.clear(); }
+
+    /// `path` is a file that mayBeOtherAppsFile() (that look is made while
+    /// the folder is listed, which tells its size for nothing).
+    bool isOtherApps(const QString &path)
+    {
+        if (m_left <= 0)
+            return false;
+        int &inARow = m_mediaInARow[lowerSuffix(path)];
+        if (inARow >= kSharedNameTrustAfter)
+            return false;
+        --m_left;
+        if (const auto &hook = sharedNameLookHook())
+            hook(path);
+        if (looksLikeOtherAppsFile(path)) {
+            inARow = 0;   // "in a row": a program's file among them starts the count again
+            return true;
+        }
+        ++inARow;
+        return false;
+    }
+
+private:
+    int m_left = kMaxSharedNameLooks;
+    QHash<QString, int> m_mediaInARow;   // by type name, in this folder
+};
+
 bool isHidden(const QFileInfo &entry)
 {
     const auto &check = hiddenCheck();
@@ -591,6 +649,9 @@ struct Scan
     // drive, so a tree of thousands of such files (a dropped home folder)
     // costs a bounded time. Past it they are left out, as before.
     int looksInsideLeft = kMaxLooksInside;
+    // Files under type names that other programs share, looked inside to
+    // leave theirs out (SharedNameLooks): bounded too.
+    SharedNameLooks sharedNameLooks{};
 
     QString realFolder(const QString &folder)
     {
@@ -1020,6 +1081,7 @@ struct Scan
         using Named = std::pair<QString, QString>;   // name, absolute path
         std::vector<Named> files;
         std::vector<Named> dirs;
+        QSet<QString> sharedNamed;   // files that may be another program's: looked at once sorted
         QDirIterator it(folder.path, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
         while (it.hasNext()) {
             if (!keepGoing())
@@ -1030,10 +1092,11 @@ struct Scan
             if (name.startsWith(QLatin1Char('.')))
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
             if (hasMediaExtension(name) && entry.isFile()) {
-                // A spreadsheet or web page under a type name of media
-                // (budget.dif, page.stm) is left out by its first bytes.
-                if (!isHidden(entry) && !isPicked(entry) && !isOtherAppsFile(entry))
+                if (!isHidden(entry) && !isPicked(entry)) {
                     files.emplace_back(name, entry.absoluteFilePath());
+                    if (mayBeOtherAppsFile(entry))
+                        sharedNamed.insert(entry.absoluteFilePath());
+                }
             } else if (mayBeMediaInside(name) && entry.isFile()) {
                 // No extension, one the app doesn't know, or a text file's:
                 // a video or song saved under such a name plays all the same.
@@ -1055,6 +1118,21 @@ struct Scan
         }
         sortByName(files);
         sortByName(dirs);
+        // A spreadsheet or web page under a type name of media (budget.dif,
+        // page.stm) is left out by its first bytes.
+        if (!sharedNamed.isEmpty()) {
+            sharedNameLooks.newFolder();
+            std::vector<Named> kept;
+            kept.reserve(files.size());
+            for (Named &f : files) {
+                const bool looked = sharedNamed.contains(f.second);
+                if (looked && !keepGoing())
+                    return {};   // stopped: each look is a round trip on a slow drive
+                if (!looked || !sharedNameLooks.isOtherApps(f.second))
+                    kept.push_back(std::move(f));
+            }
+            files = std::move(kept);
+        }
 
         QStringList out;
         out.reserve(qsizetype(std::min<size_t>(files.size(), size_t(std::max(left, 0)))));
@@ -2110,6 +2188,11 @@ void setDiskLookHookForTests(std::function<void(const QString &path)> hook)
     diskLookHook() = std::move(hook);
 }
 
+void setSharedNameLookHookForTests(std::function<void(const QString &path)> hook)
+{
+    sharedNameLookHook() = std::move(hook);
+}
+
 QStringList orderDroppedItems(const QStringList &paths)
 {
     enum class Kind { File, Folder, Other };   // the order the groups play in
@@ -2191,20 +2274,29 @@ QStringList videosBeside(const QString &file)
         return {file};
     const QDir dir = info.absoluteDir();
     QStringList names{info.fileName()};
+    QSet<QString> sharedNamed;   // names of files that may be another program's
     const QFileInfoList entries = dir.entryInfoList(QDir::Files, QDir::NoSort);
     for (const QFileInfo &entry : entries) {
         // `file` itself is there already, spelled the way it was given (which
         // may differ in case from the folder's listing).
         if (entry.fileName().startsWith(QLatin1Char('.')) || !isVideoFile(entry) || isHidden(entry)
-            || (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info)
-            || isOtherAppsFile(entry))
+            || (entry.fileName().compare(info.fileName(), Qt::CaseInsensitive) == 0 && entry == info))
             continue;
         names.append(entry.fileName());
+        if (mayBeOtherAppsFile(entry))
+            sharedNamed.insert(entry.fileName());
     }
     std::sort(names.begin(), names.end(), naturalLess);
+    // A spreadsheet or a material under a video's type name is left out
+    // by its first bytes, looked at in the order of the names.
+    SharedNameLooks sharedNameLooks{};
     QStringList files;
-    for (const QString &name : std::as_const(names))
-        files.append(name == info.fileName() ? file : dir.absoluteFilePath(name));
+    for (const QString &name : std::as_const(names)) {
+        const QString path = name == info.fileName() ? file : dir.absoluteFilePath(name);
+        if (sharedNamed.contains(name) && sharedNameLooks.isOtherApps(path))
+            continue;
+        files.append(path);
+    }
     return files;
 }
 
