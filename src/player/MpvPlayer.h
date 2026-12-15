@@ -396,6 +396,12 @@ private:
     void unobserveProperties();
     QString targetForMpv(const QString &path) const;
     void handlePropertyChange(const mpv_event &event);
+    /// mpv's eof-reached is now `reached`, as it says or as read
+    /// (lookForAnEndReachedWhilePaused()).
+    void applyEndReached(bool reached);
+    /// Playing again: whether mpv reached the file's end while it was
+    /// paused, which it doesn't say on its own (applyEndReached()).
+    void lookForAnEndReachedWhilePaused();
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void checkUntaggedHdr(const QVariantMap &decoderParams);
