@@ -3401,7 +3401,9 @@ private slots:
         QObject watch;
         connect(sizer, &WindowSizer::fitted, &watch, [&] { measured << sizer->lastFit().frameMargins; });
         LateFrame late(m_window.get(), -1);
-        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), {3840, 2160}));
+        // A 2.39:1 film: as good as a 4K one here, at a quarter of the
+        // pixels to decode and draw.
+        STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
         QVERIFY2(m_window->isMaximized(), "a new video keeps the window's size");
         m_window->fitWindowToVideo();
         VP_TRY_FIT(fitted, !measured.isEmpty(), WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
@@ -3429,7 +3431,7 @@ private slots:
             m_window->showNormal();
             QTRY_VERIFY_WITH_TIMEOUT(!m_window->isMaximized() && !sizer->stateChangePending(), 3000);
         } else {
-            STEP(playAlone(QStringLiteral("color_1920x804.mp4"), {1920, 804}));
+            STEP(playAlone(QStringLiteral("color_640x360.mkv"), {640, 360}));
             QCOMPARE(m_window->geometry(), fittedAt);   // Keep my size
         }
         const bool stateChanged = action == QLatin1String("undo") || action == QLatin1String("maximise and back");

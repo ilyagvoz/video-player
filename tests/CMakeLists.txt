@@ -813,9 +813,11 @@ if(VP_UI_TESTS)
     # normal frame, before openbox gives that frame back (a resize, a move,
     # Undo, maximise and back, a new file of another size), wins over the
     # Fit once more with that frame (whatThePersonDoesBeforeTheLateFrameWins,
-    # about 11 s alone here, 4 cores). Added to either share it would take
-    # that share to about 52 s on CI, where main's own runs already reach
-    # 54 s for the second; beside them it adds nothing to the run's length.
+    # about 10 s alone here, 4 cores, and 7.5 s of CPU: it fits a 2.39:1
+    # film, not a 4K one, which took twice the CPU). Added to either share
+    # it would take that share past 50 s on CI, where main's own runs
+    # already reach 54 s for the second; beside them it adds no share's
+    # length (45 s on its first CI run, on a runner slow throughout).
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
             "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame automaticFitWaitsForTheFrameItGetsBack"
