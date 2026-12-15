@@ -54,6 +54,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // QuickTime (.moov), Sony cameras' QuickTime (.mqv), Korean phones'
         // 3GP (.k3g, .skm)
         "ogx", "dif", "xvid", "gvi", "ismv", "wm", "moov", "mqv", "k3g", "skm",
+        // Motion JPEG 2000 (archives, digital cinema masters); Linux VDR
+        // recordings (MPEG-2 PES); Blu-ray 3D's .ssif (MPEG-TS); Autodesk
+        // FLIC animation (.fli, .flc: DOS games' and 3D Studio's)
+        "mj2", "vdr", "ssif", "fli", "flc",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -80,6 +84,15 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // more tracker music: OpenMPT's own (.mptm), Scream Tracker 2,
         // Composer 669, MultiTracker (libopenmpt reads them all)
         "mptm", "stm", "669", "mtm",
+        // and older and rarer trackers': NoiseTracker, Mod's Grave, the
+        // 15-sample Soundtrackers, Unreal Tournament's music packages,
+        // Oktalyzer, UltraTracker, Farandole Composer, PolyTracker
+        "nst", "wow", "stk", "m15", "umx", "okt", "ult", "far", "ptm",
+        // phones' ringtones (Yamaha SMAF), SoX's own format, IRCAM sound
+        // files (computer music), wideband phone calls (G.722), speech
+        // corpora (NIST SPHERE), Atari and Mac samplers (AVR), Sony's
+        // OpenMG files (.oma, .aa3)
+        "mmf", "sox", "ircam", "g722", "sph", "avr", "oma", "aa3",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;

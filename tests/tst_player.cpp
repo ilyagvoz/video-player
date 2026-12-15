@@ -7371,6 +7371,117 @@ private slots:
         QVERIFY2(furthest > 0.85, qPrintable(QStringLiteral("played to %1 s of 1").arg(furthest)));
     }
 
+    // Two formats FFmpeg finds by their first bytes but is too unsure of
+    // to name (a score of 25, one short of what mpv takes a guess at), so
+    // mpv opened neither, on every engine the app ships: Audio Visual
+    // Research sound (.avr, Atari and Mac samplers: "2BIT", then 124 more
+    // header bytes) and a Linux VDR recording (.vdr: MPEG packets with no
+    // program stream around them; here a radio channel's, MP3 sound
+    // alone). The app names FFmpeg's reader for them (LocalStreams.h,
+    // weaklyFoundFormat()), and they play to their end.
+    void weaklyFoundFormatsPlay_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("format");
+        QTest::newRow("AVR, 16-bit mono") << QStringLiteral("Snare 1.AVR") << QStringLiteral("avr");
+        QTest::newRow("VDR radio recording") << QStringLiteral("001.vdr") << QStringLiteral("mpeg");
+    }
+
+    void weaklyFoundFormatsPlay()
+    {
+        QFETCH(QString, name);
+        QFETCH(QString, format);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        QByteArray bytes;
+        double length = 0;
+        if (format == QLatin1String("avr")) {
+            // 1 s of a 440 Hz tone, 22050 a second, 16-bit big-endian
+            const int rate = 22050;
+            QByteArray head("2BIT", 4);
+            head += QByteArray(8, '\0');                                       // name
+            head += QByteArray::fromHex("0000" "0010" "ffff" "ffff" "ffff");  // mono, 16 bits, signed, looped, no MIDI note
+            const auto be32 = [](quint32 v) {
+                const char b[4] = {char(v >> 24), char(v >> 16), char(v >> 8), char(v)};
+                return QByteArray(b, 4);
+            };
+            head += be32(rate) + be32(rate) + be32(0) + be32(rate);           // rate, samples, loop start and end
+            head += QByteArray(128 - head.size(), '\0');
+            bytes = head;
+            for (int i = 0; i < rate; ++i) {
+                const qint16 v = qint16(8000 * std::sin(2 * 3.14159265358979 * 440 * i / rate));
+                bytes += char(quint16(v) >> 8);
+                bytes += char(quint16(v) & 0xff);
+            }
+            length = 1.0;
+        } else {
+            // tone.mp3's frames, past its ID3 tag, in MPEG-2 PES packets of
+            // MPEG audio (stream C0), the first with its time (0.1 s)
+            QFile mp3(media("tone.mp3"));
+            QVERIFY(mp3.open(QIODevice::ReadOnly));
+            QByteArray sound = mp3.readAll();
+            QVERIFY(sound.startsWith("ID3"));
+            const int tag = 10 + ((sound[6] & 0x7f) << 21 | (sound[7] & 0x7f) << 14 | (sound[8] & 0x7f) << 7
+                                  | (sound[9] & 0x7f));
+            sound = sound.mid(tag);
+            QVERIFY(sound.startsWith("\xff"));
+            for (qsizetype at = 0; at < sound.size(); at += 2000) {
+                const QByteArray part = sound.mid(at, 2000);
+                QByteArray header = at == 0 ? QByteArray::fromHex("8080052100014651") // PTS 9000 (0.1 s at 90 kHz)
+                                            : QByteArray::fromHex("800000");
+                const int size = int(header.size() + part.size());
+                bytes += QByteArray::fromHex("000001c0") + char(size >> 8) + char(size & 0xff) + header + part;
+            }
+            length = 2.0;
+        }
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(bytes), bytes.size());
+        }
+        QCOMPARE(localstreams::weaklyFoundFormat(path), format);
+        QCOMPARE(localstreams::routeFor(path).lavfFormat, format);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        double furthest = -1;
+        connect(&player, &MpvPlayer::positionChanged, this, [&](double s) { furthest = std::max(furthest, s); });
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(), format, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // (Headless, the position is told now and then, not to the end.)
+        QVERIFY2(furthest > length / 4, qPrintable(QStringLiteral("played to %1 s of %2").arg(furthest).arg(length)));
+    }
+
+    // Named so, but not starting as such a file does: FFmpeg's own guess
+    // (an AVR named file that is a WAV, a .vdr that is a whole program
+    // stream, with its pack headers, which FFmpeg is sure of).
+    void weaklyFoundFormatsNeedTheirFirstBytes()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        QCOMPARE(localstreams::weaklyFoundFormat(write("a.avr", "RIFF\x24\0\0\0WAVE")), QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("b.vdr", QByteArray::fromHex("000001ba4400040004010189c3f8"))),
+                 QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("c.vdr", QByteArray::fromHex("000001e0"))), QStringLiteral("mpeg"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("d.vdr", QByteArray::fromHex("000001bd"))), QStringLiteral("mpeg"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("e.vdr", QByteArray::fromHex("000001"))), QString());   // too short
+        QCOMPARE(localstreams::weaklyFoundFormat(write("f.mp3", "2BIT")), QString());   // another name
+        QCOMPARE(localstreams::routeFor(write("g.avr", "RIFF\x24\0\0\0WAVE")).lavfFormat, QString());
+    }
+
     // Raw Dirac (.drc: Dirac or SMPTE VC-2 pictures with no container, as
     // the BBC's tools and FFmpeg's VC-2 encoder write them). FFmpeg stamps
     // each picture with its number but counts in 1/1,200,000 s, so mpv

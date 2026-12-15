@@ -231,6 +231,272 @@ def mtm_file():
     patterns = struct.pack("<32H", 1, 2, *([0] * 30))
     return head + smp + bytes(128) + bytes(notes) + bytes(brk) + patterns + bytes((b + 128) & 0xFF for b in SINE8)
 
+
+# ---- more tracker music, written byte by byte (16 December 2026) -----------
+# Like the clips above: one looped sine sample, a note every 8 rows on one
+# channel (C D E F), 25 rows, then the song ends rather than loops. Each
+# *_SECONDS is the song's length by its format's own tempo rules, as
+# libopenmpt plays it.
+def _delta(signed8):
+    # Signed 8-bit samples as differences from the sample before (XM, PTM).
+    out, prev = bytearray(), 0
+    for b in signed8:
+        v = b - 256 if b > 127 else b
+        out.append((v - prev) & 0xFF)
+        prev = v
+    return bytes(out)
+
+
+# ---- Amiga MODs without ProTracker's own tag ----------------------------------
+# The MOD layout (tests/data/make_tune_mod.py): a 20-byte title, sample
+# headers of 30 bytes (name, length in words, finetune, volume, loop start
+# and length), song length, a restart byte, 128 orders, a 4-byte tag (none
+# in the 15-sample kind), then 64-row patterns of 4-byte cells (period,
+# sample, effect) and the sample data. Periods 428, 381, 339, 320 are C-2,
+# D-2, E-2, F-2.
+PERIODS = [428, 381, 339, 320]
+
+
+def _mod(samples, tag, channels=4, restart=0, every=8, rows=ROWS, brk=True):
+    head = b"offered type test".ljust(20, b"\0")
+    words = len(SINE8) // 2
+    head += struct.pack(">22sHBBHH", b"sine".ljust(22, b"\0"), words, 0, 64, 0, words)
+    head += struct.pack(">22sHBBHH", b"", 0, 0, 0, 0, 1) * (samples - 1)
+    head += bytes([1, restart]) + bytes(128) + tag    # song length 1; order list: pattern 0
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(channels):
+            cell = bytearray(4)
+            if ch == 0 and row < rows and row % every == 0:
+                period = PERIODS[row // every]
+                cell[:] = bytes([period >> 8, period & 0xFF, 1 << 4, 0])
+            elif ch == 1 and brk and row == rows - 1:
+                cell[2:4] = bytes([0x0D, 0x00])           # D00: pattern break, the song ends
+            pattern += cell
+    return head + bytes(pattern) + SINE8
+
+
+# NoiseTracker (.nst, Amiga, 1989): ProTracker's forerunner, 31 samples and
+# 4 channels like a MOD but tagged "N.T.". libopenmpt times it by the 50 Hz
+# vertical blank, as NoiseTracker did (Fxx is always speed): speed 6 is
+# 6 / 50 s a row, so 25 rows are 3 s; D00 ends the song.
+NST_SECONDS = ROWS * 6 / 50
+
+
+def nst_file():
+    return _mod(31, b"N.T.")
+
+
+# Mod's Grave (.wow, DOS, 1994): 669 songs converted to MOD for the Grave
+# demo group's player, 8 channels but tagged "M.K." like a 4-channel MOD.
+# libopenmpt tells them apart only by size: the file must be exactly the
+# header, 8-channel patterns and samples (no finetune, every sample at
+# volume 64, restart 0). Speed 6, 125 BPM: TRACKER_SECONDS; D00 on channel 2.
+WOW_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def wow_file():
+    return _mod(31, b"M.K.", channels=8)
+
+
+# Ultimate Soundtracker (.stk, Amiga, 1987-88): the first tracker, 15 samples,
+# no tag (libopenmpt guesses it from the headers being sane) and no pattern
+# break: a pattern is always 64 rows. From version 1.8 the restart byte
+# holds the tempo, a CIA timer value: 195 is (240 - 195) * 122 / 709379 s a
+# tick, so 64 rows at speed 6 last about 2.97 s. With no effects at all,
+# libopenmpt calls it "Ultimate Soundtracker 1.8-2.0". A note every 16 rows.
+STK_TEMPO = 195
+STK_SECONDS = 64 * 6 * (240 - STK_TEMPO) * 122 / 709379
+
+
+def stk_file():
+    return _mod(15, b"", restart=STK_TEMPO, every=16, rows=64, brk=False)
+
+
+# Soundtracker 2.x 15-sample module (.m15, Amiga, 1988-89): the same layout
+# as .stk, with the default tempo byte 0x78 (125 BPM, speed 6) and a pattern
+# break: one D00 in a pattern makes libopenmpt read it as SoundTracker 2.0
+# ("Dxx" was a volume slide before), so 25 rows are TRACKER_SECONDS.
+M15_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def m15_file():
+    return _mod(15, b"", restart=0x78)
+
+
+# ---- Unreal music packages (.umx) -----------------------------------------------
+# Unreal Tournament (1999) kept its music as tracker modules inside its own
+# package format: a header (tag C1 83 2A 9E, package version 69), a name
+# table, an import table naming the class Engine.Music, and an export table
+# whose one object, of that class, holds the module after a few fields.
+# Numbers in the tables are Unreal's "compact indexes" (6 bits, then 7 bits
+# a byte). Here the module is the Impulse Tracker clip (it_file),
+# so the song lasts TRACKER_SECONDS.
+UMX_SECONDS = TRACKER_SECONDS
+
+
+def _index(v):
+    sign = 0x80 if v < 0 else 0
+    v = abs(v)
+    out = bytearray([sign | (v & 0x3F) | (0x40 if v > 0x3F else 0)])
+    v >>= 6
+    while v:
+        out.append((v & 0x7F) | (0x80 if v > 0x7F else 0))
+        v >>= 7
+    return bytes(out)
+
+
+def umx_file(module=None):
+    module = it_file() if module is None else module
+    names = [b"None", b"it", b"Engine", b"Core", b"Class", b"Package", b"Music", b"OfferedTest"]
+    N = {n: i for i, n in enumerate(names)}
+    flags = 0x00070010                                   # load for client, server, editor
+    name_table = b"".join(_index(len(n) + 1) + n + b"\0" + struct.pack("<I", flags) for n in names)
+    # import 0: Engine.Music (a class); import 1: the package Engine
+    imports = (_index(N[b"Core"]) + _index(N[b"Class"]) + struct.pack("<i", -2) + _index(N[b"Music"])
+               + _index(N[b"Core"]) + _index(N[b"Package"]) + struct.pack("<i", 0) + _index(N[b"Engine"]))
+    head_len = 36 + 16 + 4 + 8                           # header, GUID, one generation
+    name_at = head_len
+    obj_at = name_at + len(name_table)
+    # The Music object: no properties ("None"), its format's name, the offset
+    # just past the object, the module's size and the module.
+    size_field = _index(len(module))
+    fixed = _index(N[b"None"]) + _index(N[b"it"])
+    obj_len = len(fixed) + 4 + len(size_field) + len(module)
+    obj = fixed + struct.pack("<I", obj_at + obj_len) + size_field + module
+    import_at = obj_at + len(obj)
+    export_at = import_at + len(imports)
+    export = (_index(-1) + _index(0) + struct.pack("<i", 0) + _index(N[b"OfferedTest"])
+              + struct.pack("<I", 0x00070004) + _index(len(obj)) + _index(obj_at))
+    head = (b"\xC1\x83\x2A\x9E" + struct.pack("<HHI", 69, 0, 0x0001)
+            + struct.pack("<IIIIII", len(names), name_at, 1, export_at, 2, import_at)
+            + bytes(range(16)) + struct.pack("<III", 1, 1, len(names)))
+    return head + name_table + obj + imports + export
+
+
+# ---- Oktalyzer (.okt, Amiga, 1990) ------------------------------------------------
+# IFF-style chunks after "OKTASONG": CMOD (4 voices, none split in two), SAMP
+# (36 sample headers: name, length in bytes, loop start and length in words,
+# volume, type 1 = 8-bit for unsplit voices), SPEE, SLEN, PLEN, PATT (the
+# order list), one PBOD per pattern (its row count, then 4-byte cells: note
+# 1-36 where 13 is C, sample from 0, effect, parameter) and one SBOD per
+# sample. Oktalyzer has no pattern break; a pattern can be any length, so
+# the one pattern is 25 rows long. Speed 6 at 50 Hz: 3 s.
+OKT_SECONDS = ROWS * 6 / 50
+
+
+def okt_file():
+    def chunk(name, data):
+        return name + struct.pack(">I", len(data)) + data
+
+    smp = (b"sine".ljust(20, b"\0") + struct.pack(">IHHHH", len(SINE8), 0, len(SINE8) // 2, 64, 1))
+    empty = bytes(20) + struct.pack(">IHHHH", 0, 0, 0, 0, 1)
+    pat = bytearray(struct.pack(">H", ROWS))
+    for row in range(ROWS):
+        for ch in range(4):
+            if ch == 0 and row % 8 == 0:
+                pat += bytes([13 + NOTES[row // 8], 0, 0, 0])
+            else:
+                pat += bytes(4)
+    return (b"OKTASONG"
+            + chunk(b"CMOD", struct.pack(">4H", 0, 0, 0, 0))
+            + chunk(b"SAMP", smp + empty * 35)
+            + chunk(b"SPEE", struct.pack(">H", 6))
+            + chunk(b"SLEN", struct.pack(">H", 1))
+            + chunk(b"PLEN", struct.pack(">H", 1))
+            + chunk(b"PATT", bytes(128))
+            + chunk(b"PBOD", bytes(pat))
+            + chunk(b"SBOD", SINE8))
+
+
+# ---- UltraTracker (.ult, DOS, 1993-95) --------------------------------------------
+# "MAS_UTrack_V004" (version 1.6), sample headers of 66 bytes (loop and size
+# in bytes, volume 0-255, flag 8 = looped, C-speed), 256 orders (0xFF ends
+# them), then the channels' tracks one after the other: 5-byte events (note
+# 1-96, sample, two effect nibbles, two parameters; 0xFC repeats an event).
+# Note 25 at the C-speed 8363 is middle C. Speed 6, 125 BPM: 25 rows are
+# TRACKER_SECONDS; the second channel breaks the pattern (D00).
+ULT_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def ult_file():
+    head = b"MAS_UTrack_V004" + b"offered type test".ljust(32, b" ") + bytes([0])
+    smp = (b"sine".ljust(32, b" ") + b"SINE.SMP".ljust(12, b" ")
+           + struct.pack("<IIIIBBHh", 0, len(SINE8), 0, len(SINE8), 255, 8, 8363, 0))
+    orders = bytes([0]) + bytes([0xFF] * 255)
+    chans = bytes([1, 0]) + bytes([3, 12])               # 2 channels, 1 pattern; pannings
+    notes, brk = bytearray(), bytearray()
+    for row in range(64):
+        if row < ROWS and row % 8 == 0:
+            notes += bytes([25 + NOTES[row // 8], 1, 0, 0, 0])
+        else:
+            notes += bytes(5)
+    brk += bytes([0xFC, ROWS - 1, 0, 0, 0, 0, 0])        # 24 empty events
+    brk += bytes([0, 0, 0x0D, 0, 0])                     # D00 in the first effect
+    brk += bytes([0xFC, 64 - ROWS, 0, 0, 0, 0, 0])
+    return head + bytes([1]) + smp + orders + chans + bytes(notes) + bytes(brk) + SINE8
+
+
+# ---- Farandole Composer (.far, DOS, 1994) ------------------------------------------
+# "FAR" 0xFE, a 40-byte title, 16 channels (all on, panned to the middle), no song message,
+# 256 orders, each pattern's size in bytes, then the patterns: a break-row
+# byte and 64 rows of 16 4-byte cells (note 1-72 where 13 is middle C at
+# Farandole's 16726 Hz C-speed, sample from 0, volume 1-16, effect). The
+# break byte 23 makes libopenmpt end the pattern after row 24 (break+1).
+# libopenmpt plays Farandole's speed at 80 BPM: speed 4 makes 25 rows
+# 25 * 4 * 2.5 / 80 s.
+FAR_SECONDS = ROWS * 4 * 2.5 / 80
+
+
+def far_file():
+    pat = bytearray([ROWS - 2, 0])
+    for row in range(64):
+        for ch in range(16):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                pat += bytes([13 + NOTES[row // 8], 0, 16, 0])
+            else:
+                pat += bytes(4)
+    head = (b"FAR\xfe" + b"offered type test".ljust(40, b"\0") + b"\r\n\x1a"
+            + struct.pack("<HB", 98 + 771, 0x10) + bytes([1] * 16)
+            + bytes(9) + bytes([4]) + bytes([8] * 16) + bytes(4) + struct.pack("<H", 0))
+    orders = (bytes([0]) + bytes([0xFF] * 255) + bytes([1, 1, 0])
+              + struct.pack("<256H", len(pat), *([0] * 255)))
+    smp = (b"sine".ljust(32, b"\0") + struct.pack("<IBBIIBB", len(SINE8), 0, 15, 0, len(SINE8), 0, 8))
+    return head + orders + bytes(pat) + bytes([1]) + bytes(7) + smp + SINE8
+
+
+# ---- PolyTracker (.ptm, DOS, 1994) -------------------------------------------------
+# S3M-like: a 608-byte header ("PTMF", version 2.03, channel pannings, 256
+# orders, pattern offsets in 16-byte paragraphs), 80-byte sample headers
+# ("PTMS", C-4 speed, data offset, loop end one past), packed patterns (a
+# byte of what follows and the channel; 0 ends a row; notes 1-120, 49 = C-4)
+# and delta-coded samples. Speed 6, 125 BPM: 25 rows are TRACKER_SECONDS;
+# the second channel's D00 ends the song.
+PTM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def ptm_file():
+    pat = bytearray()
+    for row in range(64):
+        if row < ROWS and row % 8 == 0:
+            pat += bytes([0x20 | 0, 49 + NOTES[row // 8], 1])
+        if row == ROWS - 1:
+            pat += bytes([0x40 | 1, 0x0D, 0])
+        pat += b"\0"
+    pat_at = 608 + 80
+    pat_at += (-pat_at) % 16
+    data_at = pat_at + len(pat)
+    head = (b"offered type test".ljust(28, b"\0") + bytes([26, 0x03, 0x02, 0])
+            + struct.pack("<HHHHH", 1, 1, 1, 2, 0) + bytes(2) + b"PTMF" + bytes(16)
+            + bytes([3, 12] + [7] * 30) + bytes([0]) + bytes([0xFF] * 255)
+            + struct.pack("<128H", pat_at // 16, *([0] * 127)))
+    smp = (bytes([0x01 | 0x04]) + b"SINE.SMP".ljust(12, b"\0") + bytes([64]) + struct.pack("<H", 8363)
+           + bytes(2) + struct.pack("<IIII", data_at, len(SINE8), 0, len(SINE8) + 1)
+           + bytes(14) + b"sine".ljust(28, b"\0") + b"PTMS")
+    body = head + smp
+    return body + bytes(pat_at - len(body)) + bytes(pat) + _delta(SINE8)
+
+
 # ---- MPEG audio layer I (.mp1), written bit by bit ----------------------------
 # No free encoder in Ubuntu writes layer I. 48 kHz mono, 192 kbit/s, a tone in
 # the lowest subbands.
@@ -460,6 +726,130 @@ def shn_file(seconds=3.0, rate=44100, block=256):
     return b"ajkg" + bytes([2]) + b.done()
 
 
+# ---- batch of 16 December 2026: writers for files no FFmpeg muxer makes ----
+# Autodesk FLIC animation (.fli: Animator, 1989, 320x200 and 64-level
+# colours; .flc: Animator Pro, 1993, any size, 256 colours), written byte by
+# byte, as no free encoder makes it: DOS games' and demos' cut-scenes and
+# 3D Studio's animations. A palette of eight colour bands (none near black,
+# so the format check sees the picture's whole width) and white, sent
+# with the first frame (COLOR_64 for .fli, COLOR_256 for .flc), then every
+# frame whole, run-length coded (BYTE_RUN): the bands, and a white square
+# that moves across them. .fli times frames in 1/70 s (7: 10 a second),
+# .flc in milliseconds (40: 25 a second).
+FLIC_BANDS = [(235, 235, 235), (235, 235, 16), (16, 235, 235), (16, 235, 16),
+              (235, 16, 235), (235, 16, 16), (16, 16, 235), (128, 128, 128)]
+
+
+def flic_file(kind, w=320, h=180, frames=25):
+    fli = kind == "fli"
+    palette = FLIC_BANDS + [(255, 255, 255)]
+    colours = bytes(c >> 2 if fli else c for rgb in palette for c in rgb)
+    colour_chunk = struct.pack("<HBB", 1, 0, len(palette)) + colours
+    colour_chunk += bytes(len(colour_chunk) % 2)               # chunks are a whole number of words
+    colour_chunk = struct.pack("<IH", 6 + len(colour_chunk), 11 if fli else 4) + colour_chunk
+    out = bytearray()
+    for f in range(frames):
+        box_x = (w - 40) * f // max(1, frames - 1)
+        lines = bytearray()
+        for y in range(h):
+            row = bytearray(min(7, x * 8 // w) for x in range(w))
+            if h // 2 - 20 <= y < h // 2 + 20:
+                row[box_x:box_x + 40] = bytes([8]) * 40
+            line, x = bytearray([0]), 0
+            while x < w:                                      # runs of one colour, 127 at most
+                run = 1
+                while x + run < w and run < 127 and row[x + run] == row[x]:
+                    run += 1
+                line += bytes([run, row[x]])
+                x += run
+            lines += line
+        brun = struct.pack("<IH", 6 + len(lines) + len(lines) % 2, 15) + lines + bytes(len(lines) % 2)
+        chunks = ([colour_chunk] if f == 0 else []) + [brun]
+        body = b"".join(chunks)
+        out += struct.pack("<IHH8x", 16 + len(body), 0xF1FA, len(chunks)) + body
+    speed = 7 if fli else 40
+    head = struct.pack("<IHHHHHHI", 128 + len(out), 0xAF11 if fli else 0xAF12, frames, w, h, 8, 3, speed)
+    head = head.ljust(80, b"\0")
+    head += struct.pack("<II", 128, 128 + struct.unpack_from("<I", out, 0)[0])   # first and second frame
+    return head.ljust(128, b"\0") + bytes(out)
+
+
+# Sony's OpenMG audio (.oma, SonicStage; .aa3, Sony's ATRAC Audio files):
+# an "ea3" ID3v2 tag, then the 96-byte EA3 header naming the codec, then
+# the sound. Sony's own files mostly hold ATRAC3 or ATRAC3plus, which no
+# free encoder writes; the same header also carries MP3 (codec 3) and
+# 16-bit 44.1 kHz big-endian PCM (codec 4), as SonicStage stored them. Not
+# encrypted (key id 0xFFFF): protected files are refused, as in every
+# other player but Sony's.
+def oma_file(codec, sound):
+    title = b"\0offered type test"                       # Latin-1 TIT2 frame
+    frame = b"TIT2" + struct.pack(">I", len(title)) + b"\0\0" + title
+    tag = b"ea3\x03\x00\x00" + bytes((len(frame) >> s) & 0x7F for s in (21, 14, 7, 0)) + frame
+    header = bytearray(b"EA3\x01\x00\x60\xff\xff") + bytes(88)
+    header[32] = codec
+    # FFmpeg reads it in blocks of 1024 bytes and marks a shorter last one
+    # as damaged (it still decodes it): PCM is padded with silence to a
+    # whole block. MP3 can't be padded with zeros (they don't decode), so
+    # its last block stays short, as in Sony's own MP3 files.
+    if codec == 4:
+        sound += bytes(-len(sound) % 1024)
+    return tag + bytes(header) + sound
+
+
+def wrap_oma_mp3(out, tmp):
+    with open(tmp, "rb") as f:
+        mp3 = f.read()
+    with open(out, "wb") as f:
+        f.write(oma_file(3, mp3))
+
+
+def wrap_oma_pcm(out, tmp):
+    with open(tmp, "rb") as f:
+        pcm = f.read()
+    with open(out, "wb") as f:
+        f.write(oma_file(4, pcm))
+
+
+# NIST SPHERE (.sph): speech corpora (TIMIT, Switchboard, the LDC's
+# recordings), a 1024-byte text header of name, type and value, then the
+# samples. 16 kHz mono 16-bit little-endian PCM, as TIMIT's.
+def wrap_sphere(out, tmp, rate=16000):
+    with open(tmp, "rb") as f:
+        pcm = f.read()
+    text = ("NIST_1A\n   1024\n"
+            f"sample_count -i {len(pcm) // 2}\nsample_rate -i {rate}\nchannel_count -i 1\n"
+            "sample_n_bytes -i 2\nsample_byte_format -s2 01\nsample_coding -s3 pcm\n"
+            "speaker_id -s4 test\nend_head\n").encode()
+    with open(out, "wb") as f:
+        f.write(text.ljust(1024, b" ") + pcm)
+
+
+# A VDR recording (.vdr, Linux's Video Disk Recorder before 2008, "001.vdr"
+# and on): MPEG-2 PES packets one after another, with no pack headers.
+# FFmpeg writes a program stream, and this keeps its video and sound
+# packets alone.
+def strip_packs(out, tmp):
+    with open(tmp, "rb") as f:
+        d = f.read()
+    pes, i = bytearray(), 0
+    while i + 4 <= len(d):
+        if d[i:i + 3] != b"\0\0\1":
+            raise ValueError(f"no start code at {i} in the program stream")
+        sid = d[i + 3]
+        if sid == 0xBA:                                    # MPEG-2 pack header and its stuffing
+            i += 14 + (d[i + 13] & 7)
+            continue
+        if sid == 0xB9:                                    # end code
+            i += 4
+            continue
+        n = struct.unpack_from(">H", d, i + 4)[0]
+        if sid not in (0xBB, 0xBE):                        # not the system header or padding
+            pes += d[i:i + 6 + n]
+        i += 6 + n
+    with open(out, "wb") as f:
+        f.write(bytes(pes))
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -645,6 +1035,22 @@ def offered(g):
                                                                     "-f", "3gp"]),
         dict(name="off_skm", file="off_skm.skm", container="Korean phone video (.skm, 3GP)", vc="H.263", ac="AAC mono",
              size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + H263 + ["-f", "3gp"]),
+        # Added 16 December 2026: more names people's files carry
+        dict(name="off_mj2", file="off_mj2.mj2", container="Motion JPEG 2000 (.mj2: archives, digital cinema masters)",
+             vc="JPEG 2000", ac="PCM 16-bit big-endian", size=(320, 180),
+             args=v() + a() + ["-c:v", "jpeg2000", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16be", "-brand", "mjp2",
+                               "-f", "mov"]),
+        dict(name="off_vdr", file="off_vdr.vdr", container="Linux VDR recording (.vdr: MPEG-2 PES packets, no pack headers)",
+             vc="MPEG-2", ac="MPEG Layer II", size=(320, 180),
+             steps=[["ffmpeg"] + v() + a() + MPEG2 + MP2 + ["-f", "vob", "{tmp}"], strip_packs]),
+        dict(name="off_ssif", file="off_ssif.ssif", container="Blu-ray 3D's .ssif (MPEG-TS, 192-byte packets; the base view)",
+             vc="H.264", ac="AC-3", size=(320, 180), args=v() + a() + X264 + AC3 + ["-f", "mpegts", "-mpegts_m2ts_mode", "1"]),
+        dict(name="off_fli", file="off_fli.fli", container="Autodesk FLIC animation (.fli, DOS games and demos)",
+             vc="FLIC, 64-level colours, 10 a second (written byte by byte)", ac="(none)", size=(320, 180),
+             data=lambda: flic_file("fli", frames=10)),
+        dict(name="off_flc", file="off_flc.flc", container="Autodesk FLIC animation (.flc, Animator Pro, 3D Studio)",
+             vc="FLIC, 256 colours, 25 a second (written byte by byte)", ac="(none)", size=(320, 180),
+             data=lambda: flic_file("flc")),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -747,6 +1153,44 @@ def offered(g):
              ac="tracker music (libopenmpt)", data=file_669),
         dict(name="off_mtm", dur=TRACKER_SECONDS, file="off_mtm.mtm", container="MultiTracker module (.mtm)",
              ac="tracker music (libopenmpt)", data=mtm_file),
+        # Added 16 December 2026: more names people's files carry
+        dict(name="off_nst", dur=NST_SECONDS, file="off_nst.nst", container="NoiseTracker module (.nst, Amiga)",
+             ac="tracker music (libopenmpt)", data=nst_file),
+        dict(name="off_wow", dur=WOW_SECONDS, file="off_wow.wow", container="Mod's Grave module (.wow, 8 channels)",
+             ac="tracker music (libopenmpt)", data=wow_file),
+        dict(name="off_stk", dur=STK_SECONDS, file="off_stk.stk", container="Ultimate Soundtracker module (.stk, 15 samples)",
+             ac="tracker music (libopenmpt)", data=stk_file),
+        dict(name="off_m15", dur=M15_SECONDS, file="off_m15.m15", container="Soundtracker 2 module (.m15, 15 samples)",
+             ac="tracker music (libopenmpt)", data=m15_file),
+        dict(name="off_umx", dur=UMX_SECONDS, file="off_umx.umx", container="Unreal music package (.umx, Unreal Tournament)",
+             ac="tracker music: Impulse Tracker inside (libopenmpt)", data=umx_file),
+        dict(name="off_okt", dur=OKT_SECONDS, file="off_okt.okt", container="Oktalyzer module (.okt, Amiga)",
+             ac="tracker music (libopenmpt)", data=okt_file),
+        dict(name="off_ult", dur=ULT_SECONDS, file="off_ult.ult", container="UltraTracker module (.ult)",
+             ac="tracker music (libopenmpt)", data=ult_file),
+        dict(name="off_far", dur=FAR_SECONDS, file="off_far.far", container="Farandole Composer module (.far)",
+             ac="tracker music (libopenmpt)", data=far_file),
+        dict(name="off_ptm", dur=PTM_SECONDS, file="off_ptm.ptm", container="PolyTracker module (.ptm)",
+             ac="tracker music (libopenmpt)", data=ptm_file),
+        dict(name="off_mmf", file="off_mmf.mmf", container="Yamaha SMAF (.mmf: 2000s phones' ringtones)",
+             ac="Yamaha ADPCM, 22 kHz mono", args=sound(22050, "mono") + ["-c:a", "adpcm_yamaha", "-f", "mmf"]),
+        dict(name="off_sox", file="off_sox.sox", container="SoX's own format (.sox)", ac="PCM 32-bit",
+             args=sound(44100) + ["-c:a", "pcm_s32le", "-f", "sox"]),
+        dict(name="off_ircam", file="off_ircam.ircam", container="Berkeley/IRCAM/CARL sound file (.ircam: computer music)",
+             ac="PCM 32-bit float", args=sound(44100) + ["-c:a", "pcm_f32le", "-f", "ircam"]),
+        dict(name="off_g722", file="off_g722.g722", container="raw G.722 (wideband phone calls; Asterisk's .g722)",
+             ac="G.722, 16 kHz mono", args=sound(16000, "mono") + ["-c:a", "g722", "-f", "g722"]),
+        dict(name="off_sph", file="off_sph.sph", container="NIST SPHERE (.sph: TIMIT and other speech corpora)",
+             ac="PCM 16-bit, 16 kHz mono",
+             steps=[["ffmpeg"] + sound(16000, "mono") + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_sphere]),
+        dict(name="off_avr", file="off_avr.avr", container="Audio Visual Research (.avr: Atari and Mac samplers)",
+             ac="PCM 16-bit big-endian (sox)", steps=[wav_step(22050, "mono"), ["sox", "-q", "{tmp}", "-t", "avr", "{out}"]]),
+        dict(name="off_oma", file="off_oma.oma", container="Sony OpenMG audio (.oma, SonicStage), MP3 inside",
+             ac="MP3", steps=[["ffmpeg"] + sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0",
+                                                         "-id3v2_version", "0", "-f", "mp3", "{tmp}"], wrap_oma_mp3]),
+        dict(name="off_aa3", file="off_aa3.aa3", container="Sony ATRAC Audio file (.aa3, OpenMG), PCM inside",
+             ac="PCM 16-bit big-endian, 44.1 kHz",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16be", "-f", "s16be", "{tmp}"], wrap_oma_pcm]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

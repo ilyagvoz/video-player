@@ -1372,7 +1372,10 @@ private slots:
                                  // more names of the containers the app plays
                                  // (format check, 15 December 2026)
                                  "Capture 01.dif", "movie.XVID", "talk.gvi", "lecture.ismv", "clip.wm",
-                                 "Trailer.moov", "MOV00001.MQV", "phone.k3g", "phone.skm", "Show.ogx"}) {
+                                 "Trailer.moov", "MOV00001.MQV", "phone.k3g", "phone.skm", "Show.ogx",
+                                 // archives', recorders', Blu-ray 3D's and old
+                                 // games' video (format check, 16 December 2026)
+                                 "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1382,7 +1385,12 @@ private slots:
                                  // older and rarer names (15 December 2026)
                                  "track.m1a", "track.m2a", "song.mpga", "Take 4.wave", "Take 5.RF64",
                                  "radio.latm", "radio.loas", "film.a52", "song.f4a", "book.f4b", "talk.isma",
-                                 "tune.mptm", "tune.stm", "tune.669", "tune.mtm"}) {
+                                 "tune.mptm", "tune.stm", "tune.669", "tune.mtm",
+                                 // ringtones, sound tools', speech corpora's,
+                                 // Sony's and more trackers' (16 December 2026)
+                                 "ring.MMF", "take.sox", "piece.ircam", "call.g722", "SA1.SPH", "drum.avr",
+                                 "track.oma", "track.AA3", "tune.nst", "tune.wow", "tune.stk", "tune.m15",
+                                 "Mech8.umx", "tune.okt", "tune.ult", "tune.far", "tune.ptm"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }

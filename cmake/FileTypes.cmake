@@ -25,22 +25,23 @@
 #
 # MIDI music (.mid .midi .kar .rmi) holds notes, not sound: the app plays
 # it with its own synthesizer (src/player/MidiStream.h). Tracker music
-# (.mod .xm .it .s3m .mptm .stm .669 .mtm) plays through libopenmpt on both
-# systems. Playlists
+# (.mod .xm .it .s3m .mptm .stm .669 .mtm .nst .wow .stk .m15 .umx .okt .ult
+# .far .ptm) plays through libopenmpt on both systems. Playlists
 # (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they name.
 set(VP_VIDEO_EXTENSIONS
-    264 265 360 3g2 3gp 3gp2 3gpp amv asf av1 avi bik dav dif divx drc dv dvr-ms evo
-    f4v flv gvi gxf h264 h265 hevc insv ismv ivf k3g m1v m2p m2t m2ts m2v m4v mjpeg
-    mjpg mk3d mkv moov mov mp2v mp4 mp4v mpe mpeg mpg mpv mqv mts mxf nsv nut obu
-    ogm ogv ogx qt rm rmvb roq skm svi tod tp trp ts tts vob vp8 vp9 vro webm wm
-    wmv wtv xvid y4m)
+    264 265 360 3g2 3gp 3gp2 3gpp amv asf av1 avi bik dav dif divx drc dv dvr-ms
+    evo f4v flc fli flv gvi gxf h264 h265 hevc insv ismv ivf k3g m1v m2p m2t
+    m2ts m2v m4v mj2 mjpeg mjpg mk3d mkv moov mov mp2v mp4 mp4v mpe mpeg mpg mpv
+    mqv mts mxf nsv nut obu ogm ogv ogx qt rm rmvb roq skm ssif svi tod tp trp
+    ts tts vdr vob vp8 vp9 vro webm wm wmv wtv xvid y4m)
 set(VP_AUDIO_EXTENSIONS
-    3ga a52 aac ac3 adts adx aif aifc aiff alac amr ape ast au awb bwf caf dff
-    dsf dts dtshd eac3 ec3 f4a f4b flac gsm iamf isma latm loas m1a m2a m4a m4b
-    m4r mka mlp mp+ mp1 mp2 mp3 mpa mpc mpga mpp oga ogg opus ra rf64 shn snd spx
-    tak thd tta voc w64 wav wave weba wma wv
+    3ga a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au avr awb bwf
+    caf dff dsf dts dtshd eac3 ec3 f4a f4b flac g722 gsm iamf ircam isma latm
+    loas m1a m2a m4a m4b m4r mka mlp mmf mp+ mp1 mp2 mp3 mpa mpc mpga mpp oga
+    ogg oma opus ra rf64 shn snd sox sph spx tak thd tta voc w64 wav wave weba
+    wma wv
     mid midi kar rmi
-    mod xm it s3m mptm stm 669 mtm)
+    mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm)
 set(VP_PLAYLIST_EXTENSIONS
     m3u m3u8 pls cue)
 
