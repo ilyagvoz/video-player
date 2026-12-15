@@ -768,6 +768,54 @@ private slots:
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry, saved);
     }
 
+    // Undo after a Fit, to a window of the person's that is lost now (its
+    // monitor unplugged since the Fit) but fits the monitor left: it is
+    // only moved onto it, at its own size, and remembered where it now is,
+    // as a lost window that only moves under the person is
+    // (broughtBackWhenItsMonitorIsUnplugged). The old place, on a monitor
+    // that is gone, is not the one the next start opens at.
+    void undoFitToALostWindowThatOnlyMovesIsRememberedWhereItIs()
+    {
+        // Mostly on the right-hand monitor: with that one gone, less than
+        // half of it is on the screens.
+        const QRect saved(1300, 100, 650, 300);
+        remember(saved, kRight);
+        STEP(openWindow());
+        QCOMPARE(m_window->geometry(), saved);
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        const QRect fit = m_window->geometry();
+        // A narrow monitor that holds the Fit's window, right of the
+        // left-hand one, so the person's window is lost but would fit there.
+        const QRect visible = sizer->visibleWindow();
+        const int left = qMax(kLeftGeometry.right() + 1, visible.x() - 10);
+        const QRect narrow(left, 0, visible.right() + 11 - left, 1200);
+        QVERIFY2(narrow.contains(visible), qPrintable(describe(visible)));
+        STEP(plugIn(kSmall, narrow));
+        STEP(unplug(kRight));
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), 5000);
+        QTest::qWait(200);
+        QCOMPARE(m_window->geometry(), fit);
+        QVERIFY(sizer->canUndoFit());
+        m_window->undoLast();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != fit, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->screenCheckPending(), 5000);
+        QTest::qWait(200);
+        STEP(checkOnScreen(kLeft));
+        QCOMPARE(m_window->size(), saved.size());   // only moved
+        QVERIFY2(m_window->geometry() != saved, qPrintable(describe(m_window->geometry())));
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QTest::qWait(300);   // a late save would show here
+        const sizing::WindowPlacement p = sizing::loadPlacement(QSettings());
+        QCOMPARE(p.geometry, m_window->geometry());
+        QVERIFY(!p.maximized);
+    }
+
     // Undo after a Fit from maximised, the monitor made smaller since: the
     // window is maximised again, with the person's normal size shrunk onto
     // the monitor. Made normal by the person, it comes back at that shrunk
