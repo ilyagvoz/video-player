@@ -288,6 +288,14 @@ Details of the set-up, learned the hard way:
 - The app is pointed at the test's server alone (its own runtime folder and
   `PULSE_SERVER`, and a `PIPEWIRE_REMOTE` that doesn't exist), so a
   desktop's PipeWire or PulseAudio is neither used nor touched.
+- The test passes the app `--mpv-option ao=pulse`, so libmpv opens its
+  PulseAudio output straight away. Left to choose, it tries PipeWire first,
+  finds no server, and falls back to PulseAudio; on Ubuntu 26.04's libmpv
+  (mpv 0.41 with PipeWire 1.6) that giving-up can freeze the engine for
+  good, about once in 60 opens on a busy machine (fixed in mpv 0.42 by
+  commit 1a78f9f, which the Windows and Mac builds have). The app itself
+  still names no output; only the test does. Any other Linux rig that plays
+  real sound against its own PulseAudio server should pass the same option.
 
 It needs `pulseaudio` and `pulseaudio-utils` and a display; without them it
 reports itself skipped. CI's package list ([ci.md](ci.md)) installs both,

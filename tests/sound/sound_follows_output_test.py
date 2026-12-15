@@ -38,7 +38,8 @@ an X display for the app (ctest runs it under tests/tools/with-xvfb.sh).
 Without them it exits 77, which ctest reports as skipped. The sound server
 is the test's own (its own runtime folder, socket and settings), never the
 desktop's, and the app is pointed at it alone, so a desktop's PipeWire or
-PulseAudio is neither used nor touched.
+PulseAudio is neither used nor touched. The app is told to use its PulseAudio
+output (--mpv-option ao=pulse), so its engine never tries PipeWire first.
 
   sound_follows_output_test.py --app build/bin/VideoPlayer \
       --clip tests/data/chirp_30s.mp4 [--keep]
@@ -400,7 +401,8 @@ class Run:
         os.mkdir(os.path.join(self.tmp, "home"))
         # The test's own sound server and nothing else: its own runtime
         # folder (no desktop PipeWire or PulseAudio socket in it), its own
-        # home for the server's settings, no autospawn.
+        # home for the server's settings, no autospawn. The app is also told
+        # ao=pulse (start_app); the missing PipeWire stays as a second guard.
         self.env = dict(os.environ)
         self.env.update({
             "XDG_RUNTIME_DIR": self.runtime,
@@ -501,8 +503,15 @@ class Run:
         app_env = dict(self.env)
         app_env["VP_SETTINGS_DIR"] = os.path.join(self.tmp, "settings")
         app_env["VP_NO_SYSTEM_MEDIA_KEYS"] = "1"   # the system's media keys stay the person's
+        # ao=pulse: the test's server is PulseAudio, so the player's engine
+        # opens it straight away. Left to choose, it tries its PipeWire
+        # output first, which here finds no server and gives up; mpv 0.41
+        # with PipeWire 1.6 (Ubuntu 26.04) can freeze for good while it
+        # gives up, about once in 60 opens on a busy machine (fixed in
+        # mpv 0.42, mpv commit 1a78f9f). Only the test names the output:
+        # the app sets no ao of its own (docs/sound-output.md).
         argv = [self.args.app, "--new-instance", "--mpv-option", "gpu-dumb-mode=yes",
-                *self.args.extra_mpv_option, self.args.clip]
+                "--mpv-option", "ao=pulse", *self.args.extra_mpv_option, self.args.clip]
         self.app_log = open(os.path.join(self.tmp, "app.log"), "wb")
         self.app = subprocess.Popen(argv, env=app_env, stdout=self.app_log, stderr=subprocess.STDOUT)
         self.cpu.watch(self.app.pid, APP_SOUND_THREADS)
