@@ -291,6 +291,34 @@ def append_tmp(out, tmp):
         o.write(f.read())
 
 
+def id3v2_tag(title):
+    """An ID3v2.3 tag holding a title (TIT2), as taggers put in front of a file."""
+    text = b"\x00" + title.encode("latin-1")
+    frame = b"TIT2" + struct.pack(">I", len(text)) + b"\0\0" + text
+    size = len(frame)
+    syncsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
+    return b"ID3\x03\x00\x00" + syncsafe + frame
+
+
+def flac_picture_b64(jpeg):
+    """A FLAC picture block (front cover, JPEG) in base64: an Ogg Vorbis or
+    Opus file's METADATA_BLOCK_PICTURE comment."""
+    import base64
+    mime = b"image/jpeg"
+    block = (struct.pack(">II", 3, len(mime)) + mime + struct.pack(">I", 0)
+             + struct.pack(">IIIII", 300, 300, 24, 0, len(jpeg)) + jpeg)
+    return base64.b64encode(block).decode("ascii")
+
+
+def written_an_hour_ago(out, tmp):
+    """Dates {out} an hour back, as a download that finished then: the app
+    reads a file written to in the last 10 s as it is, since it may still
+    be coming in (src/player/TsJoins.h, kStillWritingMs), and the format
+    check plays the clips seconds after they are made."""
+    then = time.time() - 3600
+    os.utime(out, (then, then))
+
+
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
@@ -1067,6 +1095,20 @@ CLIPS = [
     dict(name="ts_cut_start", file="ts_cut_start.ts", container="MPEG-TS starting mid-packet, mid-picture",
          vc="H.264", ac="AAC",
          size=(640, 360), post="cut_head", args=vsrc(640, 360) + asrc() + X264 + ["-g", "12"] + AAC + ["-f", "mpegts"]),
+    # A stream (HLS) download whose pieces were joined byte-wise into one
+    # file, the stream's clock starting again at the join (an ad break, a
+    # stream that restarted): two 1 s pieces, each stamped from FFmpeg's
+    # start (1.4 s). FFmpeg read it as 1 s long, and mpv's clock fell back to
+    # 0:00 at the join (played only 0.94 of 2 s); the app moves the second
+    # piece's times on (src/player/TsJoins.h), so its length is the whole
+    # file's ("whole_length": the player may not say less).
+    dict(name="ts_joined_clock_reset", file="ts_joined_clock_reset.ts",
+         container="MPEG-TS, two stream pieces joined byte-wise, the clock starting again at the join",
+         vc="H.264", ac="AAC, 1 s + 1 s", size=(640, 360), whole_length=True,
+         steps=[["ffmpeg"] + vsrc(640, 360, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-f", "mpegts", "{out}"],
+                ["ffmpeg"] + vsrc(640, 360, dur=1.0) + asrc(dur=1.0, freq=660) + X264 + AAC
+                + ["-f", "mpegts", "{tmp}"],
+                append_tmp, written_an_hour_ago]),
     # ---- sound -------------------------------------------------------------
     # Internet radio recorded to Ogg: each song a stream of its own, one
     # after another in the same file (chained Ogg)
@@ -1104,6 +1146,144 @@ CLIPS = [
     dict(name="audio_ec3", dur=SOUND_SECONDS, file="audio_ec3.ec3", container="raw E-AC-3 stream (.ec3)",
          ac="Dolby Digital Plus E-AC-3 5.1", kind="audio",
          args=asrc(dur=SOUND_SECONDS, layout="5.1") + ["-c:a", "eac3", "-b:a", "384k", "-f", "eac3"]),
+]] + [dict(c, rare=True) for c in [
+    # ---- what people still met that nothing above covered (December 2026) --
+    # Phone videos stored turned: a portrait selfie (front camera, stored
+    # turned the other way from the back camera's), and one filmed with the
+    # phone upside down
+    dict(name="mp4_h264_rotated270", dur=1.0, file="mp4_h264_rotated270.mp4", container="MP4 (phone, front camera)",
+         vc="H.264, 320x180 stored, rotated 270° by metadata", ac="AAC",
+         size=(180, 320), pre="rotate", rotation=-90, args=vsrc(320, 180, rate=30, dur=1.0) + asrc(dur=1.0) + X264 + AAC),
+    dict(name="mp4_h264_rotated180", dur=1.0, file="mp4_h264_rotated180.mp4", container="MP4 (phone held upside down)",
+         vc="H.264, rotated 180° by metadata", ac="AAC",
+         size=(320, 180), pre="rotate", rotation=180, args=vsrc(320, 180, rate=30, dur=1.0) + asrc(dur=1.0) + X264 + AAC),
+    # What iPhones record by default: HEVC 10-bit HLG HDR in a QuickTime
+    # movie, stored landscape and turned to portrait, with a timecode track
+    dict(name="mov_hevc10_hlg_iphone", dur=1.0, file="mov_hevc10_hlg_iphone.mov", container="QuickTime MOV (iPhone video)",
+         vc="HEVC 10-bit HLG, rotated 90°, timecode track", ac="AAC",
+         size=(180, 320), pre="rotate", rotation=-90,
+         args=vsrc(320, 180, rate=30, dur=1.0) + asrc(dur=1.0, layout="mono") + X265[:-2] + [
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+             "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+             "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-timecode", "01:02:03:04", "-f", "mov"] + AAC),
+    # Phone and screen recordings (phones, Zoom, Xbox Game Bar) in MP4: the
+    # frame rate follows what moves
+    dict(name="mp4_h264_vfr", file="mp4_h264_vfr.mp4", container="MP4 (phone or screen recording)",
+         vc="H.264, variable frame rate (30 fps, then 5 fps, then 60 fps)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, rate=60) + asrc() + [
+             "-vf", "select='lt(t\\,0.7)*not(mod(n\\,2))+between(t\\,0.7\\,1.4)*not(mod(n\\,12))+gte(t\\,1.4)'",
+             "-fps_mode", "vfr"] + X264 + AAC),
+    # YouTube's sound alone, as yt-dlp and browsers save it: Opus in a .webm
+    # with no picture
+    dict(name="audio_webm_opus", dur=SOUND_SECONDS, file="audio_webm_opus.webm", container="WebM, sound only (YouTube download)",
+         ac="Opus", kind="audio",
+         args=asrc(dur=SOUND_SECONDS) + ["-c:a", "libopus", "-b:a", "96k", "-f", "webm"]),
+    # A stream download saved as .mp4 that is MPEG-TS inside (HLS
+    # downloaders, IPTV recorders)
+    dict(name="wrongext_ts_named_mp4", dur=1.0, file="wrongext_ts_named_mp4.mp4", container="MPEG-TS, named .mp4 (stream download)",
+         vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-f", "mpegts"]),
+    # Raw AAC named .mp3 (podcast and ringtone sites, old phones)
+    dict(name="wrongext_aac_named_mp3", dur=SOUND_SECONDS, file="wrongext_aac_named_mp3.mp3", container="raw AAC (ADTS), named .mp3",
+         ac="AAC", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + AAC + ["-f", "adts"]),
+    # A TV recording with reception errors: packets lost and damaged across
+    # the middle of the file (rain on a satellite dish, a weak aerial)
+    dict(name="ts_reception_errors", file="ts_reception_errors.ts", container="MPEG-TS (TV recording with reception errors)",
+         vc="H.264", ac="AAC", size=(320, 180), post="ts_errors",
+         args=vsrc(320, 180) + asrc() + X264 + ["-g", "12"] + AAC + ["-f", "mpegts"]),
+    # A download that isn't finished, or a torrent with a piece missing:
+    # the missing part is zeros in the middle of the file
+    dict(name="mkv_zeroed_piece", file="mkv_zeroed_piece.mkv", container="Matroska MKV, a piece in the middle all zeros",
+         vc="H.264", ac="AAC", size=(320, 180), post="zero_piece",
+         args=vsrc(320, 180) + asrc() + X264 + ["-g", "12"] + AAC),
+    dict(name="mp4_zeroed_piece", file="mp4_zeroed_piece.mp4", container="MP4, a piece in the middle all zeros",
+         vc="H.264", ac="AAC", size=(320, 180), post="zero_piece",
+         args=vsrc(320, 180) + asrc() + X264 + ["-g", "12"] + AAC + ["-movflags", "+faststart"]),
+    # A recorder that lost power or crashed: the WAV header's sizes were
+    # never filled in (zero)
+    dict(name="audio_wav_unfinished", dur=SOUND_SECONDS, file="audio_wav_unfinished.wav", container="WAV whose header was never finished",
+         ac="PCM 16-bit", kind="audio", post="wav_sizes_zero",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "pcm_s16le", "-f", "wav"]),
+    # A song recorded from internet radio (streamripper): it starts inside
+    # an MP3 frame
+    dict(name="audio_mp3_cut_start", dur=SOUND_SECONDS, file="audio_mp3_cut_start.mp3", container="MP3 starting mid-frame (radio recording)",
+         ac="MP3", kind="audio", post="cut_head_bytes",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0", "-id3v2_version", "0"]),
+    # Studio and recorder exports: 32-bit whole-number WAV, and a Mac's
+    # AIFF-C with its sound stored the other way round ("sowt")
+    dict(name="audio_wav_s32", dur=SOUND_SECONDS, file="audio_wav_s32.wav", container="WAV (extensible)",
+         ac="PCM 32-bit integer", kind="audio",
+         args=asrc(rate=48000, dur=SOUND_SECONDS) + ["-c:a", "pcm_s32le", "-f", "wav"]),
+    dict(name="audio_aifc_sowt", dur=SOUND_SECONDS, file="audio_aifc_sowt.aif", container="AIFF-C (Mac export)",
+         ac="PCM 16-bit little-endian (sowt)", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "pcm_s16le", "-f", "aiff"]),
+    # MP3 sound in an MP4 (some cameras, converters and screen recorders)
+    dict(name="mp4_h264_mp3", dur=1.0, file="mp4_h264_mp3.mp4", container="MP4", vc="H.264", ac="MP3",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=44100, dur=1.0) + X264 + ["-c:a", "libmp3lame", "-b:a", "96k"]),
+    # HEVC in FLV ("enhanced RTMP": OBS streams and their recordings, and
+    # Chinese video sites' downloads)
+    dict(name="flv_hevc_aac", dur=1.0, file="flv_hevc_aac.flv", container="Flash Video FLV (enhanced, HEVC)",
+         vc="HEVC (H.265)", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=44100, dur=1.0) + X265 + AAC + ["-f", "flv"]),
+    # Sound alone in a .mkv (music videos' sound kept, concert recordings)
+    dict(name="audio_mkv_flac", dur=SOUND_SECONDS, file="audio_mkv_flac.mkv", container="Matroska MKV, sound only",
+         ac="FLAC", kind="audio",
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "flac", "-f", "matroska"]),
+    # AAC in AVI (phone and camera converters, some screen recorders)
+    dict(name="avi_h264_aac", dur=1.0, file="avi_h264_aac.avi", container="AVI", vc="H.264", ac="AAC",
+         size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X264 + AAC),
+    # FLAC with an ID3v2 tag in front, as some Windows taggers write it
+    dict(name="audio_flac_id3v2", dur=SOUND_SECONDS, file="audio_flac_id3v2.flac", container="FLAC with an ID3v2 tag in front",
+         ac="FLAC", kind="audio",
+         steps=[["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "flac", "-f", "flac", "{tmp}"],
+                lambda out, tmp: open(out, "wb").write(id3v2_tag("Tagged song") + open(tmp, "rb").read())]),
+    # yt-dlp's sound with the video's picture as its cover (--embed-thumbnail):
+    # Opus with a METADATA_BLOCK_PICTURE comment
+    dict(name="audio_opus_cover", dur=SOUND_SECONDS, file="audio_opus_cover.opus", container="Ogg Opus with its cover (yt-dlp)",
+         ac="Opus", kind="audio",
+         steps=[["ffmpeg"] + vsrc(300, 300, dur=1.0) + ["-frames:v", "1", "-c:v", "mjpeg", "-f", "mjpeg", "{tmp}"],
+                lambda out, tmp: open(out + ".meta", "w").write(
+                    ";FFMETADATA1\nMETADATA_BLOCK_PICTURE=" + flac_picture_b64(open(tmp, "rb").read()) + "\n"),
+                ["ffmpeg"] + asrc(dur=SOUND_SECONDS) + ["-f", "ffmetadata", "-i", "{out}.meta", "-map", "0:a", "-map_metadata", "1",
+                                                       "-c:a", "libopus", "-b:a", "96k", "-f", "ogg", "{out}"],
+                lambda out, tmp: os.remove(out + ".meta")]),
+    # Music in Matroska audio with its cover as an attachment (mkvmerge's way)
+    dict(name="audio_mka_cover", dur=SOUND_SECONDS, file="audio_mka_cover.mka", container="Matroska audio with a cover attachment",
+         ac="FLAC", kind="audio",
+         steps=[["ffmpeg"] + vsrc(300, 300, dur=1.0) + ["-frames:v", "1", "-c:v", "mjpeg", "-f", "mjpeg", "{out}.jpg"],
+                ["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "flac", "-attach", "{out}.jpg",
+                                                                    "-metadata:s:t", "mimetype=image/jpeg", "-metadata:s:t", "filename=cover.jpg",
+                                                                    "-f", "matroska", "{out}"],
+                lambda out, tmp: os.remove(out + ".jpg")]),
+    # A US over-the-air recording (HDHomeRun, Plex DVR): MPEG-2 1080i and
+    # Dolby Digital 5.1
+    dict(name="ts_atsc_mpeg2_ac3", dur=1.0, file="ts_atsc_mpeg2_ac3.ts", container="MPEG-TS (US TV recording, ATSC)",
+         vc="MPEG-2 1920x1080 interlaced", ac="AC-3 5.1",
+         size=(1920, 1080), args=vsrc(1920, 1080, rate=30, dur=1.0) + asrc(dur=1.0, layout="5.1") + [
+             "-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-b:v", "8M",
+             "-c:a", "ac3", "-b:a", "384k", "-f", "mpegts"]),
+    # 360-degree cameras' clips under their own names: Insta360's .insv, an
+    # MP4 with each lens's picture as a video track of its own, and GoPro
+    # MAX's .360, an MP4 with the two halves of the sphere as two HEVC
+    # tracks. The app didn't offer either: the Open dialog hid them, a
+    # folder left them out.
+    dict(name="insv_h264_two_lenses", dur=1.0, file="insv_h264_two_lenses.insv", container="Insta360 .insv (MP4, a track per lens)",
+         vc="H.264, two tracks", ac="AAC",
+         size=(160, 160), args=vsrc(160, 160, dur=1.0) + vsrc(160, 160, dur=1.0) + asrc(dur=1.0) + [
+             "-map", "0:v", "-map", "1:v", "-map", "2:a"] + X264 + AAC + ["-f", "mp4"]),
+    dict(name="gopro_max_hevc", dur=1.0, file="gopro_max_hevc.360", container="GoPro MAX .360 (MP4, two HEVC tracks)",
+         vc="HEVC, two tracks", ac="AAC",
+         size=(320, 104), args=vsrc(320, 104, dur=1.0) + vsrc(320, 104, dur=1.0) + asrc(dur=1.0) + [
+             "-map", "0:v", "-map", "1:v", "-map", "2:a"] + X265 + ["-tag:v", "hvc1"] + AAC + ["-f", "mp4"]),
+    # An album ripped to one FLAC with its track list in a .cue sheet
+    dict(name="audio_cue_flac", dur=SOUND_SECONDS, file="audio_cue_flac.cue", container="CUE sheet of one FLAC album file",
+         ac="FLAC, two tracks", kind="audio",
+         steps=[["ffmpeg"] + asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "flac", "{out}.flac"],
+                lambda out, tmp: open(out, "w", encoding="utf-8").write(
+                    'PERFORMER "Test"\nTITLE "Album"\nFILE "' + os.path.basename(out) + '.flac" WAVE\n'
+                    '  TRACK 01 AUDIO\n    TITLE "One"\n    INDEX 01 00:00:00\n'
+                    '  TRACK 02 AUDIO\n    TITLE "Two"\n    INDEX 01 00:01:50\n')]),
 ]]
 
 # Controls: files that MUST fail, so every run also proves its checks can
@@ -1138,6 +1318,48 @@ def damage(path, how):
             rest = f.read()
         with open(path, "wb") as f:
             f.write(rest)
+    elif how == "cut_head_bytes":
+        # A recording that began inside a frame: the first 1000 bytes are
+        # gone (an MP3 frame at 128 kb/s is 418 bytes).
+        with open(path, "rb") as f:
+            rest = f.read()[1000:]
+        with open(path, "wb") as f:
+            f.write(rest)
+    elif how == "zero_piece":
+        # A piece of a download that never came (a torrent client keeps
+        # the file at full size, zeros where pieces are missing): 16 KB
+        # from 40% of the way in.
+        with open(path, "r+b") as f:
+            f.seek(size * 40 // 100)
+            f.write(b"\0" * min(16384, size // 8))
+    elif how == "ts_errors":
+        # Reception errors: from 30% to 70% of the file, every 7th 188-byte
+        # packet is lost and every 11th has 20 bytes of noise in its
+        # payload (a fixed pattern, so every run makes the same file).
+        with open(path, "rb") as f:
+            data = f.read()
+        n = len(data) // 188
+        out = bytearray()
+        for i in range(n):
+            pkt = bytearray(data[i * 188:(i + 1) * 188])
+            if n * 3 // 10 <= i < n * 7 // 10:
+                if i % 7 == 0:
+                    continue
+                if i % 11 == 0:
+                    pkt[100:120] = bytes((i * 37 + k * 101) & 0xFF for k in range(20))
+            out += pkt
+        with open(path, "wb") as f:
+            f.write(out + data[n * 188:])
+    elif how == "wav_sizes_zero":
+        # The RIFF and data sizes that a recorder writes last, never
+        # written: both zero.
+        with open(path, "r+b") as f:
+            head = f.read(4096)
+            f.seek(4)
+            f.write(b"\0\0\0\0")
+            at = head.find(b"data")
+            f.seek(at + 4)
+            f.write(b"\0\0\0\0")
     elif how == "zero_head":
         # A damaged start: the first 4 KB (file type and index) are zeros.
         with open(path, "r+b") as f:
@@ -1313,7 +1535,8 @@ def manifest_entry(c, nbytes):
         "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
-    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block", "audio_decoder"):
+    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
+                "audio_decoder", "whole_length"):
         if key in c:
             entry[key] = c[key]
     return entry
@@ -1372,7 +1595,7 @@ def make_clip(c, args, run):
         plain = out + ".plain.mp4"
         p = run(base + c["args"] + ["-shortest", plain], c["name"])
         if p.returncode == 0:
-            p = run(base + ["-display_rotation", "90", "-i", plain, "-c", "copy", out], c["name"] + " (rotation)")
+            p = run(base + ["-display_rotation", str(c.get("rotation", 90)), "-i", plain, "-c", "copy", out], c["name"] + " (rotation)")
         if os.path.exists(plain):
             os.remove(plain)
     else:

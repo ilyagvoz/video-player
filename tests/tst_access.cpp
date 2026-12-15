@@ -277,6 +277,7 @@ private slots:
             {QStringLiteral("Fullscreen"), byName("FullscreenButton"), {Qt::Key_F}},
             {QStringLiteral("Playlist (list)"), byName("PlaylistView"), {}},
             {QStringLiteral("Playlist: Add"), byName("PlaylistAddButton"), {}},
+            {QStringLiteral("Playlist: Add folder"), byName("PlaylistAddFolderButton"), {}},
             {QStringLiteral("Playlist: Clear"), byName("PlaylistClearButton"), {}},
             {QStringLiteral("Playlist: Hide"), byName("PlaylistCloseButton"), {Qt::Key_P}},
         };
@@ -427,7 +428,8 @@ private slots:
         QList<QWidget *> expected;
         for (const char *name : {"SeekSlider", "PreviousButton", "PlayPauseButton", "NextButton", "MuteButton",
                                  "VolumeSlider", "FitButton", "PlaylistButton", "FullscreenButton", "PlaylistView",
-                                 "PlaylistAddButton", "PlaylistClearButton", "PlaylistCloseButton"}) {
+                                 "PlaylistAddButton", "PlaylistAddFolderButton", "PlaylistClearButton",
+                                 "PlaylistCloseButton"}) {
             QWidget *w = byName(name);
             QVERIFY2(w, name);
             QVERIFY2(w->isVisible() && w->isEnabled(), name);   // so Tab must stop on it

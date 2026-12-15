@@ -12,6 +12,7 @@ Drop files or a folder on the window, or:
 | Open files | **Ctrl+O**, the start screen's **Open files…** button, or right-click the window > **Open Files…** | **Cmd+O**, the start screen's **Open files…** button, **File > Open Files…**, or Control-click (right-click) the window > **Open Files…** |
 | Open a folder | **Ctrl+Shift+O**, the start screen's **Open folder…** button, or right-click > **Open Folder…** | **Cmd+Shift+O**, the start screen's **Open folder…** button, **File > Open Folder…**, or Control-click > **Open Folder…** |
 | Add to the playlist | right-click > **Add to Playlist…**, or the playlist panel's **+** (Add files…) | **File > Add to Playlist…**, Control-click > **Add to Playlist…**, or the playlist panel's **+** (Add files…) |
+| Add a folder to the playlist | right-click > **Add Folder to Playlist…**, or the playlist panel's folder button (Add a folder…) | **File > Add Folder to Playlist…**, Control-click > **Add Folder to Playlist…**, or the playlist panel's folder button |
 
 On Windows the window has no menu bar: every command is in the right-click
 menu, with its key beside it. On a Mac the same commands are also in the
@@ -104,8 +105,11 @@ in the dialog's file-type list.
   fits the film, not its bars: only when you press Fit, never as a video
   starts by itself, and only bars it is sure of (black on both sides of the
   picture, beside a picture that changes through the film); anything else
-  stays whole. The fitted size is then the one kept. See
-  [docs/sizing.md](docs/sizing.md).
+  stays whole. The fitted size is then the one kept. Changed your mind? Right
+  after a Fit the bar offers **Undo** for a few seconds, and until you move
+  or resize the window **Ctrl+Z** (Cmd+Z) or right-click > **Undo Fit** puts
+  back the size, place and maximised state from before the Fit (kept for
+  this session, not across a restart). See [docs/sizing.md](docs/sizing.md).
 - **Files still in iCloud play once they're here.** On a Mac, a video whose
   file is only in iCloud Drive (not downloaded yet) shows how much has come
   while macOS downloads it, then plays; you can pick another file meanwhile.

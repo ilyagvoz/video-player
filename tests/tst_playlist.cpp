@@ -1339,7 +1339,10 @@ private slots:
             QVERIFY2(media::hasMediaExtension(name), name);
         // Security cameras, dashcams, TV recorders and broadcast servers:
         // videos, so one of them opened brings the others in its folder.
-        for (const char *name : {"ch01_20261212100000.DAV", "cam1.264", "cam1.265", "Recording.TP", "news.gxf"}) {
+        // 360-degree cameras' clips (Insta360's .insv, GoPro MAX's .360):
+        // videos too.
+        for (const char *name : {"ch01_20261212100000.DAV", "cam1.264", "cam1.265", "Recording.TP", "news.gxf",
+                                 "VID_20261212_100000_00_001.insv", "GS010042.360"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }

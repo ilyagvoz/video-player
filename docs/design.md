@@ -401,8 +401,16 @@ speed stops 5 times for about 7 s, each said, not 14-19 times for 2 s.
 Once the file is whole, mpv reads on to its end ahead of playback, so its
 reader's 2 s wait there doesn't stop playback short of it
 (`MpvPlayer::onPausedForCache()`, `readToTheEnd()`; tst_player
-`steadySlowDownloadWaitsAFewSecondsAndSaysSo`). An AVI still stands
-still for 1-2 s as its download completes, unsaid.
+`steadySlowDownloadWaitsAFewSecondsAndSaysSo`). Unless playback is near
+that end as the file comes whole: mpv's reader, which saw it grow, waits
+2 s at the end each time it meets it (FFmpeg's AVI and MP3 readers meet it
+twice: 4 s), and mpv's decoders give their last moment only once it has.
+Reading ahead can't make up for that, and no option of mpv's ends the
+wait, so playback stood still up to 4 s a moment short of the end, unsaid
+(a 60 s AVI coming at 0.6 times the speed: 1.3-2.6 s at 59.8 s). It is
+said now, "Making sure film.avi has finished downloading", until mpv plays
+on (`MpvPlayer::isWaitingForDownloadEnd()`; tst_player
+`aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill`).
 A Matroska film written in pieces 2 s or more apart (one every 2 s, at 0.6
 times the playing speed) met mpv's own reader in the middle of a cluster
 (the part of the file that holds a few seconds of picture and sound): that

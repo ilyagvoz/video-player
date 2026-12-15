@@ -142,13 +142,15 @@ How the time is kept down, all inside the one job:
   average until the file is written again). `tst_seek` is split the same
   way. `tst_player` (about
   140 s one function after another, headless; 145-185 s on CI beside the
-  other tests) runs as eight: Qt 6.4.2's watchdog caps each process at 60 s
+  other tests) runs as nine: Qt 6.4.2's watchdog caps each process at 60 s
   in all, and in three CI's shares took 52-64 s, one of them stopped at
   60 s; in five they took about 30-40 s, until with 121 functions one
   share took 60.7 s on CI (#392), so six; the tests of playback waiting at
-  a download's edge added about 23 s, so seven; reading a Matroska
-  download a whole cluster at a time added about 28 s (its longest share
-  50 s here), so eight. Its shares start first, before the
+  a download's edge added about 23 s, so seven; the steady download's
+  next stop and the stop as a download comes whole near its end added
+  about 10 s, so eight; reading a Matroska download a whole cluster at a
+  time added about 28 s (about 45 s a share in eight), so nine (20-40 s
+  each beside a full run here). Its shares start first, before the
   window tests (their `COST`), and three long-radio functions, which read
   a 2.5-hour file with all the CPU they get (2-6 s alone, 12-24 s beside
   the other tests), count by their time beside the others

@@ -99,6 +99,11 @@ public:
     /// more: not at its end (onDownloadEdge()). Read on from there, until
     /// playback moves on, or the file ends.
     bool isWaitingForDownload() const { return m_saidWaiting; }
+    /// ... for the end of one that is whole now, short of its end: mpv's
+    /// reader, which saw the file grow, waits 2 s at its end each time it
+    /// meets it (an AVI's twice), before it takes it as the end and plays
+    /// the last moment (onPausedForCache()).
+    bool isWaitingForDownloadEnd() const { return m_saidWaiting && m_waitingForEnd; }
     /// Seconds, 0 if unknown. Where the file's own header is wrong, the
     /// length counted from its frames (VBR MP3 without a length header) or
     /// estimated from its bitrate (an AVI that claims years), see
@@ -367,8 +372,8 @@ signals:
     void idleChanged(bool idle);
     /// The file reached its end and is held there (see setHoldAtEnd()).
     void reachedEnd();
-    /// isWaitingForDownload() changed.
-    void waitingForDownloadChanged(bool waiting);
+    /// isWaitingForDownload() changed; `atEnd`: isWaitingForDownloadEnd().
+    void waitingForDownloadChanged(bool waiting, bool atEnd = false);
     /// canSeek() or clockRuns() changed.
     void seekingChanged();
     /// mpv finished a seek (or the start of a file): the picture and sound
@@ -396,6 +401,12 @@ private:
     void unobserveProperties();
     QString targetForMpv(const QString &path) const;
     void handlePropertyChange(const mpv_event &event);
+    /// mpv's eof-reached is now `reached`, as it says or as read
+    /// (lookForAnEndReachedWhilePaused()).
+    void applyEndReached(bool reached);
+    /// Playing again: whether mpv reached the file's end while it was
+    /// paused, which it doesn't say on its own (applyEndReached()).
+    void lookForAnEndReachedWhilePaused();
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void checkUntaggedHdr(const QVariantMap &decoderParams);
@@ -516,7 +527,7 @@ private:
     /// stopped growing, or is whole, ends there, as without the hold.
     void onDownloadEdge();
     /// isWaitingForDownload(), and waitingForDownloadChanged() if it changes.
-    void sayWaitingForDownload(bool waiting);
+    void sayWaitingForDownload(bool waiting, bool atEnd = false);
     /// mpv's paused-for-cache: playback of such a file outran a download
     /// that still comes, slower than it plays, short of its edge.
     void onPausedForCache(bool paused);
@@ -785,6 +796,9 @@ private:
     bool m_waitingAtEdge = false;         // ... and playback waits there (onDownloadEdge())
     bool m_saidWaiting = false;           // ... and says so (sayWaitingForDownload())
     double m_waitingSaidAt = 0;           // ... where playback stood then
+    bool m_waitingForEnd = false;         // ... for the end of one that is whole now (isWaitingForDownloadEnd())
+    bool m_pausedForCache = false;        // mpv's paused-for-cache, as last told (onPausedForCache())
+    bool m_cameWhole = false;             // found cut short as it opened, and whole since: mpv's reader saw it grow
     double m_cacheWaitReadAhead = -1;     // waiting for mpv's cache (onPausedForCache()): its read-ahead before; < 0: not
     qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
     qint64 m_grownTo = 0;                 // the biggest a look found the file (afterGrowthLook())
