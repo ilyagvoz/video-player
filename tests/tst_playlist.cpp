@@ -2507,6 +2507,32 @@ private slots:
             QCOMPARE(got.mid(got.size() - 3), later);
             QVERIFY2(countIn(got, QStringLiteral("app/node_modules/pkg")) > 0, qPrintable(QString::number(got.size())));
         }
+
+        // A folder whose looks proved nothing (clips only in the cloud,
+        // the drop's last two looks) keeps the rest of its clips at their
+        // names, as before: its own looks were all there was to go by.
+        {
+            QTemporaryDir drop;
+            QVERIFY(drop.isValid());
+            const QDir top(drop.path());
+            const int before = media::kMaxSharedNameLooksInAll - 2;
+            QVERIFY(codeTree(top, QStringLiteral("app"), before / int(modules.size())));
+            for (int i = 0; i < before % int(modules.size()); ++i)
+                QVERIFY(write(top.filePath(QStringLiteral("app/node_modules/pkgz/%1.%2").arg(modules[i], type)), source));
+            const QStringList clips = {"a.", "b.", "c.", "d."};
+            QStringList names;
+            for (const QString &clip : clips) {
+                names << QStringLiteral("app/node_modules/zz-cloud/") + clip + type;
+                QVERIFY(write(top.filePath(names.last()), piece));
+            }
+            cloudfiles::setForTest([](const QString &path) {
+                return path.contains(QLatin1String("/zz-cloud/a.")) || path.contains(QLatin1String("/zz-cloud/b."));
+            });
+            const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+            looked.clear();
+            QCOMPARE(relative(drop.path(), media::expandPaths({drop.path()})), names);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooksInAll);
+        }
     }
 
     // Named by themselves (opened, dropped, or given on the command line),
