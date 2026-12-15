@@ -1645,6 +1645,9 @@ private slots:
                 c = ' ';   // text through its first kilobyte, its tag too
         }
         QVERIFY(!media::looksLikeOtherAppsHead(tagged));
+        QByteArray noLength = tagged;
+        noLength.replace(950, 2, "\xc3\xa9");   // an "é" where the song's length would be: no song
+        QVERIFY(media::looksLikeOtherAppsHead(noLength));
         tagged.replace(1080, 4, "M.K,");
         QVERIFY(media::looksLikeOtherAppsHead(tagged));
         QVERIFY(media::looksLikeOtherAppsHead(QByteArray(media::kOtherAppsSniffBytes, 'x')));
