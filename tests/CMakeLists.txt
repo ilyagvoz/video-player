@@ -744,7 +744,7 @@ if(VP_UI_TESTS)
         # maximised, the window manager may give the window's borders back
         # after it reports the window normal, and a Fit with the maximised
         # frame would leave the window past the screen's edges (WindowSizer
-        # waits for the frame; tst_window_size_openbox_1of2 below).
+        # waits for the frame; tst_window_size_openbox_1of3 below).
         if(scale STREQUAL "2")
             set(extra fitOnAPhoneVideoKeepsVolumeInReach automaticFitThroughAPlaylist)
         endif()
@@ -808,10 +808,19 @@ if(VP_UI_TESTS)
     # check after the Fit: about 4 s more). Here, the whole of
     # CI's tests on 2 of the 4 cores stopped it the same way. Each share keeps
     # the 120 s limit, so a hang still ends in its name.
+    #
+    # A third share: what the person does after a Fit made without the
+    # normal frame, before openbox gives that frame back (a resize, a move,
+    # Undo, maximise and back, a new file of another size), wins over the
+    # Fit once more with that frame (whatThePersonDoesBeforeTheLateFrameWins,
+    # about 11 s alone here, 4 cores). Added to either share it would take
+    # that share to about 52 s on CI, where main's own runs already reach
+    # 54 s for the second; beside them it adds nothing to the run's length.
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
             "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame automaticFitWaitsForTheFrameItGetsBack"
-            "aFrameThatStaysCountsOnceTheWindowIsPlaced fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised")
+            "aFrameThatStaysCountsOnceTheWindowIsPlaced fitUsesTheFrameItGetsBackWhenItComes undoFitByKeyAndFromMaximised"
+            "whatThePersonDoesBeforeTheLateFrameWins")
         list(LENGTH vp_openbox_shares vp_openbox_count)
         set(i 0)
         foreach(functions IN LISTS vp_openbox_shares)
@@ -1116,10 +1125,12 @@ endif()
 # tst_window_size's resize during the Fit's offer about 5 s.
 # Its Undo to a lost window that only moves, about 2 s more.
 # tst_window_size_openbox runs as two shares since 15 December 2026, each
-# counted at half its 68 s, as a sharded program's are.
+# counted at half its 68 s, as a sharded program's are; as three since the
+# test of what the person does before a late frame (about 20 s on CI), each
+# a third of 90 s.
 set(vp_test_seconds
     tst_window 230 tst_window_size 229 tst_big_folder 189 tst_player 160
-    tst_window_size_openbox 68 pc_kit_explorer_open 66
+    tst_window_size_openbox 90 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
     mac_finder_open 31 tst_black_bars 31 tst_screens 39
