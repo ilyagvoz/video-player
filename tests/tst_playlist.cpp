@@ -1723,6 +1723,17 @@ private slots:
         looked.clear();
         QCOMPARE(media::expandPaths({sources.path()}).size(), made - media::kMaxSharedNameLooks);
         QCOMPARE(looked.size(), media::kMaxSharedNameLooks);
+
+        // A scan stopped while it looks (the window closed, another folder
+        // dropped) makes no more of them.
+        bool going = true;
+        media::setSharedNameLookHookForTests([&](const QString &path) {
+            looked.append(path);
+            going = false;
+        });
+        looked.clear();
+        media::scanPaths({sources.path()}, [](const QStringList &) {}, [&] { return going; });
+        QCOMPARE(looked.size(), 1);
     }
 
     // Named by themselves (opened, dropped, or given on the command line),

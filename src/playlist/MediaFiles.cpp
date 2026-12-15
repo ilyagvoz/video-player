@@ -1125,7 +1125,10 @@ struct Scan
             std::vector<Named> kept;
             kept.reserve(files.size());
             for (Named &f : files) {
-                if (!sharedNamed.contains(f.second) || !sharedNameLooks.isOtherApps(f.second))
+                const bool looked = sharedNamed.contains(f.second);
+                if (looked && !keepGoing())
+                    return {};   // stopped: each look is a round trip on a slow drive
+                if (!looked || !sharedNameLooks.isOtherApps(f.second))
                     kept.push_back(std::move(f));
             }
             files = std::move(kept);
