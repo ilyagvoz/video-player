@@ -3251,6 +3251,61 @@ private slots:
         QCOMPARE(looked.size(), media::kMaxSharedNameLooksBeside);
     }
 
+    // A saved stream of numbered pieces (seg00001.ts...) behind many small
+    // program sources of other names under the same type name, one piece
+    // opened: the first reads all go to the sources, and past them a shape
+    // that no read reached would be judged by its folder's reads, the
+    // sources', so the stream would shrink to the opened piece. The opened
+    // piece was read already, found to be media: it counts for its shape,
+    // at no read of its own, and the whole stream stays.
+    void openedPieceKeepsItsStreamBehindSources()
+    {
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto letters = [](int i) {
+            return QString(QChar(u'g' + i / 400)) + QChar(u'g' + i / 20 % 20) + QChar(u'g' + i % 20);
+        };
+        QByteArray piece;   // transport stream packets, as a saved stream's
+        for (int i = 0; i < 4; ++i)
+            piece += QByteArray("\x47\x41\x00\x10", 4) + QByteArray(184, '\xff');
+        const QByteArray source = "export interface Options {\n  name: string;\n}\n";
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(path); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDir top(dir.path());
+        const int sources = 300;   // more than kMaxSharedNameLooksBeside: past all reads
+        QVERIFY(sources > media::kMaxSharedNameLooksBeside);
+        for (int i = 0; i < sources; ++i)
+            QVERIFY(write(top.filePath(QStringLiteral("dl/a-%1.ts").arg(letters(i))), source));
+        QStringList pieces;
+        for (int i = 1; i <= 500; ++i) {
+            pieces.append(top.filePath(QStringLiteral("dl/seg%1.ts").arg(i, 5, 10, QLatin1Char('0'))));
+            QVERIFY(write(pieces.last(), piece));
+        }
+        const QString opened = pieces.at(249);
+        QCOMPARE(media::videosBeside(opened), pieces);
+        QVERIFY(looked.size() <= media::kMaxSharedNameLooksBeside);
+        QVERIFY(!looked.contains(opened));   // its own read is the one made before the looks
+
+        // Dropped, the folder lists the same pieces, with a drop's reads.
+        looked.clear();
+        QCOMPARE(media::expandPaths({top.filePath(QStringLiteral("dl"))}), pieces);
+        QVERIFY(looked.size() <= media::kMaxSharedNameLooksInAll);
+
+        // Twice as many sources, and a stream behind them still stays.
+        for (int i = sources; i < 2 * sources; ++i)
+            QVERIFY(write(top.filePath(QStringLiteral("dl/a-%1.ts").arg(letters(i))), source));
+        looked.clear();
+        QCOMPARE(media::videosBeside(opened), pieces);
+        QCOMPARE(looked.size(), media::kMaxSharedNameLooksBeside);
+    }
+
     void camcorderModBringsItsFolder()
     {
         // An SD camcorder's .MOD files are MPEG-2 videos under the type name
