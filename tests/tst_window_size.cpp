@@ -3576,6 +3576,56 @@ private slots:
         QCOMPARE(m_window->geometry(), own);
     }
 
+    // The same, with the Fit's own way back ended by the person: the list
+    // cleared, a file opened and fitted within the list's offer, then the
+    // window resized. The Fit can no longer be undone, and the list is
+    // offered again, for the rest of its own time, not a fresh offer from
+    // the resize; after that Ctrl+Z brings nothing back.
+    void aResizeAfterTheFitOffersTheClearedListForTheRestOfItsTime()
+    {
+        uitiming::setScaleForTests(0.5);   // 4 s offers
+        const auto restoreScale = qScopeGuard([] { uitiming::setScaleForTests(1.0); });
+        const int offerMs = uitiming::ms(ControlBar::kUndoMs);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->openFiles({data("color_1920x804.mp4"), data("color_720x1280.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
+        QElapsedTimer sinceClear;
+        sinceClear.start();
+        m_window->clearPlaylist();
+        STEP(play("color_720x1280.mp4", {720, 1280}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FIT(fitted, fitted.count() >= 1, fitwait::kButtonMs);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        QTRY_VERIFY(m_window->controls()->isUndoShown());
+        // A second after the Fit, with room for the checks below: a fresh
+        // offer from the resize would then outlast the list's own by that.
+        if (sinceClear.elapsed() > offerMs - 2000)
+            VP_SKIP(qPrintable(QStringLiteral("this machine took %1 ms from the Clear to the Fit").arg(sinceClear.elapsed())));
+        QTest::qWait(1000);
+        const QRect fit = m_window->geometry();
+        m_window->setGeometry(fit.adjusted(0, 0, -60, -40));
+        QTRY_VERIFY(!sizer->canUndoFit());
+        QTRY_COMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
+        QVERIFY(m_window->controls()->isUndoShown());
+        QAction *ctrlZ = undoKey();
+        QVERIFY(ctrlZ);
+        QCOMPARE(ctrlZ->text(), QStringLiteral("Undo Clear Playlist"));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->controls()->isUndoShown(), offerMs + 2000);
+        const qint64 endedAt = sinceClear.elapsed();
+        QVERIFY2(endedAt < offerMs + 600,
+                 qPrintable(QStringLiteral("the list's offer ended %1 ms after the Clear, not about %2")
+                                .arg(endedAt).arg(offerMs)));
+        QVERIFY(!ctrlZ->isEnabled());
+        m_window->undoLast();
+        QTest::qWait(200);
+        QCOMPARE(m_window->playlist()->count(), 1);
+    }
+
     // A Fit at the window's minimum size (a very wide strip: its height is
     // the minimum) comes back as it was after a restart. On X11 at 150 % and
     // 175 % that height, 150, is an odd number of physical pixels, which the
