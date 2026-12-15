@@ -159,7 +159,7 @@ bool mayBeOtherAppsFile(const QFileInfo &info)
 
 // A file named as media under a shared name (sharedExtensions()) whose
 // first bytes are plainly another program's (looksLikeOtherAppsFile()): a
-// .dif spreadsheet, an .stm web page. One read of 64 bytes, only for such
+// .dif spreadsheet, an .stm web page. One read of 1084 bytes, only for such
 // names under kOtherAppsFileMaxBytes; an empty file isn't read, nor one
 // only in the cloud, and is kept as before. For the one file opened; a
 // folder's, or an opened video's neighbours, are looked at through

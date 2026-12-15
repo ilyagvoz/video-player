@@ -133,7 +133,7 @@ constexpr int kMaxLooksInside = 256;
 /// Files under a type name of media that other programs use too (a .ts,
 /// .dif, .stm, .skm, .mod or .mpp under 16 MB) are looked inside, so a
 /// spreadsheet or web page under such a name is left out of a folder: one
-/// read of 64 bytes each (media::looksLikeOtherAppsFile()), a round trip on
+/// read of 1084 bytes each (media::looksLikeOtherAppsFile()), a round trip on
 /// a network drive. Once this many of one type name in a row in a folder
 /// have proved to be media, the rest of that type in that folder are taken
 /// at their names unread: a saved web stream's thousands of small .ts
@@ -167,7 +167,7 @@ struct LeftOut
 ///  - a file in a folder under a type name that other programs use too
 ///    (a .dif spreadsheet, an .stm web page, a .ts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
-///    Office file (one read of 64 bytes, for such files under 16 MB, until
+///    Office file (one read of 1084 bytes, for such files under 16 MB, until
 ///    kSharedNameTrustAfter of one type name in a row in a folder are
 ///    media, and kMaxSharedNameLooks in all);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
