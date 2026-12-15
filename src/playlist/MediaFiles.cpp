@@ -1013,6 +1013,14 @@ struct Scan
     // Files under type names that other programs share, looked inside to
     // leave theirs out (SharedNameLooks): bounded too.
     SharedNameLooks sharedNameLooks{};
+    // A Blu-ray 3D disc holds each 3D film twice: BDMV/STREAM/00001.m2ts,
+    // the film as a 2D player plays it, and BDMV/STREAM/SSIF/00001.ssif, the
+    // same film with the second eye's picture woven in, which the app plays
+    // in 2D too. Folders read that hold .m2ts files and subfolders, by
+    // their real paths, with those files' names, lower case, without
+    // ".m2ts": a .ssif in a subfolder under such a name is left out
+    // (leaveOutTwins()).
+    QHash<QString, QSet<QString>> m2tsStems{};
 
     QString realFolder(const QString &folder)
     {
@@ -1415,6 +1423,37 @@ struct Scan
         }
     }
 
+    /// A Blu-ray 3D film's second copy (see m2tsStems) left out of
+    /// `files`, the media files of the folder read at `canonical`: a .ssif
+    /// whose .m2ts of the same name is in the folder above, when this scan
+    /// read that folder too (it is read before its subfolders). Dropped by
+    /// itself, the SSIF folder plays: that copy is what was asked for. A
+    /// .ssif with no such .m2ts plays too. Also keeps `m2ts`, the names
+    /// of the folder's own .m2ts files (picked ones too, which play where
+    /// they were picked), if it has `subfolders`. Looks at no disk.
+    void leaveOutTwins(const QString &canonical, std::vector<std::pair<QString, QString>> &files,
+                       QSet<QString> &&m2ts, bool subfolders)
+    {
+        const auto stemOf = [](const QString &name) { return name.left(name.lastIndexOf(QLatin1Char('.'))).toLower(); };
+        if (subfolders && !m2ts.isEmpty()) {
+            QSet<QString> stems;
+            for (const QString &name : std::as_const(m2ts))
+                stems.insert(stemOf(name));
+            m2tsStems.insert(canonical, std::move(stems));
+        }
+        if (m2tsStems.isEmpty())
+            return;
+        const auto above = m2tsStems.constFind(QFileInfo(canonical).absolutePath());
+        if (above == m2tsStems.constEnd())
+            return;
+        files.erase(std::remove_if(files.begin(), files.end(),
+                                   [&](const std::pair<QString, QString> &f) {
+                                       return lowerSuffix(f.first) == QLatin1String("ssif")
+                                              && above->contains(stemOf(f.first));
+                                   }),
+                    files.end());
+    }
+
     /// Hands over the media files of one folder and returns its subfolders,
     /// both in natural order of their names. Files given before (by a
     /// pick, a list or a folder, `given`), and files picked by name, which
@@ -1444,6 +1483,7 @@ struct Scan
         std::vector<Named> dirs;
         QHash<QString, qint64> sharedNamed;   // files that may be another program's, and their sizes: looked at once sorted
         bool codeNamed = false;               // a script's or source map's file here (isCodeName())
+        QSet<QString> m2ts;                   // names of the .m2ts files here (leaveOutTwins())
         QDirIterator it(folder.path, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
         while (it.hasNext()) {
             if (!keepGoing())
@@ -1455,6 +1495,8 @@ struct Scan
                 continue;   // ".DS_Store", "._x.mp4", ".git", ...
             codeNamed = codeNamed || (isCodeName(name) && entry.isFile());
             if (hasMediaExtension(name) && entry.isFile()) {
+                if (lowerSuffix(name) == QLatin1String("m2ts"))
+                    m2ts.insert(name);
                 if (!isHidden(entry) && !isPicked(entry)) {
                     files.emplace_back(name, entry.absoluteFilePath());
                     if (mayBeOtherAppsFile(entry))
@@ -1481,6 +1523,7 @@ struct Scan
         }
         sortByName(files);
         sortByName(dirs);
+        leaveOutTwins(canonical, files, std::move(m2ts), !dirs.empty());
         // A spreadsheet or web page under a type name of media (budget.dif,
         // page.stm) is left out by its first bytes.
         if (!sharedNamed.isEmpty()) {
@@ -1576,11 +1619,41 @@ QStringList mediaNamePatterns()
     return patterns;
 }
 
+namespace {
+
+// A Linux VDR recording (VDR before 1.7, MPEG-2 packets) is a folder of
+// pieces of one film, 001.vdr to 255.vdr, beside the recorder's own files
+// under the same type name: index.vdr and resume.vdr (binary), info.vdr and
+// marks.vdr (text), and before VDR 1.3.25 summary.vdr. Only the pieces are
+// video. True for a piece's name (no folder), in any case.
+bool isVdrPiece(const QString &name)
+{
+    if (name.size() != 7 || name.mid(3).compare(QLatin1String(".vdr"), Qt::CaseInsensitive) != 0)
+        return false;
+    int number = 0;
+    for (qsizetype i = 0; i < 3; ++i) {
+        const char16_t c = name.at(i).unicode();
+        if (c < u'0' || c > u'9')
+            return false;
+        number = number * 10 + (c - u'0');
+    }
+    return number >= 1 && number <= 255;
+}
+
+// A file under VDR's type name that is not one of a recording's pieces:
+// one of the recorder's own (isVdrPiece()).
+bool isVdrsOwnFile(const QString &fileName)
+{
+    return lowerSuffix(fileName) == QLatin1String("vdr") && !isVdrPiece(baseName(fileName));
+}
+
+} // namespace
+
 bool hasMediaExtension(const QString &fileName)
 {
     if (baseName(fileName).startsWith(QLatin1String("._")))
         return false;
-    return mediaExtensions().contains(lowerSuffix(fileName));
+    return mediaExtensions().contains(lowerSuffix(fileName)) && !isVdrsOwnFile(fileName);
 }
 
 bool namesOnlyFiles(const QStringList &paths)
@@ -1611,7 +1684,7 @@ bool isKnownNonMedia(const QString &fileName)
     // Dot files: ".DS_Store", "._name" resource-fork shadows and the like.
     if (baseName(fileName).startsWith(QLatin1Char('.')))
         return true;
-    return nonMediaExtensions().contains(lowerSuffix(fileName));
+    return nonMediaExtensions().contains(lowerSuffix(fileName)) || isVdrsOwnFile(fileName);
 }
 
 QStringList namedNotMedia(const QStringList &paths, const std::function<bool(const QString &path)> &isFolder,
