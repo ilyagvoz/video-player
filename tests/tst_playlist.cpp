@@ -2087,6 +2087,115 @@ private slots:
         }
     }
 
+    // ".mts" is an AVCHD camcorder's clip and TypeScript's ES module source
+    // ("index.mts") alike, and ".d.mts" its declaration. In a folder the
+    // sources stay out and the camcorder's clips play: a small clip is
+    // read once (its first bytes are binary, packets of 192 bytes), a big
+    // one is taken at its name unread, as is one only in the cloud (a read
+    // would download it), and a declaration is left out by its name alone.
+    // A tree of module sources costs the same bounded reads as .ts ones.
+    void typeScriptModulesStayOutBesideCamcorderClips()
+    {
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const QString avchd = QStringLiteral(VP_TEST_DATA_DIR "/avchd_160x90.mts");
+        const QByteArray source = "import { readFile } from 'node:fs/promises';\n\nexport async function load(path: string) {\n"
+                                  "  return JSON.parse(await readFile(path, 'utf8'));\n}\n";
+        const QByteArray declaration = "export declare function load(path: string): Promise<unknown>;\n";
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(QFileInfo(path).fileName()); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+
+        // The clip is what an AVCHD camcorder saves: 192-byte packets, each
+        // a 4-byte time and then MPEG-TS's sync byte.
+        {
+            QFile clip(avchd);
+            QVERIFY(clip.open(QIODevice::ReadOnly));
+            const QByteArray bytes = clip.readAll();
+            QVERIFY(bytes.size() > 3 * 192 && bytes.size() % 192 == 0);
+            for (qsizetype at = 4; at < bytes.size(); at += 192)
+                QCOMPARE(quint8(bytes.at(at)), quint8(0x47));
+        }
+
+        // The owner's case: a module's source and declaration beside a clip.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDir folder(dir.path());
+        QVERIFY(write(folder.filePath(QStringLiteral("index.mts")), source));
+        QVERIFY(write(folder.filePath(QStringLiteral("index.d.mts")), declaration));
+        QVERIFY(write(folder.filePath(QStringLiteral("types.D.MTS")), declaration));
+        QVERIFY(QFile::copy(avchd, folder.filePath(QStringLiteral("00000.MTS"))));
+        looked.clear();
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), QStringList{"00000.MTS"});
+        QCOMPARE(looked, QStringList({"00000.MTS", "index.mts"}));   // the declarations unread
+        QStringList scanned;
+        const media::LeftOut leftOut =
+            media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        QCOMPARE(relative(dir.path(), scanned), QStringList{"00000.MTS"});
+        QVERIFY(!leftOut.any());   // left out as programs' files by a read or a name, nothing unread
+        // Beside the opened clip: the clip alone; picked by hand, a source is still tried.
+        QCOMPARE(media::videosBeside(folder.filePath(QStringLiteral("00000.MTS"))),
+                 QStringList{folder.filePath(QStringLiteral("00000.MTS"))});
+        QCOMPARE(media::expandPaths({folder.filePath(QStringLiteral("index.mts"))}),
+                 QStringList{folder.filePath(QStringLiteral("index.mts"))});
+
+        // A long clip, past the size a program's file has, is taken at its
+        // name unread; one only in the cloud isn't read either (its bytes
+        // here are text: kept, so it wasn't read). Both still listed.
+        {
+            QFile big(folder.filePath(QStringLiteral("00001.MTS")));
+            QVERIFY(big.open(QIODevice::WriteOnly));
+            QFile clip(avchd);
+            QVERIFY(clip.open(QIODevice::ReadOnly) && big.write(clip.readAll()) > 0);
+            QVERIFY(big.resize(20 * 1024 * 1024));   // some 15 s of AVCHD
+        }
+        QVERIFY(write(folder.filePath(QStringLiteral("00002.MTS")), source));
+        cloudfiles::setForTest([](const QString &path) { return path.endsWith(QLatin1String("00002.MTS")); });
+        const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
+        const QStringList clips = {"00000.MTS", "00001.MTS", "00002.MTS"};
+        looked.clear();
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), clips);
+        QVERIFY2(!looked.contains("00001.MTS") && !looked.contains("index.d.mts"), qPrintable(looked.join(' ')));
+        QCOMPARE(relative(dir.path(), media::videosBeside(folder.filePath(QStringLiteral("00001.MTS")))), clips);
+        cloudfiles::setForTest(nullptr);
+
+        // A camera card's STREAM folder of short clips: all kept, eight reads.
+        {
+            QTemporaryDir card;
+            QVERIFY(card.isValid());
+            const QDir stream(card.path());
+            QVERIFY(stream.mkpath(QStringLiteral("PRIVATE/AVCHD/BDMV/STREAM")));
+            QStringList names;
+            for (int i = 0; i < 40; ++i) {
+                names << QStringLiteral("PRIVATE/AVCHD/BDMV/STREAM/%1.MTS").arg(i, 5, 10, QLatin1Char('0'));
+                QVERIFY(QFile::copy(avchd, stream.filePath(names.last())));
+            }
+            looked.clear();
+            QCOMPARE(relative(card.path(), media::expandPaths({card.path()})), names);
+            QCOMPARE(looked.size(), media::kSharedNameTrustAfter);
+        }
+
+        // A package's module sources and declarations, more than the
+        // first reads: none listed, and the reads stay bounded.
+        {
+            QTemporaryDir package;
+            QVERIFY(package.isValid());
+            const QDir top(package.path());
+            QVERIFY(top.mkpath(QStringLiteral("dist")));
+            const int made = media::kMaxSharedNameLooks + 40;
+            for (int i = 0; i < made; ++i) {
+                QVERIFY(write(top.filePath(QStringLiteral("dist/module%1.mts").arg(i)), source));
+                QVERIFY(write(top.filePath(QStringLiteral("dist/module%1.d.mts").arg(i)), declaration));
+            }
+            looked.clear();
+            QCOMPARE(media::expandPaths({package.path()}).size(), 0);
+            QCOMPARE(looked.size(), media::kMaxSharedNameLooks);
+            QVERIFY(media::scanPaths({package.path()}, [](const QStringList &) {}, [] { return true; }).programs);
+        }
+    }
+
     // Named by themselves (opened, dropped, or given on the command line),
     // files whose names say they can't play are looked inside: a video
     // saved as .txt, a download still named ".part" play; a real text file

@@ -3197,12 +3197,18 @@ private slots:
     // remembered: the check after the Fit sees the window has other
     // borders than the Fit used, and fits once more with them, so the
     // window, frame included, is as large as the screen allows and on it.
+    // Heard only after that check, the frame's arrival does the same: the
+    // player looks for it until it comes (kFrameToComeMs).
     //
-    // What decides is whether the player heard the frame in time, inside
-    // the wait or before the check after the Fit, not the clock: on a busy
-    // computer it can hear it seconds after it was sent (16 copies of this
-    // test on 2 processors), so a try where it came too late gets another
-    // go. One in time that goes wrong fails at once.
+    // For the frame given back while the Fit waits, what decides is whether
+    // the player heard it in time, inside the wait, not the clock: on a
+    // busy computer it can hear it seconds after it was sent (16 copies of
+    // this test on 2 processors), so a try where it came too late gets
+    // another go. One in time that goes wrong fails at once. A frame given
+    // back after the Fit is checked on every try, whenever it is heard:
+    // those tries once took "heard after the check after the Fit" for too
+    // late to tell, and so hid that the player then left the window wrong
+    // (three such tries in a row failed on GitHub's machines).
     void fitUsesTheFrameItGetsBackWhenItComes_data()
     {
         QTest::addColumn<bool>("inTheWait");
@@ -3212,9 +3218,14 @@ private slots:
         // The Fit button rather than the automatic Fit: it looks for bars
         // in the picture first, while the window leaves maximised.
         QTest::addColumn<bool>("button");
-        QTest::newRow("frame back while the Fit waits") << true << QMargins(2, 6, 2, 2) << false;
+        // The frame comes back only this long after the check after the
+        // Fit is done (-1: given back with the Fit). Heard after it, not
+        // by chance: the rows without it may hear it before that check or
+        // after it, as the computer goes.
+        QTest::addColumn<int>("afterTheCheckMs");
+        QTest::newRow("frame back while the Fit waits") << true << QMargins(2, 6, 2, 2) << false << -1;
         QTest::newRow("frame back only after the Fit, other than the one remembered")
-            << false << QMargins(2, 6, 2, 2) << false;
+            << false << QMargins(2, 6, 2, 2) << false << -1;
         // Remembered narrower than the one given back: the window fitted by
         // it reaches past the screen once the borders come back, and the
         // player's own check of the window against the screen
@@ -3222,16 +3233,31 @@ private slots:
         // video's shape; the check after the Fit then took that resize for
         // the person's, and kept it, with a thin bar.
         QTest::newRow("frame back only after the Fit, narrower than the one remembered")
-            << false << QMargins(-1, -6, -1, -2) << false;
+            << false << QMargins(-1, -6, -1, -2) << false << -1;
+        // Heard only after the check after the Fit (on GitHub's machines
+        // 0.6-0.8 s after openbox sent it, three times in a row): the
+        // player's check of the window against the screen shrank the
+        // window, frame included too large for the screen, out of the
+        // video's shape (1889x1063 to 1883x1060), with a thin bar. Heard
+        // after that check too, nothing looked again: the window, frame
+        // included, reached past the screen's top and bottom. openbox gives
+        // the frame back with the window where it is, so no move or resize
+        // of the window says so. The frame's arrival now fits once more,
+        // whenever it comes, while the window keeps the Fit's size and
+        // place.
+        QTest::newRow("frame back only after the check after the Fit, narrower than the one remembered")
+            << false << QMargins(-1, -6, -1, -2) << false << 0;
+        QTest::newRow("frame back a second after the check after the Fit, narrower than the one remembered")
+            << false << QMargins(-1, -6, -1, -2) << false << 1000;
         // The same by the Fit button. Through its look for bars the
         // stand-in window manager keeps the window at its maximised size,
         // and the player's check against the screen once shrank that too,
         // under load: the Fit took it for the person's resize, and was
         // dropped.
         QTest::newRow("Fit button, frame back only after the Fit, narrower than the one remembered")
-            << false << QMargins(-1, -6, -1, -2) << true;
+            << false << QMargins(-1, -6, -1, -2) << true << -1;
         QTest::newRow("Fit button, frame back only after the Fit, other than the one remembered")
-            << false << QMargins(2, 6, 2, 2) << true;
+            << false << QMargins(2, 6, 2, 2) << true << -1;
     }
 
     void fitUsesTheFrameItGetsBackWhenItComes()
@@ -3242,13 +3268,14 @@ private slots:
         QFETCH(bool, inTheWait);
         QFETCH(QMargins, rememberedMore);
         QFETCH(bool, button);
+        QFETCH(int, afterTheCheckMs);
         if (QGuiApplication::platformName() != QLatin1String("xcb")
             || !qGuiApp->nativeInterface<QNativeInterface::QX11Application>())
             VP_SKIP("plays an X11 window manager: needs the X11 platform");
         constexpr int kTries = 3;
         for (int attempt = 1; attempt <= kTries; ++attempt) {
             bool inTime = false;
-            STEP(fitWithTheFrameGivenBackLate(inTheWait, rememberedMore, button, &inTime));
+            STEP(fitWithTheFrameGivenBackLate(inTheWait, rememberedMore, button, afterTheCheckMs, &inTime));
             if (inTime)
                 return;
             qInfo("Try %d: the player heard the frame too late to tell; trying again", attempt);
@@ -3856,8 +3883,11 @@ private:
 
 #ifdef VP_HAVE_XCB
     /// One try of fitUsesTheFrameItGetsBackWhenItComes: `inTime` is false
-    /// if the player heard the frame too late for the try to tell.
-    void fitWithTheFrameGivenBackLate(bool inTheWait, const QMargins &rememberedMore, bool button, bool *inTime)
+    /// if the player heard the frame too late for the try to tell (only
+    /// for a frame given back while the Fit waits: given back after the
+    /// Fit, it is heard in time whenever it comes).
+    void fitWithTheFrameGivenBackLate(bool inTheWait, const QMargins &rememberedMore, bool button,
+                                      int afterTheCheckMs, bool *inTime)
     {
         *inTime = false;
         QTest::failOnWarning(QRegularExpression(QStringLiteral("^Fit: the (window system|video area)")));
@@ -3923,8 +3953,28 @@ private:
                 late.geometryNow();
             }
         });
-        if (!inTheWait)
+        const bool afterTheCheck = afterTheCheckMs >= 0;
+        if (!inTheWait && !afterTheCheck)
             connect(sizer, &WindowSizer::fitted, &watch, [&late] { late.release(); });
+        // Given back afterTheCheckMs after the check after the Fit is done.
+        QTimer afterCheck;
+        afterCheck.setInterval(10);
+        QElapsedTimer sinceCheck;
+        connect(&afterCheck, &QTimer::timeout, &watch, [&] {
+            if (sizer->checkAfterFitPending())
+                return;
+            if (!sinceCheck.isValid())
+                sinceCheck.start();
+            if (sinceCheck.elapsed() < afterTheCheckMs)
+                return;
+            afterCheck.stop();
+            late.release();
+        });
+        if (afterTheCheck)
+            connect(sizer, &WindowSizer::fitted, &watch, [&] {
+                if (!late.released())
+                    afterCheck.start();
+            });
         // As Qt is about to hear the window's geometry, and with it its
         // frame, for the first time since the stand-in gave the frame back:
         // whether the check after the Fit is still to come, and then reads
@@ -3982,6 +4032,14 @@ private:
         QTRY_VERIFY_WITH_TIMEOUT(givenBackHeard, 5000);
         if (inTheWait)
             QTRY_VERIFY_WITH_TIMEOUT(heard && checkedAfterIt, 5000);
+        else
+            QTRY_VERIFY2_WITH_TIMEOUT(measured.size() >= 2,
+                                      qPrintable(QStringLiteral("the window got the frame %1 back after a Fit by the "
+                                                                "frame %2 (%3), and was not fitted again with it")
+                                                     .arg(describeFrame(normalFrame), describeFrame(remembered),
+                                                          checkToComeThen ? "heard before the check after the Fit"
+                                                                          : "heard after the check after the Fit")),
+                                      5000);
         // The check after the Fit has run (it may fit again), and its Fit's
         // own check too.
         QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 3000);
@@ -4007,8 +4065,10 @@ private:
                      "did not end the wait");
             QCOMPARE(measured.size(), 1);
         } else {
-            if (!checkToComeThen)
-                return;
+            // Whenever the frame came: before the check after the Fit, that
+            // check fits again with it; after it, its arrival does.
+            if (afterTheCheck)
+                QVERIFY2(!checkToComeThen, "the frame was given back once the check after the Fit was done");
             QVERIFY2(measured.size() == 2,
                      qPrintable(QStringLiteral("the window got the frame %1 back after a Fit by the frame %2: it was "
                                                "fitted %3 time(s) in all, not once more with the frame it got")

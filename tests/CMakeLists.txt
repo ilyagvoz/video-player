@@ -803,7 +803,10 @@ if(VP_UI_TESTS)
     # function passing, only late: the machine was slow throughout (a share
     # of tst_window took 145 s on that run), and the retries of
     # fitUsesTheFrameItGetsBackWhenItComes, when the player hears openbox's
-    # frame too late to tell, repeat whole cases there. Here, the whole of
+    # frame too late to tell, repeat whole cases there (now only its case of
+    # the frame given back while the Fit waits; given back after the Fit, a
+    # frame heard late is checked too, and two cases give it back after the
+    # check after the Fit: about 4 s more). Here, the whole of
     # CI's tests on 2 of the 4 cores stopped it the same way. Each share keeps
     # the 120 s limit, so a hang still ends in its name.
     if(VP_TEST_OWN_DISPLAY)
