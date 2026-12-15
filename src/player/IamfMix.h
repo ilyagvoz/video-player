@@ -47,6 +47,10 @@ struct Layout {
     QStringList channels;
     int substreams = 0;   ///< in the base layer
     int coupled = 0;      ///< of them, the stereo ones, which come first
+    /// In the whole element, every layer: a scalable element's further
+    /// layers have sub-streams (and so tracks) of their own, after the base
+    /// layer's. Never fewer than `substreams`.
+    int total = 0;
 
     bool isEmpty() const { return channels.isEmpty(); }
 };
@@ -81,12 +85,14 @@ bool hasSplitSound(const QVariantList &tracks);
 /// The lavfi-complex graph that joins the sub-streams of `layout`, as mpv
 /// lists them in `tracks`, into one sound of all their channels: for 5.1,
 /// "[aid1][aid2][aid3][aid4]join=inputs=4:channel_layout=FL+FR+FC+LFE+SL+SR:
-/// map=0.0-FL|0.1-FR|1.0-SL|1.1-SR|2.0-FC|3.0-LFE[ao]". The sub-streams'
-/// tracks are the one run of consecutive sound tracks, as many as the
-/// layout's sub-streams, that holds every track mpv marks dependent and
-/// whose channels are the layout's (the coupled ones two, the rest one).
-/// Empty, and the file plays as mpv chooses, where no run or more than one
-/// fits: a graph that names a track mpv lacks would stop the file playing.
+/// map=0.0-FL|0.1-FR|1.0-SL|1.1-SR|2.0-FC|3.0-LFE[ao]". The element's
+/// tracks are the one run of consecutive sound tracks, as many as all its
+/// sub-streams (`total`), that holds every track mpv marks dependent and
+/// whose first ones, the base layer's, have the layout's channels (the
+/// coupled ones two, the rest one); those first ones are joined, and a
+/// scalable element's further layers left out. Empty, and the file plays as
+/// mpv chooses, where no run or more than one fits: a graph that names a
+/// track mpv lacks would stop the file playing.
 QString graphFor(const Layout &layout, const QVariantList &tracks);
 
 } // namespace iamfmix
