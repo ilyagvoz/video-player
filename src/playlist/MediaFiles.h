@@ -144,24 +144,34 @@ constexpr int kMaxLooksInside = 256;
 /// couldn't be read, or is only in the cloud, counts for nothing.
 constexpr int kSharedNameTrustAfter = 8;
 
-/// The most such files (above) that one open or drop, or one look beside an
-/// opened video, looks inside in all: a tree of thousands of program
-/// sources (.ts, .mts) costs a bounded time. Past it each folder has
-/// kSharedNameFolderLooks of its own (below). A TypeScript declaration
-/// (".d.ts", ".d.mts") is a program's by its name, unread.
+/// The reads of such files (above) that one open or drop, or one look
+/// beside an opened video, gives to whichever files come first: a tree of
+/// thousands of program sources (.ts, .mts) may take them all. Past them,
+/// reads go by name shape (kSharedNameShapeReads, below), so a folder of
+/// clips read after a code project in one drop is judged by its own files.
+/// A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name,
+/// unread.
 constexpr int kMaxSharedNameLooks = 256;
 
-/// Past kMaxSharedNameLooks, the reads each folder still has of its own, so
-/// a folder of clips or a stream read after a code project in one drop is
-/// judged by its own files: one read for each name shape not read in that
-/// folder yet; a file whose shape was read there is judged by those reads,
-/// and one with neither by its folder's reads (left out unread where more
-/// were programs' than not, and the window says so: LeftOut::programs;
-/// else kept at its name).
-constexpr int kSharedNameFolderLooks = 32;
+/// Past kMaxSharedNameLooks, the reads a name shape (a type name, and the
+/// name with its digits and hashes aside) still has in each folder, while
+/// all reads last (kMaxSharedNameLooksInAll): every shape not read there
+/// yet gets one, however many other shapes the folder read before it, so
+/// short clips beside a project's many sources are each read. Its reads
+/// then judge the rest of the shape there: at once if one was a media
+/// file's (kept, unless more were programs'), else once this many were
+/// programs' (left out unread, and the window says so: LeftOut::programs).
+/// Two, so one note at the head of a run of clips ("part1.ts" text,
+/// "part2.ts" to "part20.ts" clips) doesn't take them with it, while a
+/// folder of numbered sources costs two reads. Looks that prove nothing
+/// (a file only in the cloud, or unreadable) count up to this many too.
+constexpr int kSharedNameShapeReads = 2;
 
 /// All reads of files under a shared type name that one open or drop, or
-/// one look beside an opened video, makes, the folders' own included.
+/// one look beside an opened video, makes, the shapes' own included. Once
+/// they are spent, a file of a shape no read reached in its folder is
+/// judged by that folder's reads: left out unread where more were
+/// programs' than media, else kept at its name, as before these looks.
 constexpr int kMaxSharedNameLooksInAll = 1024;
 
 /// What a scan left out because it reached one of its bounds. Nothing is
@@ -189,8 +199,9 @@ struct LeftOut
 ///    Office file (one read of 1084 bytes, for such files under 16 MB, until
 ///    kSharedNameTrustAfter of one type name and name shape in a row in a
 ///    folder are media, and kMaxSharedNameLooks in all; past that, each
-///    folder reads a few of its own, by name shape, and leaves out unread
-///    what its reads found to be programs');
+///    name shape in each folder gets a read or two of its own
+///    (kSharedNameShapeReads) while kMaxSharedNameLooksInAll last, and
+///    what its reads found to be programs' is left out unread);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
 ///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;

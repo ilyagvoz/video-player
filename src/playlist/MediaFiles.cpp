@@ -499,18 +499,22 @@ bool isTypeScriptDeclaration(const QString &fileName)
 //    it doesn't count toward the run. A program's file, by its first
 //    bytes or its name, starts every run of its type in its folder again;
 //  - the first kMaxSharedNameLooks reads go to whichever files come first
-//    (a tree of program sources may take them all). Past them, each folder
-//    still has kSharedNameFolderLooks of its own, so a folder of clips or
-//    a stream read after a code project is judged by its own files, not
-//    starved: there a file is read only if no file of its name shape was
-//    read in its folder yet; one that was is judged by those reads (kept
-//    unless more of them were programs' than not: a source "a300.ts" after
-//    "a0.ts" to "a255.ts" goes, a stream's "segment0002.ts" after
-//    "segment0001.ts" stays). kMaxSharedNameLooksInAll bound all reads;
-//  - a file left with no read of its own and none of its shape is judged
-//    by its folder's reads: left out unread if more were programs' than
-//    not (Verdict::Unread: the window says so), else kept at its name, as
-//    before these looks (a folder no read reached).
+//    (a tree of program sources may take them all). Past them, reads go by
+//    name shape, so a folder of clips or a stream read after a code
+//    project is judged by its own files, not starved: a file is read only
+//    while its shape's reads in its folder don't tell yet
+//    (Reads::tellNothingYet(): none yet, or kSharedNameShapeReads at most
+//    of programs' files and none of media), however many other shapes that
+//    folder read before it (five clips after 40 sources of other names are
+//    each read). Then its shape's reads judge it: kept unless more were
+//    programs' than not (a source "a300.ts" after "a0.ts" to "a255.ts"
+//    goes, a stream's "segment0002.ts" after "segment0001.ts" stays, and
+//    so do "part3.ts" to "part20.ts" after a note "part1.ts" and a clip
+//    "part2.ts"). kMaxSharedNameLooksInAll bound all reads;
+//  - once all are spent, a file of a shape that no read reached in its
+//    folder is judged by its folder's reads: left out unread if more were
+//    programs' than not (Verdict::Unread: the window says so), else kept at
+//    its name, as before these looks (a folder no read reached).
 // A TypeScript declaration (".d.ts", ".d.mts") is a program's by its name, unread.
 // A folder's files are asked about in the order of their names, so which
 // are read is the same on every system, whatever order its disk lists
@@ -525,11 +529,7 @@ public:
         Unread,      ///< not read, but its shape's or folder's reads were programs': left out unread
     };
 
-    void newFolder()
-    {
-        m_types.clear();
-        m_folderLooksLeft = kSharedNameFolderLooks;
-    }
+    void newFolder() { m_types.clear(); }
 
     /// `path` is a file that mayBeOtherAppsFile() (that look is made while
     /// the folder is listed, which tells its size for nothing).
@@ -545,14 +545,14 @@ public:
         const QString shape = nameShape(name);
         if (type.inARow.value(shape) >= kSharedNameTrustAfter)
             return Verdict::Keep;
+        Reads &seen = type.shapes[shape];
         if (m_left <= 0) {
-            // Past the first reads: this folder's own.
-            const Reads seen = type.shapes.value(shape);
-            if (seen.any())
-                return seen.programs > seen.media ? Verdict::Unread : Verdict::Keep;
-            if (m_folderLooksLeft <= 0 || m_allLeft <= 0)
-                return type.programs > type.media ? Verdict::Unread : Verdict::Keep;
-            --m_folderLooksLeft;
+            // Past the first reads: by name shape, while all reads last;
+            // then by the shape's reads, or by the folder's where it has none.
+            if (m_allLeft <= 0 || !seen.tellNothingYet()) {
+                const bool programs = seen.any() ? seen.programs > seen.media : type.programs > type.media;
+                return programs ? Verdict::Unread : Verdict::Keep;
+            }
         } else {
             --m_left;
         }
@@ -563,15 +563,16 @@ public:
         case OtherAppsLook::OtherApps:
             type.inARow.clear();   // "in a row": a program's file among them starts every count of its type again
             ++type.programs;
-            ++type.shapes[shape].programs;
+            ++seen.programs;
             return Verdict::OtherApps;
         case OtherAppsLook::NotOtherApps:
             ++type.inARow[shape];
-            ++type.shapes[shape].media;
+            ++seen.media;
             ++type.media;
             return Verdict::Keep;
         case OtherAppsLook::Unread:
-            break;   // judged by its name, as before; proves nothing either way
+            ++seen.unread;   // judged by its name, as before; proves nothing either way
+            break;
         }
         return Verdict::Keep;
     }
@@ -581,7 +582,17 @@ private:
     {
         int programs = 0;   ///< read, and found to be programs'
         int media = 0;      ///< read, and not programs'
+        int unread = 0;     ///< looked at, but not read: only in the cloud, or unreadable
         bool any() const { return programs > 0 || media > 0; }
+        /// Past the first reads, whether these reads of one name shape in
+        /// a folder don't judge the rest of it yet: a media file's among
+        /// them does, and so do kSharedNameShapeReads programs' files (one
+        /// alone may be a note at the head of a run of clips); looks that
+        /// proved nothing stop at as many.
+        bool tellNothingYet() const
+        {
+            return media == 0 && programs < kSharedNameShapeReads && unread < kSharedNameShapeReads;
+        }
     };
     struct Type   // one type name, in the folder being read
     {
@@ -593,7 +604,6 @@ private:
 
     int m_left = kMaxSharedNameLooks;            // the first reads, for any folder
     int m_allLeft = kMaxSharedNameLooksInAll;    // all reads
-    int m_folderLooksLeft = kSharedNameFolderLooks;
     QHash<QString, Type> m_types;                // by type name, in this folder
 };
 
