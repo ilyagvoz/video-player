@@ -115,6 +115,43 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   earlier (mpv's `hr-seek-demuxer-offset`: the lateness plus 1 s, doubling,
   at most 60 s, for that file only). From then on that file's seeks land on
   the first try.
+- **MPEG-TS joined byte-wise from pieces whose clocks start again** (a
+  stream download stitched together after an ad break or a restart; `cat
+  a.ts b.ts`): FFmpeg reads a TS file's length from the times at its head
+  and its tail, so the seek bar showed the last piece's length (20.2 s of
+  the test data's 22 s file); a skip past that length was cut to it (to
+  21 s landed at 20.1 s), and one into the first piece could land in a
+  later one with the same times (to 1 s landed in the second piece); and
+  played through a join, mpv could end the file there (the format check's
+  joined clip: 0.98 of 2 s with mpv 0.37, 0.94 with 0.41). mpv's own
+  mend (`demuxer-lavf-linearize-timestamps`) can't
+  be turned on for every TS file: mpv 0.41 never resets what it has seen
+  on a seek, so a skip back in an ordinary one would shift everything
+  after it. So the player looks at each TS file as mpv opens it (on the
+  thread of `src/player/LocalStreams.h`): a file of up to 16 MB whole, a
+  bigger one in 256 samples spread through it, reading on wherever the
+  clock steps back more than 0.1 s, jumps ahead more than a minute, or
+  moves to another stream. A jump counts as a join only if the clock keeps
+  to it (its next three clocks go on from it, the first from it alone);
+  one that comes back is a damaged byte (a reception error, a bad sector),
+  and an ordinary file with one plays as it always did (the review of
+  #409 found such a 30 s file shown 26 hours long; 0 of 16,800 damaged
+  ordinary files get a join now). Each piece moves by its frames' times
+  alone, those within 10 s of its clock, and a jump with no frames on one
+  side is no join. A file with a join goes to mpv through a
+  read-only stream of its own (`vpts://`, `src/player/TsJoins.h`) that
+  moves each later piece's times (PCR, and each packet's PTS and DTS) on
+  to follow the one before, so the clock runs on, the seek bar has the
+  whole length, and skips past the join and back land where they were
+  asked to (to 10, 21, 1, 15.5, 0.6 and 3 s, paused, each on its own
+  piece's picture). Files with no join, with several programmes (a TV
+  recording), written in the last 30 s (a download still growing, which
+  mpv reads as it comes), or only in the cloud, open as before, and so
+  does a file whose look takes over 2 s (a slow network drive: mpv waits
+  for the look before it opens the file); that answer is kept, so the
+  next open doesn't wait again. A look stops at its next read once mpv
+  no longer waits for it (Next, or the app quits). The file on disk is
+  never changed.
 - **ADPCM WAVs whose header misstates their bytes per second** (IMA and
   Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
   that figure alone, and FFmpeg's own encoder (every release up to 8.1)

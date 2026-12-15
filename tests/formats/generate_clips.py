@@ -310,6 +310,15 @@ def flac_picture_b64(jpeg):
     return base64.b64encode(block).decode("ascii")
 
 
+def written_an_hour_ago(out, tmp):
+    """Dates {out} an hour back, as a download that finished then: the app
+    reads a file written to in the last 10 s as it is, since it may still
+    be coming in (src/player/TsJoins.h, kStillWritingMs), and the format
+    check plays the clips seconds after they are made."""
+    then = time.time() - 3600
+    os.utime(out, (then, then))
+
+
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
@@ -1086,6 +1095,20 @@ CLIPS = [
     dict(name="ts_cut_start", file="ts_cut_start.ts", container="MPEG-TS starting mid-packet, mid-picture",
          vc="H.264", ac="AAC",
          size=(640, 360), post="cut_head", args=vsrc(640, 360) + asrc() + X264 + ["-g", "12"] + AAC + ["-f", "mpegts"]),
+    # A stream (HLS) download whose pieces were joined byte-wise into one
+    # file, the stream's clock starting again at the join (an ad break, a
+    # stream that restarted): two 1 s pieces, each stamped from FFmpeg's
+    # start (1.4 s). FFmpeg read it as 1 s long, and mpv's clock fell back to
+    # 0:00 at the join (played only 0.94 of 2 s); the app moves the second
+    # piece's times on (src/player/TsJoins.h), so its length is the whole
+    # file's ("whole_length": the player may not say less).
+    dict(name="ts_joined_clock_reset", file="ts_joined_clock_reset.ts",
+         container="MPEG-TS, two stream pieces joined byte-wise, the clock starting again at the join",
+         vc="H.264", ac="AAC, 1 s + 1 s", size=(640, 360), whole_length=True,
+         steps=[["ffmpeg"] + vsrc(640, 360, dur=1.0) + asrc(dur=1.0) + X264 + AAC + ["-f", "mpegts", "{out}"],
+                ["ffmpeg"] + vsrc(640, 360, dur=1.0) + asrc(dur=1.0, freq=660) + X264 + AAC
+                + ["-f", "mpegts", "{tmp}"],
+                append_tmp, written_an_hour_ago]),
     # ---- sound -------------------------------------------------------------
     # Internet radio recorded to Ogg: each song a stream of its own, one
     # after another in the same file (chained Ogg)
@@ -1512,7 +1535,8 @@ def manifest_entry(c, nbytes):
         "audio_codec": c.get("ac", ""), "display_w": w, "display_h": h,
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
-    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block", "audio_decoder"):
+    for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
+                "audio_decoder", "whole_length"):
         if key in c:
             entry[key] = c[key]
     return entry

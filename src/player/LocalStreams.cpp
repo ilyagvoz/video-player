@@ -7,6 +7,7 @@
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
 #include "player/StartupTrace.h"
+#include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -56,7 +57,7 @@ bool mayGoThroughAStream(const QString &path)
     return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
-           || isRawDiracFileName(path) || isOggSoundFileName(path);
+           || isRawDiracFileName(path) || isOggSoundFileName(path) || tsjoin::isTsFileName(path);
 }
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -81,7 +82,7 @@ void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
 
 } // namespace
 
-Route routeFor(const QString &path)
+Route routeFor(const QString &path, const std::function<bool()> &goOn)
 {
     Route route;
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
@@ -115,6 +116,11 @@ Route routeFor(const QString &path)
         route.mkvStartAtZero = mkvstart::startsLateFile(path);
     if (isRawDiracFileName(path))
         route.ignoreTimes = isRawDirac(path, &route.frameRate);
+    // MPEG-TS joined from pieces whose clocks start again: their times
+    // moved to follow on, for one clock, the whole length and seeks that
+    // land (TsJoins.h).
+    if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed())
+        route.url = tsjoin::streamUrl(path);
     if (isOggSoundFileName(path) && isChainedOgg(path)) {
         // Read straight through, never seeked in by FFmpeg (whose seek in
         // a chained file loses every stream after the first), and held
@@ -501,7 +507,13 @@ Route OnLoad::routeOf(const QString &path)
     // Counted until it ends (DiskLooks.h): OnLoad doesn't wait for it as
     // it closes, and so neither may the app's end.
     disklooks::start(disklooks::kStreamRouteName, [shared = m_shared, path, ticket] {
-        const Route route = routeFor(path);
+        // A look that reads much (TsJoins.h) stops once nobody waits for it:
+        // OnLoad closes (the app quits), mpv was asked for another file, or
+        // another file's look has started.
+        const Route route = routeFor(path, [&shared, ticket] {
+            const std::lock_guard<std::mutex> lock(shared->mutex);
+            return !shared->stop && shared->abandoned < ticket && ticket == shared->asked;
+        });
         {
             const std::lock_guard<std::mutex> lock(shared->mutex);
             if (ticket < shared->asked)

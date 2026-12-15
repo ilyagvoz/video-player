@@ -165,6 +165,7 @@ tst_player rotatedVideoReportsDisplaySize 0.22
 tst_player describesWhyAFileCantPlay 0.20
 tst_player pauseAndSeek 0.17
 tst_player chainedOggPlaysEverySong 0.16
+tst_player aJoinedTsKeepsOneClock 5.60
 tst_player motionJpegShowsNoLengthBeforeItsFormat 0.16
 tst_player motionJpegCountAsksAcrossAStretchWithNoPictures 0.15
 tst_player vbrMp3WithoutHeaderHasItsTrueLength 0.14
