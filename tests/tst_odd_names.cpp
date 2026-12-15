@@ -45,6 +45,7 @@
 #include <QUrl>
 #include <QUuid>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -257,6 +258,49 @@ class TestOddNames : public QObject
         return false;
     }
 
+    // The app was to end on its own and hasn't within `waitedMs`: what it
+    // printed so far, its own log of each step (VP_STARTUP_LOG: the batch
+    // from outside, the folder's reading, each file asked of mpv, started,
+    // opened and shown) and mpv's own lines for each file (loadfile, the
+    // hooks it waits on, start, end) with its warnings, errors and last
+    // lines. So a rare hang on CI can be told from its log alone: a file
+    // never asked for, one that mpv didn't start or end, a hook mpv still
+    // waits on, or an end the app didn't act on. (Read while it still runs:
+    // the caller stops it after.)
+    static QString notEnded(QProcess *app, qint64 waitedMs, const QString &mpvLog, const QString &trace)
+    {
+        const auto text = [](const QString &path) {
+            QFile f(path);
+            return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+        };
+        const auto tail = [](const QStringList &lines, qsizetype n) {
+            return lines.mid(std::max<qsizetype>(0, lines.size() - n)).join(QLatin1Char('\n'));
+        };
+        const QStringList mpvAll = text(mpvLog).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        static const QRegularExpression wanted(
+            QStringLiteral("\\]\\[[ew]\\]\\[|\\[cplayer\\] (Run command: loadfile|Running hook|Opening done|"
+                           "Starting playback|playback restart complete|EOF code|finished playback|"
+                           "Terminating demuxers|Exiting|Command '|.*idle)"));
+        QStringList mpvSteps;
+        for (const QString &line : mpvAll) {
+            if (wanted.match(line).hasMatch())
+                mpvSteps.append(line);
+        }
+        const QStringList steps = text(trace).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        return QStringLiteral("the app still runs %1 ms after its start (pid %2)"
+                              "\n--- it printed:\n%3"
+                              "\n--- its steps (VP_STARTUP_LOG):\n%4"
+                              "\n--- mpv's steps, warnings and errors (of %5 lines in its log):\n%6"
+                              "\n--- the end of mpv's log:\n%7")
+            .arg(waitedMs)
+            .arg(app->processId())
+            .arg(QString::fromLocal8Bit(app->readAll()).trimmed(),
+                 steps.isEmpty() ? QStringLiteral("(none)") : tail(steps, 120))
+            .arg(mpvAll.size())
+            .arg(mpvSteps.isEmpty() ? QStringLiteral("(none)") : tail(mpvSteps, 150),
+                 mpvAll.isEmpty() ? QStringLiteral("(no log)") : tail(mpvAll, 40));
+    }
+
     static void stop(QProcess *p)
     {
         if (p->state() == QProcess::NotRunning)
@@ -421,14 +465,19 @@ private slots:
     {
         QVERIFY2(QFileInfo(kApp).isExecutable(), qPrintable(kApp));
         const QString log1 = m_root.filePath(QStringLiteral("mpv-cmdline.log"));
+        const QString trace1 = m_root.filePath(QStringLiteral("startup-cmdline.log"));
         const QStringList given{m_inFolder[8], m_longPath, m_folder + QStringLiteral("/Extras ✨ [x]")};
         auto app = startApp(QStringLiteral("vp-odd-") + QUuid::createUuid().toString(QUuid::Id128).left(12),
                             {QStringLiteral("--exit-on-end"), QStringLiteral("--mpv-option"), QStringLiteral("speed=8"),
                              QStringLiteral("--mpv-option"), QStringLiteral("log-file=") + log1},
-                            given);
+                            given, trace1);
         QElapsedTimer played;
         played.start();
-        QVERIFY(processwait::waitEnded(*app, 60000));
+        if (!processwait::waitEnded(*app, 60000)) {
+            const QString why = notEnded(app.get(), played.elapsed(), log1, trace1);
+            stop(app.get());
+            QFAIL(qPrintable(why));
+        }
         qInfo("three files from the command line, played at speed 8: the app ended after %lld ms",
               qint64(played.elapsed()));
         const QString out = QString::fromLocal8Bit(app->readAll());
