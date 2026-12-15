@@ -1040,7 +1040,7 @@ def offered(g):
              vc="JPEG 2000", ac="PCM 16-bit big-endian", size=(320, 180),
              args=v() + a() + ["-c:v", "jpeg2000", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16be", "-brand", "mjp2",
                                "-f", "mov"]),
-        dict(name="off_vdr", file="off_vdr.vdr", container="Linux VDR recording (.vdr: MPEG-2 PES packets, no pack headers)",
+        dict(name="off_vdr", file="001.vdr", container="Linux VDR recording (.vdr: MPEG-2 PES packets, no pack headers)",
              vc="MPEG-2", ac="MPEG Layer II", size=(320, 180),
              steps=[["ffmpeg"] + v() + a() + MPEG2 + MP2 + ["-f", "vob", "{tmp}"], strip_packs]),
         dict(name="off_ssif", file="off_ssif.ssif", container="Blu-ray 3D's .ssif (MPEG-TS, 192-byte packets; the base view)",
