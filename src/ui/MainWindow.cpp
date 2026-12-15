@@ -2045,10 +2045,7 @@ void MainWindow::saveVolume()
 
 void MainWindow::showVolumeMessage()
 {
-    // "Volume 75 %", or "75 %" where a narrow bar has no room for it all
-    // (the slider beside it shows the level too).
-    const long level = std::lround(m_volume);
-    m_controls->showMessage(tr("Volume %1 %").arg(level), 1000, QString(), tr("%1 %").arg(level));
+    m_controls->showVolume(int(std::lround(m_volume)), false);
 }
 
 void MainWindow::changeVolume(double delta)
@@ -2076,10 +2073,7 @@ void MainWindow::toggleMute()
     }
     const bool mute = !m_player->isMuted();
     m_player->setMuted(mute);
-    if (mute)
-        m_controls->showMessage(tr("Muted"), 1000);
-    else
-        showVolumeMessage();
+    m_controls->showVolume(int(std::lround(m_volume)), mute);
     showControls();
 }
 

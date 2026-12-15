@@ -3,6 +3,7 @@
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QFont>
+#include <QHash>
 #include <QWidget>
 
 class JumpSlider;
@@ -60,6 +61,9 @@ public:
     /// ("75 %" for "Volume 75 %").
     void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString(),
                      const QString &shortText = QString());
+    /// The volume level said briefly: "Volume 75 %" ("75 %" where that
+    /// alone fits), or "Muted". The slider always leaves room for it.
+    void showVolume(int level, bool muted);
     /// Takes the message `text` away now, if it shows, or waits under a
     /// briefer one to show again.
     void endMessage(const QString &text);
@@ -155,6 +159,9 @@ private:
     /// Play, previous, next and the volume button are never hidden: without
     /// the slider, the button opens the volume pop-up.
     void fitControlsToWidth();
+    /// The room a volume message needs at the least (volumeMessageNeed in
+    /// the .cpp): kept beside the volume slider.
+    int volumeMessageNeed() const;
 
     /// The volume pop-up: opened by pointing at the volume button while the
     /// slider beside it is hidden; closed a moment after the pointer has
@@ -211,6 +218,10 @@ private:
     QString m_heldShort;        // and its short form
     QDeadlineTimer m_heldUntil; // when it would have ended
     int m_messageRoom = 0;      // room made for the message showing
+    int m_messageNeedRoom = 0;  // readableRoom() of the message, for:
+    int m_messageNeedFitted = 0;   // ...as fitControlsToWidth() last used it
+    QHash<QString, int> m_messageNeeds;   // readableRoom() by message, in:
+    QFont m_messageNeedFont;
     int m_labelNeed = 0;        // readableRoom() of what plays, for:
     QString m_labelNeedText;
     QString m_labelNeedName;
