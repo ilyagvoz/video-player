@@ -37,6 +37,9 @@ A clip passes when all of these hold:
     the app's sound output peaks above AUDIBLE_PEAK (-60 dB), measured on
     the way to that output (LEVEL_FILTER), and the app's player is not
     muted or at volume 0,
+  * for a surround sample that lists each channel's level (the IAMF 5.1
+    ones): every channel reaches the output, each at its own level
+    (channel_problems),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio,
   * for a clip marked "whole_length" (a TS file joined from pieces whose
@@ -60,6 +63,7 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -107,8 +111,18 @@ IS_WINDOWS = os.name == "nt"
 LEVEL_LABEL = "vplevel"
 LEVEL_PROPERTY = "af-metadata/" + LEVEL_LABEL
 LEVEL_KEY = "lavfi.astats.Overall.Peak_level"
-LEVEL_FILTER = (f"af=@{LEVEL_LABEL}:lavfi=[astats=metadata=1:measure_perchannel=none"
+LEVEL_FILTER = (f"af=@{LEVEL_LABEL}:lavfi=[astats=metadata=1:measure_perchannel=Peak_level"
                 ":measure_overall=Peak_level]")
+# Each channel's peak, as the same filter keeps it: lavfi.astats.N.Peak_level
+# for channel N (from 1, in the order of the sound's channel layout, FFmpeg's
+# and mpv's: FL FR FC LFE BL BR ... SL SR). A clip that lists "channel_peaks"
+# (a surround sample with its own tone and level in each channel) must reach
+# the output with that many channels, each within CHANNEL_PEAK_SLACK dB of
+# its own level: a channel that is lost, silent, or another's (two swapped)
+# fails it. Its levels lie 4 dB apart, and Opus moves a tone's peak by less
+# than 0.5 dB.
+CHANNEL_PEAK_KEY = re.compile(r"^lavfi\.astats\.(\d+)\.Peak_level$")
+CHANNEL_PEAK_SLACK = 1.5
 # Quieter than this at its loudest, and nobody hears the file: -60 dB is a
 # thousandth of full scale, about the hiss of a cassette. Every sound sample
 # peaks between -23 and -5 dB (all 310 with sound, on Ubuntu 24.04 and
@@ -129,6 +143,47 @@ def sound_peak(level):
     except (TypeError, ValueError):
         return None
     return None if peak != peak else peak   # NaN: none
+
+
+def channel_peaks(level):
+    """Each channel's peak, in dB, in a value of mpv's af-metadata/vplevel,
+    in channel order (see CHANNEL_PEAK_KEY); [] if it holds none."""
+    if not isinstance(level, dict):
+        return []
+    peaks = {}
+    for key, value in level.items():
+        m = CHANNEL_PEAK_KEY.match(str(key))
+        if not m:
+            continue
+        try:
+            peaks[int(m.group(1))] = float(value)
+        except (TypeError, ValueError):
+            return []
+    if sorted(peaks) != list(range(1, len(peaks) + 1)):
+        return []
+    return [peaks[n] for n in sorted(peaks)]
+
+
+def channel_problems(r, clip):
+    """Why a clip that lists each channel's level ("channel_peaks": [[name,
+    dB], ...], in channel order) didn't play every channel as its own: too
+    few or too many channels reached the output (a surround file played as
+    its front pair), or one peaked away from its level (silent, or
+    another's)."""
+    want = clip.get("channel_peaks")
+    if not want:
+        return []
+    got = r.get("channel_peaks") or []
+    names = " ".join(name for name, _ in want)
+    if len(got) != len(want):
+        return [f"{len(got)} sound channels reached the output, not the file's {len(want)} ({names}): "
+                "not every channel plays"]
+    problems = []
+    for (name, level), peak in zip(want, got):
+        if not abs(peak - level) <= CHANNEL_PEAK_SLACK:
+            problems.append(f"its {name} channel peaked at {peak:.1f} dB, not {level:g} dB: that channel is "
+                            "silent, or carries another's sound")
+    return problems
 
 
 class IpcError(Exception):
@@ -1246,6 +1301,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["sound_peak"] = max(said, r.get("sound_peak", said))
                     if "sound_peak" in r:
                         r["sound_peak"] = round(r["sound_peak"], 1)
+                    if clip.get("channel_peaks"):
+                        # Since the file opened: what mpv said last.
+                        r["channel_peaks"] = [round(p, 1) for p in
+                                              channel_peaks(ipc.props.get(LEVEL_PROPERTY))]
                     for prop in ("volume", "mute"):
                         if ipc.props.get(prop) is not None:
                             r[prop] = ipc.props[prop]
@@ -1454,6 +1513,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["problems"].append(f"its sound was decoded as {r['decoder_audio']}, not {clip['audio_decoder']}")
     if want_audio and r["decoder_audio"]:
         r["problems"] += silence_problems(r)
+        r["problems"] += channel_problems(r, clip)
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(
             f"the clip list says the file is {clip['duration']:g} s long, but its player says "

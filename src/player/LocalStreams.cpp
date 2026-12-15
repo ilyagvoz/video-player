@@ -2,6 +2,7 @@
 
 #include "player/DiskLooks.h"
 #include "player/GrowingMatroska.h"
+#include "player/IamfMix.h"
 #include "player/MatroskaStart.h"
 #include "player/PlaybackPolicy.h"
 #include "player/Ra144TimeFix.h"
@@ -17,6 +18,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QList>
+#include <QVariantMap>
 
 #ifdef Q_OS_WIN
 #  ifndef NOMINMAX
@@ -43,6 +45,8 @@ namespace {
 
 // The reply mpv gives OnLoad's hook.
 constexpr uint64_t kOnLoadHook = 1;
+// And its "on_preloaded" hook: the file is open, its tracks not yet chosen.
+constexpr uint64_t kOnPreloadedHook = 2;
 
 // mpv's read-ahead, in seconds, for a file read to its end ahead of play
 // (Route::readWhole); mpv still keeps at most demuxer-max-bytes (150 MB)
@@ -458,6 +462,10 @@ OnLoad::OnLoad(mpv_handle *mpv)
             mpv_request_event(m_client, mpv_event_id(id), 0);
     }
     m_ok = mpv_hook_add(m_client, kOnLoadHook, "on_load", 0) >= 0;
+    // Without it, IAMF surround sound plays its first sub-stream, as mpv
+    // chooses: a file still plays.
+    if (m_ok && mpv_hook_add(m_client, kOnPreloadedHook, "on_preloaded", 0) < 0)
+        qWarning("mpv: no on_preloaded hook: IAMF surround sound plays its front pair alone");
     if (m_ok)
         m_thread = std::thread([this] { run(); });
 }
@@ -505,6 +513,12 @@ bool sameFileName(const QString &a, const QString &b, bool windows)
 
 Route OnLoad::routeOf(const QString &path)
 {
+    return lookOf(path, routeFor);
+}
+
+Route OnLoad::lookOf(const QString &path,
+                     const std::function<Route(const QString &, const std::function<bool()> &)> &look)
+{
     quint64 ticket;
     {
         const std::lock_guard<std::mutex> lock(m_shared->mutex);
@@ -513,11 +527,11 @@ Route OnLoad::routeOf(const QString &path)
     }
     // Counted until it ends (DiskLooks.h): OnLoad doesn't wait for it as
     // it closes, and so neither may the app's end.
-    disklooks::start(disklooks::kStreamRouteName, [shared = m_shared, path, ticket] {
+    disklooks::start(disklooks::kStreamRouteName, [shared = m_shared, path, ticket, look] {
         // A look that reads much (TsJoins.h) stops once nobody waits for it:
         // OnLoad closes (the app quits), mpv was asked for another file, or
         // another file's look has started.
-        const Route route = routeFor(path, [&shared, ticket] {
+        const Route route = look(path, [&shared, ticket] {
             const std::lock_guard<std::mutex> lock(shared->mutex);
             return !shared->stop && shared->abandoned < ticket && ticket == shared->asked;
         });
@@ -552,6 +566,72 @@ void OnLoad::abandonAllBut(const QString &path)
         m_shared->abandoned = m_shared->asked;
     }
     m_shared->changed.notify_all();
+}
+
+namespace {
+
+// mpv's track list, as maps of what each track's entry says: its type, id,
+// channels, and whether mpv marks it dependent.
+QVariantList trackList(mpv_handle *client)
+{
+    QVariantList tracks;
+    mpv_node node{};
+    if (mpv_get_property(client, "track-list", MPV_FORMAT_NODE, &node) < 0)
+        return tracks;
+    if (node.format == MPV_FORMAT_NODE_ARRAY) {
+        for (int i = 0; i < node.u.list->num; ++i) {
+            const mpv_node &entry = node.u.list->values[i];
+            if (entry.format != MPV_FORMAT_NODE_MAP)
+                continue;
+            QVariantMap track;
+            for (int k = 0; k < entry.u.list->num; ++k) {
+                const mpv_node &v = entry.u.list->values[k];
+                const QString key = QString::fromUtf8(entry.u.list->keys[k]);
+                if (v.format == MPV_FORMAT_STRING)
+                    track.insert(key, QString::fromUtf8(v.u.string));
+                else if (v.format == MPV_FORMAT_FLAG)
+                    track.insert(key, bool(v.u.flag));
+                else if (v.format == MPV_FORMAT_INT64)
+                    track.insert(key, qlonglong(v.u.int64));
+            }
+            tracks << track;
+        }
+    }
+    mpv_free_node_contents(&node);
+    return tracks;
+}
+
+} // namespace
+
+void OnLoad::joinSplitSound()
+{
+    // A local file (as the player handed it to mpv; mpv may read it through
+    // one of the streams) whose sound mpv shows split among tracks it marks
+    // dependent: IAMF's sub-streams. Anything else is left as mpv chooses,
+    // with no look at the disk.
+    char *name = mpv_get_property_string(m_client, "path");
+    if (!name)
+        return;
+    const QString path = QString::fromUtf8(name);
+    mpv_free(name);
+    if (path.contains(QLatin1String("://")) || !iamfmix::mayHoldIamf(path))
+        return;
+    const QVariantList tracks = trackList(m_client);
+    if (!iamfmix::hasSplitSound(tracks))
+        return;
+    startuptrace::mark("IAMF layout look starts");
+    const Route route = lookOf(path, [](const QString &p, const std::function<bool()> &) {
+        Route r;
+        r.iamf = iamfmix::layoutOfFile(p);
+        return r;
+    });
+    startuptrace::mark("IAMF layout look done");
+    // For this file only (mpv sets it back when the file ends); a graph is
+    // made only from tracks mpv has, as a graph that names one it lacks
+    // would stop the file playing.
+    const QString graph = iamfmix::graphFor(route.iamf, tracks);
+    if (!graph.isEmpty())
+        mpv_set_property_string(m_client, "file-local-options/lavfi-complex", graph.toUtf8().constData());
 }
 
 void OnLoad::run()
@@ -632,6 +712,12 @@ void OnLoad::run()
             }
             letGoOnLoad = heldWhole && !holdsAll;
             heldWhole = heldWhole || holdsAll;
+            mpv_hook_continue(m_client, id);
+        }
+        if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnPreloadedHook) {
+            const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
+            if (!stopping())
+                joinSplitSound();
             mpv_hook_continue(m_client, id);
         }
         if (stopping())

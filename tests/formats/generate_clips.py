@@ -155,6 +155,14 @@ def tune_mod(rows):
     return mod.tune_mod(rows)
 
 
+# The IAMF 5.1 samples' channels, in the order they reach the output
+# (FFmpeg's), each with the peak its tone was made at (samples/
+# make_samples.sh: a 300 Hz tone in the front left at -14 dB, 500 Hz in the
+# front right at -18, 700 Hz in the centre at -22, 60 Hz in the LFE at -26,
+# 1100 Hz in the left surround at -30, 1300 Hz in the right at -34).
+IAMF_51_PEAKS = [["FL", -14], ["FR", -18], ["FC", -22], ["LFE", -26], ["SL", -30], ["SR", -34]]
+
+
 def sample(name):
     """The bytes of a ready-made sample in tests/formats/samples: a format
     that FFmpeg can play but not make (or only with an encoder that the
@@ -683,10 +691,18 @@ CLIPS = [
          expect="refused", args=asrc(dur=SOUND_SECONDS, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
     dict(name="audio_flac_mp4", dur=SOUND_SECONDS, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
          args=asrc(dur=SOUND_SECONDS) + ["-c:a", "flac", "-f", "mp4"]),
+    # IAMF 5.1: each channel its own tone at its own level (samples/
+    # make_samples.sh), so the check sees every channel play as itself
+    # (play_clips.py, channel_problems): FFmpeg and mpv read each of its
+    # sub-streams as a track, and the app joins them (src/player/IamfMix.h).
     dict(name="audio_iamf", dur=SOUND_SECONDS, file="audio_iamf.iamf", container="IAMF (Immersive Audio Model and Formats)", ac="IAMF, Opus 5.1 (YouTube, Android)", kind="audio",
-         data=lambda: sample("audio_iamf.iamf")),
+         channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf.iamf")),
     dict(name="audio_iamf_mp4", dur=SOUND_SECONDS, file="audio_iamf_mp4.mp4", container="MP4", ac="IAMF, Opus stereo", kind="audio",
          data=lambda: sample("audio_iamf_mp4.mp4")),
+    dict(name="mp4_h264_iamf51", dur=1.0, file="mp4_h264_iamf51.mp4", container="MP4", vc="H.264", ac="IAMF, Opus 5.1 (beside a picture)",
+         size=(320, 180), channel_peaks=IAMF_51_PEAKS, data=lambda: sample("mp4_h264_iamf51.mp4")),
+    dict(name="audio_iamf51_mp4", dur=SOUND_SECONDS, file="audio_iamf51_mp4.mp4", container="MP4", ac="IAMF, Opus 5.1 (as YouTube and Android ship it)", kind="audio",
+         channel_peaks=IAMF_51_PEAKS, data=lambda: sample("audio_iamf51_mp4.mp4")),
     # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
     # neither the Windows nor the Mac build has, so the app must refuse it at
     # once, with a message. (1 s: refused, it is never judged by its playing
@@ -1542,7 +1558,7 @@ def manifest_entry(c, nbytes):
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
     for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
-                "audio_decoder", "whole_length"):
+                "audio_decoder", "whole_length", "channel_peaks"):
         if key in c:
             entry[key] = c[key]
     return entry
