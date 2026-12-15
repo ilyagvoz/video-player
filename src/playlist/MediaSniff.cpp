@@ -88,7 +88,7 @@ bool hasTrackerTag(const QByteArray &head)
     if (head.size() < 1084 || byte(head, 950) < 1 || byte(head, 950) > 128)
         return false;
     for (const char *tag : {"M.K.", "M!K!", "M&K!", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8", "CD61", "CD81", "OKTA",
-                            "OCTA", "FA04", "FA06", "FA08"}) {
+                            "OCTA", "FA04", "FA06", "FA08", "FEST", "NSMS", "LARD", "PATT"}) {
         if (at(head, 1080, tag))
             return true;
     }
@@ -258,8 +258,9 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
     // song can start with a title and an instrument's name, but has bytes
     // of another kind before its first kilobyte ends (a sample's length, an
     // unused sample's zeros, its order list, its first pattern), and if it
-    // doesn't, its tag still tells (Soundtracker's 15-sample songs have
-    // none, and are told by those bytes alone).
+    // doesn't, its tag still tells. (Soundtracker's 15-sample songs have no
+    // tag, but can't start with text: their first instrument's fine-tune,
+    // byte 44, is zero.)
     if (isPlainText(head))
         return isPlainText(head, head.size()) && !hasTrackerTag(head);
     // ZIP: a local file header, or an empty archive's end record

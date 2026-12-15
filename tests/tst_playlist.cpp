@@ -89,25 +89,19 @@ QStringList bigListAndASong(const QString &root)
 /// can start: a 20-letter title, a first instrument's 22-letter name with
 /// no padding zeros, its length 0x2A2A words ("**"), a fine-tune of -5
 /// (0x0B), full volume ("@"), a loop from 0x2020 words ("  ") for 0x0920,
-/// and a second instrument's 22-letter name. ProTracker's 31 instruments
-/// with its "M.K." tag at byte 1080, or Soundtracker's 15 with no tag.
-/// One pattern, a note of the first instrument, then its sound.
-QByteArray trackerSongWithTextStart(bool soundtracker)
+/// and a second instrument's 22-letter name. ProTracker's 31 instruments,
+/// its "M.K." tag at byte 1080, one pattern with a note of the first
+/// instrument, then its sound: FFmpeg plays it (7.68 s, by libopenmpt).
+QByteArray trackerSongWithTextStart()
 {
-    const int samples = soundtracker ? 15 : 31;
     QByteArray song("Summer Evening Theme");
-    const auto header = [&](const char *name, const QByteArray &rest) {
-        song += QByteArray(name, 22) + rest;
-    };
-    header("Soft pad, long release", QByteArray::fromHex("2a2a0b4020200920"));
-    header("Bass guitar, picked 02", QByteArray::fromHex("0000000000000001"));
-    for (int i = 2; i < samples; ++i)
-        song += QByteArray(30, '\0');
-    song += char(1);                         // the song's length: one order
-    song += char(soundtracker ? 0x78 : 0x7f);
-    song += QByteArray(128, '\0');           // its orders: pattern 0
-    if (!soundtracker)
-        song += "M.K.";
+    song += QByteArray("Soft pad, long release", 22) + QByteArray::fromHex("2a2a0b4020200920");
+    song += QByteArray("Bass guitar, picked 02", 22) + QByteArray::fromHex("0000000000000001");
+    song += QByteArray(29 * 30, '\0');   // instruments 3 to 31, unused
+    song += char(1);                     // the song's length: one order
+    song += char(0x7f);
+    song += QByteArray(128, '\0');       // its orders: pattern 0
+    song += "M.K.";
     QByteArray pattern(1024, '\0');
     pattern.replace(0, 4, QByteArray::fromHex("01ac1000"));   // C-2, instrument 1
     song += pattern;
@@ -1561,10 +1555,9 @@ private slots:
         for (int i = 0; goMod.size() < 2000; ++i)
             goMod += "\tgithub.com/example/module" + QByteArray::number(i) + " v1.0." + QByteArray::number(i) + "\n";
         QVERIFY(write("go.mod", goMod + ")\n"));
-        // Tracker songs whose first 64 bytes are text, as a title and an
-        // instrument's name can make them: still songs.
-        QVERIFY(write("Summer Evening.mod", trackerSongWithTextStart(false)));
-        QVERIFY(write("Summer Soundtracker.mod", trackerSongWithTextStart(true)));
+        // A tracker song whose first 64 bytes are text, as a title and an
+        // instrument's name can make them: still a song.
+        QVERIFY(write("Summer Evening.mod", trackerSongWithTextStart()));
         QVERIFY(write("song.mpp", QByteArray("MP+\x07", 4) + QByteArray(1020, '\x40')));   // Musepack SV7
         QVERIFY(write("Plan.mpp", QByteArray::fromHex("d0cf11e0a1b11ae1") + QByteArray(504, '\0')));
         QVERIFY(write("empty.ts", {}));   // nothing to tell by: as before
@@ -1578,8 +1571,8 @@ private slots:
         // Names no other program shares are read as before: by name alone.
         QVERIFY(write("notes.669", "if this were a song it would play: Composer 669 starts with text\n"));
         const QStringList media = {"a_movie.xvid", "Capture 01.dif", "empty.ts", "News 2026-12-14.ts", "notes.669",
-                                   "phone.skm", "Recording.ts", "song.mpp", "Summer Evening.mod",
-                                   "Summer Soundtracker.mod", "tune.mod", "tune.stm"};
+                                   "phone.skm", "Recording.ts", "song.mpp", "Summer Evening.mod", "tune.mod",
+                                   "tune.stm"};
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
         // So too read in the background, as a dropped folder is.
         QStringList scanned;
@@ -1634,12 +1627,15 @@ private slots:
             QVERIFY2(media::looksLikeOtherAppsHead(other), other.left(12).toHex().constData());
         // A tracker song whose first 64 bytes are text: its later bytes, or
         // its tag, tell it from a text file that starts the same.
-        for (const bool soundtracker : {false, true}) {
-            const QByteArray song = trackerSongWithTextStart(soundtracker);
-            QVERIFY(!media::looksLikeOtherAppsHead(song.left(media::kOtherAppsSniffBytes)));
-            QVERIFY(media::looksLikeOtherAppsHead(song.left(64)));   // all the head there is: text
-        }
-        QByteArray tagged = trackerSongWithTextStart(false).left(media::kOtherAppsSniffBytes);
+        const QByteArray song = trackerSongWithTextStart().left(media::kOtherAppsSniffBytes);
+        QVERIFY(!media::looksLikeOtherAppsHead(song));
+        QVERIFY(media::looksLikeOtherAppsHead(song.left(64)));   // all the head there is: text
+        // Text for 64 bytes, then a byte of another kind, no tag: not text.
+        QByteArray textThenNot = QByteArray(media::kOtherAppsSniffBytes, 'x');
+        QVERIFY(media::looksLikeOtherAppsHead(textThenNot));
+        textThenNot[600] = '\0';
+        QVERIFY(!media::looksLikeOtherAppsHead(textThenNot));
+        QByteArray tagged = song;
         for (char &c : tagged) {
             if (uchar(c) < 0x20 || c == 0x7f)
                 c = ' ';   // text through its first kilobyte, its tag too
@@ -1650,7 +1646,6 @@ private slots:
         QVERIFY(media::looksLikeOtherAppsHead(noLength));
         tagged.replace(1080, 4, "M.K,");
         QVERIFY(media::looksLikeOtherAppsHead(tagged));
-        QVERIFY(media::looksLikeOtherAppsHead(QByteArray(media::kOtherAppsSniffBytes, 'x')));
         QVERIFY(!media::looksLikeOtherAppsFile(QStringLiteral(VP_TEST_DATA_DIR "/no such file")));
     }
 
