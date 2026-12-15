@@ -70,7 +70,8 @@ tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
 tst_player aStopOrUnholdQueuedBeforeADropDropsNothing 2.50
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.47
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 11.35
-tst_player steadySlowDownloadWaitsAFewSecondsAndSaysSo 11.30
+tst_player steadySlowDownloadWaitsAFewSecondsAndSaysSo 14.40
+tst_player aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill 6.45
 tst_player cutShortFileThatGrowsGetsItsLength 8.83
 tst_player grownWhilePlayingIsNotCutShort 8.29
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 8.04

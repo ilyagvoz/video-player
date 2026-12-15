@@ -3256,6 +3256,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(m_window->controls()->message().isEmpty(), 2500);
         QTest::qWait(300);
         QCOMPARE(m_window->controls()->message(), QString());
+        // Short of the end of a download that has just come whole, mpv
+        // makes sure it has ended (MpvPlayer::isWaitingForDownloadEnd():
+        // tst_player aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill).
+        emit player->waitingForDownloadChanged(true, true);
+        QCOMPARE(m_window->controls()->message(),
+                 QStringLiteral("Making sure clip_30s.mp4 has finished downloading"));
+        emit player->waitingForDownloadChanged(false);
+        QCOMPARE(m_window->controls()->message(), QString());
     }
 
     void clearingThePlaylistCanBeUndone()

@@ -5249,13 +5249,13 @@ private slots:
     // never at an end it reports (its reader waits at the end of a file
     // that grows). It stood still for 2 s every 3 s, saying nothing. Now it
     // waits until a few seconds are in, and says so (onPausedForCache()):
-    // said within the stop, gone as it plays on, and it plays on for
-    // seconds, not one, before it may stop again. A song and a film, as on
-    // a local disk (mpv's cache off: on, as on a network drive, mpv's cache
-    // reads all that is there as it opens, and playback meets that end
-    // first, where it waits as above). Played at twice the speed, the
-    // download coming as fast as it plays, at half: the same, in half the
-    // time.
+    // said within each stop (the next one too), gone as it plays on, and
+    // it plays on for seconds, not one, before it may stop again. A song
+    // and a film, as on a local disk (mpv's cache off: on, as on a network
+    // drive, mpv's cache reads all that is there as it opens, and playback
+    // meets that end first, where it waits as above). Played at twice the
+    // speed, the download coming as fast as it plays, at half: the same,
+    // in half the time.
     void steadySlowDownloadWaitsAFewSecondsAndSaysSo()
     {
         struct Case {
@@ -5275,7 +5275,10 @@ private slots:
             bool stoppedAgain = false;
             double saidFrom = -1;  // played on from there: where it was first seen saying it waits since (< 0: not)
             QString wordStayed;    // still said, a second on from there
-            bool done() const { return stoppedAgain || playedOnTo - stoppedAt >= 5; }
+            int againTicks = 0, againSaidTicks = 0;   // looks within the next stop, and saying it waits
+            // Into the next stop for a while: each stop is said, not only
+            // the first (mpv set back as it plays on, onPausedForCache()).
+            bool done() const { return againTicks >= 8; }
         };
         Case cases[2];
         cases[0].file = "song_24s_96k.mp3";
@@ -5362,6 +5365,10 @@ private slots:
                     ++c.stopTicks;
                     if (c.player->isWaitingForDownload())
                         ++c.saidTicks;
+                } else if (c.stoppedAgain) {
+                    ++c.againTicks;
+                    if (c.player->isWaitingForDownload())
+                        ++c.againSaidTicks;
                 }
             }
         });
@@ -5373,8 +5380,9 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(std::all_of(std::begin(cases), std::end(cases), [](const Case &c) { return c.done(); }),
                                  40000);
         for (const Case &c : cases) {
-            qInfo("%s: stood still at %.1f s, saying it waits at %d of %d looks; played on to %.1f s%s", c.file,
-                  c.stoppedAt, c.saidTicks, c.stopTicks, c.playedOnTo, c.stoppedAgain ? ", then stood still again" : "");
+            qInfo("%s: stood still at %.1f s, saying it waits at %d of %d looks; played on to %.1f s, then stood still "
+                  "again, saying it waits at %d of %d looks",
+                  c.file, c.stoppedAt, c.saidTicks, c.stopTicks, c.playedOnTo, c.againSaidTicks, c.againTicks);
         }
         for (const Case &c : cases) {
             QVERIFY2(c.stoppedAt > 0, c.file);
@@ -5383,6 +5391,148 @@ private slots:
             // A few seconds in before it plays on: it plays on for seconds.
             QVERIFY2(c.playedOnTo - c.stoppedAt >= 4, c.file);
             QVERIFY2(c.wordStayed.isEmpty(), qPrintable(c.wordStayed));
+            // And within the next stop.
+            QVERIFY2(c.againSaidTicks >= c.againTicks * 8 / 10, c.file);
+        }
+    }
+
+
+    // A download that comes whole as playback nears its end: mpv's reader,
+    // which saw the file grow, waits 2 s at that end each time it meets it
+    // before it takes it as the end (an AVI's reader meets it twice: 4 s),
+    // and mpv's decoders give their last moment only then. Playback stood
+    // still that long a moment short of the end, saying nothing (an AVI
+    // 1.2-2.6 s, written at 0.6 times the speed of playback, as it came
+    // whole). It says so now (isWaitingForDownloadEnd(): "Making sure ...
+    // has finished downloading"), for as long as it stands still, and plays
+    // to its end. Each file grows once while it plays (mpv's reader meets
+    // the end of what has come, and waits there for more), then comes
+    // whole a moment before playback is there.
+    void aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill()
+    {
+        struct Case {
+            const char *file = nullptr;
+            double grownTo = 0;    // of the file, at the start of playback
+            double wholeAt = 0;    // the rest is written once playback is here (s)
+            bool holdAtEnd = false;   // as the last file of a list (setHoldAtEnd())
+            QString path;
+            QByteArray all;
+            bool whole = false;
+            std::unique_ptr<MpvPlayer> player;
+            std::unique_ptr<QSignalSpy> loaded, ended;   // ended: endOfFile(), or reachedEnd() held there
+            double lastPos = -1;
+            QElapsedTimer still;   // since position last moved
+            int stillTicks = 0, saidTicks = 0, endTicks = 0;   // looks while it stood still once whole, and saying so
+            double longestStill = 0;
+            bool saidAtEnd = false;   // still said as it ended, or was held there
+        };
+        Case cases[2];
+        cases[0].file = "clip_6s.avi";
+        cases[0].grownTo = 0.7;
+        cases[0].wholeAt = 3.4;
+        cases[1].file = "song_6s_320k.mp3";
+        cases[1].grownTo = 0.85;
+        cases[1].wholeAt = 4.2;
+        cases[1].holdAtEnd = true;
+        constexpr double kSpeed = 2.0;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        for (Case &c : cases) {
+            QFile in(media(c.file));
+            QVERIFY(in.open(QIODevice::ReadOnly));
+            c.all = in.readAll();
+            c.path = dir.filePath(QStringLiteral("download %1").arg(QLatin1String(c.file)));
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            const qsizetype part = c.all.size() * 4 / 10;
+            QCOMPARE(out.write(c.all.left(part)), part);
+            out.close();
+            c.player = std::make_unique<MpvPlayer>(MpvPlayer::Mode::Headless);
+            showLog(*c.player);
+            c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+            c.player->setMpvProperty(QStringLiteral("speed"), kSpeed);
+            c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
+            c.player->setHoldAtEnd(c.holdAtEnd);
+            c.ended = c.holdAtEnd ? std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::reachedEnd)
+                                  : std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::endOfFile);
+            const auto atEnd = [&c] { c.saidAtEnd = c.player->isWaitingForDownload(); };
+            if (c.holdAtEnd)
+                connect(c.player.get(), &MpvPlayer::reachedEnd, c.player.get(), atEnd);
+            else
+                connect(c.player.get(), &MpvPlayer::endOfFile, c.player.get(), atEnd);
+            c.player->pause();
+            c.player->load(c.path);
+        }
+        // Grown since it opened, as a download does, before playback starts:
+        // mpv's reader meets the end of that.
+        for (Case &c : cases) {
+            QTRY_VERIFY_WITH_TIMEOUT(!c.loaded->isEmpty(), 10000);
+            QFile out(c.path);
+            QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Append));
+            const qsizetype from = c.all.size() * 4 / 10;
+            const qsizetype to = qsizetype(c.all.size() * c.grownTo);
+            QCOMPARE(out.write(c.all.mid(from, to - from)), to - from);
+        }
+        QTimer look;
+        look.setInterval(50);
+        connect(&look, &QTimer::timeout, &look, [&] {
+            for (Case &c : cases) {
+                if (!c.ended->isEmpty())
+                    continue;
+                const double at = c.player->position();
+                if (!c.whole && at >= c.wholeAt) {
+                    QFile out(c.path);
+                    if (out.open(QIODevice::WriteOnly | QIODevice::Append)) {
+                        const qsizetype from = qsizetype(c.all.size() * c.grownTo);
+                        out.write(c.all.mid(from));
+                        c.whole = true;
+                        qInfo("%s: whole at %.2f s", c.file, at);
+                    }
+                }
+                if (at != c.lastPos) {
+                    c.lastPos = at;
+                    c.still.start();
+                    continue;
+                }
+                // Once whole: playback at twice the speed moves on every
+                // few looks, unless it stands still.
+                if (!c.whole || !c.still.isValid() || c.still.elapsed() < 300)
+                    continue;
+                c.longestStill = std::max(c.longestStill, c.still.elapsed() / 1000.0);
+                ++c.stillTicks;
+                if (c.player->isWaitingForDownload())
+                    ++c.saidTicks;
+                if (c.player->isWaitingForDownloadEnd())
+                    ++c.endTicks;
+            }
+        });
+        look.start();
+        for (Case &c : cases)
+            c.player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(std::all_of(std::begin(cases), std::end(cases),
+                                             [](const Case &c) { return !c.ended->isEmpty(); }),
+                                 20000);
+        look.stop();
+        for (const Case &c : cases) {
+            qInfo("%s: played to %.2f s of %.2f s; stood still for up to %.2f s once whole, saying so at %d of %d looks "
+                  "(%d: making sure it ended)",
+                  c.file, c.lastPos, c.player->duration(), c.longestStill, c.saidTicks, c.stillTicks, c.endTicks);
+        }
+        for (const Case &c : cases) {
+            QVERIFY2(c.whole, c.file);
+            // It stands still (mpv's reader at the end): else this shows nothing.
+            QVERIFY2(c.longestStill >= 0.6, c.file);
+            // Said for as long as it stands still (the look may come a
+            // moment before the word), as a download that has ended.
+            QVERIFY2(c.saidTicks >= c.stillTicks * 8 / 10, c.file);
+            QVERIFY2(c.endTicks == c.saidTicks, c.file);
+            // Played to its end, and the word has gone by then, also where
+            // it is held there (the word goes as mpv plays on).
+            QVERIFY2(c.player->position() >= c.player->duration() - 0.3 || c.lastPos >= c.player->duration() - 0.3,
+                     c.file);
+            QVERIFY2(!c.saidAtEnd, c.file);
+            QVERIFY2(!c.player->isWaitingForDownload(), c.file);
         }
     }
 
@@ -5481,6 +5631,7 @@ private slots:
             bool heldAsItEnded = false;   // the edge's hold, as the file ended
             QString pausedHold;    // mpv held an edge paused, as seen
             QString wordWent;      // it no longer said it waits, still waiting there
+            bool atEndSaid = false;   // saying mpv makes sure it has ended (isWaitingForDownloadEnd())
             // What has come as it opens, and as it starts to play.
             double opened() const { return steps ? 0.25 : 1.0 / 3; }
             double toEdge() const { return steps ? 0.4 : cache ? 0.4 : 0.5; }
@@ -5567,7 +5718,15 @@ private slots:
                 if (!c.whole)
                     c.furthestBeforeWhole = std::max(c.furthestBeforeWhole, at);
             });
-            connect(c.player.get(), &MpvPlayer::waitingForDownloadChanged, c.player.get(), [&c](bool waiting) {
+            connect(c.player.get(), &MpvPlayer::waitingForDownloadChanged, c.player.get(), [&c](bool waiting,
+                                                                                                    bool atEnd) {
+                // Not at an edge: short of the end of a download whole now,
+                // mpv makes sure it has ended (passed over here: tst_player
+                // aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill).
+                if (atEnd || (!waiting && std::exchange(c.atEndSaid, false))) {
+                    c.atEndSaid = atEnd;
+                    return;
+                }
                 // A film may wait a moment short of the end of what came:
                 // mpv's cache met the end of what came at first, a third,
                 // before a look saw the file grow (seen on a busy computer),
