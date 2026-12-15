@@ -1624,6 +1624,107 @@ private slots:
         QCOMPARE(media::expandPaths({dir.path()}).size(), media::kMaxLooksInside + 1);
     }
 
+    // A saved web stream's thousands of small .ts pieces, on a network
+    // drive, cost a bounded number of reads before the first one plays:
+    // once kSharedNameTrustAfter of them in a row prove to be media, the
+    // rest of the folder's .ts files are taken at their names. Each folder
+    // and each type name counts on its own, and a tree of program sources
+    // (.ts too) costs kMaxSharedNameLooks reads at most.
+    void sharedNameLooksAreBounded()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        // Transport stream packets: a sync byte each 188, binary between.
+        QByteArray piece;
+        for (int i = 0; i < 4; ++i)
+            piece += QByteArray("\x47\x41\x00\x10", 4) + QByteArray(184, '\xff');
+        const QDir top(dir.path());
+        QVERIFY(top.mkpath(QStringLiteral("stream")));
+        const int pieces = 2000;
+        for (int i = 0; i < pieces; ++i)
+            QVERIFY(write(top.filePath(QStringLiteral("stream/segment%1.ts").arg(i, 4, 10, QLatin1Char('0'))), piece));
+
+        QStringList looked;
+        media::setSharedNameLookHookForTests([&looked](const QString &path) { looked.append(path); });
+        const auto noHook = qScopeGuard([] { media::setSharedNameLookHookForTests({}); });
+        const QString stream = top.filePath(QStringLiteral("stream"));
+        QCOMPARE(media::expandPaths({stream}).size(), pieces);
+        QCOMPARE(looked.size(), media::kSharedNameTrustAfter);
+        // So too read in the background, as a dropped folder is.
+        looked.clear();
+        int scanned = 0;
+        const media::LeftOut leftOut =
+            media::scanPaths({stream}, [&](const QStringList &files) { scanned += int(files.size()); }, [] { return true; });
+        QCOMPARE(scanned, pieces);
+        QVERIFY(!leftOut.any());
+        QCOMPARE(looked.size(), media::kSharedNameTrustAfter);
+        // And beside one piece opened.
+        looked.clear();
+        QCOMPARE(media::videosBeside(top.filePath(QStringLiteral("stream/segment0000.ts"))).size(), pieces);
+        QCOMPARE(looked.size(), media::kSharedNameTrustAfter);
+
+        // Another type name in the same folder is still looked at: a
+        // spreadsheet among the pieces, named after them, is left out.
+        QVERIFY(write(top.filePath(QStringLiteral("stream/totals.dif")), "TABLE\r\n0,1\r\n\"EXCEL\"\r\n"));
+        looked.clear();
+        QCOMPARE(media::expandPaths({stream}).size(), pieces);
+        QCOMPARE(looked.size(), media::kSharedNameTrustAfter + 1);
+        QVERIFY(looked.contains(top.filePath(QStringLiteral("stream/totals.dif"))));
+
+        // Each folder counts on its own: a second stream's pieces are
+        // looked at again, as the first ones were.
+        QVERIFY(top.mkpath(QStringLiteral("stream2")));
+        for (int i = 0; i < 20; ++i)
+            QVERIFY(write(top.filePath(QStringLiteral("stream2/part%1.ts").arg(i)), piece));
+        looked.clear();
+        QCOMPARE(media::expandPaths({dir.path()}).size(), pieces + 20);
+        QCOMPARE(looked.size(), 2 * media::kSharedNameTrustAfter + 1);
+
+        // "In a row": a program's file among a folder's pieces starts the
+        // count again, so one a few names further on is read too. The
+        // files are read in the order of their names.
+        QTemporaryDir mixed;
+        QVERIFY(mixed.isValid());
+        const QByteArray source = "import { a } from './a';\nexport const b = a;\n";
+        QStringList names;
+        for (int i = 1; i <= media::kSharedNameTrustAfter - 1; ++i)
+            names << QStringLiteral("a%1.ts").arg(i, 2, 10, QLatin1Char('0'));
+        names << QStringLiteral("b.ts");
+        for (int i = 1; i <= media::kSharedNameTrustAfter - 1; ++i)
+            names << QStringLiteral("c%1.ts").arg(i, 2, 10, QLatin1Char('0'));
+        names << QStringLiteral("d.ts") << QStringLiteral("e.ts");
+        for (const QString &name : std::as_const(names))
+            QVERIFY(write(QDir(mixed.path()).filePath(name), name == "b.ts" || name == "d.ts" ? source : piece));
+        QStringList pieceNames = names;
+        pieceNames.removeAll(QStringLiteral("b.ts"));
+        pieceNames.removeAll(QStringLiteral("d.ts"));
+        looked.clear();
+        QCOMPARE(relative(mixed.path(), media::expandPaths({mixed.path()})), pieceNames);
+        QCOMPARE(relative(mixed.path(), looked), names);
+        looked.clear();
+        QStringList beside = media::videosBeside(QDir(mixed.path()).filePath(QStringLiteral("c01.ts")));
+        QCOMPARE(relative(mixed.path(), beside), pieceNames);
+        names.removeAll(QStringLiteral("c01.ts"));   // the one opened is looked at apart
+        QCOMPARE(relative(mixed.path(), looked), names);
+
+        // Program sources prove no media, so each is looked at, up to the
+        // bound in all; past it the rest are taken at their names, as
+        // before these looks.
+        QTemporaryDir sources;
+        QVERIFY(sources.isValid());
+        const int made = media::kMaxSharedNameLooks + 20;
+        for (int i = 0; i < made; ++i)
+            QVERIFY(write(QDir(sources.path()).filePath(QStringLiteral("module%1.ts").arg(i)),
+                          "import { a } from './a';\nexport const b = a;\n"));
+        looked.clear();
+        QCOMPARE(media::expandPaths({sources.path()}).size(), made - media::kMaxSharedNameLooks);
+        QCOMPARE(looked.size(), media::kMaxSharedNameLooks);
+    }
+
     // Named by themselves (opened, dropped, or given on the command line),
     // files whose names say they can't play are looked inside: a video
     // saved as .txt, a download still named ".part" play; a real text file
