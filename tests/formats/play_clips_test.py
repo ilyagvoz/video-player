@@ -1139,8 +1139,39 @@ def check_limits():
            not strict, "; ".join(strict))
 
 
+def check_channel_peaks():
+    """The check of each channel of the IAMF 5.1 samples (play_clips.py,
+    channel_problems): every channel at its own level passes; the front
+    pair alone (as FFmpeg and mpv play such a file by themselves), a
+    channel that is silent, and two swapped each fail; and the levels lie
+    further apart than twice the slack, so no channel passes for another."""
+    want = generate_clips.IAMF_51_PEAKS
+    clip = {"channel_peaks": want}
+    levels = [level for _, level in want]
+    expect("each channel of a 5.1 IAMF sample at its own level passes",
+           play_clips.channel_problems({"channel_peaks": [v + 0.4 for v in levels]}, clip) == [])
+    front = play_clips.channel_problems({"channel_peaks": levels[:2]}, clip)
+    expect("... its front pair alone fails: not every channel plays",
+           len(front) == 1 and "2 sound channels reached the output, not the file's 6" in front[0], str(front))
+    silent = play_clips.channel_problems({"channel_peaks": levels[:2] + [float("-inf")] + levels[3:]}, clip)
+    expect("... a silent centre fails, named", len(silent) == 1 and "its FC channel peaked at -inf dB" in silent[0],
+           str(silent))
+    swapped = play_clips.channel_problems({"channel_peaks": levels[:4] + [levels[5], levels[4]]}, clip)
+    expect("... its surrounds swapped fail, both named",
+           len(swapped) == 2 and "SL" in swapped[0] and "SR" in swapped[1], str(swapped))
+    expect("... and no level is within twice the slack of another",
+           all(abs(a - b) > 2 * play_clips.CHANNEL_PEAK_SLACK for i, a in enumerate(levels) for b in levels[i + 1:]))
+    expect("a clip that lists no channels is judged by none", play_clips.channel_problems({}, {}) == [])
+    measured = play_clips.channel_peaks({"lavfi.astats.Overall.Peak_level": "-13.9",
+                                         "lavfi.astats.2.Peak_level": "-17.8", "lavfi.astats.1.Peak_level": "-13.9"})
+    expect("mpv's per-channel peaks are read in channel order", measured == [-13.9, -17.8], str(measured))
+    expect("... and a gap in them reads as none",
+           play_clips.channel_peaks({"lavfi.astats.2.Peak_level": "-17.8"}) == [])
+
+
 def main():
     check_bar()
+    check_channel_peaks()
     check_callers()
     check_clip_bars()
     check_made_lengths()

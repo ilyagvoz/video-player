@@ -1,6 +1,7 @@
 #pragma once
 
 #include "player/ContainerCrop.h"
+#include "player/IamfMix.h"
 
 #include <QString>
 
@@ -64,6 +65,11 @@ struct Route {
     /// through a stream that can't seek, whose every part must stay in
     /// mpv's cache for a seek back to land there (isChainedOgg()).
     bool holdAll = false;
+    /// IAMF surround sound: its sub-streams' channels, joined back into
+    /// one sound as the file's tracks are chosen (IamfMix.h; OnLoad, mpv's
+    /// "on_preloaded" hook). Looked for only where mpv shows the sound split
+    /// among tracks; empty otherwise.
+    iamfmix::Layout iamf;
 };
 
 /// How much of a file mpv holds with Route::holdAll: up to 512 MiB of what
@@ -195,7 +201,11 @@ bool sameFileName(const QString &a, const QString &b, bool windows);
 /// Decides, for each file mpv is about to open, how it is opened, on a
 /// thread of this object's own: mpv's "on_load" hook, on a client of its
 /// own, with routeFor() there. mpv waits for this before it opens the
-/// file, while the window goes on. Delete it before the mpv core
+/// file, while the window goes on. And, once mpv has opened it and before
+/// it chooses its tracks (its "on_preloaded" hook), joins the tracks of
+/// IAMF surround sound that mpv shows split, so that all its channels
+/// play (IamfMix.h): read from the file's descriptors, with the same
+/// wait. Delete it before the mpv core
 /// (mpv_terminate_destroy), after stopping playback: a check that still
 /// waits (a stalled drive) is then left behind, not waited for, and mpv,
 /// stopped, doesn't open the file.
@@ -222,6 +232,11 @@ private:
     // routeFor(path) on a thread of its own; as it is if OnLoad closes
     // first.
     Route routeOf(const QString &path);
+    // `look`(path) the same way.
+    Route lookOf(const QString &path, const std::function<Route(const QString &, const std::function<bool()> &)> &look);
+    // At mpv's "on_preloaded": the join of the file's IAMF sub-streams, if
+    // it has them.
+    void joinSplitSound();
 
     mpv_handle *m_client = nullptr;
     std::shared_ptr<Shared> m_shared;

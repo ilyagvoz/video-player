@@ -14,9 +14,9 @@
 # for a manual seek check; the committed ones are 1 s). The sound-only ones
 # (IAMF, LC3, AMR-WB) are SOUND_SECONDS long, 3 s, as long as the other sound
 # clips (generate_clips.py, SOUND_SECONDS), so the format check judges them
-# as strictly. AUDIO_ONLY=1 makes only those (an FFmpeg 8 without libvvenc,
-# liboapv or libx265 will do, like Ubuntu 26.04's); LC3 is made only by an
-# FFmpeg with liblc3.
+# as strictly. AUDIO_ONLY=1 makes only those, and the IAMF one with an H.264
+# picture (an FFmpeg 8 with libx264 but without libvvenc, liboapv or libx265
+# will do, like Ubuntu 26.04's); LC3 is made only by an FFmpeg with liblc3.
 set -euo pipefail
 SECS=${SECONDS_LONG:-1}
 ASECS=${SOUND_SECONDS:-3}
@@ -88,16 +88,62 @@ A=(-f lavfi -i sine=frequency=440:sample_rate=48000:duration=$ASECS,aformat=chan
 
 # IAMF (Immersive Audio Model and Formats): Opus in an IAMF audio element,
 # FFmpeg's own IAMF muxer. 5.1 as IAMF splits it: front, surround (pairs),
-# centre and LFE (mono); and stereo in MP4. The tone is in every channel:
-# FFmpeg and mpv play the front pair alone, and a mono tone made 5.1 by
-# aformat lands in the centre only, which left the played pair silent (the
-# format check's sound level caught it, 15 December 2026).
-ff -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=$ASECS,pan=5.1(side)|FL=c0|FR=c0|FC=c0|LFE=c0|SL=c0|SR=c0" \
-   -filter_complex "[0:a]asplit=4[a][b][c][d];[a]pan=stereo|c0=FL|c1=FR[f];[b]pan=stereo|c0=SL|c1=SR[s];[c]pan=mono|c0=FC[c];[d]pan=mono|c0=LFE[l]" \
-   -map "[f]" -map "[s]" -map "[c]" -map "[l]" -c:a libopus -b:a 64k \
-   -stream_group "type=iamf_audio_element:id=1:st=0:st=1:st=2:st=3:audio_element_type=channel,layer=ch_layout=5.1(side)" \
+# centre and LFE (mono); raw, in MP4, and in MP4 beside an H.264 picture (1 s,
+# SECS, as the other video samples); and stereo in MP4. Each channel of the
+# 5.1 ones has its own tone at its own level (generate_clips.py,
+# IAMF_51_PEAKS), so the format check sees each play as itself: FFmpeg and
+# mpv read each sub-stream as a track, and played the front pair alone until
+# the app joined them (src/player/IamfMix.h, 15 December 2026). The sine
+# source peaks at -18 dB.
+tone() { echo "sine=frequency=$1:sample_rate=48000:duration=$3,volume=$2dB"; }
+T51=() V51=()   # the six tones (FL FR FC LFE SL SR), ASECS and SECS long
+for t in "300 4" "500 0" "700 -4" "60 -8" "1100 -12" "1300 -16"; do
+    read -r f g <<<"$t"
+    T51+=(-f lavfi -i "$(tone "$f" "$g" "$ASECS")")
+    V51+=(-f lavfi -i "$(tone "$f" "$g" "$SECS")")
+done
+# The tones from input $1 on, as the four sub-streams (front pair, surround
+# pair, centre, LFE): the filter, the maps and the encoder; then the IAMF
+# audio element of the output's streams $2 to $2 + 3, and its mix.
+iamf51() {
+    local a=$1 s=$2
+    I51=(-filter_complex "[$a][$((a + 1))]join=inputs=2:channel_layout=stereo[f];[$((a + 4))][$((a + 5))]join=inputs=2:channel_layout=stereo[s]"
+         -map "[f]" -map "[s]" -map "$((a + 2))" -map "$((a + 3))" -c:a libopus -b:a 64k
+         -stream_group "type=iamf_audio_element:id=1:st=$s:st=$((s + 1)):st=$((s + 2)):st=$((s + 3)):audio_element_type=channel,layer=ch_layout=5.1(side)"
+         -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo")
+}
+iamf51 0 0
+ff "${T51[@]}" "${I51[@]}" -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 "$out/audio_iamf.iamf"
+ff "${T51[@]}" "${I51[@]}" -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 "$out/audio_iamf51_mp4.mp4"
+# The picture first, stream 0. The sub-streams' ids must not be a track's:
+# with 1 to 4, FFmpeg 8.0 read the picture's packets (track 1) as the first
+# sub-stream's too, and the picture as damage.
+iamf51 1 1
+ff "${V[@]}" "${V51[@]}" -map 0:v -c:v libx264 -preset ultrafast -crf 34 "${I51[@]}" \
+   -streamid 1:10 -streamid 2:11 -streamid 3:12 -streamid 4:13 "$out/mp4_h264_iamf51.mp4"
+# Scalable: a 5.1 base layer (the same six tones), then a 7.1.4 layer of
+# three more pairs (back, top front, top back: six more tones, quieter
+# still, at a low rate, as nothing measures them), in MP4. FFmpeg and mpv make a track of every sub-stream, all seven
+# marked dependent; the app joins the base layer's four (src/player/
+# IamfMix.h), so the format check hears the same six channels as the 5.1
+# ones. The demixing and reconstruction-gain parameters need ids of their
+# own: left at 0, both, FFmpeg 8.0.1 can't read back the file it made
+# ("Inconsistent parameters for parameter_id 0"). A raw .iamf of it mpv
+# 0.41 can't open at all (it seeks to the start, and FFmpeg then fails to
+# read the parameter blocks), so there is none.
+TUP=()
+for t in "1500 -20" "1700 -22" "1900 -24" "2100 -26" "2300 -28" "2500 -30"; do
+    read -r f g <<<"$t"
+    TUP+=(-f lavfi -i "$(tone "$f" "$g" "$ASECS")")
+done
+ff "${T51[@]}" "${TUP[@]}" \
+   -filter_complex "[0][1]join=inputs=2:channel_layout=stereo[f];[4][5]join=inputs=2:channel_layout=stereo[s];[6][7]join=inputs=2:channel_layout=stereo[b];[8][9]join=inputs=2:channel_layout=stereo[tf];[10][11]join=inputs=2:channel_layout=stereo[tb]" \
+   -map "[f]" -map "[s]" -map 2 -map 3 -map "[b]" -map "[tf]" -map "[tb]" -c:a libopus -b:a 64k \
+   -b:a:4 12k -b:a:5 12k -b:a:6 12k \
+   -stream_group "type=iamf_audio_element:id=1:st=0:st=1:st=2:st=3:st=4:st=5:st=6:audio_element_type=channel,demixing=parameter_id=998:parameter_rate=48000,recon_gain=parameter_id=999:parameter_rate=48000,layer=ch_layout=5.1(side),layer=ch_layout=7.1.4" \
    -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo" \
-   -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 "$out/audio_iamf.iamf"
+   -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 -streamid 4:4 -streamid 5:5 -streamid 6:6 \
+   "$out/audio_iamf_scalable_mp4.mp4"
 ff "${A[@]}" -c:a libopus -b:a 64k \
    -stream_group "type=iamf_audio_element:id=1:st=0:audio_element_type=channel,layer=ch_layout=stereo" \
    -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo" \

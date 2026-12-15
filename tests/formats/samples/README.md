@@ -9,7 +9,7 @@ the video ones 1 s each, the sound-only ones (IAMF, AMR-WB) 3 s, as long as
 the other sound clips, so the format check judges them as strictly; none
 comes from anyone else's site. The LC3 one is 1 s: the test expects it to
 be refused, so its length doesn't matter, and the FFmpeg that made the 3 s
-ones (Ubuntu 26.04's 8.0.1, `AUDIO_ONLY=1`) has no liblc3. 480 KB in all.
+ones (Ubuntu 26.04's 8.0.1, `AUDIO_ONLY=1`) has no liblc3. 877 KB in all.
 
 | File | What it is | Made with |
 |---|---|---|
@@ -20,7 +20,10 @@ ones (Ubuntu 26.04's 8.0.1, `AUDIO_ONLY=1`) has no liblc3. 480 KB in all.
 | mkv_hevc_dv81.mkv | Dolby Vision profile 8.1 (HDR10 underneath; phones, Blu-ray rips), E-AC-3 5.1, MKV | x265 4.1, dovi_tool 41dae64, GPAC 2.2.1, FFmpeg 8.0.1 |
 | mov_hevc_alpha.mov | HEVC with an alpha layer (Apple's "HEVC with Alpha"): left half opaque, right half see-through | x265 4.1 (ENABLE_ALPHA), GPAC 2.2.1, FFmpeg 8.0.1 |
 | mov_mvhevc_spatial.mov | MV-HEVC with two views (iPhone and Vision Pro spatial video) | x265 4.1 (ENABLE_MULTIVIEW), GPAC 2.2.1, FFmpeg 8.0.1 |
-| audio_iamf.iamf | IAMF (Immersive Audio Model and Formats) 5.1 in Opus, raw, the tone in every channel (FFmpeg and mpv play the front pair alone; remade 15 December 2026, when the sound level check found that pair silent) | FFmpeg 8.0.1 (its IAMF muxer, libopus; Ubuntu 26.04's) |
+| audio_iamf.iamf | IAMF (Immersive Audio Model and Formats) 5.1 in Opus, raw; each channel its own tone at its own level, which the format check measures channel by channel (FFmpeg and mpv by themselves play its front pair alone; the app joins all six, src/player/IamfMix.h) | FFmpeg 8.0.1 (its IAMF muxer, libopus; Ubuntu 26.04's) |
+| audio_iamf51_mp4.mp4 | the same 5.1, in MP4, as YouTube and Android ship IAMF | FFmpeg 8.0.1 (Ubuntu 26.04's) |
+| mp4_h264_iamf51.mp4 | the same 5.1 beside an H.264 picture, in MP4, 1 s | FFmpeg 8.0.1 with x264 (Ubuntu 26.04's) |
+| audio_iamf_scalable_mp4.mp4 | scalable IAMF in MP4: the same 5.1 as its base layer, then a 7.1.4 layer of three more pairs, each its own quieter tone; the app joins the base layer's six channels (FFmpeg and mpv by themselves play its front pair alone) | FFmpeg 8.0.1 (Ubuntu 26.04's) |
 | audio_iamf_mp4.mp4 | IAMF stereo in Opus, in MP4 | FFmpeg 8.0.1 (Ubuntu 26.04's) |
 | audio_lc3.lc3 | LC3 (Bluetooth LE Audio), raw; the player doesn't offer it: no shipped FFmpeg decodes it (the test expects a refusal) | FFmpeg 8.0.1 with Google's liblc3 1.1.3 |
 | audio_amrwb.awb | AMR-WB (Android's wideband voice recordings), 23.85 kbit/s, 16 kHz mono; the offered-types check plays it as off_awb.awb | the VisualOn AMR-WB encoder (Ubuntu 26.04's libvo-amrwbenc 0.1.3) through `make_amrwb.py` |
