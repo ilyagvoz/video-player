@@ -88,8 +88,11 @@ A=(-f lavfi -i sine=frequency=440:sample_rate=48000:duration=$ASECS,aformat=chan
 
 # IAMF (Immersive Audio Model and Formats): Opus in an IAMF audio element,
 # FFmpeg's own IAMF muxer. 5.1 as IAMF splits it: front, surround (pairs),
-# centre and LFE (mono); and stereo in MP4.
-ff -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=$ASECS,aformat=channel_layouts=5.1(side)" \
+# centre and LFE (mono); and stereo in MP4. The tone is in every channel:
+# FFmpeg and mpv play the front pair alone, and a mono tone made 5.1 by
+# aformat lands in the centre only, which left the played pair silent (the
+# format check's sound level caught it, 15 December 2026).
+ff -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=$ASECS,pan=5.1(side)|FL=c0|FR=c0|FC=c0|LFE=c0|SL=c0|SR=c0" \
    -filter_complex "[0:a]asplit=4[a][b][c][d];[a]pan=stereo|c0=FL|c1=FR[f];[b]pan=stereo|c0=SL|c1=SR[s];[c]pan=mono|c0=FC[c];[d]pan=mono|c0=LFE[l]" \
    -map "[f]" -map "[s]" -map "[c]" -map "[l]" -c:a libopus -b:a 64k \
    -stream_group "type=iamf_audio_element:id=1:st=0:st=1:st=2:st=3:audio_element_type=channel,layer=ch_layout=5.1(side)" \

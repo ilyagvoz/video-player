@@ -303,6 +303,28 @@ as the app's --mpv-option, make it misbehave:
   (The stand-in draws no picture, so both fail "no frame captured" as
   well; only how far they played is checked.)
 
+- stand-in-peak=DB: the peak of the sound so far, as the format check's
+  level filter measures it (mpv's af-metadata/vplevel, play_clips.py
+  LEVEL_FILTER); by default -18.06 dB, the test tone's. With -inf (digital
+  silence) or -65 (below the -60 dB that can be heard) the file plays
+  whole and must fail, saying its sound is silent; with "none", a player
+  with no such measure (af-metadata/vplevel unavailable, never said), it
+  must fail, saying the level was never measured. With
+  stand-in-peak-from=SECONDS, the peak is -inf until the file has played
+  that far, and then the peak given: a song that starts quiet. The level
+  mpv says of itself is the first one only (mpv 0.37 says it once), so the
+  watch must read it again until it is loud: with 0.5 s of a 1 s file it
+  must pass. The stand-in answers each request for it at once, apart from
+  every stall and delay above, which count the other requests.
+- stand-in-muted, stand-in-volume=V: the app's player says it is muted, or
+  at volume V (its observed mute and volume). Muted, or at volume 0, it
+  must fail, saying its sound is silent: the app's volume acts after the
+  measure. At volume 50 it must pass.
+- A clip that is a "silent" control (generate_clips.py
+  control_silent_sound) passes as a control only when it fails for its
+  silence: with stand-in-peak=-inf it does; heard, or never measured, it
+  doesn't.
+
 With none, it plays the file and must pass.
 
 Usage: play_clips_test.py     (exit 0 when every case holds)
@@ -350,6 +372,13 @@ LENGTH = None if "stand-in-no-length" in opts else float(opts.get("stand-in-leng
 # connection (take_rest).
 LENGTH_AT_END = opts.get("stand-in-length-at-end")
 CODEC = opts.get("stand-in-codec", "flac")   # mpv's name for its sound decoder
+# The sound's peak so far (stand-in-peak, stand-in-peak-from) and the app's
+# volume and mute (stand-in-volume, stand-in-muted): None, never said.
+PEAK = opts.get("stand-in-peak", "-18.06")
+PEAK_FROM = float(opts.get("stand-in-peak-from", 0))
+LEVEL = "af-metadata/vplevel"
+VOLUME = float(opts["stand-in-volume"]) if "stand-in-volume" in opts else None
+MUTE = True if "stand-in-muted" in opts else None
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(opts["input-ipc-server"])
 server.listen(1)
@@ -414,6 +443,13 @@ early_eof = float(opts["stand-in-early-eof"]) if "stand-in-early-eof" in opts el
 SHORT = [float(t) for t in opts["stand-in-short"].split(",")] if "stand-in-short" in opts else None
 short_from = time.monotonic()
 pushed = None           # the last time-pos sent of itself
+
+
+def level():
+    if PEAK == "none":
+        return None
+    loud = PEAK_FROM == 0 or (started is not None and position() >= PEAK_FROM)
+    return {"lavfi.astats.Overall.Peak_level": PEAK if loud else "-inf"}
 
 
 def check_hold():
@@ -526,7 +562,8 @@ while True:
         observed[req["command"][2]] = req["command"][1]
         if "stand-in-no-observe" not in opts:
             data = {"audio-params": {"format": "floatp", "samplerate": 44100, "channel-count": 2},
-                    "audio-codec-name": CODEC, "duration": LENGTH}.get(req["command"][2])
+                    "audio-codec-name": CODEC, "duration": LENGTH, LEVEL: level(),
+                    "volume": VOLUME, "mute": MUTE}.get(req["command"][2])
             send(json.dumps({"event": "property-change", "id": req["command"][1],
                              "name": req["command"][2], "data": data}).encode() + b"\n")
         send(json.dumps({"request_id": req["request_id"], "error": "success"}).encode() + b"\n")
@@ -565,6 +602,15 @@ while True:
             # As mpv does: once its queue has played out, it answers, but
             # the file is gone, and the app quits.
             send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"}).encode() + b"\n")
+        continue
+    if req["command"][:2] == ["get_property", LEVEL]:
+        # The sound's peak so far: answered at once, outside the stalls and
+        # delays, which count the other requests (the watch asks for it
+        # only while the sound is not yet loud enough).
+        lv = level() if started is not None else None
+        send(json.dumps(dict({"request_id": req["request_id"]},
+                             **({"error": "success", "data": lv} if lv is not None
+                                else {"error": "property unavailable"}))).encode() + b"\n")
         continue
     if stalls and answer_first > 0:
         answer_first -= 1
@@ -1120,7 +1166,7 @@ def main():
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
         def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None, decoder=None,
-                 whole=False):
+                 whole=False, control=None):
             # listed: the clip's length in the list, if not the file's (duration);
             # decoder: the one sound decoder the list allows it (audio_decoder);
             # whole: its player must say all of its length (whole_length)
@@ -1133,6 +1179,8 @@ def main():
                 clip["audio_decoder"] = decoder
             if whole:
                 clip["whole_length"] = True
+            if control:
+                clip["control"] = control
             if duration != 1.0:
                 options = options + [f"stand-in-duration={duration}"]
             r = play_clips.play_clip(app, clip, clips, out, options, timeout, PLAYED_BAR)
@@ -1305,6 +1353,22 @@ def main():
         # generate_clips.py audio_wav_dts_cd): played by it, and played
         # whole by another, as a player that takes it for plain CD audio
         # plays it as noise.
+        # Sound that can't be heard (stand-in-peak, stand-in-muted,
+        # stand-in-volume), each played whole, and a sound that starts
+        # quiet; and the silent control (generate_clips.py
+        # control_silent_sound), silent, heard and never measured.
+        cases.update({"silent": (["stand-in-peak=-inf"], 30.0),
+                      "quiet": (["stand-in-peak=-65"], 30.0),
+                      "level-unsaid": (["stand-in-peak=none"], 30.0),
+                      "starts-quiet": (["stand-in-peak-from=0.5"], 30.0),
+                      "muted": (["stand-in-muted"], 30.0),
+                      "volume-0": (["stand-in-volume=0"], 30.0),
+                      "volume-50": (["stand-in-volume=50"], 30.0),
+                      "control-silent": (["stand-in-peak=-inf"], 30.0, "audio", 1.0, None, None, None, False,
+                                         "silent"),
+                      "control-silent-heard": ([], 30.0, "audio", 1.0, None, None, None, False, "silent"),
+                      "control-silent-unsaid": (["stand-in-peak=none"], 30.0, "audio", 1.0, None, None, None, False,
+                                                "silent")})
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -1551,6 +1615,45 @@ def main():
         expect("... but one whose player never says so fails: no audio was decoded (at once: the hold "
                "can't explain that)",
                not r["passed"] and "no audio was decoded" in r["problems"] and r.get("plays") == 1, show(r))
+
+        def only_silence(r, says):
+            # Played whole, and failed for its silence alone.
+            return (not r["passed"] and r["played"] > 0.9 and len(r["problems"]) == 1
+                    and says in r["problems"][0])
+        r = res["plays"]
+        expect("a player whose sound peaks at the test tone's -18 dB passes, its level read",
+               r["passed"] and r.get("sound_peak") == -18.1, show(r) + f", peak {r.get('sound_peak')}")
+        r = res["silent"]
+        expect("a player that plays the whole file but whose every sample is zero (peak -inf) fails: "
+               "its sound is silent", only_silence(r, "its sound is silent: every sample was zero"), show(r))
+        r = res["quiet"]
+        expect(f"... and so does one whose loudest moment is -65 dB, below the {play_clips.AUDIBLE_PEAK:g} dB "
+               "that can be heard", only_silence(r, "its loudest moment was -65.0 dB"), show(r))
+        r = res["level-unsaid"]
+        expect("... and one whose level is never measured fails, saying so",
+               only_silence(r, "never measured"), show(r))
+        r = res["starts-quiet"]
+        expect("a player whose sound is silent for its first 0.5 s, then loud, passes: the level is read "
+               "again until it is loud (mpv says it of itself only once)",
+               r["passed"] and r.get("sound_peak") == -18.1, show(r) + f", peak {r.get('sound_peak')}")
+        r = res["muted"]
+        expect("a player that plays the file muted fails: its sound is silent",
+               only_silence(r, "its sound is silent: the app's player is muted"), show(r))
+        r = res["volume-0"]
+        expect("... and so does one at volume 0", only_silence(r, "at volume 0"), show(r))
+        r = res["volume-50"]
+        expect("... but one at volume 50 passes", r["passed"] and r.get("volume") == 50, show(r))
+        r = res["control-silent"]
+        expect("the silent control passes as a control (fails as expected) when its sound is silent",
+               r["passed"] and r.get("control") == "silent", show(r))
+        r = res["control-silent-heard"]
+        expect("... but not when its sound is heard (the control did not fail)",
+               not r["passed"] and "control did not fail as expected (silent): it passed" in r["problems"],
+               show(r))
+        r = res["control-silent-unsaid"]
+        expect("... nor when its level was never measured: that is no proof the check bites",
+               not r["passed"] and r["problems"][0].startswith("control did not fail as expected (silent)"),
+               show(r))
 
         r = res["decoder-as-listed"]
         expect("a file whose sound must go to one decoder (audio_decoder) passes when that decoder plays it",

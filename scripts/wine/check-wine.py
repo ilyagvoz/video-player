@@ -679,7 +679,11 @@ def phase_play(a):
     outdir = os.path.join(a.out, "play")
     for sub in ("logs", "window"):
         os.makedirs(os.path.join(outdir, sub), exist_ok=True)
-    clips = manifest["clips"] + manifest.get("controls", [])
+    # The silent control (a WAV of digital silence) must fail the format
+    # check's sound level measure (tests/formats/play_clips.py,
+    # LEVEL_FILTER), which this check doesn't take: here it would play and
+    # pass, which for a control would read as "failed as expected".
+    clips = [c for c in manifest["clips"] + manifest.get("controls", []) if c.get("control") != "silent"]
     if a.only:
         keep = set(a.only.split(","))
         clips = [c for c in clips if c["name"] in keep]

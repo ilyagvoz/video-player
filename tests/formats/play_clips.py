@@ -14,7 +14,8 @@ app's own player while it plays: how far it got, which decoder it used, and a
 black and must have the clip's display shape (catches lost rotation or pixel
 aspect).
 
-Controls in the manifest (a black video, a text file named .mp4) must FAIL,
+Controls in the manifest (a black video, a silent sound file, a text file
+named .mp4) must FAIL,
 for the expected reason; that proves on every machine that the checks bite.
 
 A clip passes when all of these hold:
@@ -32,6 +33,10 @@ A clip passes when all of these hold:
     app's start if none was seen), nor went on after the last position it
     showed for longer than the rest of the file can play (tail_problem),
   * an audio decoder ran (every clip except the one with no sound track),
+  * its sound can be heard: the loudest moment of what the decoder gave
+    the app's sound output peaks above AUDIBLE_PEAK (-60 dB), measured on
+    the way to that output (LEVEL_FILTER), and the app's player is not
+    muted or at volume 0,
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio,
   * for a clip marked "whole_length" (a TS file joined from pieces whose
@@ -85,8 +90,45 @@ IS_WINDOWS = os.name == "nt"
 #                       colour subsampling, and libjpeg refuses Sorenson
 #                       Video 1's 4:1:0 ("Error writing file"); the picture
 #                       is then 4:2:0, which every frame converts to
+#   af=@vplevel:lavfi=[astats...]
+#                       measures the sound on its way to the output (see
+#                       LEVEL_FILTER below); it changes no sample
+# The sound must be heard, not only decoded: a file that decodes to silence
+# (a tracker song that starts no note, a broken encoder, a decoder that gives
+# zeros) passed while the check only asked that a decoder ran (a 3 s silent
+# WAV did, 15 December 2026). With ao=null nothing reaches a speaker, so the
+# sound is measured on its way there: FFmpeg's astats filter, in the app's
+# player's own filter chain right after the decoder (before the volume and
+# the conversion to the sound device's format), keeps the loudest sample of
+# every channel since the file opened (its peak, in dB of full
+# scale) and mpv shows it as af-metadata/vplevel. The app's volume and mute
+# act after it, so they are read too (play_one). A clip passes only when that
+# peak is above AUDIBLE_PEAK.
+LEVEL_LABEL = "vplevel"
+LEVEL_PROPERTY = "af-metadata/" + LEVEL_LABEL
+LEVEL_KEY = "lavfi.astats.Overall.Peak_level"
+LEVEL_FILTER = (f"af=@{LEVEL_LABEL}:lavfi=[astats=metadata=1:measure_perchannel=none"
+                ":measure_overall=Peak_level]")
+# Quieter than this at its loudest, and nobody hears the file: -60 dB is a
+# thousandth of full scale, about the hiss of a cassette. Every sound sample
+# peaks between -23 and -5 dB (all 310 with sound, on Ubuntu 24.04 and
+# 26.04, 15 December 2026); a file of digital silence peaks at -inf.
+AUDIBLE_PEAK = -60.0
 BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
-                "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no"]
+                "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no",
+                LEVEL_FILTER]
+
+
+def sound_peak(level):
+    """The peak, in dB, in a value of mpv's af-metadata/vplevel (a map of
+    astats' strings), or None if it holds none. Silence is -inf."""
+    if not isinstance(level, dict):
+        return None
+    try:
+        peak = float(level.get(LEVEL_KEY))
+    except (TypeError, ValueError):
+        return None
+    return None if peak != peak else peak   # NaN: none
 
 
 class IpcError(Exception):
@@ -897,6 +939,35 @@ def check_length(clip, made):
                          "judges it by less, the same as a lower bar")
 
 
+def heard(r, ipc):
+    """The sound measured so far is loud enough (see AUDIBLE_PEAK), by what
+    was read or what mpv said of itself."""
+    said = sound_peak(ipc.props.get(LEVEL_PROPERTY))
+    peaks = [p for p in (r.get("sound_peak"), said) if p is not None]
+    return bool(peaks) and max(peaks) > AUDIBLE_PEAK
+
+
+def silence_problems(r):
+    """Why a clip whose sound was decoded can't be heard: its peak (see
+    LEVEL_FILTER) never rose above AUDIBLE_PEAK, or was never measured, or
+    the app's player was muted or at volume 0 (they act after the
+    measure). Each starts "its sound is silent" or "its sound level"."""
+    problems = []
+    peak = r.get("sound_peak")
+    if peak is None:
+        problems.append("its sound level was never measured (the app's player showed no "
+                        f"{LEVEL_PROPERTY}), so it can't be told that it was heard")
+    elif not peak > AUDIBLE_PEAK:
+        problems.append("its sound is silent: " + ("every sample was zero" if peak == float("-inf") else
+                        f"its loudest moment was {peak:.1f} dB, below the {AUDIBLE_PEAK:g} dB that can be heard"))
+    if r.get("mute") is True:
+        problems.append("its sound is silent: the app's player is muted")
+    if isinstance(r.get("volume"), (int, float)) and not isinstance(r.get("volume"), bool) \
+            and not r["volume"] > 0:
+        problems.append(f"its sound is silent: the app's player is at volume {r['volume']:g}")
+    return problems
+
+
 def play_clip(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     """play_one, played again while it fails only for a start of its sound
     that this script was held up across (see START_REPLAYS)."""
@@ -1002,6 +1073,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 # gets there in time: see where decoder_audio is read.
                 for n, prop in enumerate(("audio-params", "audio-codec-name"), 1):
                     ipc.command("observe_property", n, prop)
+                # The sound's peak so far (LEVEL_FILTER): mpv says it as
+                # the first sound is measured, also when no request gets
+                # there in time, as with the decoder above. It may not say
+                # it again (mpv 0.37), so it is also read below, round by
+                # round, until it is loud enough. The app's volume and
+                # mute: their last values.
+                for n, prop in enumerate((LEVEL_PROPERTY, "volume", "mute"), 5):
+                    ipc.command("observe_property", n, prop)
             while True:
                 asked = time.monotonic()
                 if first_pos is None:
@@ -1069,6 +1148,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 if r["decoder_audio"] is None and want_audio:
                     if ipc.get("audio-params"):
                         r["decoder_audio"] = ipc.get("audio-codec-name") or ipc.get("audio-codec")
+                if want_audio and r["decoder_audio"] and not heard(r, ipc):
+                    # Not loud enough yet (or not measured yet): the peak
+                    # since the file opened, read again until it is. A file
+                    # whose sound starts quiet is heard once it gets loud;
+                    # one that never does is read to its end.
+                    peak = sound_peak(ipc.get(LEVEL_PROPERTY))
+                    if peak is not None:
+                        r["sound_peak"] = max(peak, r.get("sound_peak", peak))
                 if clip.get("subtitle") and not r.get("subtitle_seen"):
                     txt = ipc.get("sub-text")
                     if txt:
@@ -1153,6 +1240,15 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     # WavPack, 8-bit 8 kHz WAV and A-law WAV files failed
                     # "no audio was decoded" every time, played to the end.
                     r["decoder_audio"] = ipc.props.get("audio-codec-name") or "(unnamed)"
+                if want_audio:
+                    said = sound_peak(ipc.props.get(LEVEL_PROPERTY))
+                    if said is not None:
+                        r["sound_peak"] = max(said, r.get("sound_peak", said))
+                    if "sound_peak" in r:
+                        r["sound_peak"] = round(r["sound_peak"], 1)
+                    for prop in ("volume", "mute"):
+                        if ipc.props.get(prop) is not None:
+                            r[prop] = ipc.props[prop]
                 if want_video and ipc.top_pos is not None and ipc.top_pos > r["played"]:
                     r["played_polled"] = r["played"]   # as read by request
                     r["played"] = ipc.top_pos
@@ -1356,6 +1452,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # A file whose sound looks like another kind (a DTS music CD's WAV
         # looks like plain CD audio) and plays as noise if taken for it.
         r["problems"].append(f"its sound was decoded as {r['decoder_audio']}, not {clip['audio_decoder']}")
+    if want_audio and r["decoder_audio"]:
+        r["problems"] += silence_problems(r)
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(
             f"the clip list says the file is {clip['duration']:g} s long, but its player says "
@@ -1416,6 +1514,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         if clip["control"] == "black":
             # Must be caught by the check of what the app's window shows.
             r["passed"] = "app window shows a black" in text
+        elif clip["control"] == "silent":
+            # Must be caught by the sound's level, measured, not by the
+            # lack of a measure: it plays to its end, decoded.
+            r["passed"] = "its sound is silent: " in text and "never measured" not in text
         else:
             r["passed"] = "exit code" in text or "playback ended with" in text
         r["problems"] = (["(expected) " + p for p in r["problems"]] if r["passed"]

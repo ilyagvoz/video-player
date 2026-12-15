@@ -165,6 +165,25 @@ same scripts run on the owner's own computers (see "Run it yourself").
      plays, or, if that read came too late (a short file mpv has queued
      whole by then, on a busy machine), from what mpv itself said as the
      decoder started;
+   - its sound **can be heard** (when the file has sound): the decoder may
+     run and still give silence (a tracker song that starts no note, a
+     broken encoder, a decoder that gives zeros; a silent WAV passed while
+     only the decoder was asked for). With no sound card there is nothing
+     to listen to, so the sound is measured on its way to the output:
+     FFmpeg's `astats` filter, in the app's player's filter chain right after
+     the decoder (`--mpv-option af=@vplevel:lavfi=[astats=...]`; it
+     changes no sample), keeps the loudest sample of any channel since the
+     file opened, and mpv shows it as `af-metadata/vplevel`. That
+     peak must rise above -60 dB of full scale (a thousandth of full
+     scale): every sound sample peaks between -23 and -5 dB, silence at
+     -inf. (It found one: the raw IAMF 5.1 sample's front pair, the
+     channels FFmpeg and mpv play, held no sound; the sample was remade.)
+     mpv says the first value of itself (on a busy machine, also when no
+     request of the check gets there in time), and the check reads it
+     again, round by round, until it is loud enough, so a sound that starts
+     quiet passes once it gets loud. The app's volume and mute act after the
+     measure, so the player must also not be muted or at volume 0. A level
+     never measured fails too;
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
      framebuffer, the pixels the user sees. The picture inside the black
@@ -192,9 +211,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Two **controls** must fail every time: an all-black video (it must be
-   caught by the window check) and a text file named `.mp4` (the app must
-   report it can't play it). If a control passes, the run fails: the checks
+   Three **controls** must fail every time: an all-black video (it must be
+   caught by the window check), a 3 s WAV of digital silence (it plays to
+   its end, decoded, and must be caught by the sound level check below) and
+   a text file named `.mp4` (the app must report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
 4. **Report.** A Markdown table goes into the job summary and the
    `format-results-linux` artifact (with logs, the window pictures, the
