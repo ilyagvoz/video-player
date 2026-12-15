@@ -551,14 +551,18 @@ maximised, full screen or minimised).
 
 **What is saved stays until the user changes the window.** If the start had
 to adjust the saved placement (another scaling, other screens), the window
-saves nothing until it is moved, resized, maximised or fitted: a start at the
-old scaling, or with the old screens, gets the old placement back exactly,
-rather than a size rounded or shrunk at each start. The same holds after a
-window was shrunk onto a screen that got smaller while the player ran: with
-the larger screen back, the next start opens at the size the user chose. (A
-window manager that nudges the window by a pixel or two doesn't count as a
-change.) A window moved because it was lost is different: its new place is
-saved.
+saves nothing until it is moved, resized or fitted: a start at the old
+scaling, or with the old screens, gets the old placement back exactly,
+rather than a size rounded or shrunk at each start. Maximised, or made
+normal again, at that same normal place, only whether it is maximised is
+saved: a window started maximised on a screen smaller than the size the
+user chose comes back shrunk when they make it normal, and that size stays
+the remembered one. The same holds after a window was shrunk onto a screen
+that got smaller while the player ran, or onto another, smaller screen when
+its own monitor was unplugged: with the larger screen back, the next start
+opens at the size the user chose. (A window manager that nudges the window
+by a pixel or two doesn't count as a change.) A window only moved, at its
+own size, because it was lost is different: its new place is saved.
 
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
 `window/` (x, y, width, height, frame margins, screen, scale, screenX,
@@ -589,7 +593,8 @@ window is no longer on a screen, or larger than its screen now (a monitor
 unplugged or made smaller since the Fit), Undo places it as a start-up
 would (`restorePlacement()`); shrunk onto a smaller screen, the person's
 own size stays the remembered one, as when a screen gets smaller under the
-window.
+window, also when it is lost and when it is maximised again and then made
+normal.
 
 With a playlist cleared just before the Fit, both can be undone: the bar,
 and **Ctrl+Z**, take the newer one first (the Fit), and then offer the list
@@ -724,7 +729,10 @@ a smaller one in over it and unplugs it), its title bar counted (a
 frame remembered from the last run stands in for the window manager's),
 the size the user chose still the remembered one when the larger monitor
 comes back, a change of theirs after the shrink remembered again, and left
-alone across both monitors; brought back no smaller and no larger than the
+alone across both monitors; the size the user chose also kept when the
+window, lost with its monitor unplugged, is shrunk onto a narrower one, and
+when it started maximised on a smaller monitor and is made normal, and the
+same two through Undo after a Fit; brought back no smaller and no larger than the
 window's own minimum size, also at 150 % and 175 % (`tst_screens_at_1.5x`
 and `_1.75x` run that one test scaled), where the minimum moved onto the
 window manager's steps had kept it a pixel or two wider; and Fit sized to the

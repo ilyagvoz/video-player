@@ -300,21 +300,27 @@ void WindowSizer::keepOnScreen()
           here.geometry.width(), here.geometry.height(),
           placed.geometry.x(), placed.geometry.y(), placed.geometry.width(), placed.geometry.height(),
           placed.screenIndex >= 0 ? qPrintable(screens[placed.screenIndex].name) : "no screen");
-    if (!lost) {
-        // The screen got smaller under the window, perhaps only for a while
-        // (a resolution lowered for a game, a projector, a larger scaling):
-        // as at start-up (restore()), what was saved is the size the user
-        // chose, and it stays until they change the window. With the larger
-        // screen back, the next start opens at it again. A save still
-        // waiting is not written first: it is more likely the system's own
-        // move at the change (Windows moves a window whose scaling changed)
-        // than the user's, and would be saved at the new scaling.
+    // Shrunk: the screen got smaller under the window, perhaps only for a
+    // while (a resolution lowered for a game, a projector, a larger
+    // scaling), or its monitor went and the one it is brought back onto is
+    // smaller than it (a laptop unplugged from its big screen). As at
+    // start-up (restore()), what was saved is the size the user chose, and
+    // it stays until they change the window. With the larger screen back,
+    // the next start opens at it again. A save still waiting is not
+    // written first: it is more likely the system's own move at the change
+    // (Windows moves a window whose scaling changed) than the user's, and
+    // would be saved at the new scaling. A lost window brought back at its
+    // own size is saved in its new place (rule 3): only where it was
+    // changes, and there it can be reached.
+    const bool shrunk = placed.geometry.width() < here.geometry.width()
+        || placed.geometry.height() < here.geometry.height();
+    if (!lost || shrunk) {
         m_keepSaved = true;
         m_restoredGeometry = placed.geometry;
         m_restoredMaximized = false;
     }
     alignSizeSteps(placed.geometry.size());
-    m_window->setGeometry(placed.geometry);   // a lost window's new place is saved (rule 3)
+    m_window->setGeometry(placed.geometry);
 }
 
 bool WindowSizer::isNormal() const
@@ -497,8 +503,24 @@ void WindowSizer::save()
         const auto nearly = [](int a, int b) { return std::abs(a - b) <= 2; };
         const QRect &r = m_restoredGeometry;
         if (nearly(p.geometry.x(), r.x()) && nearly(p.geometry.y(), r.y()) && nearly(p.geometry.width(), r.width())
-            && nearly(p.geometry.height(), r.height()) && p.maximized == m_restoredMaximized)
-            return;
+            && nearly(p.geometry.height(), r.height())) {
+            if (p.maximized == m_restoredMaximized)
+                return;
+            // Maximised, or made normal again, with the same normal place:
+            // only that is the person's change. The normal size saved stays
+            // (a maximised window started on a smaller screen than the size
+            // the user chose, then made normal: restore() shrank that size
+            // onto it; Undo after a Fit to such a window), and so does the
+            // rest of what was saved.
+            QSettings settings;
+            sizing::WindowPlacement kept = sizing::loadPlacement(settings);
+            if (kept.isValid()) {
+                kept.maximized = p.maximized;
+                sizing::savePlacement(settings, kept);
+                m_restoredMaximized = p.maximized;
+                return;
+            }
+        }
         m_keepSaved = false;
     }
     QSettings settings;
@@ -756,8 +778,11 @@ void WindowSizer::undoFit()
         there.frameMargins = margins;
         const sizing::RestoredPlacement placed = sizing::restorePlacement(there, screens, kDefaultSize, ownMinimum());
         if (placed.geometry.isValid() && placed.geometry != back) {
+            // Too large, or lost and shrunk onto a screen smaller than it;
+            // a lost window that only moves keeps its new place, as in
+            // keepOnScreen().
+            shrunk = !lost || placed.geometry.width() < back.width() || placed.geometry.height() < back.height();
             back = placed.geometry;
-            shrunk = !lost;
         }
     }
     qInfo("Fit: undone, back to %d,%d %dx%d%s%s", back.x(), back.y(), back.width(), back.height(),
@@ -770,7 +795,8 @@ void WindowSizer::undoFit()
     // save it too, once the window keeps still).
     m_keepSaved = false;
     if (shrunk) {
-        // Shrunk onto a screen that got smaller since: as when that happens
+        // Shrunk onto a screen that got smaller since, or onto another one
+        // smaller than it, its own monitor unplugged: as when that happens
         // under the window (keepOnScreen()), the size the person chose is
         // the one remembered, until they change the window. With the larger
         // screen back, the next start opens at it again.
