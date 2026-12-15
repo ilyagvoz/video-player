@@ -1169,9 +1169,52 @@ def check_channel_peaks():
            play_clips.channel_peaks({"lavfi.astats.2.Peak_level": "-17.8"}) == [])
 
 
+def check_output_gain_peaks():
+    """The check of the IAMF sample whose base layer asks for an output gain
+    (generate_clips.py, IAMF_GAIN_PEAKS): each channel at its level passes,
+    up to the clip's own slack (0.3 dB); a player that gives no gain, or
+    0.4 dB too little or too much, fails, naming each channel that takes
+    the gain and no other; a silent channel fails as before; and the
+    levels lie further apart than twice that slack."""
+    clip = next(c for c in generate_clips.CLIPS if c["name"] == "audio_iamf_gain_mp4")
+    clip = generate_clips.manifest_entry(clip, 0)
+    want = clip["channel_peaks"]
+    gained = clip["output_gain"]["channels"]
+    db = clip["output_gain"]["db"]
+    expect("the gain sample is held to 0.3 dB, its gain on FL TFL TFR",
+           clip["channel_peak_slack"] == 0.3 and gained == ["FL", "TFL", "TFR"] and db == 4.5, str(clip))
+    levels = [level for _, level in want]
+    names = [name for name, _ in want]
+    measured = [round(v, 1) for v in levels]   # as play_one keeps them
+    expect("each channel of the gain sample at its level passes", play_clips.channel_problems(
+        {"channel_peaks": measured}, clip) == [], str(play_clips.channel_problems({"channel_peaks": measured}, clip)))
+    for off in (0.25, -0.25):
+        near = [round(v + off, 1) for v in levels]
+        expect(f"... and {off:+g} dB in every channel passes",
+               play_clips.channel_problems({"channel_peaks": near}, clip) == [])
+    for label, change in (("no gain", -db), ("0.4 dB too little", -0.4), ("0.4 dB too much", 0.4)):
+        got = [round(v + (change if n in gained else 0), 1) for n, v in want]
+        p = play_clips.channel_problems({"channel_peaks": got}, clip)
+        expect(f"... a player that gives {label} fails, each gained channel named as missing its gain",
+               len(p) == 3 and all(f"its {n} channel" in x and "output gain of +4.5 dB" in x for n, x in zip(gained, p)),
+               str(p))
+    p = play_clips.channel_problems({"channel_peaks": [round(v + db, 1) if n == "FR" else round(v, 1)
+                                                       for n, v in want]}, clip)
+    expect("... one that gives the gain to FR too fails, FR named", len(p) == 1 and "its FR channel" in p[0], str(p))
+    silent = play_clips.channel_problems({"channel_peaks": measured[:4] + [float("-inf")] + measured[5:]}, clip)
+    expect("... a silent TFL fails as silent", len(silent) == 1 and "its TFL channel peaked at -inf dB" in silent[0]
+           and "silent" in silent[0], str(silent))
+    expect("... a file of silence fails in every channel",
+           len(play_clips.channel_problems({"channel_peaks": [float("-inf")] * len(want)}, clip)) == len(want))
+    expect("... and no level is within twice the slack of another",
+           all(abs(a - b) > 2 * clip["channel_peak_slack"] for i, a in enumerate(levels) for b in levels[i + 1:]))
+    expect("... and its channels are 3.1.2's, in FFmpeg's order", names == ["FL", "FR", "FC", "LFE", "TFL", "TFR"])
+
+
 def main():
     check_bar()
     check_channel_peaks()
+    check_output_gain_peaks()
     check_callers()
     check_clip_bars()
     check_made_lengths()

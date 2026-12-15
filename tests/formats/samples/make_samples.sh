@@ -152,6 +152,37 @@ ff "${A[@]}" -c:a libopus -b:a 64k \
    -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo" \
    -streamid 0:0 "$out/audio_iamf_mp4.mp4"
 
+# Scalable IAMF whose base layer asks for an output gain (IAMF 1.1, 3.6.2:
+# output_gain_flags, output_gain), as AOM's own test files 225, 226, 228 and
+# 229 do: a 3.1.2 base layer (front pair, top front pair, centre, LFE), whose
+# front left and top front pair the decoder must raise by 4.5 dB, then a
+# 5.1.2 layer that adds the surround pair. The app gives the gain before it
+# joins the base layer (src/player/IamfMix.h, graphFor): "volume" for the top
+# front pair, "pan" for the front left alone. FLAC, so each channel's peak
+# reaches the output unchanged and the format check can hold it to 0.3 dB
+# (Opus moved these tones' peaks by up to 0.6 dB); the tones last 0.5 s,
+# then silence to ASECS (silence costs FLAC nothing: 3 s of tone made the
+# file 1 MB). Frames of 960 samples, as Opus's: with FLAC's own 4608, AOM's
+# reference decoder (libiamf) crashed on it. With 960 it renders the base
+# layout (3.1.2) at exactly the levels in generate_clips.py, IAMF_GAIN_PEAKS.
+TG=()
+for t in "300 4" "500 0" "1500 -6" "1700 -10" "700 -4" "60 -8"; do   # FL FR TFL TFR FC LFE
+    read -r f g <<<"$t"
+    TG+=(-f lavfi -i "$(tone "$f" "$g" 0.5),apad=whole_dur=$ASECS")
+done
+for t in "1100 -20" "1300 -22"; do   # SL SR, the 5.1.2 layer's, unmeasured
+    read -r f g <<<"$t"
+    TG+=(-f lavfi -i "$(tone "$f" "$g" 0.1),apad=whole_dur=$ASECS")
+done
+n960=asetnsamples=n=960
+ff "${TG[@]}" \
+   -filter_complex "[0][1]join=inputs=2:channel_layout=stereo,$n960[f];[2][3]join=inputs=2:channel_layout=stereo,$n960[t];[4]$n960[c];[5]$n960[l];[6][7]join=inputs=2:channel_layout=stereo,$n960[s]" \
+   -map "[f]" -map "[t]" -map "[c]" -map "[l]" -map "[s]" -c:a flac -compression_level 12 -frame_size 960 \
+   -stream_group "type=iamf_audio_element:id=1:st=0:st=1:st=2:st=3:st=4:audio_element_type=channel,demixing=parameter_id=998:parameter_rate=48000,recon_gain=parameter_id=999:parameter_rate=48000,layer=ch_layout=3.1.2:output_gain_flags=FL+TFL+TFR:output_gain=4.5,layer=ch_layout=5.1.2" \
+   -stream_group "type=iamf_mix_presentation:id=2:stg=0:annotations=en-us=Mix,submix=parameter_id=100:parameter_rate=48000|element=stg=0:parameter_id=101:parameter_rate=48000:annotations=en-us=Element|layout=sound_system=stereo|layout=sound_system=3.1.2" \
+   -streamid 0:0 -streamid 1:1 -streamid 2:2 -streamid 3:3 -streamid 4:4 \
+   "$out/audio_iamf_gain_mp4.mp4"
+
 # LC3 (Bluetooth LE Audio): Google's liblc3, in FFmpeg's raw LC3 file.
 # (The list is read whole: grep -q in a pipe can cut FFmpeg off mid-list, and
 # pipefail would then call liblc3 missing.)

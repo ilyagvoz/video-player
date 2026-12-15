@@ -193,6 +193,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
      mpv play of such a file by themselves, 2 channels), a silent channel
      or two swapped fail. The app joins the file's sub-streams back into
      one sound (src/player/IamfMix.h);
+   - for the IAMF sample whose base layer asks for an **output gain**
+     (`audio_iamf_gain_mp4`: a 3.1.2 base layer whose front left and top
+     front pair the decoder must raise by 4.5 dB, then a 5.1.2 layer, in
+     FLAC), every channel at the level AOM's reference decoder (libiamf)
+     gives it, **within 0.3 dB**: a player that gives no gain, too little
+     or too much, or gives it to a channel that doesn't take it, fails; so
+     does one that plays no sound, as when FFmpeg rejects the gain's filter
+     and the file doesn't load. FLAC keeps each peak exact (Opus moved
+     these tones' peaks by up to 0.6 dB, hence the 1.5 dB above);
    - for video, **what the app's window shows**: mid-clip the test asks the
      app for a picture of its video area, taken from the OpenGL widget's own
      framebuffer, the pixels the user sees. The picture inside the black
@@ -336,7 +345,7 @@ about 15 s of the run):
 
 | Video | Audio-only |
 |---|---|
-| H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf), in MP4, and in MP4 beside an H.264 picture, every channel checked; scalable IAMF (5.1 base, 7.1.4 layer), raw and in MP4, the base layer's every channel checked; IAMF stereo in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
+| H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf), in MP4, and in MP4 beside an H.264 picture, every channel checked; scalable IAMF (5.1 base, 7.1.4 layer), raw and in MP4, the base layer's every channel checked; scalable IAMF whose base layer has an output gain, each channel within 0.3 dB; IAMF stereo in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
 | APV 4:2:2 10-bit (Samsung's camera codec, ready-made) | Opus 7.1; Opus ambisonics (refused with a message: mpv can't take its channel layout) |
 | AV1 10-bit HDR10 with film grain (MKV) | FLAC in MP4 |
 | Dolby Vision profile 5 (MP4) and 8.1 (MKV, E-AC-3 5.1), ready-made | DSD: DSF and DFF (written byte by byte) |

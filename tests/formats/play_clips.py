@@ -38,8 +38,9 @@ A clip passes when all of these hold:
     the way to that output (LEVEL_FILTER), and the app's player is not
     muted or at volume 0,
   * for a surround sample that lists each channel's level (the IAMF 5.1
-    ones): every channel reaches the output, each at its own level
-    (channel_problems),
+    ones, and the IAMF one whose base layer asks for an output gain): every
+    channel reaches the output, each at its own level (channel_problems;
+    the gain one within 0.3 dB, so the gain must be given, and given right),
   * for video: a decoder ran and the frame is not black (mean brightness
     above 20 of 255 and real contrast) with the expected aspect ratio,
   * for a clip marked "whole_length" (a TS file joined from pieces whose
@@ -120,7 +121,10 @@ LEVEL_FILTER = (f"af=@{LEVEL_LABEL}:lavfi=[astats=metadata=1:measure_perchannel=
 # the output with that many channels, each within CHANNEL_PEAK_SLACK dB of
 # its own level: a channel that is lost, silent, or another's (two swapped)
 # fails it. Its levels lie 4 dB apart, and Opus moves a tone's peak by less
-# than 0.5 dB.
+# than 0.5 dB. A clip may set its own "channel_peak_slack": the IAMF sample
+# with an output gain, in FLAC, whose peaks nothing moves, is held to 0.3 dB,
+# so a gain that is missing or off fails it; its "output_gain" ({"db",
+# "channels"}) names the channels that take the gain, for the message.
 CHANNEL_PEAK_KEY = re.compile(r"^lavfi\.astats\.(\d+)\.Peak_level$")
 CHANNEL_PEAK_SLACK = 1.5
 # Quieter than this at its loudest, and nobody hears the file: -60 dB is a
@@ -178,11 +182,18 @@ def channel_problems(r, clip):
     if len(got) != len(want):
         return [f"{len(got)} sound channels reached the output, not the file's {len(want)} ({names}): "
                 "not every channel plays"]
+    slack = clip.get("channel_peak_slack", CHANNEL_PEAK_SLACK)
+    gain = clip.get("output_gain") or {}
     problems = []
     for (name, level), peak in zip(want, got):
-        if not abs(peak - level) <= CHANNEL_PEAK_SLACK:
-            problems.append(f"its {name} channel peaked at {peak:.1f} dB, not {level:g} dB: that channel is "
-                            "silent, or carries another's sound")
+        if abs(peak - level) <= slack:
+            continue
+        if name in gain.get("channels", []) and peak > level - gain["db"] - 2 * slack:
+            problems.append(f"its {name} channel peaked at {peak:.1f} dB, not {level:g} dB (within {slack:g}): "
+                            f"the file's output gain of {gain['db']:+g} dB was not given to it right")
+        else:
+            problems.append(f"its {name} channel peaked at {peak:.1f} dB, not {level:g} dB (within {slack:g}): "
+                            "that channel is silent, carries another's sound, or plays at the wrong level")
     return problems
 
 
