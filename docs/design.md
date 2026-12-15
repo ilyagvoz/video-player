@@ -303,6 +303,23 @@ whatever they hold. A folder of videos holds them as a matter of course;
 reading them would cost a look each on a network drive, list a backup
 beside its film, and tell of a camera card's photos as not looked inside.
 
+A few type names of media are other programs' too, and a folder of
+videos or songs may hold such a file: raw DV and a spreadsheet saved as
+DIF (".dif"), Scream Tracker music and a web page with server-side
+includes (".stm"), a Korean phone's 3GP and a SketchUp material
+(".skm"), a TV recording and a TypeScript source (".ts"), tracker music
+and Go's "go.mod" (".mod"), Musepack and a Microsoft Project plan
+(".mpp"). A folder's file under one of these names, and one beside an
+opened video, is looked inside before it is listed: its first 64 bytes
+plainly another program's (all text, in UTF-8 or UTF-16, a ZIP, an
+Office file) leave it out, so a folder doesn't stop on a spreadsheet
+with "Can't play" (`media::looksLikeOtherAppsHead()`; the names in
+`sharedExtensions()`, `src/playlist/MediaFiles.cpp`). A file of 16 MB
+or more under such a name is taken at its name unread, as other
+programs' are small, and hundreds of TV recordings on a network drive
+then cost no round trip each; so is one only in the cloud. Picked by
+hand (opened, dropped, Open with), such a file is still tried.
+
 A file cut off part-way (an unfinished download or copy) plays up to the
 cut, and the message line says it ended early. For an MP3 that is told
 by its first frame, which states how many frames the whole song has
