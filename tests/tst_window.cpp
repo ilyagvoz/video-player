@@ -1295,6 +1295,40 @@ private slots:
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
     }
 
+    // The last song plays to its end, where mpv pauses it by itself (its
+    // keep-open-pause), with no Pause of the window's: the window's own last
+    // word was Play. Moved back from there, Space plays. The window goes by
+    // the pause it asked for only until mpv says what pause is after all it
+    // was asked (MpvPlayer::isPauseAsked()); kept longer, Space would ask
+    // for the pause mpv already has, and the song would stay paused.
+    void spaceAfterAMoveBackFromTheListsEndPlays()
+    {
+        MpvPlayer *player = m_window->player();
+        const QString song = QStringLiteral("song_6s_320k.mp3");
+        m_window->openFiles({data("song_6s_320k.mp3")});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName() == song && !player->isIdle()
+                                     && !player->isStarting() && player->duration() > 5,
+                                 10000);
+        QVERIFY(!player->isPauseAsked());   // Play, as the file started
+        setSpeed(player, 4);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->isPaused(), 10000);
+        QVERIFY2(player->isPauseAsked(), "held paused at the list's end: the window still goes by its Play");
+        setSpeed(player, 1);
+        QTest::keyClick(m_window.get(), Qt::Key_Left);   // -5 s
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && !player->isAtEnd() && player->position() < 1.5,
+                                  qPrintable(QStringLiteral("back from the end: at %1 s").arg(player->position())),
+                                  5000);
+        QVERIFY(player->isPaused());
+        QTest::keyClick(m_window.get(), Qt::Key_Space);   // Play
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && player->position() > 1.5,
+                                  qPrintable(QStringLiteral("Space after a move back from the list's end: "
+                                                            "paused %1, at %2 s")
+                                                 .arg(player->isPaused())
+                                                 .arg(player->position())),
+                                  5000);
+        QCOMPARE(QFileInfo(player->currentFile()).fileName(), song);
+    }
+
     void filesAddedAtTheEndPlay()
     {
         // Held on the last frame, the list has finished: what is added plays.
