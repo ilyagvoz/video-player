@@ -511,7 +511,7 @@ private:
     /// of no place, or of another file, says so. (A quarter of the speed
     /// is too slow: mpv 0.37 then stood still on the song with a cover.)
     ///
-    /// Then it is read on, until 300 ms after Play and 0.1 s of the song
+    /// Then it is read on, until 400 ms after Play and 0.15 s of the song
     /// later: each read is in the same song and never back from the one
     /// before. A player that plays from the target and then starts over (or
     /// goes back to it) a moment later, after the first read but within
@@ -568,7 +568,7 @@ private:
             QVERIFY2(at.toDouble() >= target - 0.02 && at.toDouble() < target + 0.5,
                      qPrintable(QStringLiteral("sent to %1 s, plays at %2 s").arg(target).arg(at.toDouble())));
             // Read on: in the same song, never back from the read before,
-            // until 300 ms after Play and 0.1 s of the song on; or in
+            // until 400 ms after Play and 0.15 s of the song on; or in
             // another file, the song played to its end. (Kept once found,
             // as above.)
             double last = at.toDouble();
@@ -589,7 +589,7 @@ private:
                     return readOn = true;
                 }
                 last = now.toDouble();
-                return readOn = sincePlay.elapsed() >= 300 && last >= at.toDouble() + 0.1;
+                return readOn = sincePlay.elapsed() >= 400 && last >= at.toDouble() + 0.15;
             };
             QTRY_VERIFY2_WITH_TIMEOUT(playedOn(),
                                       qPrintable(QStringLiteral("sent to %1 s and played, stands at %2 s")
