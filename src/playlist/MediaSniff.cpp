@@ -44,13 +44,13 @@ bool isIsoMedia(const QByteArray &head)
 }
 
 // Text, as people write it: nothing but letters, digits, punctuation, tabs
-// and line ends in its first 64 bytes. Every format looked for here has a
-// byte of another kind there (a size, a version, a count), so a note that
-// happens to start "caffeine", "MAC address" or "Get free tickets" is no
-// song or film.
-bool isPlainText(const QByteArray &head)
+// and line ends in its first `length` bytes (64 unless asked). Every format
+// looked for here has a byte of another kind there (a size, a version, a
+// count), so a note that happens to start "caffeine", "MAC address" or
+// "Get free tickets" is no song or film.
+bool isPlainText(const QByteArray &head, qsizetype length = 64)
 {
-    for (qsizetype i = 0; i < std::min<qsizetype>(head.size(), 64); ++i) {
+    for (qsizetype i = 0; i < std::min<qsizetype>(head.size(), length); ++i) {
         const unsigned c = byte(head, i);
         if (c < 0x09 || (c > 0x0d && c < 0x20) || c == 0x7f)
             return false;
@@ -75,6 +75,27 @@ bool isUtf16Text(const QByteArray &head)
             return false;
     }
     return true;
+}
+
+// A ProTracker-family song's tag, at byte 1080 after its title, 31 sample
+// headers, length and order list: "M.K." and its kin from other trackers
+// ("FLT4", "8CHN", "16CH"...). With the song's length (1 to 128 orders) at
+// byte 950, as a tracker writes it. A song may start with 64 bytes of text
+// (a title and a first sample's name with no padding, a looped sample, a
+// fine-tune), so its tag tells it from a text file that starts the same.
+bool hasTrackerTag(const QByteArray &head)
+{
+    if (head.size() < 1084 || byte(head, 950) < 1 || byte(head, 950) > 128)
+        return false;
+    for (const char *tag : {"M.K.", "M!K!", "M&K!", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8", "CD61", "CD81", "OKTA",
+                            "OCTA", "FA04", "FA06", "FA08"}) {
+        if (at(head, 1080, tag))
+            return true;
+    }
+    const auto digit = [&](qsizetype i) { return byte(head, i) >= '0' && byte(head, i) <= '9'; };
+    return (digit(1080) && at(head, 1081, "CHN"))                                    // "6CHN"
+           || (digit(1080) && digit(1081) && (at(head, 1082, "CH") || at(head, 1082, "CN")))   // "16CH"
+           || (at(head, 1080, "TDZ") && digit(1083));
 }
 
 // One MPEG audio frame header (MP3, MP2, MP1) at `i`: its length in bytes,
@@ -231,8 +252,16 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
 {
     if (head.isEmpty())
         return false;
-    if (isPlainText(head) || isUtf16Text(head))
+    if (isUtf16Text(head))
         return true;
+    // Text through all of the head, not only its first 64 bytes: a tracker
+    // song can start with a title and an instrument's name, but has bytes
+    // of another kind before its first kilobyte ends (a sample's length, an
+    // unused sample's zeros, its order list, its first pattern), and if it
+    // doesn't, its tag still tells (Soundtracker's 15-sample songs have
+    // none, and are told by those bytes alone).
+    if (isPlainText(head))
+        return isPlainText(head, head.size()) && !hasTrackerTag(head);
     // ZIP: a local file header, or an empty archive's end record
     if (at(head, 0, "PK\x03\x04", 4) || at(head, 0, "PK\x05\x06", 4))
         return true;

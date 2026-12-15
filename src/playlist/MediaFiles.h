@@ -151,7 +151,7 @@ struct LeftOut
 ///  - a file in a folder under a type name that other programs use too
 ///    (a .dif spreadsheet, an .stm web page, a .ts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
-///    Office file (one read of 64 bytes, for such files under 16 MB);
+///    Office file (one read of 1084 bytes, for such files under 16 MB);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
 ///    an unknown one, ".txt") is kept if its first bytes are a video's or a
 ///    song's (looksLikeMedia()), for up to kMaxLooksInside such files;

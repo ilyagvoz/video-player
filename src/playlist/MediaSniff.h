@@ -30,15 +30,19 @@ bool looksLikeMediaHead(const QByteArray &head);
 /// MP4 is, so its brand alone tells it from one.
 bool isPictureBrand(const QByteArray &brand);
 
-/// How much of a file looksLikeOtherAppsFile() reads.
-constexpr int kOtherAppsSniffBytes = 64;
+/// How much of a file looksLikeOtherAppsFile() reads: one read, through a
+/// ProTracker song's tag (bytes 1080 to 1083).
+constexpr int kOtherAppsSniffBytes = 1084;
 
 /// True if `head`, the start of a file, is plainly another program's: text
 /// (a spreadsheet saved as DIF, a web page, a program's source, in UTF-8 or
 /// UTF-16), a ZIP (a SketchUp material, an Office document) or an Office
 /// compound file (a Microsoft Project plan). No video or song starts so, of
-/// the formats whose type names those programs use too. False for an empty
-/// head: nothing to tell by. Looks at no disk.
+/// the formats whose type names those programs use too. Text in UTF-8 is
+/// text through all of `head`, without a tracker song's tag: a tracker
+/// song (.mod) can start with 64 bytes of text, its title and a first
+/// instrument's name. False for an empty head: nothing to tell by. Looks
+/// at no disk.
 bool looksLikeOtherAppsHead(const QByteArray &head);
 
 /// looksLikeOtherAppsHead() of the first kOtherAppsSniffBytes of the file at

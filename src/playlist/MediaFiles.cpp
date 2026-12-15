@@ -150,7 +150,7 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // shared name (sharedExtensions()) whose first bytes are plainly another
 // program's (looksLikeOtherAppsFile()): a .dif spreadsheet, an .stm web
 // page. Left out there, as it would only fail to play; picked by hand
-// (opened, dropped, "Open with") it is still tried. One read of 64 bytes,
+// (opened, dropped, "Open with") it is still tried. One read of 1084 bytes,
 // only for such names under kOtherAppsFileMaxBytes; an empty file isn't
 // read, nor one only in the cloud, and is kept as before.
 bool isOtherAppsFile(const QFileInfo &info)
