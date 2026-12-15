@@ -109,6 +109,10 @@ constexpr quint64 kEndLookReplyTag = quint64(1) << 53;
 // (dropReadAhead()).
 constexpr quint64 kStopReply = quint64(1) << 52;
 constexpr quint64 kKeepOpenReply = quint64(1) << 51;
+// The replies to the window's own Play and Pause (play(), pause(),
+// togglePause()): until they come, and mpv has said what pause is since,
+// what was asked last is the pause to go by (isPauseAsked()).
+constexpr quint64 kPauseAskReply = quint64(1) << 50;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -1439,17 +1443,30 @@ void MpvPlayer::sendStop()
 
 void MpvPlayer::play()
 {
-    setMpvProperty(QStringLiteral("pause"), false);
+    askPause(false);
 }
 
 void MpvPlayer::pause()
 {
-    setMpvProperty(QStringLiteral("pause"), true);
+    askPause(true);
 }
 
 void MpvPlayer::togglePause()
 {
-    mpvCommand({QStringLiteral("cycle"), QStringLiteral("pause")});
+    // The other way from the pause last asked for, set rather than
+    // switched in mpv: a second press before mpv has said that the first
+    // took (a double tap, a busy computer) switches back, and mpv ends at
+    // the pause the window believes it asked for, whatever mpv said before.
+    askPause(!isPauseAsked());
+}
+
+void MpvPlayer::askPause(bool paused)
+{
+    int value = paused ? 1 : 0;
+    if (mpv_set_property_async(m_mpv, kPauseAskReply, "pause", MPV_FORMAT_FLAG, &value) < 0)
+        return;   // not queued: nothing changes, and no answer comes
+    m_pauseAsked = paused;
+    ++m_pauseAsksQueued;
 }
 
 void MpvPlayer::seek(double seconds)
@@ -3332,6 +3349,8 @@ void MpvPlayer::onWakeup()
         if (event->event_id == MPV_EVENT_NONE)
             break;
         noteQueuedEnds(*event);
+        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseAskReply)
+            --m_pauseAsksQueued;   // mpv has set it: what it says of pause from now on is after it
         if (m_pauseComingBack && event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == PropPause)
             continue;   // as it was while a file was opened ahead (endPreloadHold())
         if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseBackReply) {
@@ -3783,6 +3802,9 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     switch (event.reply_userdata) {
     case PropPause: {
         const bool v = has && *static_cast<int *>(prop->data);
+        // Said after mpv took all the window asked: it is what pause is.
+        if (m_pauseAsksQueued == 0)
+            m_pauseAsked.reset();
         if (v != m_paused) {
             m_paused = v;
             // Playing again: from here on mpv's time is where playback is,

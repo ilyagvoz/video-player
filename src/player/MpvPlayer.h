@@ -84,6 +84,12 @@ public:
     /// about the earlier file arrive late, after mpv has moved on.
     QString requestedFile() const { return m_lastRequested; }
     bool isPaused() const { return m_paused; }
+    /// The pause last asked for with play(), pause() or togglePause(), until
+    /// mpv has taken it and said what pause is since; then, as isPaused(),
+    /// what mpv said. mpv says that pause changed only once all its other
+    /// reports are read: a Play pressed as a file ends is still paused by
+    /// isPaused() when the end is read, and here it is not.
+    bool isPauseAsked() const { return m_pauseAsked.value_or(m_paused); }
     bool isIdle() const { return m_idle; }
     /// A file asked for with load() that mpv hasn't started yet (nor
     /// refused). Whatever mpv reports meanwhile, like a file that stopped
@@ -573,6 +579,8 @@ private:
     /// changes queued for it (sendStop(), applyKeepOpen()): any event, read
     /// before anything else looks at it.
     void noteQueuedEnds(const mpv_event &event);
+    /// Asks mpv for this pause, and keeps it as asked (isPauseAsked()).
+    void askPause(bool paused);
     /// mpv has taken seek number `serial` (`error` < 0: refused it).
     void onSeekTaken(quint64 serial, int error);
     /// The length the file playing has, as the bar showed it: the last
@@ -676,6 +684,11 @@ private:
 
     QString m_currentFile;
     bool m_paused = false;
+    // isPauseAsked(): the pause last asked for (askPause()), until mpv says
+    // what pause is after all that was asked was set (m_pauseAsksQueued, the
+    // asks it hasn't answered yet, is 0 then).
+    std::optional<bool> m_pauseAsked;
+    int m_pauseAsksQueued = 0;
     bool m_idle = true;
     bool m_atEnd = false;
     // Paused, with the end held (setHoldAtEnd()), an exact seek to the
