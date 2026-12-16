@@ -30,23 +30,35 @@
 
 namespace {
 
-// Plays the mouse during the drag: moves towards `at` and lets go there.
-void playMouse(QWindow *window, QPoint at)
+// Plays the mouse during the drag: moves over `at` until the target answers
+// that it takes the drop (XdndStatus: QDrag::actionChanged), then lets go
+// there. Lets go after 5 s anyway (the drag then ends with nothing taken).
+void playMouse(QDrag *drag, QWindow *window, QPoint at)
 {
     const QPointF local = window->mapFromGlobal(at);
-    auto send = [window, local, at](QEvent::Type type, Qt::MouseButtons buttons) {
-        if (!window)
+    const QPointer<QWindow> guard(window);
+    auto send = [guard, local, at](QEvent::Type type, Qt::MouseButtons buttons) {
+        if (!guard)
             return;
         // Posted, as the window system's are: Qt's drag code reads them in
         // its own loop (QBasicDrag's event filter).
-        QCoreApplication::postEvent(window, new QMouseEvent(type, local, local, QPointF(at), Qt::LeftButton,
-                                                            buttons, Qt::NoModifier));
+        QCoreApplication::postEvent(guard, new QMouseEvent(type, local, local, QPointF(at), Qt::LeftButton,
+                                                           buttons, Qt::NoModifier));
     };
-    // A few moves over the target, so it answers that it takes the drop
-    // (XdndStatus), then the release.
-    for (int i = 0; i < 6; ++i)
-        QTimer::singleShot(100 * (i + 1), window, [send] { send(QEvent::MouseMove, Qt::LeftButton); });
-    QTimer::singleShot(900, window, [send] { send(QEvent::MouseButtonRelease, Qt::NoButton); });
+    auto *moves = new QTimer(drag);
+    QObject::connect(moves, &QTimer::timeout, drag, [send] { send(QEvent::MouseMove, Qt::LeftButton); });
+    moves->start(50);
+    auto release = [moves, send] {
+        if (!moves->isActive())
+            return;
+        moves->stop();
+        send(QEvent::MouseButtonRelease, Qt::NoButton);
+    };
+    QObject::connect(drag, &QDrag::actionChanged, drag, [release](Qt::DropAction action) {
+        if (action != Qt::IgnoreAction)
+            release();
+    });
+    QTimer::singleShot(5000, drag, release);
 }
 
 } // namespace
@@ -96,7 +108,7 @@ int main(int argc, char **argv)
             auto *mime = new QMimeData;
             mime->setUrls(urls);
             drag->setMimeData(mime);
-            playMouse(window.windowHandle(), QPoint(x, y));
+            playMouse(drag, window.windowHandle(), QPoint(x, y));
             const Qt::DropAction action = drag->exec(Qt::CopyAction | Qt::MoveAction | Qt::LinkAction, Qt::CopyAction);
             std::printf("dropped %d\n", int(action));
             std::fflush(stdout);
