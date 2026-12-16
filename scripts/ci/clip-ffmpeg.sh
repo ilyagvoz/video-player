@@ -56,7 +56,9 @@ echo "clip-ffmpeg: packages installed ($((SECONDS - start)) s)"
 
 tarball="$work/ffmpeg-$ver.tar.xz"
 url="https://ffmpeg.org/releases/ffmpeg-$ver.tar.xz"
-if curl -fsSL --retry 3 --retry-delay 3 --max-time 120 -o "$tarball" "$url"; then
+# At most about a minute on ffmpeg.org (curl restarts --max-time on each try),
+# so a stalled server still leaves the fallback and the build their time.
+if curl -fsSL --connect-timeout 10 --max-time 30 --retry 1 --retry-delay 2 -o "$tarball" "$url"; then
     got="$(sha256sum "$tarball" | cut -d' ' -f1)"
     if [ "$got" != "$sha" ]; then
         echo "error: $url has SHA-256 $got, not $sha (build-macos.sh's CLIP_FFMPEG_SHA256)" >&2
@@ -68,7 +70,7 @@ else
     commit="${CLIP_FFMPEG_TAG[$ver]:-}"
     [ -n "$commit" ] || { echo "error: $url could not be fetched, and no tag commit is pinned for $ver" >&2; exit 1; }
     echo "clip-ffmpeg: $url could not be fetched; taking tag n$ver from FFmpeg's GitHub mirror"
-    git -c advice.detachedHead=false clone -q --depth 1 --branch "n$ver" https://github.com/FFmpeg/FFmpeg "$work/src"
+    timeout 60 git -c advice.detachedHead=false clone -q --depth 1 --branch "n$ver" https://github.com/FFmpeg/FFmpeg "$work/src"
     got="$(git -C "$work/src" rev-parse HEAD)"
     if [ "$got" != "$commit" ]; then
         echo "error: FFmpeg's tag n$ver is commit $got, not $commit as pinned" >&2
