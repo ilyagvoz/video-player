@@ -125,7 +125,14 @@ ENGINES_CANT_PLAY = {}
 # demuxers and decoders alone (and libopenmpt's, for the tracker music).
 # The fourth group, on 16 December 2026, the same three ways. The fifth
 # group later that day the same three ways (game music and sound,
-# dictation, samplers, astronomy cameras, MythTV, more trackers).
+# dictation, samplers, astronomy cameras, MythTV, more trackers). The sixth
+# group the same day, each with its sample from offered_clips.py: played
+# to the end by the Windows build's pinned libmpv under Wine (a small
+# libmpv program, every channel at its level and the start intact), by
+# Ubuntu 26.04's libmpv (FFmpeg 8.0.1, libopenmpt 0.8.4), and with the Mac
+# pins' FFmpeg 8.0 (its n8.0 tag) and libopenmpt 0.8.10 built on Linux,
+# decoded to the end at the same levels (the PCM .rsd's last, short packet
+# is flagged corrupt there and on 8.0.1, and played whole all the same).
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -139,6 +146,7 @@ PLAYED_ON_BOTH = set("""
     mj2 vdr ssif fli flc
     mmf sox ircam g722 sph avr oma aa3 nst wow stk m15 umx okt ult far ptm
     ser nuv avc brstm bfstm bcstm vag ss2 msf xwm xwma aud dss sds omg digi dbm gdm
+    pt36 st26 ice dsm imf wsd dfpwm rso sbc msbc 722 sf nist pvf rsd qoa
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

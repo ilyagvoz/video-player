@@ -26,7 +26,8 @@
 # MIDI music (.mid .midi .kar .rmi) holds notes, not sound: the app plays
 # it with its own synthesizer (src/player/MidiStream.h). Tracker music
 # (.mod .xm .it .s3m .mptm .stm .669 .mtm .nst .wow .stk .m15 .umx .okt .ult
-# .far .ptm .digi .dbm .gdm) plays through libopenmpt on both systems.
+# .far .ptm .digi .dbm .gdm .pt36 .st26 .ice .dsm .imf) plays through
+# libopenmpt on both systems.
 # Playlists (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they
 # name.
 set(VP_VIDEO_EXTENSIONS
@@ -36,13 +37,15 @@ set(VP_VIDEO_EXTENSIONS
     mpv mqv mts mxf nsv nut nuv obu ogm ogv ogx qt rm rmvb roq ser skm ssif svi
     tod tp trp ts tts vdr vob vp8 vp9 vro webm wm wmv wtv xvid y4m)
 set(VP_AUDIO_EXTENSIONS
-    3ga a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr awb
-    bcstm bfstm brstm bwf caf dff dsf dss dts dtshd eac3 ec3 f4a f4b flac g722
-    gsm iamf ircam isma latm loas m1a m2a m4a m4b m4r mka mlp mmf mp+ mp1 mp2
-    mp3 mpa mpc mpga mpp msf oga ogg oma omg opus ra rf64 sds shn snd sox sph
-    spx ss2 tak thd tta vag voc w64 wav wave weba wma wv xwm xwma
+    3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
+    awb bcstm bfstm brstm bwf caf dff dfpwm dsf dss dts dtshd eac3 ec3 f4a f4b
+    flac g722 gsm iamf ircam isma latm loas m1a m2a m4a m4b m4r mka mlp mmf mp+
+    mp1 mp2 mp3 mpa mpc mpga mpp msbc msf nist oga ogg oma omg opus pvf qoa ra
+    rf64 rsd rso sbc sds sf shn snd sox sph spx ss2 tak thd tta vag voc w64 wav
+    wave weba wma wsd wv xwm xwma
     mid midi kar rmi
-    mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm)
+    mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
+    pt36 st26 ice dsm imf)
 set(VP_PLAYLIST_EXTENSIONS
     m3u m3u8 pls cue)
 

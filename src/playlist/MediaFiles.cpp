@@ -106,6 +106,16 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // DigiBooster Pro (.dbm), General Digital Music (.gdm)
         "brstm", "bfstm", "bcstm", "vag", "ss2", "msf", "xwm", "xwma", "aud", "dss", "sds",
         "omg", "digi", "dbm", "gdm",
+        // more Amiga and DOS trackers: ProTracker 3.6 (.pt36), SoundTracker
+        // 2.6 (.st26), Ice Tracker (.ice), DSIK's RIFF modules (.dsm), Imago
+        // Orpheus (.imf); Japanese hi-res shops' DSD (.wsd); Minecraft's
+        // ComputerCraft speakers (.dfpwm); Lego Mindstorms NXT (.rso);
+        // Bluetooth sound as captured (.sbc, .msbc); raw G.722 (.722), IRCAM
+        // and NIST SPHERE under other names (.sf, .nist); voice modems'
+        // Portable Voice Format (.pvf); Radical Entertainment's game sound
+        // (.rsd); Quite OK Audio (.qoa)
+        "pt36", "st26", "ice", "dsm", "imf", "wsd", "dfpwm", "rso", "sbc", "msbc", "722", "sf",
+        "nist", "pvf", "rsd", "qoa",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;

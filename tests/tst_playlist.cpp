@@ -1400,7 +1400,12 @@ private slots:
                                  // OpenMG and more trackers' (16 December 2026)
                                  "STRM_BGM_TITLE.brstm", "Field.bfstm", "BGM_MAP.BCSTM", "se_00.VAG",
                                  "voice.ss2", "BGM01.MSF", "music.xwm", "music.xwma", "SPEECH.AUD",
-                                 "DS700001.DSS", "kick.sds", "song.omg", "tune.digi", "tune.dbm", "tune.gdm"}) {
+                                 "DS700001.DSS", "kick.sds", "song.omg", "tune.digi", "tune.dbm", "tune.gdm",
+                                 // more trackers', DSD, game, voice and
+                                 // Bluetooth sound (16 December 2026)
+                                 "song.pt36", "tune.st26", "tune.ICE", "JAZZ.DSM", "tune.imf", "Track01.wsd",
+                                 "music.dfpwm", "! Startup.rso", "capture.sbc", "call.msbc", "call.722",
+                                 "piece.sf", "SA1.NIST", "message.pvf", "SKIN_TITLE.RSD", "theme.qoa"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
