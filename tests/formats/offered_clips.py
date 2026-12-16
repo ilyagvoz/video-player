@@ -1245,12 +1245,17 @@ def _dss_head(codec):
 # voice recorders): the header (_dss_head; codec 2 = LP mode, G.723.1),
 # then 512-byte blocks of a 6-byte block header (where the first frame
 # starts, how many start there) and 506 bytes of G.723.1 frames, which run
-# on across blocks; 0xFF ends the sound.
+# on across blocks. The last block is filled with zeros past the last
+# frame, as Olympus' software writes it (FFmpeg's notes on 13 of its LP
+# files, November 2026; other files end the sound with 0xFF and fill the
+# block with that). FFmpeg 8.0 and older read zeros as more frames, near
+# silent; the app's player ends the file at its last frame
+# (src/player/DssEnd.h).
 def wrap_dss(out, tmp):
     with open(tmp, "rb") as f:
         frames = f.read()
     head = _dss_head(2)
-    stream = frames + b"\xff"
+    stream = frames
     starts, at = [], 0   # where each frame starts in the sound (G.723.1: 24, 20, 4 or 1 bytes)
     while at < len(frames):
         starts.append(at)
@@ -1260,14 +1265,14 @@ def wrap_dss(out, tmp):
         piece = stream[at:at + 506]
         # Byte 1: where the block's first frame starts, in 16-bit words from
         # the block's start (past the rest of a frame the block before
-        # began; the 0xFF that ends the sound counts as a start). Byte 2: how
-        # many frames start in the block. FFmpeg 8.0 seeks by byte 1 (mpv
-        # seeks to the start as it begins); newer FFmpeg (the Windows
-        # build's) reads each block's frames by both, so a file with 0 there
-        # plays nothing.
+        # began; where the sound ends, if no frame starts in the block).
+        # Byte 2: how many frames start in the block. FFmpeg 8.0 seeks by
+        # byte 1 (mpv seeks to the start as it begins); newer FFmpeg (the
+        # Windows build's) reads each block's frames by both, so a file with
+        # 0 there plays nothing.
         first = next((i for i in starts if i >= at), len(frames)) - at
         count = sum(1 for i in starts if at <= i < at + 506)
-        body += bytes([2, (6 + first) // 2, count, 0, 0, 0]) + piece + b"\xff" * (506 - len(piece))
+        body += bytes([2, (6 + first) // 2, count, 0, 0, 0]) + piece + bytes(506 - len(piece))
     with open(out, "wb") as f:
         f.write(bytes(head) + bytes(body))
 
@@ -1287,9 +1292,16 @@ def wrap_dss(out, tmp):
 # frame starting at an odd byte of its pair shows in bit 7 of byte 0) and
 # how many start in it (byte 2).
 # 126 frames: 3.02 s, near the other sound samples' 3 s (play_clips_test.py
-# holds them to about that length). The last block ends with its last frame:
-# padded with zeros, as a recorder pads it, FFmpeg 8.0 and older read the
-# padding as a frame, at full scale.
+# holds them to about that length). The last block is filled with zeros
+# past the last frame, as recorders write whole blocks (Olympus' software
+# fills LP files' with zeros, and SP recordings carry up to a block's
+# padding too: 5 and 8 frames' worth in two of those FFmpeg's notes of
+# November 2026 measured). FFmpeg 8.0 and older read that padding as 9 more
+# frames, a burst at full scale (0.0 dB): the app's player ends the file at
+# its last frame (src/player/DssEnd.h), and newer FFmpeg stops there too.
+# So the whole-file check decodes the frames the file states and no more
+# (file_peaks_samples); tst_player plays the same file through the app's
+# player and measures all of it (aDictationEndsAtItsLastFrame).
 DSS_SP_FRAMES = 126
 DSS_SP_SECONDS = DSS_SP_FRAMES * 264 / 11000
 DSS_SP_PEAKS = [["FC", -12.7]]   # as FFmpeg 6.1, 8.0 and the Windows engine decode it
@@ -1343,7 +1355,7 @@ def dss_sp_file(frames=DSS_SP_FRAMES):
         k = next((k for k, i in enumerate(starts) if i >= at), None)
         first, odd = (starts[k] - at, k % 2) if k is not None else (len(stream) - at, 0)
         count = sum(1 for i in starts if at <= i < at + 506)
-        body += bytes([0x80 * odd, (6 + first) // 2 - odd, count, 0, 0, 0]) + piece
+        body += bytes([0x80 * odd, (6 + first) // 2 - odd, count, 0, 0, 0]) + piece + bytes(506 - len(piece))
     return _dss_head(0) + bytes(body)
 
 
@@ -2293,7 +2305,7 @@ def offered(g):
              data=lambda: xwma_file(g.SOUND_SECONDS)),
         dict(name="off_dss_sp", dur=DSS_SP_SECONDS, file="off_dss_sp.dss", container="Olympus DSS dictation (.dss, SP mode)",
              ac="DSS SP, 11 kHz mono (written byte by byte)",
-             file_peaks=DSS_SP_PEAKS, data=dss_sp_file),
+             file_peaks=DSS_SP_PEAKS, file_peaks_samples=DSS_SP_FRAMES * 264, data=dss_sp_file),
         dict(name="off_sds", file="off_sds.sds", container="MIDI Sample Dump Standard (.sds: samplers' sounds)",
              ac="PCM 16-bit, 22 kHz mono, in 7-bit MIDI bytes (written byte by byte)", channel_peaks=TONE_PEAKS_MONO, file_peaks=TONE_PEAKS_MONO,
              data=lambda: sds_file(g.SOUND_SECONDS)),
