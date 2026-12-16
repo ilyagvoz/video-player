@@ -210,6 +210,11 @@ private slots:
         // finds none in it ("Empty playlist!") and has nothing to play.
         QVERIFY(make("07a broken zip.mp3", QByteArray("PK\x03\x04\x14\x00\x00\x00\x00\x00", 10) + QByteArray(16, '\0')
                                                + "mimetypeapplication/vnd.makemusic.notation" + QByteArray(400, '\0')));
+        // A playlist saved under a media name that names itself: mpv plays
+        // the file named in its place, finds the same list again, and stops
+        // it as an endless loop ("Infinite playlist loading loop detected"),
+        // said only in its log, with the end of a file stopped.
+        QVERIFY(make("07b lists itself.mp4", "#EXTM3U\n07b lists itself.mp4\n"));
         QVERIFY(add("08 video.mp4", QStringLiteral("rotated_90.mp4")));
 
         STEP(openWindow());
@@ -318,9 +323,10 @@ private slots:
         // should, with its "ended early" note below.)
         QCOMPARE(ranToEnd, QStringList({"01 video.mp4", "02 song.flac", "03 song with cover.mp3", "05 cut short.mp4"}));
         // Every file that can't failed once, and was told.
-        QCOMPARE(names(failed),
-                 QStringList({"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv", "07a broken zip.mp3"}));
-        for (const char *name : {"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv", "07a broken zip.mp3"}) {
+        QCOMPARE(names(failed), QStringList({"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv",
+                                             "07a broken zip.mp3", "07b lists itself.mp4"}));
+        for (const char *name : {"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv", "07a broken zip.mp3",
+                                 "07b lists itself.mp4"}) {
             QVERIFY2(watch.sawNoteAbout(QStringLiteral("Can't play %1").arg(QLatin1String(name))),
                      qPrintable(QStringLiteral("no note about %1; notes: %2")
                                     .arg(QLatin1String(name), watch.notes.join(QStringLiteral(" | ")))));
@@ -334,7 +340,7 @@ private slots:
         // The window kept the size and place the user gave it throughout.
         QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(QStringLiteral("the window changed to ")
                                                             + watch.otherSizes.join(QStringLiteral(", "))));
-        QCOMPARE(m_window->playlist()->currentIndex(), 8);
+        QCOMPARE(m_window->playlist()->currentIndex(), 9);
         QVERIFY(!player->isIdle());
         QCOMPARE(player->volume(), 70.0);   // the volume set stays for the files after
     }
