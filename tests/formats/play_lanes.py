@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Play every sample clip in the app, in several lanes at once.
 
-Playback is real-time, so one machine plays several clips at the same time
-with its cores still mostly idle. This splits the clip list (clips and
-controls from manifest.json) into LANES lanes, round-robin, plays each lane
+Playback is real-time, so one machine plays several clips at the same time.
+This splits the clip list (clips and controls from manifest.json) into
+LANES lanes that each take about as long (split_lanes), plays each lane
 with play_clips.py on a virtual X display of its own
 (tests/tools/with-xvfb.sh), and joins their results into one results.json in
 the order of the manifest, so the results table has a single column.
@@ -57,9 +57,9 @@ def main():
 
     with open(os.path.join(args.clips, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
-    order = [c["name"] for c in manifest["clips"] + manifest.get("controls", [])]
-    lanes = [order[i::args.lanes] for i in range(args.lanes)]
-    lanes = [lane for lane in lanes if lane]
+    clips = manifest["clips"] + manifest.get("controls", [])
+    order = [c["name"] for c in clips]
+    lanes = split_lanes(clips, args.lanes)
 
     env = dict(os.environ, VP_XVFB_SCREEN=args.screen)
     env.pop("GITHUB_STEP_SUMMARY", None)   # the joined table is written once, later
@@ -166,6 +166,44 @@ def main():
         json.dump({"label": _label(play_args), "results": results, "skipped": skipped},
                   f, indent=2)
     return rc
+
+
+# What a clip costs its lane besides its own length, in seconds: the app's
+# start and quit, and for a video the pause for its pictures (Ubuntu 26.04 in
+# Docker, 4 cores, 18 lanes, 16 December 2026: 1.07 s a video, 0.50 s a sound
+# file, on average). A file that must be refused costs about this alone.
+VIDEO_EXTRA = 1.1
+OTHER_EXTRA = 0.5
+
+
+def clip_cost(clip):
+    """About how long a clip holds its lane (see VIDEO_EXTRA)."""
+    try:
+        length = max(0.0, float(clip.get("duration") or 0.0))
+    except (TypeError, ValueError):
+        length = 0.0
+    if clip.get("expect") == "refused":
+        length = 0.0
+    return length + (VIDEO_EXTRA if clip.get("kind") == "video" else OTHER_EXTRA)
+
+
+def split_lanes(clips, count):
+    """The clips' names, split into at most `count` lanes that each take
+    about as long: the longest clips first, each to the lane with the least
+    so far (ties: the clip earlier in the list, the lane with the lower
+    number), each lane in the list's order. Round-robin, as before 16
+    December 2026, left lanes up to 12 s apart in 22 lanes (sound files of
+    3 s and videos of 1-2 s fell unevenly), all waiting for the last.
+    Clips of equal cost still go round-robin."""
+    count = max(1, count)
+    index = {c["name"]: i for i, c in enumerate(clips)}
+    loads = [0.0] * count
+    lanes = [[] for _ in range(count)]
+    for clip in sorted(clips, key=clip_cost, reverse=True):   # stable: list order on ties
+        i = min(range(count), key=lambda k: (loads[k], k))
+        loads[i] += clip_cost(clip)
+        lanes[i].append(clip["name"])
+    return [sorted(lane, key=index.__getitem__) for lane in lanes if lane]
 
 
 def playing_clip(out, names):

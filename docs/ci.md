@@ -195,11 +195,19 @@ How the time is kept down, all inside the one job:
   `tst_player`) start with the busy ones but don't hold back the quiet
   tests at the end. One after another the tests take ~130 s; side by side
   about 46 s.
-- **The clips play in fourteen lanes** (`tests/formats/play_lanes.py --lanes 14`;
-  ten until file types batch 10, 16 December 2026),
-  each on its own display; the step fails unless every clip has exactly one
-  result. Each clip costs about 1 s more than its length (the app starts
-  anew for it), so lanes, not cores, set the pace. For the 288 clips of 14
+- **The clips play in eighteen lanes** (`tests/formats/play_lanes.py --lanes 18`;
+  ten until file types batch 10, fourteen until batch 11, 16 December 2026),
+  each on its own display, split so that each lane takes about as long;
+  the step fails unless every clip has exactly one result. Since batch 11
+  the app starts in a 480x300 window (`play_clips.py --window`; 960x600
+  before), Mesa draws on the app's own thread (`LP_NUM_THREADS=0`) and
+  each lane's screen is 1024x768: the cores were full while the lanes
+  played, and drawing in software was most of it. In Ubuntu 26.04 in
+  Docker on 4 cores, the 445 clips of that day took 118-123 s in fourteen
+  lanes as before, and 79-85 s with all of this; held to 3 cores, 137 s
+  and 90-101 s (`formats.yml`, the step's comment). The measurements below
+  are from before. Each clip cost about 1 s more than its length (the app
+  starts anew for it), so lanes, not cores, set the pace. For the 288 clips of 14
   December 2026, in Ubuntu 26.04 in Docker on 4 cores with every clip
   passing: six lanes 126 s (CI's: 128 s), seven 112 s, eight 108 s, ten
   77-93 s; held to 3 cores, ten lanes 87-111 s; held to 2 cores, 107-110 s.
