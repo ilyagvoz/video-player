@@ -98,6 +98,11 @@ STRANGERS = {
                          + b"application/vnd.makemusic.notation" + bytes(400),
     # Another program's .pdv: most start "BMDT".
     "Wedding edit.pdv": b"BMDT\x01\x00\x00\x00" + bytes(600),
+    # A text form under .stx, GPS waypoints (.way) and another program's
+    # index (.sdx).
+    "Return 2025.stx": b"STX-TAX 2.1\r\nFORM=1040\r\nNAME=Sample\r\n",
+    "Hike.way": b"W  WPT001 S33.86 E151.21 Start\nW  WPT002 S33.87 E151.22 Summit\n",
+    "catalog.sdx": bytes.fromhex("53445849000100000000000000000000") + bytes(400),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

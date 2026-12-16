@@ -817,6 +817,49 @@ lose its first seconds of picture. Ubisoft's APM (.apm): Linux plays the
 sample right, but the Windows build's libmpv played it about 13 dB low,
 rising over the clip and 0.3 s short, and the cause wasn't found.
 
+Added for the thirteenth group (17 December 2026): 13 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. In Ubuntu 26.04 Docker with 18 lanes on 4 cores, runs
+alternated, the 471 clips and 8 controls played in 78.1 and 76.3 s,
+against 79.5 and 75.9 s for the 458 clips and 8 controls before them, and
+making every clip took 24.3 and 23.6 s against 23.2 and 22.4 s. With the app's sound off (`aid=no`) every new
+sample with sound fails, and with its picture off (`vid=no`) every new
+video; each one cut to half its length fails. Each new sample also played
+to its end in the Windows build's pinned libmpv under Wine. For the Mac,
+FFmpeg's n8.0 tag was read, not built: none of the readers and decoders
+these samples use differ from 8.0.1, which plays them here; nor do the
+Mac's and Windows' libopenmpt 0.8.10 loaders for the four trackers differ
+from Ubuntu's 0.8.4 but in UNIC's size check, which the sample passes.
+
+| Video | |
+|---|---|
+| TiVo recordings (.ty, and .ty+ for one in parts: Series 2 stand-alone box, MPEG-2 and MP2, written byte by byte around FFmpeg's) | Adobe Filmstrip (.flm: Premiere's and After Effects' frame exports, raw RGBA) |
+| Raw H.264 under its draft's name (.h26l: the JM reference tools') | |
+
+| Audio-only | |
+|---|---|
+| High Voltage Software's ALP (.tun: their games' music; IMA ADPCM) | Marble's WADY (.way: Japanese visual novels' voices and sound; its DPCM, encoded here) |
+| D-Cinema sound under its two names (.302, .daud: SMPTE 302M, 24-bit, 96 kHz 5.1) | Sample Dump eXchange (.sdx: samplers' sounds from a MIDI sample dump; written byte by byte) |
+| Tracker music written byte by byte: SoundFX 2.0 (.sfx2: Amiga), Scream Tracker Music Interface Kit (.stx: DOS), UNIC Tracker (.unic: Amiga), Game Music Creator (.gmc: Amiga) | |
+
+Three of these names are other programs' too (templates and forms .stx,
+GPS waypoint lists .way, indexes .sdx): a folder lists such a file only
+where its first bytes are the media's, as FFmpeg's and libopenmpt's own
+readers check them (`media::headProvesMedia()`; tested by `tst_playlist`
+and `app_others_files_folder`). A map's spatial index (.sdx) can pass
+16 MB, so .sdx files are looked inside at any size, as .msf files are.
+
+Tried and left out: Xbox film scenes (.xmv). FFmpeg's reader takes the film's
+length, in milliseconds, as the sound track's count of 64-sample blocks:
+at 44.1 kHz a 1 s sample showed as 1.45 s long, and the format check
+failed it for ending early. Argonaut's CVG (.cvg: PlayStation game sound):
+FFmpeg's reader scores only 26 of 100 on a file's first bytes, and mpv,
+probing, takes the sample for AMR-NB and plays noise for 47 s. Beam
+Software's SIFF sound (.son): FFmpeg's reader can't seek back to the
+start after mpv's probe has read ahead, so mpv starts each file 2 s in
+(a 3 s sample played nothing), and every sound-only SIFF file ends with a
+read error.
+
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
 and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,

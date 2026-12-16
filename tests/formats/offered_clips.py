@@ -3187,6 +3187,253 @@ def pdv_file(seconds=1.0, w=400, h=240, fps=25.0, key_every=10):
     return head + struct.pack(f"<{len(table)}I", *table) + b"".join(packets)
 
 
+# ---- batch 13 (17 December 2026): TiVo and Xbox films, D-Cinema sound, -------
+# game sound, Adobe's filmstrips, three more trackers. Written byte by byte
+# from FFmpeg's demuxer (libavformat) or libopenmpt's loader for each, around
+# pictures and sound FFmpeg makes, where no tool writes the file itself.
+def _pes_pts(pts):
+    """An MPEG PES header's 5-byte PTS (the '0010' form: PTS alone)."""
+    return bytes([0x21 | ((pts >> 29) & 0x0E), (pts >> 22) & 0xFF, ((pts >> 14) & 0xFE) | 1,
+                  (pts >> 7) & 0xFF, ((pts << 1) & 0xFE) | 1])
+
+
+def _mpeg2_frames(es):
+    """Raw MPEG-1/2 video cut into its pictures, each with the sequence and
+    GOP headers before it."""
+    starts, i = [], es.find(b"\0\0\1")
+    last = None
+    while i >= 0 and i + 3 < len(es):
+        code = es[i + 3]
+        if code in (0xB3, 0xB8, 0x00) and (last is None or 0x01 <= last <= 0xAF):
+            starts.append(i)
+        last = code
+        i = es.find(b"\0\0\1", i + 3)
+    return [es[a:b] for a, b in zip(starts, starts[1:] + [len(es)])]
+
+
+def _mp2_frames(mp2):
+    """MPEG audio Layer II frames, by their headers' bit rate and rate."""
+    rates = {0: 44100, 1: 48000, 2: 32000}
+    kbps = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384]
+    frames, at = [], 0
+    while at + 4 <= len(mp2):
+        if mp2[at] != 0xFF or mp2[at + 1] & 0xF6 != 0xF4:
+            raise ValueError(f"no Layer II frame at {at}")
+        size = 144000 * kbps[mp2[at + 2] >> 4] // rates[(mp2[at + 2] >> 2) & 3] + ((mp2[at + 2] >> 1) & 1)
+        frames.append(mp2[at:at + size])
+        at += size
+    return frames
+
+
+# TiVo's own recordings (.ty, and .ty+ for a recording copied off in parts,
+# as tytools, TyTool and mfs_ftp saved them from Series 1 and 2 boxes), as
+# FFmpeg's ty.c reads them: 128 KB chunks. The first is a part header
+# (F5 46 7A BD, 2, the chunk size); each other starts with its record count
+# (one byte here), three more bytes, then 16 bytes per record (its size in
+# 20 bits, its kind in 4 and its type: E0 video, C0 sound), then the
+# records' data, then zeros to the chunk's end. A Series 2 stand-alone box's
+# form: each picture an MPEG-2 PES packet of its own (kind 0B for a picture
+# that starts a group, 0D for one that doesn't); each MPEG Layer II frame in
+# a PES packet with a 16-byte header (kind 03). No B pictures: FFmpeg's
+# reader hands on a picture's time as the decoder's, so the pictures go in
+# the order they show.
+TY_CHUNK = 128 * 1024
+
+
+def _ty_record(kind, rtype, size):
+    return bytes([(size >> 12) & 0x7F, (size >> 4) & 0xFF, ((size & 0x0F) << 4) | kind, rtype]) + bytes(12)
+
+
+def wrap_ty(out, tmp, fps=25, base=90000):
+    """{tmp}: FFmpeg's raw MPEG-2 video (no B pictures); {out}: its MPEG
+    Layer II sound, replaced by the .ty."""
+    with open(tmp, "rb") as f:
+        pictures = _mpeg2_frames(f.read())
+    with open(out, "rb") as f:
+        sound = _mp2_frames(f.read())
+    if not pictures or not sound:
+        raise ValueError("FFmpeg wrote no MPEG-2 pictures or no Layer II frames")
+    records = []                                              # (time, kind, type, data)
+    for i, pic in enumerate(pictures):
+        pts = base + i * 90000 // fps
+        kind = 0x0B if pic[3] in (0xB3, 0xB8) else 0x0D
+        head = b"\0\0\1\xe0" + struct.pack(">H", 0) + b"\x81\x80\x07" + _pes_pts(pts) + b"\xff\xff"
+        records.append((pts, kind, 0xE0, head + pic))
+    for j, frame in enumerate(sound):
+        pts = base + j * 1152 * 90000 // 48000
+        head = b"\0\0\1\xc0" + struct.pack(">H", len(frame) + 10) + b"\x81\x80\x07" + _pes_pts(pts) + b"\xff\xff"
+        records.append((pts, 0x03, 0xC0, head + frame))
+    records.sort(key=lambda r: (r[0], r[2] == 0xC0))
+    chunks, now = [], []
+
+    def close():
+        heads = b"".join(_ty_record(k, t, len(d)) for _, k, t, d in now)
+        chunk = bytes([len(now), 0, 0, 0]) + heads + b"".join(d for _, _, _, d in now)
+        chunks.append(chunk.ljust(TY_CHUNK, b"\0"))
+        now.clear()
+
+    for r in records:
+        if now and (len(now) == 200 or 4 + 16 * (len(now) + 1) + sum(len(d) for *_, d in now) + len(r[3]) > TY_CHUNK):
+            close()
+        now.append(r)
+    close()
+    part = (struct.pack(">III", 0xF5467ABD, 2, TY_CHUNK)).ljust(TY_CHUNK, b"\0")
+    with open(out, "wb") as f:
+        f.write(part + b"".join(chunks))
+
+
+# SoundFX 2.0 (.sfx2, Amiga, 1991): SoundFX's layout (sfx_file()) with 31
+# samples, "SO31" after their lengths, as libopenmpt reads it.
+def sfx2_file():
+    data = sfx_file()
+    lengths = struct.pack(">31I", len(SINE8), *([0] * 30))
+    head = b"SO31" + data[60 + 4:60 + 20]
+    rest = data[60 + 20:]
+    smp, empty = rest[:30], rest[30:60]
+    orders_and_patterns = rest[30 * 15:]
+    return lengths + head + smp + empty * 30 + orders_and_patterns
+
+
+# Scream Tracker Music Interface Kit (.stx, DOS, 1994: STM2STX's output, the
+# songs of games built on it), as libopenmpt reads it: a 64-byte header
+# ("!Scream!", the pattern size, the pattern, sample and channel tables'
+# paragraphs, global volume, ST2's tempo 0x60 = speed 6, then "SCRM"), the
+# channel table with the orders after it (5 bytes each), then S3M's sample
+# header and packed patterns, and signed samples. ST2's tempo: 25 rows last
+# STM_SECONDS, then C00 breaks to order 99, the end.
+STX_SECONDS = STM_SECONDS
+
+
+def stx_file():
+    pat = bytearray()
+    for row in range(64):
+        if row < ROWS and row % 8 == 0:
+            pat += bytes([0x20 | 0x40 | 0, 0x30 + NOTES[row // 8], 1, 64])   # note, instrument 1, volume
+        if row == ROWS - 1:
+            pat += bytes([0x80 | 1, 3, 0])                                 # C00: pattern break
+        pat += b"\0"
+    pattern = struct.pack("<H", len(pat) + 2) + pat
+    buf = bytearray(64)                                                       # the header, filled in below
+    def para():
+        while len(buf) % 16:
+            buf.append(0)
+        return len(buf) // 16
+    chn_para = para()
+    buf += bytes([0, 1, 2, 3] + [255] * 28) + bytes([0]) + bytes(4) + bytes([99]) + bytes(4)
+    pat_table = para()
+    pat_ptr_at = len(buf)
+    buf += bytes(2)
+    smp_table = para()
+    smp_ptr_at = len(buf)
+    buf += bytes(2)
+    smp_para = para()
+    buf += bytes(80)
+    pat_para = para()
+    buf += pattern
+    data_para = para()
+    buf += SINE8
+    struct.pack_into("<H", buf, pat_ptr_at, pat_para)
+    struct.pack_into("<H", buf, smp_ptr_at, smp_para)
+    ins = bytearray([1]) + b"SINE.SMP".ljust(12, b"\0") + bytes([(data_para >> 16) & 0xFF]) + struct.pack("<H", data_para & 0xFFFF)
+    ins += struct.pack("<III", len(SINE8), 0, len(SINE8)) + bytes([64, 0, 0, 1])
+    ins += struct.pack("<I", 8363) + bytes(12) + b"sine".ljust(28, b"\0") + b"SCRS"
+    buf[smp_para * 16:smp_para * 16 + 80] = ins
+    head = (b"offered type test".ljust(20, b"\0") + b"!Scream!"
+            + struct.pack("<HHHHHIBBIHHH", len(pattern), 0, pat_table, smp_table, chn_para, 0, 64, 0x60, 1, 1, 1, 2)
+            + bytes(6) + b"SCRM")
+    buf[0:64] = head
+    return bytes(buf)
+
+
+# Game Music Creator (.gmc, Amiga, 1989), as libopenmpt reads it: no tag; 15
+# sample headers (where it was in the Amiga's memory, its length in words,
+# volume, loop length: the loop ends with the sample), the order count and
+# 100 orders (each its pattern times 1024), then MOD's 4-byte cells with
+# GMC's own effects (4: pattern break) and signed samples. Speed 6, 125 BPM:
+# TRACKER_SECONDS, then the break ends the song.
+def gmc_file():
+    words = len(SINE8) // 2
+    head = struct.pack(">IHBBIHH", 0x10000, words, 0, 64, 0x10000, words, 0)
+    head += bytes(16) * 14 + bytes(3) + bytes([1]) + bytes(200)
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                period = PERIODS[row // 8]
+                pattern += bytes([period >> 8, period & 0xFF, 1 << 4, 0])
+            elif ch == 1 and row == ROWS - 1:
+                pattern += bytes([0, 0, 0x04, 0])
+            else:
+                pattern += bytes(4)
+    return head + bytes(pattern) + SINE8
+
+
+# Sample Dump eXchange (.sdx: samplers' sounds as the SDX tool, and the
+# Sample Wrench and SDX Librarian programs, saved them from a MIDI sample
+# dump), as FFmpeg's sdxdec.c reads it: "SDX:", a text line, 1A, the format
+# version 1, the sample's name (its length first), 4 bytes, the sample
+# depth, the rate, 16 bytes of loop points and such; then unsigned PCM.
+def sdx_file(seconds, rate=44100):
+    pcm = b"".join(struct.pack("<H", v + 0x8000) for v in _tone(rate, seconds))
+    return (b"SDX:Sample Dump Exchange file\r\n\x1a" + bytes([1, 4]) + b"sine" + bytes(4) + bytes([16])
+            + struct.pack("<I", rate) + bytes(16) + pcm)
+
+
+# Marble's WADY (.way: the voices and sound of Japanese visual novels on
+# the Marble engine), as FFmpeg's wady.c reads it: "WADY", a zero, the
+# scale of its steps, channels, rate, the data's size, the sample count,
+# the samples from 0x30. Marble's DPCM, a byte a sample (channels in turn):
+# with its top bit set the sample itself in 7 bits, else a step from a
+# table of 128 (times the scale) added to the one before. Encoded here,
+# each byte the one that comes nearest.
+WADY_TABLE = [0, 2, 4, 6, 8, 10, 12, 15, 18, 21, 24, 28, 32, 36, 40, 44, 49, 54, 59, 64, 70, 76, 82, 88, 95, 102,
+              109, 116, 124, 132, 140, 148, 160, 170, 180, 190, 200, 210, 220, 230, 240, 255, 270, 285, 300, 320,
+              340, 360, 380, 400, 425, 450, 475, 500, 525, 550, 580, 610, 650, 700, 750, 800, 900, 1000]
+WADY_TABLE = WADY_TABLE + [-v for v in WADY_TABLE]
+
+
+def wady_file(seconds, rate=22050, tones=STEREO_TONES, scale=2):
+    chans = [_tone(rate, seconds, freq, amp) for freq, amp in tones]
+    prev = [0] * len(chans)
+    data = bytearray()
+    for i in range(len(chans[0])):
+        for c, ch in enumerate(chans):
+            x = ch[i]
+            k = min(range(128), key=lambda k: abs(prev[c] + scale * WADY_TABLE[k] - x))
+            raw = max(-64, min(63, round(x / 512)))
+            if abs((raw << 9) - x) < abs(prev[c] + scale * WADY_TABLE[k] - x):
+                data.append(0x80 | (raw & 0x7F))
+                prev[c] = raw << 9
+            else:
+                data.append(k)
+                prev[c] = max(-32768, min(32767, prev[c] + scale * WADY_TABLE[k]))
+    head = b"WADY" + bytes([0, scale]) + struct.pack("<HIII", len(chans), rate, len(data), len(chans[0]))
+    return head.ljust(0x30, b"\0") + bytes(data)
+
+
+# UNIC Tracker (.unic, Amiga, 1990s: a packer's modules, from game and demo
+# rips), as libopenmpt reads it: the MOD layout with 3-byte cells (note
+# number, sample, effect), each sample's finetune in the last two bytes of
+# its name, "UNIC" in place of a MOD's tag. libopenmpt takes such a file
+# only with 256 bytes of samples or more and 16 notes or more, so the sine
+# sample is 8 periods long and the four notes are chords of all four
+# channels. Speed 6, 125 BPM: 25 rows last TRACKER_SECONDS, then D00 ends it.
+def unic_file():
+    sample = SINE8 * 8
+    smp = b"sine".ljust(22, b"\0") + struct.pack(">HBBHH", len(sample) // 2, 0, 32, 0, len(sample) // 2)   # half volume: chords
+    empty = bytes(22) + struct.pack(">HBBHH", 0, 0, 0, 0, 1)
+    head = b"offered type test".ljust(20, b"\0") + smp + empty * 30 + bytes([1, 0x7F]) + bytes(128) + b"UNIC"
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if row < ROWS and row % 8 == 0:
+                brk = 0x0D if ch == 1 and row == ROWS - 1 else 0             # D00 with the last chord
+                pattern += bytes([13 + NOTES[row // 8] + 4 * ch, 1 << 4 | brk, 0])
+            else:
+                pattern += bytes(3)
+    return head + bytes(pattern) + sample
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -3454,6 +3701,21 @@ def offered(g):
              # CIF in baseline H.263 has 12:11 pixels, so it shows 384x288 (4:3)
              vc="H.263, CIF, 30 fps (its picture clock)", ac="(none)", size=(384, 288),
              args=v(352, 288, rate=30) + ["-vf", "setsar=12/11", "-c:v", "h263", "-q:v", "8", "-an", "-f", "h263"]),
+    ] + [
+        # Added 17 December 2026, the thirteenth group
+        dict(name=f"off_{label}", file=f"off_{label}.{ext}",
+             container=f"TiVo recording (.{ext}: Series 2 stand-alone box, as tytools saved it; written byte by byte)",
+             vc="MPEG-2 (no B pictures)", ac="MPEG Layer II, 48 kHz stereo", size=(320, 180),
+             steps=[["ffmpeg"] + v() + MPEG2 + ["-bf", "0", "-g", "12", "-an", "-f", "mpeg2video", "{tmp}"],
+                    ["ffmpeg"] + a(48000) + ["-c:a", "mp2", "-b:a", "192k", "-f", "mp2", "{out}"],
+                    wrap_ty])
+        for label, ext in (("ty", "ty"), ("ty_plus", "ty+"))
+    ] + [
+        dict(name="off_flm", file="off_flm.flm", container="Adobe Filmstrip (.flm: Premiere's and After Effects' frame exports)",
+             vc="raw RGBA", ac="(none)", size=(160, 120),
+             args=v(160, 120) + ["-pix_fmt", "rgba", "-an", "-f", "filmstrip"]),
+        dict(name="off_h26l", file="off_h26l.h26l", container="raw H.264, named .h26l (its draft's name, the JM reference tools')",
+             vc="H.264", ac="(none)", size=(320, 180), args=v() + X264 + ["-an", "-f", "h264"]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -3806,6 +4068,29 @@ def offered(g):
              ac="aptX, 48 kHz stereo", args=sound() + ["-c:a", "aptx", "-f", "aptx"]),
         dict(name="off_aptxhd", file="off_aptxhd.aptxhd", container="raw aptX HD (.aptxhd: Bluetooth sound as captured)",
              ac="aptX HD, 48 kHz stereo", args=sound() + ["-c:a", "aptx_hd", "-f", "aptx_hd"]),
+    ] + [
+        # Added 17 December 2026, the thirteenth group
+        dict(name="off_tun", file="off_tun.tun", container="High Voltage Software's ALP (.tun: their games' music, as in The Simpsons: Hit & Run)",
+             ac="IMA ADPCM (ALP), 22 kHz stereo", args=sound(22050) + ["-c:a", "adpcm_ima_alp", "-f", "alp", "-type", "tun"]),
+    ] + [
+        dict(name=f"off_{ext}", file=f"off_{ext}.{ext}", container=f"D-Cinema sound (.{ext}: SMPTE 302M, 24-bit, 96 kHz 5.1)",
+             ac="PCM 24-bit (SMPTE 302M), 96 kHz 5.1", args=sound(96000, "5.1") + ["-c:a", "pcm_s24daud", "-f", "daud"])
+        for ext in ("302", "daud")
+    ] + [
+        dict(name="off_sfx2", dur=SFX_SECONDS, file="off_sfx2.sfx2", container="SoundFX 2.0 module (.sfx2, Amiga)",
+             ac="tracker music (libopenmpt)", data=sfx2_file),
+        dict(name="off_stx", dur=STX_SECONDS, file="off_stx.stx", container="Scream Tracker Music Interface Kit module (.stx, DOS)",
+             ac="tracker music (libopenmpt)", data=stx_file),
+        dict(name="off_unic", dur=TRACKER_SECONDS, file="off_unic.unic", container="UNIC Tracker module (.unic, Amiga)",
+             ac="tracker music (libopenmpt)", data=unic_file),
+        dict(name="off_gmc", dur=TRACKER_SECONDS, file="off_gmc.gmc", container="Game Music Creator module (.gmc, Amiga)",
+             ac="tracker music (libopenmpt)", data=gmc_file),
+        dict(name="off_sdx", file="off_sdx.sdx", container="Sample Dump eXchange (.sdx: samplers' sounds from a MIDI sample dump)",
+             ac="PCM 16-bit unsigned, 44.1 kHz mono (written byte by byte)", channel_peaks=TONE_PEAKS_MONO,
+             file_peaks=TONE_PEAKS_MONO, data=lambda: sdx_file(g.SOUND_SECONDS)),
+        dict(name="off_way", file="off_way.way", container="Marble WADY (.way: Japanese visual novels' voices and sound)",
+             ac="Marble DPCM, 22 kHz stereo (encoded here)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: wady_file(g.SOUND_SECONDS)),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

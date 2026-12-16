@@ -278,7 +278,7 @@ bool isProvedByItsHead(const QString &suffix)
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
-                                        "musx", "pdv"};
+                                        "musx", "pdv", "stx", "way", "sdx"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -444,6 +444,20 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // programs' .pdv files (most start "BMDT") have heads of their own.
     if (suffix == QLatin1String("pdv"))
         return at(head, 0, "Playdate VID");
+    // Scream Tracker Music Interface Kit (libopenmpt's Load_stm.cpp): S3M's
+    // "SCRM" at 60. Other programs' .stx files (templates, tax forms, mail)
+    // don't have it.
+    if (suffix == QLatin1String("stx"))
+        return at(head, 60, "SCRM");
+    // Marble's WADY (FFmpeg's wady.c): "WADY", a zero, a scale, one or two
+    // channels. GPS programs' waypoint lists (.way) are text.
+    if (suffix == QLatin1String("way"))
+        return at(head, 0, "WADY") && head.size() >= 8 && byte(head, 4) == 0 && byte(head, 5) != 0
+               && (byte(head, 6) == 1 || byte(head, 6) == 2) && byte(head, 7) == 0;
+    // Sample Dump eXchange (FFmpeg's sdxdec.c): "SDX:". Other programs'
+    // .sdx files (indexes, sandboxes, documents) have heads of their own.
+    if (suffix == QLatin1String("sdx"))
+        return at(head, 0, "SDX:");
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

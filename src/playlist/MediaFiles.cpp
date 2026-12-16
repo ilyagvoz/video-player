@@ -71,6 +71,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // cameras' recordings (.lvf); Amiga CDXL films (CDTV, CD32); Panic's
         // Playdate video (.pdv); raw H.261 and H.263 (video calls)
         "usm", "lvf", "cdxl", "pdv", "h261", "h263",
+        // TiVo's recordings as copied off the box (.ty; .ty+ in parts);
+        // Adobe's filmstrips (.flm: Premiere and After Effects); raw H.264
+        // under its draft's name (.h26l)
+        "ty", "ty+", "flm", "h26l",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -147,6 +151,12 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // (VoIP call recorders); raw aptX and aptX HD (Bluetooth sound as
         // captured)
         "svag", "vpk", "xvag", "svs", "genh", "musx", "mca", "g729", "aptx", "aptxhd",
+        // game sound: High Voltage Software's ALP (.tun), Marble's WADY
+        // (.way: Japanese visual novels); D-Cinema sound (SMPTE 302M: .302, .daud); samplers' Sample Dump
+        // eXchange (.sdx); SoundFX 2.0 (.sfx2: Amiga), Scream Tracker Music
+        // Interface Kit (.stx: DOS), UNIC Tracker (.unic: Amiga), Game Music
+        // Creator (.gmc: Amiga)
+        "tun", "way", "302", "daud", "sdx", "sfx2", "stx", "unic", "gmc",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -218,7 +228,9 @@ QString baseName(const QString &path);
 // Manufacturing Format), .fc (SELinux's file contexts, among others),
 // .smod (Fortran's submodules), .vpk (Valve's game archives), .mca
 // (Minecraft's region files), .svs (Aperio's microscope slide scans),
-// .musx (Finale's scores) and .pdv (other programs' video projects):
+// .musx (Finale's scores), .pdv (other programs' video projects), .stx
+// (other programs' templates and forms), .way (GPS programs' waypoint
+// lists) and .sdx (other programs' indexes and documents):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -228,7 +240,8 @@ const QSet<QString> &sharedExtensions()
                                                          "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso",
                                                          "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
                                                          "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
-                                                         "vpk", "mca", "svs", "musx", "pdv"};   // never destroyed, as above
+                                                         "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
+                                                         "sdx"};   // never destroyed, as above
     return set;
 }
 
@@ -247,13 +260,15 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // up to 200 MB each, with no head of their own), Minecraft's region files
 // (.mca, past 16 MB in a big world) and Aperio's slide scans (.svs: a
 // microscope slide is hundreds of megabytes), Finale's scores (.musx: a
-// ZIP that can hold its sounds) and other programs' video projects (.pdv):
-// game sound and Playdate video under those names come a few files to a
-// folder too.
+// ZIP that can hold its sounds), other programs' video projects (.pdv) and
+// indexes (.sdx: a map's spatial index passes 16 MB): game sound, Playdate
+// video and samplers' dumps under those names come a few files to a folder
+// too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
-           || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv");
+           || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv")
+           || suffix == QLatin1String("sdx");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that
