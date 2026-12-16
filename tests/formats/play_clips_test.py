@@ -1264,9 +1264,70 @@ def check_window():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def check_move_pair():
+    """Where the two frames that must differ are taken (play_clips.py
+    move_pair), for every video clip the format check makes, with no
+    player: late enough that a copy whose second half is lost is judged
+    there, and for a file cut short where it was before, so it keeps
+    passing with no "not seen to move" warning (its own share to play ends
+    before a late pair)."""
+    every = generate_clips.CLIPS + generate_clips.offered_module().offered(generate_clips) + generate_clips.CONTROLS
+    late, early, wrong = [], [], []
+    for c in every:
+        e = generate_clips.manifest_entry(c, 0)
+        if e["kind"] != "video" or e.get("one_frame") or e.get("expect") == "refused":
+            continue
+        d = e["duration"]
+        shot = min(0.3, d * 0.25)   # where the frame the other checks judge is taken
+        bar = play_clips.clip_bar(e, PLAYED_BAR)
+        base, later = play_clips.move_pair(d, bar, shot)
+        if e.get("cut_short"):
+            # As before the late pair: from the judged frame, MOVE_GAP on, no later than 80%.
+            if base is not None or abs(later - min(shot + 0.3, d * 0.8)) > 1e-9:
+                wrong.append(f"{e['name']} (cut short): {base}, {later}")
+            early.append(e["name"])
+        elif base is None:
+            wrong.append(f"{e['name']} ({d:g} s): no late pair, {later}")
+        elif not (base > shot + 0.05 and d * 0.5 < base + play_clips.MOVE_GAP <= d * 0.8 + 1e-9):
+            wrong.append(f"{e['name']} ({d:g} s): {base:.2f} and {base + play_clips.MOVE_GAP:.2f} s")
+        else:
+            late.append(e["name"])
+    expect(f"every video clip that isn't cut short ({len(late)}) is judged moving by a late pair, "
+           "after the frame judged first, the later frame in the clip's second half and by 80% of it",
+           not wrong and len(late) > 100, "; ".join(wrong) or f"only {len(late)}")
+    expect(f"... and each cut-short one ({len(early)}) by the pair it had before",
+           len(early) >= 4, ", ".join(early))
+    base, later = play_clips.move_pair(2.0, PLAYED_BAR, 0.3)
+    expect("a 2 s clip's pair is at 1.25 s and 1.55 s", base is not None and abs(base - 1.25) < 1e-9
+           and later is None, f"{base}, {later}")
+    base, later = play_clips.move_pair(2.0, 0.9, 0.3)
+    expect("... and a run's higher bar moves it no later", base is not None and abs(base - 1.25) < 1e-9,
+           f"{base}, {later}")
+    base, later = play_clips.move_pair(0.5, PLAYED_BAR, 0.125)
+    expect("a 0.5 s clip, too short for a late pair, gets the early one, by 80% of it",
+           base is None and abs(later - 0.4) < 1e-9, f"{base}, {later}")
+    # A late frame lost to zeros decodes black (SER), or to one flat colour
+    # (DV: brightness 130, contrast 7): either fails, a real picture doesn't.
+    from PIL import Image
+    work = tempfile.mkdtemp(prefix="vp-play-clips-blank-")
+    try:
+        cases = {"black": Image.new("L", (64, 36), 0), "flat": Image.new("L", (64, 36), 130),
+                 "bars": Image.linear_gradient("L").resize((64, 36))}
+        said = {}
+        for name, im in cases.items():
+            path = os.path.join(work, name + ".jpg")
+            im.convert("RGB").save(path)
+            said[name] = play_clips.blank_problem(path, "the frame")
+        expect("a black late frame, and a flat one, are named as lost; a real picture is not",
+               said["black"] and said["flat"] and said["bars"] is None, repr(said))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     check_bar()
     check_window()
+    check_move_pair()
     check_channel_peaks()
     check_output_gain_peaks()
     check_loud_start_peaks()
