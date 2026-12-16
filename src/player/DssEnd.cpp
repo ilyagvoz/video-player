@@ -11,7 +11,10 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace dssend {
@@ -26,6 +29,9 @@ constexpr qint64 kCodecAt = 0x2A4;
 // Blocks looked at back from the file's end for the last one that states a
 // frame: 2 MB. A recording ends in its last block or close to it.
 constexpr int kMaxBlocksBack = 4096;
+
+// setReadRateForTests(): bytes a second, 0 for no limit.
+std::atomic<qint64> g_readRate{0};
 
 // The frames a block header states start in its block, as FFmpeg's newer
 // reader takes them: byte 2, or where that is 0, byte 5 unless it is 0xFF
@@ -57,6 +63,9 @@ struct Stream {
     qint64 end = 0;
     QByteArray rewritten;   // the whole file as served, if reframed
     qint64 pos = 0;         // in `rewritten`
+    // setReadRateForTests(): bytes served since the first read, and when.
+    qint64 paced = 0;
+    std::chrono::steady_clock::time_point pacedFrom;
 };
 
 int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
@@ -66,7 +75,16 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
     const qint64 left = s->end - at;
     if (left <= 0)
         return 0;
-    const qint64 want = std::min<qint64>(left, qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30)));
+    qint64 want = std::min<qint64>(left, qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30)));
+    if (const qint64 rate = g_readRate.load(std::memory_order_relaxed)) {
+        // Due when the drive would have given it, counted from the first
+        // read: a sleep that runs long (Windows' 15.6 ms ticks) is made up.
+        if (!s->paced)
+            s->pacedFrom = std::chrono::steady_clock::now();
+        want = std::min<qint64>(want, 4096);
+        s->paced += want;
+        std::this_thread::sleep_until(s->pacedFrom + std::chrono::microseconds(s->paced * 1000000 / rate));
+    }
     if (!s->rewritten.isEmpty()) {
         std::memcpy(buf, s->rewritten.constData() + at, size_t(want));
         s->pos += want;
@@ -395,6 +413,11 @@ QString streamUrl(const QString &path)
 bool isStreamUrl(const QString &url)
 {
     return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
+}
+
+void setReadRateForTests(qint64 bytesPerSecond)
+{
+    g_readRate = std::max<qint64>(0, bytesPerSecond);
 }
 
 } // namespace dssend

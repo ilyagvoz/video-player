@@ -644,6 +644,28 @@ QByteArray dssFile(int codec, int frames, char fill = 0, bool wholeBlock = true,
     return head + body;
 }
 
+// A long DSS recording at `path`, not padded: the header of dssFile(codec,
+// frames), dated as FFmpeg 8.0 needs to open it, then its blocks `times`
+// times over (`frames` such that they end at a block's end: 506 in SP, 44
+// in LP). An hour is 297 times 506 SP frames, or 2727 times 44 LP frames.
+bool writeLongDss(const QString &path, int codec, int frames, int times)
+{
+    const QByteArray stretch = dssFile(codec, frames, 0, /*wholeBlock=*/false);
+    if ((stretch.size() - 1024) % 512 != 0)
+        return false;
+    QByteArray head = stretch.left(1024);
+    // When it was recorded, which FFmpeg 8.0 needs to open it.
+    head.replace(0x26, 12, "261216100000");
+    head.replace(0x32, 12, "261216110000");
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(head) != head.size())
+        return false;
+    for (int i = 0; i < times; ++i)
+        if (file.write(stretch.constData() + 1024, stretch.size() - 1024) != stretch.size() - 1024)
+            return false;
+    return true;
+}
+
 // SP frames for dssend::reframed(): `count` frames of 41 bytes, each byte
 // telling the frame (its number from `first`) and its place in it apart, so
 // that a frame read out of step or out of order shows.
@@ -2509,18 +2531,7 @@ private slots:
         };
         for (const Case &c : {Case{"sp.dss", dssend::kCodecSp, 506, 297}, Case{"lp.dss", dssend::kCodecLp, 44, 2727}}) {
             const QString path = dir.filePath(QLatin1String(c.name));
-            {
-                const QByteArray stretch = dssFile(c.codec, c.frames, 0, /*wholeBlock=*/false);
-                QCOMPARE((stretch.size() - 1024) % 512, 0);
-                QByteArray head = stretch.left(1024);
-                // When it was recorded, which FFmpeg 8.0 needs to open it.
-                head.replace(0x26, 12, "261216100000");
-                head.replace(0x32, 12, "261216110000");
-                QFile file(path);
-                QVERIFY(file.open(QIODevice::WriteOnly) && file.write(head) == head.size());
-                for (int i = 0; i < c.times; ++i)
-                    QVERIFY(file.write(stretch.constData() + 1024, stretch.size() - 1024) == stretch.size() - 1024);
-            }
+            QVERIFY(writeLongDss(path, c.codec, c.frames, c.times));
             QCOMPARE(dssend::soundEndOfFile(path), qint64(-1));   // nothing to cut: it goes through for its time
             const localstreams::Route route = localstreams::routeFor(path);
             QVERIFY2(dssend::isStreamUrl(route.url) && route.readWhole && route.holdAll, c.name);
@@ -2570,6 +2581,74 @@ private slots:
                 QVERIFY(std::abs(player.position() - sound().toDouble()) < 1);
             }
         }
+    }
+
+    // A seek far into dictation as it loads, on a slow drive (a NAS over
+    // busy Wi-Fi), waits while mpv reads on, and lands where it was asked
+    // (MpvPlayer::seekTo(), DssEnd.h). It once went short: the wait took
+    // FFmpeg's estimate of the whole length for how far mpv had read, so it
+    // never saw the reading grow, and after kReadingStillMs (2 s) the seek
+    // went to where mpv had read by then (19:40 of a seek to 58:20, in an
+    // hour of LP read at 400 KB/s). Here 20 minutes of LP, read in about
+    // 4 s (dssend::setReadRateForTests()), and a seek to 19:30 right after
+    // it starts. And mpv's stream of it can't seek (DssEnd.h: FFmpeg up to
+    // 8.0 must never seek in dictation, which loses its time for good):
+    // mpv seeks only among what it holds.
+    void aDictationSeekAsItLoadsWaitsForASlowDrive()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("slow.dss"));
+        QVERIFY(writeLongDss(path, dssend::kCodecLp, 44, 909));   // 1200 s
+        constexpr double kTarget = 1170;
+        constexpr int kReadMs = 4000;
+        dssend::setReadRateForTests(QFileInfo(path).size() * 1000 / kReadMs);
+        const auto fullSpeed = qScopeGuard([] { dssend::setReadRateForTests(0); });
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        const auto readTo = [&] {
+            return player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                .toMap()
+                .value(QStringLiteral("cache-end"))
+                .toDouble();
+        };
+        player.pause();
+        QElapsedTimer clock;
+        clock.start();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        restarted.clear();
+        const qint64 startedMs = clock.elapsed();
+        const double readAtSeek = readTo();
+        // The seek must wait for the drive over kReadingStillMs, or this
+        // proves nothing: mpv has read a third of it at most.
+        QVERIFY2(readAtSeek < 400, qPrintable(QStringLiteral("mpv had read to %1 s as it started, in %2 ms")
+                                                  .arg(readAtSeek)
+                                                  .arg(startedMs)));
+        // mpv's "seekable" is its demuxer's own, the stream's (mpv 0.37 to
+        // 0.41): its cache seeks all the same.
+        QVERIFY2(!player.getMpvProperty(QStringLiteral("seekable")).toBool(),
+                 "mpv's stream of the dictation can seek: FFmpeg would seek in it, and lose its time");
+        player.seekTo(kTarget, /*exact=*/true);
+        const auto where = [&] {
+            return QStringLiteral("sound at '%1', not %2 s, %3 ms after the seek (mpv had read to %4 s then, and to %5 s now)")
+                .arg(sound().toString())
+                .arg(kTarget)
+                .arg(clock.elapsed() - startedMs)
+                .arg(readAtSeek)
+                .arg(readTo());
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()), kTimeoutMs);
+        // Landed (a moment for mpv's report of the sound's time): a seek that
+        // went short has landed too, elsewhere, and fails here at once.
+        const auto landed = [&] { return sound().isValid() && std::abs(sound().toDouble() - kTarget) < 0.15; };
+        QVERIFY2(QTest::qWaitFor(landed, 2000), qPrintable(where()));
+        qInfo("landed at %.3f s, %lld ms after the seek; mpv had read to %.1f s then", sound().toDouble(),
+              clock.elapsed() - startedMs, readAtSeek);
     }
 
     // Whether a WAV needs its header put right, or a RealMedia file its

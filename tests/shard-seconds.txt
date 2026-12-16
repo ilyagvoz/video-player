@@ -85,6 +85,7 @@ tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 5.30
 tst_player aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain 5.20
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
+tst_player aDictationSeekAsItLoadsWaitsForASlowDrive 4.00
 tst_player cutShortFileSeeksWithinWhatIsThere 6.88
 tst_player playFromHeldJumpFollowsMpv 3.59
 tst_player longChainedOggSeeksBackToItsStart 3.44

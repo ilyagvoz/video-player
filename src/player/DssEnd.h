@@ -149,4 +149,11 @@ QString streamUrl(const QString &path);
 /// stream: mpv seeks only among what it has read of it.
 bool isStreamUrl(const QString &url);
 
+/// For tests: from now on the stream serves at most `bytesPerSecond`, in
+/// pieces of 4 KB, as a slow drive does (a NAS over busy Wi-Fi), so that a
+/// seek as a recording loads waits for the reading (tst_player
+/// aDictationSeekAsItLoadsWaitsForASlowDrive). For all players; 0, as the
+/// app has it: as fast as the file reads.
+void setReadRateForTests(qint64 bytesPerSecond);
+
 } // namespace dssend
