@@ -310,7 +310,11 @@ qt_for_windows() {
     # Qt's Windows defaults otherwise, as in the installers' Qt: DirectWrite
     # fonts, dynamic OpenGL (opengl32.dll, else a software one), tablets.
     # Off: modules the app doesn't use (Qt Network stays on: the app's
-    # single-instance hand-off uses its local sockets).
+    # single-instance hand-off uses its local sockets), and Qt's Wayland
+    # scanner tool: Qt turns it on wherever this machine has wayland-scanner
+    # (libwayland-bin), Windows or not, and then wants the Linux Qt's
+    # qtwaylandscanner, which a Linux Qt built without wayland-scanner lacks
+    # ("Failed to find the host tool Qt6::qtwaylandscanner").
     # --fresh: settings cached by an earlier, failed attempt don't count.
     cmake --fresh -G Ninja -S "$src" -B "$WORK/qt-build-windows" \
         -DCMAKE_TOOLCHAIN_FILE="$REPO/scripts/wine/llvm-mingw.cmake" -DLLVM_MINGW="$LLVM_MINGW" \
@@ -318,7 +322,8 @@ qt_for_windows() {
         -DCMAKE_INSTALL_PREFIX="$QT_WIN" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
         -DQT_BUILD_EXAMPLES=OFF -DQT_BUILD_TESTS=OFF \
         -DFEATURE_sql=OFF -DFEATURE_network=ON -DFEATURE_dbus=OFF -DFEATURE_printsupport=OFF \
-        -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_vulkan=OFF >"$WORK/qt-configure-windows.log" 2>&1 \
+        -DFEATURE_concurrent=OFF -DFEATURE_xml=OFF -DFEATURE_vulkan=OFF \
+        -DFEATURE_qtwaylandscanner=OFF >"$WORK/qt-configure-windows.log" 2>&1 \
         || { tail -40 "$WORK/qt-configure-windows.log"; exit 1; }
     # the Windows choices that matter for the app, from configure's summary
     grep -E "DirectWrite|Dynamic OpenGL|Desktop OpenGL|Direct 2D" "$WORK/qt-build-windows/config.summary" || true
