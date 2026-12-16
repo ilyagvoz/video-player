@@ -76,18 +76,6 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
     return n < 0 ? -1 : n;
 }
 
-int64_t streamSeek(void *cookie, int64_t offset)
-{
-    auto *s = static_cast<Stream *>(cookie);
-    if (offset < 0 || offset > s->end)
-        return MPV_ERROR_GENERIC;
-    if (!s->rewritten.isEmpty())
-        s->pos = offset;
-    else if (!s->file.seek(offset))
-        return MPV_ERROR_GENERIC;
-    return offset;
-}
-
 int64_t streamSize(void *cookie)
 {
     return static_cast<Stream *>(cookie)->end;
@@ -124,7 +112,9 @@ int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
     }
     info->cookie = s;
     info->read_fn = streamRead;
-    info->seek_fn = streamSeek;
+    // No seek_fn: FFmpeg up to 8.0 must never seek in dictation, which
+    // loses its time for good (DssEnd.h); mpv reads it straight through,
+    // holds all of it, and seeks among what it holds.
     info->size_fn = streamSize;
     info->close_fn = streamClose;
     return 0;
@@ -369,6 +359,16 @@ qint64 soundEnd(QIODevice &file)
     return end;
 }
 
+bool isDssFile(const QString &path)
+{
+    if (!isDssFileName(path))
+        return false;
+    QFile file;
+    char head[4];
+    return localstreams::openToRead(file, path) && file.read(head, 4) == 4 && (head[0] == 2 || head[0] == 3)
+           && std::memcmp(head + 1, "dss", 3) == 0;
+}
+
 bool isDssFileName(const QString &path)
 {
     return QFileInfo(path).suffix().compare(QLatin1String("dss"), Qt::CaseInsensitive) == 0;
@@ -390,6 +390,11 @@ bool registerProtocol(mpv_handle *mpv)
 QString streamUrl(const QString &path)
 {
     return QLatin1String(kProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+bool isStreamUrl(const QString &url)
+{
+    return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
 }
 
 } // namespace dssend

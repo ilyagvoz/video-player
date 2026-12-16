@@ -2310,7 +2310,7 @@ private slots:
         QVERIFY(reframe(head).isEmpty());
         QVERIFY(reframe(head + QByteArray(2048, '\0')).isEmpty());
         // A paused recording that ends right at its last frame has no end to
-        // cut, but is still read through the app's stream, rewritten.
+        // cut, but is still served rewritten.
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("DS0001.DSS"));
@@ -2326,7 +2326,7 @@ private slots:
             QVERIFY(file.open(QIODevice::WriteOnly));
             file.write(expected);
         }
-        QVERIFY(!dssend::needsStream(path));   // unbroken, and no padding: opened as it is
+        QVERIFY(!dssend::needsStream(path));   // unbroken, and no padding: served as it is
         // Headers that state far more frames than the file holds (255 in
         // every block): no recording; left as it is, not held in memory.
         QByteArray overstated = head + dssSpBlocks(before) + dssSpBlocks(after);
@@ -2481,6 +2481,78 @@ private slots:
             QVERIFY2(std::abs(peakDb - c.peakDb) < 1.0,
                      qPrintable(QStringLiteral("%1: peaks at %2 dB, its frames at %3 dB")
                                     .arg(QLatin1String(c.file)).arg(peakDb, 0, 'f', 1).arg(c.peakDb)));
+        }
+    }
+
+    // Olympus dictation keeps its time through a seek (DssEnd.h). FFmpeg up
+    // to 8.0 stamps no time on a DSS file's frames: it counts them on from
+    // the start, and after a seek it had nothing to count from, so no frame
+    // had a time and mpv's clock stood still. In the window a click on the
+    // seek bar past the second or so mpv had read ahead stopped there, at
+    // the time clicked, with nothing heard (FFmpeg 6.1 and 8.0.1, SP and LP
+    // alike). Read straight through and held whole, every DSS file (here 40 s
+    // of each, not padded) lands where each seek asks, paused and playing,
+    // forward and back, and its sound goes on from there.
+    void aDictationKeepsItsTimeThroughSeeks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        struct Case {
+            const char *name;
+            int codec;
+            int frames;   // 40 s: 264 samples at 11025 Hz in SP, 240 at 8000 in LP
+        };
+        for (const Case &c : {Case{"sp.dss", dssend::kCodecSp, 1670}, Case{"lp.dss", dssend::kCodecLp, 1334}}) {
+            const QString path = dir.filePath(QLatin1String(c.name));
+            {
+                QByteArray bytes = dssFile(c.codec, c.frames, 0, /*wholeBlock=*/false);
+                // When it was recorded, which FFmpeg 8.0 needs to open it.
+                bytes.replace(0x26, 12, "261216100000");
+                bytes.replace(0x32, 12, "261216100040");
+                QFile file(path);
+                QVERIFY(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+            }
+            QCOMPARE(dssend::soundEndOfFile(path), qint64(-1));   // nothing to cut: it goes through for its time
+            const localstreams::Route route = localstreams::routeFor(path);
+            QVERIFY2(dssend::isStreamUrl(route.url) && route.readWhole && route.holdAll, c.name);
+
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.pause();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+            QVERIFY(player.canSeek());
+            // The time of the sound mpv is at: none once FFmpeg had lost it.
+            const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+            const auto seekTo = [&](double target) {
+                restarted.clear();
+                player.seekTo(target, /*exact=*/true);
+                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs);
+            };
+            for (const double target : {30.0, 10.0, 35.0}) {
+                QVERIFY2(seekTo(target), qPrintable(QStringLiteral("%1: %2 s").arg(c.name).arg(target)));
+                QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && std::abs(sound().toDouble() - target) < 0.15,
+                                          qPrintable(QStringLiteral("%1, paused: sound at '%2', not %3 s")
+                                                         .arg(c.name, sound().toString()).arg(target)),
+                                          kTimeoutMs);
+            }
+            player.play();
+            for (const double target : {20.0, 5.0, 33.0}) {
+                QVERIFY2(seekTo(target), qPrintable(QStringLiteral("%1: %2 s").arg(c.name).arg(target)));
+                // It plays on from there: its time runs.
+                QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && sound().toDouble() > target + 0.3,
+                                          qPrintable(QStringLiteral("%1, playing: sound at '%2' after %3 s")
+                                                         .arg(c.name, sound().toString()).arg(target)),
+                                          kTimeoutMs);
+                QVERIFY2(sound().toDouble() < target + 3 && !player.isAtEnd(),
+                         qPrintable(QStringLiteral("%1, playing: sound at '%2' after %3 s")
+                                        .arg(c.name, sound().toString()).arg(target)));
+                QVERIFY(std::abs(player.position() - sound().toDouble()) < 1);
+            }
         }
     }
 
