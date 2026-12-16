@@ -319,6 +319,12 @@ private:
     void keepOnScreen();
     void alignSizeSteps(const QSize &client);
     QMargins measuredMargins() const;
+    // The client area of the normal window in the window system's physical
+    // pixels, if it is what Qt reports as `logical` on the window's screen
+    // (sizing::nativeMatchesLogical()); else invalid. Windows only.
+    QRect nativeClientFor(const QRect &logical) const;
+    // `p` with the normal window's physical pixels (nativeClientFor()).
+    sizing::WindowPlacement withNativePixels(sizing::WindowPlacement p) const;
     bool isFrameOfStateLeft(const QMargins &frame) const;
     bool isNormalFrame(const QMargins &live) const;
     void onFrameMaybeBack();
@@ -406,6 +412,12 @@ private:
     // that alone).
     bool m_keepSaved = false;
     QRect m_restoredGeometry;
+    // restore()'s exact client area in physical pixels, for showRestored()
+    // to give the window once it is there (sizing::exactNativeGeometry()).
+    QRect m_restoredNative;
+    // The normal window's physical pixels when last saved, for a save while
+    // it is maximised or full screen (its normal geometry is that one then).
+    QRect m_lastNormalNative;
     bool m_maximizedBeforeFullScreen = false;
     bool m_autoFit = false;
     int m_sidePanel = 0;             // setSidePanel()

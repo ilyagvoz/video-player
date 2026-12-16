@@ -242,6 +242,11 @@ private slots:
     void restoreAtAnotherScalingKeepsHalfTheScreen();
     void settingsKeepTheScale();
     void settingsKeepTheScreenOrigin();
+    void exactPixelsComeBack_data();
+    void exactPixelsComeBack();
+    void exactPixelsOnlyWhenNothingChanged();
+    void nativeMatchesLogicalRounds();
+    void settingsKeepTheNativeGeometry();
 };
 
 // ===========================================================================
@@ -2681,6 +2686,185 @@ void TestSizing::settingsKeepTheScreenOrigin()
     QVERIFY(r.valid);
     QVERIFY(placementAfterFit(r).hasScreenOrigin);
     QCOMPARE(placementAfterFit(r).screenOrigin, rightOf1080p().geometry.topLeft());
+}
+
+namespace {
+
+// Qt's own rounding of a top-level window's physical client area to
+// logical pixels on a screen whose corner is at the origin, and back
+// (QHighDpi::fromNativeWindowGeometry() and toNativeWindowGeometry()).
+QRect qtLogical(const QRect &native, qreal dpr)
+{
+    return QRect(qRound(native.x() / dpr), qRound(native.y() / dpr), qRound(native.width() / dpr),
+                 qRound(native.height() / dpr));
+}
+
+QRect qtNative(const QRect &logical, qreal dpr)
+{
+    return QRect(qRound(logical.x() * dpr), qRound(logical.y() * dpr), qRound(logical.width() * dpr),
+                 qRound(logical.height() * dpr));
+}
+
+// What WindowSizer saves for a normal window whose client area is
+// `native` physical pixels on `screen`.
+WindowPlacement savedAt(const QRect &native, const Screen &screen)
+{
+    WindowPlacement p;
+    p.geometry = qtLogical(native, screen.devicePixelRatio);
+    p.frameMargins = QMargins(1, qRound(31 / screen.devicePixelRatio), 1, 1);
+    p.screenName = screen.name;
+    p.scale = screen.devicePixelRatio;
+    p.screenOrigin = screen.geometry.topLeft();
+    p.hasScreenOrigin = true;
+    p.nativeGeometry = native;
+    return p;
+}
+
+} // namespace
+
+void TestSizing::exactPixelsComeBack_data()
+{
+    QTest::addColumn<qreal>("dpr");
+    QTest::newRow("100 %") << qreal(1.0);
+    QTest::newRow("125 %") << qreal(1.25);
+    QTest::newRow("150 %") << qreal(1.5);
+    QTest::newRow("175 %") << qreal(1.75);
+    QTest::newRow("200 %") << qreal(2.0);
+}
+
+void TestSizing::exactPixelsComeBack()
+{
+    // Measured under Wine at 144 dpi (150 %): a window the person left at
+    // 880 x 500 physical px at 50,70 came back at 881 x 500 at 50,71. Its
+    // logical geometry, 587 x 333 at 33,47, is all Qt can be given, and Qt
+    // makes 880.5 and 70.5 of it, rounded up. With the physical pixels kept
+    // beside it, every size and place on the screen comes back exactly, at
+    // any scaling.
+    QFETCH(qreal, dpr);
+    const Screen screen = laptopAt(dpr);
+    const Screens screens{screen};
+    int lostByRounding = 0;
+    for (int w = 870; w <= 890; ++w) {
+        for (int x = 50; x <= 53; ++x) {
+            const QRect native(x, 70, w, 500);
+            const WindowPlacement saved = savedAt(native, screen);
+            const RestoredPlacement placed = restorePlacement(saved, screens, QSize(960, 600));
+            QVERIFY(!placed.adjusted);
+            QCOMPARE(placed.geometry, saved.geometry);
+            if (qtNative(placed.geometry, dpr) != native)
+                ++lostByRounding;
+            QCOMPARE(exactNativeGeometry(saved, placed, screens), native);
+        }
+    }
+    // The logical geometry alone brings back other pixels at any scaling
+    // but 100 % (the fault): Windows sizes a window in physical pixels, and
+    // at 200 % an odd width is half a logical pixel. (A Mac sizes windows
+    // in points, whole logical pixels, so it has none of this.)
+    if (dpr == 1.0)
+        QCOMPARE(lostByRounding, 0);
+    else
+        QVERIFY(lostByRounding > 0);
+    if (dpr == 1.5)
+        QCOMPARE(qtNative(savedAt(QRect(50, 70, 880, 500), screen).geometry, dpr), QRect(50, 71, 881, 500));
+}
+
+void TestSizing::exactPixelsOnlyWhenNothingChanged()
+{
+    const Screen screen = laptopAt(1.5);
+    const Screens screens{screen};
+    const QRect native(50, 70, 880, 500);
+    const WindowPlacement saved = savedAt(native, screen);
+    const RestoredPlacement placed = restorePlacement(saved, screens, QSize(960, 600));
+    QCOMPARE(exactNativeGeometry(saved, placed, screens), native);
+
+    // Saved by a version without them: the logical geometry stands.
+    WindowPlacement older = saved;
+    older.nativeGeometry = QRect();
+    QVERIFY(!exactNativeGeometry(older, placed, screens).isValid());
+    // Left by this version beside a logical geometry an older one saved
+    // since (the window moved, then the app downgraded): not this window's.
+    WindowPlacement stale = saved;
+    stale.geometry.translate(40, 0);
+    const RestoredPlacement placedStale = restorePlacement(stale, screens, QSize(960, 600));
+    QVERIFY(!placedStale.adjusted);
+    QVERIFY(!exactNativeGeometry(stale, placedStale, screens).isValid());
+    // Another scaling now: restorePlacement() rescales the logical one.
+    const Screens at125{laptopAt(1.25)};
+    QVERIFY(!exactNativeGeometry(saved, restorePlacement(saved, at125, QSize(960, 600)), at125).isValid());
+    // Its screen moved (another one became the primary one).
+    Screen moved = screen;
+    moved.geometry.translate(-1280, 0);
+    moved.available.translate(-1280, 0);
+    Screen primary = laptopAt(1.5);
+    primary.name = QStringLiteral("\\\\.\\DISPLAY2");
+    const Screens movedScreens{primary, moved};
+    QVERIFY(!exactNativeGeometry(saved, restorePlacement(saved, movedScreens, QSize(960, 600)), movedScreens)
+                 .isValid());
+    // Its screen is gone, or two screens have its name.
+    Screen other = screen;
+    other.name = QStringLiteral("\\\\.\\DISPLAY9");
+    const Screens gone{other};
+    QVERIFY(!exactNativeGeometry(saved, restorePlacement(saved, gone, QSize(960, 600)), gone).isValid());
+    Screen twin = screen;
+    twin.geometry.translate(1280, 0);
+    twin.available.translate(1280, 0);
+    twin.primary = false;
+    const Screens twins{screen, twin};
+    QVERIFY(!exactNativeGeometry(saved, restorePlacement(saved, twins, QSize(960, 600)), twins).isValid());
+    // Maximised: it comes back maximised, its normal size Qt's.
+    WindowPlacement maximized = saved;
+    maximized.maximized = true;
+    QVERIFY(!exactNativeGeometry(maximized, restorePlacement(maximized, screens, QSize(960, 600)), screens).isValid());
+    // Too large for the screen now: shrunk, so adjusted.
+    WindowPlacement large = savedAt(QRect(0, 40, 2400, 1500), screen);
+    const RestoredPlacement shrunk = restorePlacement(large, screens, QSize(960, 600));
+    QVERIFY(shrunk.adjusted);
+    QVERIFY(!exactNativeGeometry(large, shrunk, screens).isValid());
+}
+
+void TestSizing::nativeMatchesLogicalRounds()
+{
+    const Screen at150 = laptopAt(1.5);
+    // 880 / 1.5 = 586.67, which Qt reports as 587; 70 / 1.5 = 46.67 -> 47.
+    QVERIFY(nativeMatchesLogical(QRect(50, 70, 880, 500), QRect(33, 47, 587, 333), at150));
+    // 881 / 1.5 = 587.33 rounds to 587 too; 882 is 588.
+    QVERIFY(nativeMatchesLogical(QRect(50, 70, 881, 500), QRect(33, 47, 587, 333), at150));
+    QVERIFY(!nativeMatchesLogical(QRect(50, 70, 882, 500), QRect(33, 47, 587, 333), at150));
+    QVERIFY(!nativeMatchesLogical(QRect(53, 70, 880, 500), QRect(33, 47, 587, 333), at150));
+    // From the screen's corner, which keeps the system's coordinates.
+    Screen right = at150;
+    right.geometry.moveTopLeft(QPoint(1920, 0));
+    QVERIFY(nativeMatchesLogical(QRect(1970, 70, 880, 500), QRect(1953, 47, 587, 333), right));
+    QVERIFY(!nativeMatchesLogical(QRect(1970, 70, 880, 500), QRect(1313, 47, 587, 333), right));
+    // At 100 % only the same rectangle.
+    const Screen at100 = laptopAt(1.0);
+    QVERIFY(nativeMatchesLogical(QRect(50, 70, 880, 500), QRect(50, 70, 880, 500), at100));
+    QVERIFY(!nativeMatchesLogical(QRect(50, 70, 881, 500), QRect(50, 70, 880, 500), at100));
+    QVERIFY(!nativeMatchesLogical(QRect(), QRect(50, 70, 880, 500), at100));
+}
+
+void TestSizing::settingsKeepTheNativeGeometry()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings settings(dir.filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
+    WindowPlacement p = savedAt(QRect(-1870, 70, 880, 500), laptopAt(1.5));
+    savePlacement(settings, p);
+    QCOMPARE(loadPlacement(settings).nativeGeometry, QRect(-1870, 70, 880, 500));
+    // From an older version, half there, or nonsense: unknown, the rest loads.
+    settings.remove(QStringLiteral("window/nativeHeight"));
+    QVERIFY(loadPlacement(settings).isValid());
+    QVERIFY(!loadPlacement(settings).nativeGeometry.isValid());
+    settings.setValue(QStringLiteral("window/nativeHeight"), QStringLiteral("tall"));
+    QVERIFY(!loadPlacement(settings).nativeGeometry.isValid());
+    settings.setValue(QStringLiteral("window/nativeHeight"), 0);
+    QVERIFY(!loadPlacement(settings).nativeGeometry.isValid());
+    // Saved without them (macOS, Linux, a Fit): none are left behind.
+    p.nativeGeometry = QRect();
+    savePlacement(settings, p);
+    for (const char *k : {"window/nativeX", "window/nativeY", "window/nativeWidth", "window/nativeHeight"})
+        QVERIFY2(!settings.contains(QLatin1String(k)), k);
+    QVERIFY(!loadPlacement(settings).nativeGeometry.isValid());
 }
 
 QTEST_GUILESS_MAIN(TestSizing)
