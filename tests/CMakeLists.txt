@@ -353,6 +353,17 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME wine_checks_offered_types
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_offered_clips_test.py")
         set_tests_properties(wine_checks_offered_types PROPERTIES TIMEOUT 60)
+        # Every Wine start after build-and-test.sh (scripts/wine/run.sh,
+        # stress.sh, check-upgrade.sh) keeps that script's fonts, with Wine's
+        # font list settled on them first, each read in a Wine session of its
+        # own: after starts without them Wine can list a few fonts, and the
+        # app has grown to many GB, drawn empty boxes or crashed there
+        # (scripts/wine/fonts.sh). The scripts read, and run.sh run with
+        # stand-ins for wine and wineserver that keep Wine's sessions and
+        # font list as Wine 9.0 does. About 3 seconds.
+        add_test(NAME wine_runs_keep_fonts
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_fonts_test.py")
+        set_tests_properties(wine_runs_keep_fonts PROPERTIES TIMEOUT 60)
         # The Wine check's play phase records the app's sound to a WAV
         # file (ao=pcm) and fails one cut short or silent, as the Linux
         # format check does: its WAV reading and verdict on files written

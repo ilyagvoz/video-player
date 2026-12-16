@@ -192,9 +192,12 @@ downloads() {
 # that font as nonsense (advance 32767, left side bearing -31457872, height
 # 1073754476 font units; Windows' DirectWrite reads the font's own
 # metrics): Qt then reads past its glyph cache and crashes as it draws an
-# emoji, as tst_odd_names and the emoji-named starts of check-wine.py did.
+# emoji, as tst_odd_names and the emoji-named starts of check-wine.py did,
+# or, where it draws ordinary text with that font, sizes the cache from those
+# numbers and grows to many GB (scripts/wine/fonts.sh).
 # So the checks run with a fontconfig setup of their own (FONTCONFIG_FILE,
-# exported for every later step): the machine's fonts without its colour
+# exported for every later step, and for later runs by hand through
+# scripts/wine/run.sh): the machine's fonts without its colour
 # fonts, plus Mozilla's Twemoji, a COLR font with outlines like Segoe UI
 # Emoji, which Wine measures properly. Hiding a font with fontconfig's
 # rejectfont is not enough: Wine reads each font folder's fontconfig cache
