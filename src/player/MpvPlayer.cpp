@@ -929,6 +929,12 @@ void MpvPlayer::onPlaybackRestart()
 
 void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
 {
+    // Asked some other way than setVolume() or setMuted(), in words mpv
+    // reads ("yes", "40"): its reports say what it made of them.
+    if (name == QLatin1String("volume"))
+        m_volumeAskedKnown = false;
+    else if (name == QLatin1String("mute"))
+        m_muteAskedKnown = false;
     NodeBuilder node(value);
     mpv_set_property_async(m_mpv, kOtherReply, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
 }
@@ -3691,11 +3697,15 @@ void MpvPlayer::forgetTimeAfterEnd()
 void MpvPlayer::setVolume(double volume)
 {
     setMpvProperty(QStringLiteral("volume"), volume);
+    m_volumeAsked = volume;
+    m_volumeAskedKnown = true;
 }
 
 void MpvPlayer::setMuted(bool muted)
 {
     setMpvProperty(QStringLiteral("mute"), muted);
+    m_muteAsked = muted;
+    m_muteAskedKnown = true;
 }
 
 void MpvPlayer::setHoldAtEnd(bool hold)

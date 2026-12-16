@@ -239,6 +239,7 @@ tst_window messagesReadAtEveryWidth 4.00
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
 tst_window waitingForADownloadIsSaid 3.63
 tst_window heldVolumeStaysWhereTheHandLeftIt 3.84
+tst_window muteAndVolumeFollowTheLastPress 8.00
 tst_window seekBarToTheEndFinishesTheList 3.81
 tst_window seekingPastTheEndHolds 3.69
 tst_window oldRealAudioOtherSoundPlaysAgainAfterItsEnd 3.46

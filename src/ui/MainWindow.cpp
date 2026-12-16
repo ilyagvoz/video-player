@@ -446,9 +446,22 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::seekingChanged, this, [this] {
         m_controls->setSeekable(m_player->canSeek(), m_player->clockRuns());
     });
-    connect(m_player, &MpvPlayer::volumeChanged, m_controls, &ControlBar::setVolume);
-    connect(m_player, &MpvPlayer::mutedChanged, m_controls, &ControlBar::setMuted);
-    connect(m_player, &MpvPlayer::mutedChanged, m_actMute, &QAction::setChecked);
+    // The bar and the menu's Mute show what was last asked of mpv: the
+    // window sets them as it asks (setVolumeLevel(), toggleMute()). mpv's
+    // report of an earlier ask, read after a quicker press, would put that
+    // back for a moment (the second look at #476: M, then at once Ctrl+Up,
+    // said "Muted" again while the sound came back); its report of the last
+    // one, or of a change asked of the player directly, still counts.
+    connect(m_player, &MpvPlayer::volumeChanged, this, [this](double volume) {
+        if (std::abs(volume - m_player->volumeAsked()) < 0.001)
+            m_controls->setVolume(volume);
+    });
+    connect(m_player, &MpvPlayer::mutedChanged, this, [this](bool muted) {
+        if (muted == m_player->isMuteAsked()) {
+            m_controls->setMuted(muted);
+            m_actMute->setChecked(muted);
+        }
+    });
     connect(m_player, &MpvPlayer::videoSizeChanged, this, &MainWindow::updatePictureState);
     // A file found to have no picture, often with no change of size (sound
     // after sound): its card shows then (updatePictureState()).
@@ -2038,8 +2051,14 @@ void MainWindow::setVolumeLevel(double volume)
 {
     volume = std::clamp(volume, 0.0, 100.0);
     m_volume = volume;
-    if (m_player->isMuted() && volume > 0)
+    // Muted as last asked, not as mpv last reported: an M a moment before
+    // isn't reported yet, and the sound stayed off after the slider moved
+    // (the second look at #476).
+    if (m_player->isMuteAsked() && volume > 0) {
         m_player->setMuted(false);
+        m_controls->setMuted(false);
+        m_actMute->setChecked(false);
+    }
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
     m_saveVolumeTimer->start();   // saved once the slider settles
@@ -2082,8 +2101,12 @@ void MainWindow::toggleMute()
         showControls();
         return;
     }
-    const bool mute = !m_player->isMuted();
+    // The other way from the last ask, not from mpv's last report: M twice
+    // within its report's time muted twice (the second look at #476).
+    const bool mute = !m_player->isMuteAsked();
     m_player->setMuted(mute);
+    m_controls->setMuted(mute);
+    m_actMute->setChecked(mute);
     m_controls->showVolume(int(std::lround(m_volume)), mute);
     showControls();
 }
