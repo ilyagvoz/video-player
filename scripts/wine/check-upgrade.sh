@@ -62,7 +62,9 @@ UP="$WORK/upgrade"
 export WINEPREFIX="$WORK/wineprefix" WINEARCH=win64 WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree,mshtml="
 # the fonts build-and-test.sh's checks run with (its emoji_font)
-[ -f "$WORK/fontconfig/fonts.conf" ] && export FONTCONFIG_FILE="$WORK/fontconfig/fonts.conf"
+# shellcheck source=fonts.sh
+. "$REPO/scripts/wine/fonts.sh"
+check_fonts
 ISCC="$WINEPREFIX/drive_c/InnoSetup/ISCC.exe"
 for need in "$STAGE/VideoPlayer.exe" "$ISCC"; do
     [ -e "$need" ] || { echo "missing $need: run scripts/wine/build-and-test.sh first (same VP_WINE_WORK)" >&2; exit 1; }

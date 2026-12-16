@@ -33,6 +33,9 @@ export WINEPATH="$(winpath "$qt/bin");$(winpath "$runtime")"
 export QT_QPA_PLATFORM=offscreen QTEST_FUNCTION_TIMEOUT=60000
 rt="/run/user/$(id -u)"   # Wine 9.0 fails to start without it (build-and-test.sh)
 [ -d "$rt" ] || { mkdir -p "$rt" && chmod 700 "$rt"; }
+# shellcheck source=fonts.sh
+. "$REPO/scripts/wine/fonts.sh"
+check_fonts   # build-and-test.sh's fonts (scripts/wine/fonts.sh)
 
 out="$WORK/stress/$name"
 rm -rf "$out"; mkdir -p "$out"

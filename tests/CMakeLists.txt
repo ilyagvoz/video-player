@@ -353,6 +353,17 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME wine_checks_offered_types
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_offered_clips_test.py")
         set_tests_properties(wine_checks_offered_types PROPERTIES TIMEOUT 60)
+        # Every Wine start after build-and-test.sh (scripts/wine/run.sh,
+        # stress.sh, check-upgrade.sh) keeps that script's fonts, with Wine's
+        # font list settled on them first, each read in a Wine session of its
+        # own: after starts without them Wine can list a few fonts, and the
+        # app has grown to many GB, drawn empty boxes or crashed there
+        # (scripts/wine/fonts.sh). The scripts read, and run.sh run with
+        # stand-ins for wine and wineserver that keep Wine's sessions and
+        # font list as Wine 9.0 does. About 3 seconds.
+        add_test(NAME wine_runs_keep_fonts
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_fonts_test.py")
+        set_tests_properties(wine_runs_keep_fonts PROPERTIES TIMEOUT 60)
         # The Wine check's play phase records the app's sound to a WAV
         # file (ao=pcm) and fails one cut short or silent, as the Linux
         # format check does: its WAV reading and verdict on files written
@@ -992,10 +1003,12 @@ if(VP_UI_TESTS)
     set_tests_properties(tst_mixed_folder PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox")
 
-    # tst_seek times how fast the picture follows keys and drags, and waits
-    # a fixed 300 ms after a key is let go for the app's last exact seek
+    # tst_seek times how fast the picture follows keys and drags. It waited
+    # a fixed 300 ms after a key was let go for the app's last exact seek
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
     # seek came late every time, so it runs without them (vp_quiet_tests).
+    # It now waits for the app to ask for that seek (settle()), but its
+    # counts of pictures still want a quiet machine.
 
     # tst_seek's key tests again, the way they go on a Mac whose Terminal
     # stays in front: the window shown without being activated and made

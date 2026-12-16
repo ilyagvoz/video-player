@@ -635,13 +635,13 @@ def frame_stats(png):
 
 
 # A video's picture must keep moving: mpv's decoded frame is taken twice,
-# mid-clip (the frame the checks above judge) and once more at least
-# MOVE_GAP s of the clip later, and the two must differ. A file whose later
-# pictures are lost can still decode to a picture that never changes, and
-# play to its end: a Bink file zeroed after its first 4 KB, as a disk error
-# or an unfinished copy leaves it, shows the same picture from its third
-# frame on (FFmpeg reads a zeroed frame as a picture of its own, the same
-# every time), and passed every check above, which judge one picture alone.
+# MOVE_GAP s of the clip apart, late in the clip (see move_pair), and the
+# two must differ. A file whose later pictures are lost can still decode to
+# a picture that never changes, and play to its end: a Bink file zeroed
+# after its first 4 KB, as a disk error or an unfinished copy leaves it,
+# shows the same picture from its third frame on (FFmpeg reads a zeroed
+# frame as a picture of its own, the same every time), and passed every
+# check above, which judge one picture alone.
 # MOVE_GAP is longer than the gap between two pictures of any clip that
 # moves (the slowest, the variable frame rate MP4, shows 5 a second for a
 # while; the DVD clip 15).
@@ -651,6 +651,49 @@ MOVE_GAP = 0.3
 # of one decoded picture differ by 0; every moving sample clip by about 2%
 # or more (the 4K ones, whose moving parts are small in the picture).
 MOVE_SHARE = 0.003
+# Where the pair ends: no later than this share of the clip, as mpv shows
+# the last picture at 81-98% of every sample clip.
+MOVE_END = 0.8
+
+
+def move_pair(duration, bar, shot_pos):
+    """Where the two frames that must differ are taken: (base_at, later_at),
+    positions of the clip in seconds. base_at None: the pair starts at the
+    frame the checks above judge (taken at shot_pos) and the later one is
+    due at later_at; else the first is due at base_at, and the later one
+    MOVE_GAP after it.
+
+    Late in the clip: the pair ends at MOVE_END of it, so a copy whose
+    second half is lost is judged where the loss is. Taken early (0.3 s and
+    0.6 s), the pair passed copies of the Bink and Sega FILM samples zeroed
+    from half their bytes on: their first half moves as it should. A file
+    cut short (an interrupted download, with a lower share of its own to
+    play, "min_played": `bar`) holds less than its length says, so its end
+    comes that much sooner, in the same proportion to its bar as the run's
+    80% to the run's 75%: there the pair stays where it was (the truncated_*
+    samples end before a late pair, and would only say "not seen to move").
+    A clip too short for a late pair after the frame judged above (shot_pos)
+    gets the early one, ending no later than MOVE_END of the clip."""
+    end = duration * MOVE_END
+    late_base = end * min(1.0, bar / PLAYED_BAR) - MOVE_GAP - 0.05
+    if late_base > shot_pos + 0.05:
+        return late_base, None
+    return None, min(shot_pos + MOVE_GAP, end)
+
+
+def is_blank(mean, sd):
+    """A picture of this brightness and contrast (0-255, of its grey copy:
+    frame_stats) is black or blank, too dark or too flat, as a decoded
+    frame of any sample clip never is."""
+    return mean < 20 or sd < 8
+
+
+def blank_problem(png, what):
+    """A problem if the picture in `png` is black or blank (is_blank), else None."""
+    w, h, mean, sd = frame_stats(png)
+    if is_blank(mean, sd):
+        return f"{what} is black or blank (brightness {mean:.0f}, contrast {sd:.0f})"
+    return None
 
 
 def picture_change(png_a, png_b):
@@ -1095,8 +1138,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
     later_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".later.jpg"))
-    if os.path.exists(later_frame):
-        os.remove(later_frame)
+    base_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".base.jpg"))
+    for old in (later_frame, base_frame):
+        if os.path.exists(old):
+            os.remove(old)
     window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
     if os.path.exists(window_png):
         os.remove(window_png)
@@ -1155,7 +1200,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         ended_at = None       # when the app closed its player's connection
         gone = None           # when the file had surely ended (see file_gone)
         shot_taken = False
-        later_at = None       # where to take the frame MOVE_GAP after it
+        base_at = None        # where to take the first frame of a late pair (move_pair)
+        later_at = None       # where to take the frame MOVE_GAP after the pair's first
         hw_settled = False
         window_asked = None
         picture_at = None     # one-frame clip: when its picture was first seen
@@ -1269,9 +1315,23 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     txt = ipc.get("sub-text")
                     if txt:
                         r["subtitle_seen"] = txt
+                if base_at is not None and isinstance(pos, (int, float)) and pos >= base_at:
+                    # The first frame of a late pair (move_pair). Paused, so
+                    # the time it takes doesn't count as playing.
+                    base_at = None
+                    ipc.command("set_property", "pause", True)
+                    paused_at = time.monotonic()
+                    base_pos = ipc.get("time-pos")
+                    r["base_pos"] = base_pos if isinstance(base_pos, (int, float)) else float(pos)
+                    reply = ipc.command("screenshot-to-file", base_frame, "video")
+                    if reply.get("error") != "success":
+                        r["problems"].append(f"late screenshot failed: {reply.get('error')}")
+                    paused += time.monotonic() - paused_at
+                    ipc.command("set_property", "pause", False)
+                    later_at = r["base_pos"] + MOVE_GAP
                 if later_at is not None and isinstance(pos, (int, float)) and pos >= later_at:
-                    # The frame MOVE_GAP after the one judged above, to see
-                    # the picture move. Paused too, so the time it takes
+                    # The frame MOVE_GAP after the pair's first, to see the
+                    # picture move. Paused too, so the time it takes
                     # doesn't count as playing.
                     later_at = None
                     ipc.command("set_property", "pause", True)
@@ -1318,9 +1378,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     reply = ipc.command("screenshot-to-file", frame, "video")
                     shot_taken = True
                     if not clip.get("one_frame") and isinstance(r["shot_pos"], (int, float)):
-                        # No later than 80% of the clip: mpv shows the last
-                        # picture at 81-98% of every sample clip.
-                        later_at = min(r["shot_pos"] + MOVE_GAP, clip["duration"] * 0.8)
+                        base_at, later_at = move_pair(clip["duration"], min_played, r["shot_pos"])
                     if reply.get("error") != "success":
                         r["problems"].append(f"screenshot failed: {reply.get('error')}")
                     if SCREEN_GRAB:
@@ -1625,7 +1683,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             try:
                 w, h, mean, sd = frame_stats(frame)
                 r["frame"] = {"w": w, "h": h, "mean": round(mean, 1), "stddev": round(sd, 1)}
-                if mean < 20 or sd < 8:
+                if is_blank(mean, sd):
                     r["problems"].append(f"picture is black or blank (brightness {mean:.0f}, contrast {sd:.0f})")
                 # mpv's "video" screenshot is the decoded frame before
                 # rotation; the renderer turns it by video-params' rotate.
@@ -1640,17 +1698,31 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         elif not any(p.startswith("screenshot failed") for p in r["problems"]):
             r["problems"].append("no frame captured")
         if os.path.exists(frame) and not clip.get("one_frame"):
-            # The picture must move on from the frame judged above (MOVE_GAP).
+            # The picture must move on from the pair's first frame (MOVE_GAP):
+            # the frame judged above, or a late one (move_pair).
+            first, first_pos = frame, r.get("shot_pos")
+            if os.path.exists(base_frame):
+                first, first_pos = base_frame, r.get("base_pos")
             if not os.path.exists(later_frame):
                 # The file ended before the second frame was due: a busy
                 # machine that saw the clip late. Said, not failed.
                 r["move_unchecked"] = "the file ended before a second frame was taken"
             else:
                 try:
-                    change = picture_change(frame, later_frame)
-                    gap = (r.get("later_pos") or 0) - (r.get("shot_pos") or 0)
+                    change = picture_change(first, later_frame)
+                    gap = (r.get("later_pos") or 0) - (first_pos or 0)
                     r["picture_change"] = round(change, 4)
-                    if change >= MOVE_SHARE:
+                    # Late frames lost to zeros can decode black, or to one
+                    # flat colour, and so differ from a good frame before
+                    # them: a Sega SER copy zeroed from half its bytes on
+                    # went black there, and "moved".
+                    late_blank = [p for p in (
+                        blank_problem(first, f"the frame at {first_pos:.2f} s") if first == base_frame else None,
+                        blank_problem(later_frame, f"the frame at {(r.get('later_pos') or 0):.2f} s"))
+                        if p]
+                    if late_blank:
+                        r["problems"] += [f"the picture was lost later: {p}" for p in late_blank]
+                    elif change >= MOVE_SHARE:
                         pass
                     elif gap < MOVE_GAP - 0.01:
                         # Taken too close to tell (the clip's first frame
@@ -1659,7 +1731,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["move_unchecked"] = f"the two frames came only {gap:.2f} s of the clip apart"
                     else:
                         r["problems"].append(
-                            f"the picture stood still: the frames at {r['shot_pos']:.2f} s and "
+                            f"the picture stood still: the frames at {first_pos:.2f} s and "
                             f"{r['later_pos']:.2f} s are the same ({change:.2%} of it changed)")
                 except Exception as e:  # unreadable image
                     r["problems"].append(f"second frame unreadable: {e}")
