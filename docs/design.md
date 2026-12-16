@@ -314,7 +314,19 @@ opened video, is looked inside before it is listed: its first 64 bytes
 plainly another program's (all text, in UTF-8 or UTF-16, a ZIP, an
 Office file) leave it out, so a folder doesn't stop on a spreadsheet
 with "Can't play" (`media::looksLikeOtherAppsHead()`; the names in
-`sharedExtensions()`, `src/playlist/MediaFiles.cpp`). A file of 16 MB
+`sharedExtensions()`, `src/playlist/MediaFiles.cpp`). Under some names
+the other programs' files may be binary, and the media always starts
+with marks of its own: id Software's game music and Imago Orpheus songs
+(".imf"), ZeroC's interfaces and Ice Tracker songs (".ice"), Visual C++
+6's macros and DSIK modules (".dsm"), PlantUML's diagrams and WSD's DSD
+(".wsd"), Java's signature files and IRCAM sound (".sf"), Space
+Engineers' data and Bluetooth SBC (".sbc", and ".msbc"), Rosetta Stone's
+and Radical's game sound (".rsd"), PC Stitch's patterns and voice
+modems' PVF (".pvf"), Nintendo's game modules and Lego Mindstorms' sound
+(".rso"). There a folder's file is listed only where its first bytes are
+the media's, as the engines look for them (`media::headProvesMedia()`),
+which also leaves out the forms they can't play (an IRCAM file FFmpeg
+doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Picked by

@@ -106,6 +106,16 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // DigiBooster Pro (.dbm), General Digital Music (.gdm)
         "brstm", "bfstm", "bcstm", "vag", "ss2", "msf", "xwm", "xwma", "aud", "dss", "sds",
         "omg", "digi", "dbm", "gdm",
+        // more Amiga and DOS trackers: ProTracker 3.6 (.pt36), SoundTracker
+        // 2.6 (.st26), Ice Tracker (.ice), DSIK's RIFF modules (.dsm), Imago
+        // Orpheus (.imf); Japanese hi-res shops' DSD (.wsd); Minecraft's
+        // ComputerCraft speakers (.dfpwm); Lego Mindstorms NXT (.rso);
+        // Bluetooth sound as captured (.sbc, .msbc); raw G.722 (.722), IRCAM
+        // and NIST SPHERE under other names (.sf, .nist); voice modems'
+        // Portable Voice Format (.pvf); Radical Entertainment's game sound
+        // (.rsd); Quite OK Audio (.qoa)
+        "pt36", "st26", "ice", "dsm", "imf", "wsd", "dfpwm", "rso", "sbc", "msbc", "722", "sf",
+        "nist", "pvf", "rsd", "qoa",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -162,11 +172,19 @@ QString baseName(const QString &path);
 // "go.mod"; Musepack (.mpp) and a Microsoft Project plan; PS3 game sound
 // (.msf) and Thunderbird's mail folder summaries (Mork text, beside each
 // mail folder); astronomy cameras' SER video (.ser) and Java's serialized
-// objects. A folder's or neighbour's file under such a name is looked
+// objects. And the names whose media proves itself by its first bytes
+// (media::isProvedByItsHead()): .imf (id Software's game music), .ice
+// (ZeroC's and Icestudio's sources), .dsm (Visual C++ 6's macros), .wsd
+// (PlantUML's diagrams), .sf (Java's signature files), .sbc (Space
+// Engineers' game data), .rsd (Rosetta Stone's), .pvf (PC Stitch's
+// patterns), .rso (Nintendo's game modules), and .msbc (a capture with
+// its radio framing): there a file is media only where its first bytes
+// say so. A folder's or neighbour's file under such a name is looked
 // inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
-    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts", "mts", "mod", "mpp", "msf", "ser"};   // never destroyed, as above
+    static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts",  "mts", "mod", "mpp", "msf", "ser", "imf",
+                                                         "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso"};   // never destroyed, as above
     return set;
 }
 

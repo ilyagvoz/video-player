@@ -1704,6 +1704,216 @@ def wrap_nuv(out, tmp, fps=25, w=320, h=180):
         f.write(head + bytes(body))
 
 
+# ---- Added 16 December 2026, the ninth group --------------------------------------
+# ProTracker 3.6 (.pt36, Amiga, 1993-95): a ProTracker MOD wrapped in IFF
+# ("FORM", "MODL"): a VERS chunk ("PT3.61"), INFO (title, counts, volume,
+# tempo, flags, the date saved, the play time), CMNT (author, then lines of
+# 40 characters) and PTDT, the MOD itself. libopenmpt reads chunk sizes as
+# PT3.6 wrote them: header included, and 4 bytes more for the first chunk.
+# INFO's flag 0x100 is CIA timing at its tempo: 125 BPM, speed 6, so 25
+# rows last TRACKER_SECONDS; D00 ends the song.
+PT36_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def pt36_file():
+    def chunk(cid, data, extra=8):
+        return cid + struct.pack(">I", len(data) + extra) + data
+    vers = chunk(b"VERS", bytes(4) + b"PT3.61", extra=12)
+    # title; samples, orders, patterns; volume 64, tempo 125, CIA timing;
+    # saved 16 Dec 2026 12:00:00; play time 0:00:03.000
+    info = chunk(b"INFO", b"offered type test".ljust(32, b"\0")
+                 + struct.pack(">16H", 31, 1, 1, 64, 125, 0x100, 16, 12, 126, 12, 0, 0, 0, 0, 3, 0))
+    cmnt = chunk(b"CMNT", b"video player check".ljust(32, b"\0"))
+    body = b"MODL" + vers + info + cmnt + chunk(b"PTDT", _mod(31, b"M.K."))
+    return b"FORM" + struct.pack(">I", len(body)) + body
+
+
+# SoundTracker 2.6 (.st26, MnemoTroN) and Ice Tracker (.ice), Amiga, 1990:
+# a MOD's title and 31 sample headers, then an order count and a track
+# count and, in place of the order list, 128 patterns of four track
+# numbers: each channel plays a track of its own (64 rows of 4-byte MOD
+# cells), so one track can serve many patterns. The tag "MTN\0" or "IT10"
+# sits at 1464, then the tracks, then the samples. Speed 6, 125 BPM, D00
+# on channel 2: TRACKER_SECONDS.
+ICE_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def ice_file(magic):
+    head = b"offered type test".ljust(20, b"\0")
+    words = len(SINE8) // 2
+    head += struct.pack(">22sHBBHH", b"sine".ljust(22, b"\0"), words, 0, 64, 0, words)
+    head += struct.pack(">22sHBBHH", b"", 0, 0, 0, 0, 1) * 30
+    head += bytes([1, 3]) + bytes([0, 1, 2, 2]) + bytes(4 * 127)   # 1 pattern: tracks 0, 1 and the empty 2 twice
+    notes, brk = bytearray(), bytearray()
+    for row in range(64):
+        cell = bytearray(4)
+        if row < ROWS and row % 8 == 0:
+            period = PERIODS[row // 8]
+            cell[:] = bytes([period >> 8, period & 0xFF, 1 << 4, 0])
+        notes += cell
+        brk += bytes([0, 0, 0x0D, 0]) if row == ROWS - 1 else bytes(4)
+    return head + magic + bytes(notes) + bytes(brk) + bytes(256) + SINE8
+
+
+# DSIK's RIFF module (.dsm: Digital Sound Interface Kit, DOS games such as
+# Epic MegaGames' and Apogee's, 1994-96): a RIFF "DSMF" file of chunks, SONG
+# first (title, version, flags, counts, volumes, speed 6, 125 BPM, each
+# channel's panning, 128 orders), then INST (a sample's header and its
+# 8-bit signed sound) and PATT (packed rows: a byte saying which channel and
+# what follows, 0 ending a row). Every channel in the middle; D00 on channel
+# 2 ends the song after 25 rows: TRACKER_SECONDS.
+DSM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def dsm_file():
+    def chunk(cid, data):
+        return cid + struct.pack("<I", len(data)) + data
+    song = (b"offered type test".ljust(28, b"\0") + struct.pack("<HHHHHHHH", 0x0100, 0, 0, 0, 1, 1, 1, 4)
+            + bytes([64, 0x80 | 64, 6, 125]) + bytes([0x40] * 16) + bytes([0]) + bytes([0xFF] * 127))
+    pat = bytearray()
+    for row in range(64):
+        if row < ROWS and row % 8 == 0:
+            pat += bytes([0x80 | 0x40 | 0, 49 + NOTES[row // 8], 1])     # channel 1: note, instrument 1
+        if row == ROWS - 1:
+            pat += bytes([0x10 | 1, 0x0D, 0])                           # channel 2: D00
+        pat += b"\0"
+    # sample: looped, signed; volume 64; length, loop start and end; 8363 Hz
+    smp = (b"SINE.SMP".ljust(13, b"\0") + struct.pack("<HB", 0x03, 64)
+           + struct.pack("<IIIII", len(SINE8), 0, len(SINE8), 0, 8363) + b"sine".ljust(28, b"\0"))
+    body = (b"DSMF" + chunk(b"SONG", song) + chunk(b"INST", smp + SINE8)
+            + chunk(b"PATT", struct.pack("<H", len(pat) + 2) + pat))
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+# Imago Orpheus (.imf, DOS, 1994-96): a 576-byte header (title, counts,
+# speed 6, 125 BPM, master volume, amplification, "IM10", 32 channel
+# settings: two on, the rest off), 256 orders, patterns of packed rows
+# (as in DSM; notes as octave and semitone in a byte), then each
+# instrument ("II10": a note map, three envelopes, fade-out) with its
+# samples ("IS10" headers, 8-bit signed). U00 on channel 2: 25 rows,
+# TRACKER_SECONDS.
+IMF_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def imf_file():
+    chans = b"".join(bytes(12) + bytes([0, 0, 0x80, 0 if ch < 2 else 2]) for ch in range(32))
+    head = (b"offered type test".ljust(32, b"\0") + struct.pack("<HHHH", 1, 1, 1, 0) + bytes(8)
+            + bytes([6, 125, 64, 48]) + bytes(8) + b"IM10" + chans)
+    orders = bytes([0]) + bytes([0xFF] * 255)
+    pat = bytearray()
+    for row in range(ROWS):
+        if row % 8 == 0:
+            pat += bytes([0x20 | 0, 0x40 | NOTES[row // 8], 1])         # channel 1: C-5.., instrument 1
+        if row == ROWS - 1:
+            pat += bytes([0x40 | 1, 0x1E, 0])                          # channel 2: U00, pattern break
+        pat += b"\0"
+    ins = (b"sine".ljust(32, b"\0") + bytes(120) + bytes(8) + bytes(192) + bytes(24)
+           + struct.pack("<HH", 0, 1) + b"II10")
+    smp = (b"SINE.SMP".ljust(13, b"\0") + bytes(3) + struct.pack("<IIII", len(SINE8), 0, len(SINE8), 8363)
+           + bytes([64, 0x80]) + bytes(14) + bytes([0x01]) + bytes(5) + struct.pack("<HI", 0, 0) + b"IS10")
+    return head + orders + struct.pack("<HH", len(pat) + 4, ROWS) + bytes(pat) + ins + smp + SINE8
+
+
+# WSD (.wsd: the 1-bit Audio Consortium's DSD files, Japanese hi-res shops
+# and Korg's recorders): a 2048-byte big-endian header ("1bit", version
+# 1.1, where the text and the sound start, the play time, 2.8224 MHz,
+# channels, which speakers) with its text fields (title, composer and the
+# rest, space-filled) at 0x80, then DSD64 bytes, most significant bit
+# first, the channels interleaved byte by byte. g: generate_clips.
+def wsd_file(g, seconds, channels=2):
+    ch = g.pack_bits(g.dsd_bits(seconds), lsb_first=False)
+    h = bytearray(b" " * 0x800)
+    h[0:0x80] = bytes(0x80)
+    h[0:4] = b"1bit"
+    h[8] = 0x11
+    struct.pack_into(">II", h, 20, 0x80, 0x800)
+    struct.pack_into(">II", h, 32, int(seconds), g.DSD64)
+    h[44] = channels
+    struct.pack_into(">I", h, 48, 0x3 if channels == 2 else 0x1)
+    h[0x80:0x80 + 17] = b"offered type test"
+    return bytes(h) + bytes(b for byte in ch for b in (byte,) * channels)
+
+
+# Portable Voice Format (.pvf: mgetty's vgetty voice modems' answering
+# machine, its pvftools): "PVF1", a line of channels, rate and bits, then
+# big-endian signed samples. 8 kHz mono 16-bit, as a voice message.
+def pvf_file(seconds, rate=8000):
+    return b"PVF1\n1 %d 16\n" % rate + b"".join(struct.pack(">h", x) for x in _tone(rate, seconds))
+
+
+# Radical Entertainment's game sound (.rsd: The Simpsons Hit & Run,
+# Scarface, Prototype): "RSD" and a version digit, a codec tag, channels,
+# bits, rate, then the sound at 0x800. Version 4 "VAG " is PlayStation
+# ADPCM, the channels' 16-byte frames in turn, as the PS2 games hold it;
+# version 4 "PCM " is 16-bit little-endian PCM.
+def rsd_file(codec, seconds, rate=22050, tones=STEREO_TONES):
+    if codec == b"VAG ":
+        chans = [psx_adpcm(_tone(rate, seconds, freq, amp)) for freq, amp in tones]
+        data = b"".join(c[k:k + 16] for k in range(0, len(chans[0]), 16) for c in chans)
+    else:
+        chans = [_tone(rate, seconds, freq, amp) for freq, amp in tones]
+        data = b"".join(struct.pack("<h", c[i]) for i in range(len(chans[0])) for c in chans)
+    head = b"RSD4" + codec + struct.pack("<IIII", len(tones), 16, rate, 0)
+    return head.ljust(0x800, b"\0") + data
+
+
+# Quite OK Audio (.qoa, 2023: games, raylib, embedded players): "qoaf" and
+# the samples per channel, then frames of up to 5120 samples a channel: a
+# header (channels, rate, samples, size), each channel's predictor (4
+# history samples, 4 weights), then slices of 20 samples, a 64-bit word per
+# channel in turn: a 4-bit scale factor and twenty 3-bit steps. Each sample
+# is predicted from the 4 before it, and the weights learn as they go. No
+# free tool in Ubuntu writes it: encoded here as the reference encoder does
+# (its first weights, a scale factor for each slice picked by the error it
+# leaves), against FFmpeg's decoder (qoadec.c), whose table this rounds to.
+QOA_STEPS = [0.75, -0.75, 2.5, -2.5, 4.5, -4.5, 7, -7]
+QOA_DEQUANT = [[int(math.copysign(math.floor(abs(round(math.pow(s + 1, 2.75)) * b) + 0.5), b)) for b in QOA_STEPS]
+               for s in range(16)]
+
+
+def qoa_file(seconds, rate=44100, tones=STEREO_TONES):
+    chans = [_tone(rate, seconds, freq, amp) for freq, amp in tones]
+    n, nch = len(chans[0]), len(chans)
+    out = bytearray(b"qoaf" + struct.pack(">I", n))
+    lms = [([0, 0, 0, 0], [0, 0, -(1 << 13), 1 << 14]) for _ in chans]
+    last_sf = [0] * nch
+    for f0 in range(0, n, 5120):
+        flen = min(5120, n - f0)
+        slices = -(-flen // 20)
+        out += struct.pack(">BBHHH", nch, rate >> 16, rate & 0xFFFF, flen, 8 + 16 * nch + slices * 8 * nch)
+        for hist, weights in lms:
+            out += struct.pack(">4h4h", *hist, *weights)
+        for s0 in range(f0, f0 + flen, 20):
+            for c in range(nch):
+                x = chans[c][s0:min(s0 + 20, f0 + flen)]
+                best = None
+                # the scale factors near the last slice's: a tone's level
+                # changes slowly, and the error picks among them
+                for sf in range(max(0, last_sf[c] - 3), min(15, last_sf[c] + 3) + 1):
+                    hist, weights = list(lms[c][0]), list(lms[c][1])
+                    err, steps, table = 0, [], QOA_DEQUANT[sf]
+                    for v in x:
+                        pred = sum(w * h for w, h in zip(weights, hist)) >> 13
+                        q = min(range(8), key=lambda k: abs(v - pred - table[k]))
+                        y = max(-32768, min(32767, pred + table[q]))
+                        err += (v - y) ** 2
+                        if best is not None and err >= best[0]:
+                            break
+                        steps.append(q)
+                        delta = table[q] >> 4
+                        weights = [w - delta if h < 0 else w + delta for w, h in zip(weights, hist)]
+                        hist = hist[1:] + [y]
+                    else:
+                        best = (err, sf, steps, hist, weights)
+                _, sf, steps, hist, weights = best
+                lms[c], last_sf[c] = (hist, weights), sf
+                word = sf
+                for q in steps + [0] * (20 - len(steps)):
+                    word = (word << 3) | q
+                out += struct.pack(">Q", word)
+    return bytes(out)
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -2143,6 +2353,46 @@ def offered(g):
              ac="tracker music (libopenmpt)", data=dbm_file),
         dict(name="off_gdm", dur=GDM_SECONDS, file="off_gdm.gdm", container="General Digital Music module (.gdm, DOS games)",
              ac="tracker music (libopenmpt)", data=gdm_file),
+        # Added 16 December 2026, the ninth group: more names people's
+        # files carry
+        dict(name="off_pt36", dur=PT36_SECONDS, file="off_pt36.pt36", container="ProTracker 3.6 module (.pt36: IFF-wrapped MOD, Amiga)",
+             ac="tracker music (libopenmpt)", data=pt36_file),
+        dict(name="off_st26", dur=ICE_SECONDS, file="off_st26.st26", container="SoundTracker 2.6 module (.st26, MnemoTroN, Amiga)",
+             ac="tracker music (libopenmpt)", data=lambda: ice_file(b"MTN\0")),
+        dict(name="off_ice", dur=ICE_SECONDS, file="off_ice.ice", container="Ice Tracker module (.ice, Amiga)",
+             ac="tracker music (libopenmpt)", data=lambda: ice_file(b"IT10")),
+        dict(name="off_dsm", dur=DSM_SECONDS, file="off_dsm.dsm", container="DSIK module (.dsm: RIFF DSMF, DOS games)",
+             ac="tracker music (libopenmpt)", data=dsm_file),
+        dict(name="off_imf", dur=IMF_SECONDS, file="off_imf.imf", container="Imago Orpheus module (.imf, DOS)",
+             ac="tracker music (libopenmpt)", data=imf_file),
+        dict(name="off_wsd", file="off_wsd.wsd", container="WSD (.wsd: 1-bit Audio Consortium's DSD files)",
+             ac="DSD64, 1-bit 2.8224 MHz, stereo (written byte by byte)", data=lambda: wsd_file(g, g.SOUND_SECONDS)),
+        dict(name="off_dfpwm", file="off_dfpwm.dfpwm", container="raw DFPWM (.dfpwm: Minecraft's ComputerCraft speakers)",
+             ac="DFPWM1a, 48 kHz mono", args=sound(48000, "mono") + ["-c:a", "dfpwm", "-f", "dfpwm"]),
+        dict(name="off_rso", file="off_rso.rso", container="Lego Mindstorms sound (.rso: NXT bricks)",
+             ac="PCM 8-bit unsigned, 8 kHz mono", args=sound(8000, "mono") + ["-c:a", "pcm_u8", "-f", "rso"]),
+        dict(name="off_sbc", file="off_sbc.sbc", container="raw SBC (.sbc: Bluetooth A2DP sound as captured)",
+             ac="SBC, 44.1 kHz stereo, 328 kbit/s", args=sound(44100) + ["-c:a", "sbc", "-b:a", "328k", "-f", "sbc"]),
+        dict(name="off_msbc", file="off_msbc.msbc", container="raw mSBC (.msbc: Bluetooth wideband speech as captured)",
+             ac="mSBC, 16 kHz mono", args=sound(16000, "mono") + ["-c:a", "sbc", "-msbc", "1", "-f", "sbc"]),
+        dict(name="off_722", file="off_722.722", container="raw G.722, named .722", ac="G.722, 16 kHz mono",
+             args=sound(16000, "mono") + ["-c:a", "g722", "-f", "g722"]),
+        dict(name="off_sf", file="off_sf.sf", container="Berkeley/IRCAM/CARL sound file, named .sf (CSound, CARL)",
+             ac="PCM 16-bit, 44.1 kHz mono", args=sound(44100, "mono") + ["-c:a", "pcm_s16le", "-f", "ircam"]),
+        dict(name="off_nist", file="off_nist.nist", container="NIST SPHERE, named .nist", ac="PCM 16-bit, 16 kHz mono",
+             steps=[["ffmpeg"] + sound(16000, "mono") + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_sphere]),
+        dict(name="off_pvf", file="off_pvf.pvf", container="Portable Voice Format (.pvf: vgetty voice modems)",
+             ac="PCM 16-bit big-endian, 8 kHz mono (written byte by byte)", channel_peaks=TONE_PEAKS_MONO,
+             file_peaks=TONE_PEAKS_MONO, data=lambda: pvf_file(g.SOUND_SECONDS)),
+        dict(name="off_rsd", file="off_rsd.rsd", container="Radical Entertainment RSD4 (.rsd: PS2 games), PlayStation ADPCM",
+             ac="PlayStation ADPCM, 22 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: rsd_file(b"VAG ", g.SOUND_SECONDS)),
+        dict(name="off_rsd_pcm", file="off_rsd_pcm.rsd", container="Radical Entertainment RSD4 (.rsd: PC games), PCM",
+             ac="PCM 16-bit, 22 kHz mono (written byte by byte)", channel_peaks=TONE_PEAKS_MONO,
+             file_peaks=TONE_PEAKS_MONO, data=lambda: rsd_file(b"PCM ", g.SOUND_SECONDS, tones=((440, 12000),))),
+        dict(name="off_qoa", file="off_qoa.qoa", container="Quite OK Audio (.qoa: games, raylib)",
+             ac="QOA, 44.1 kHz stereo (encoded here)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: qoa_file(g.SOUND_SECONDS)),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

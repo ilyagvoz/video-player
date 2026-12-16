@@ -541,6 +541,45 @@ generator decodes the whole file once made and fails if a channel peaks
 more than 1.5 dB away. The app's own level reading ends before a file's
 last samples, so it caught that click in one run out of three.
 
+Added later on 16 December 2026: 16 more, each newly offered (Open dialog,
+folder reading, "Open with" on Windows and Mac) and each with a sample here
+(sound 3 s; the run played for 117 and 115 s with them, against 112 and
+112 s before, in Ubuntu 26.04 Docker with 10 lanes on 4 cores). With the
+app's sound off (`aid=no`) all 17 new samples fail. Each also played to
+its end, with its start and every channel's level as FFmpeg decodes the
+whole file, through the Windows build's pinned libmpv under Wine.
+
+| Audio-only | |
+|---|---|
+| Tracker music written byte by byte: ProTracker 3.6 (.pt36: a MOD in IFF chunks), SoundTracker 2.6 (.st26) and Ice Tracker (.ice: a track per channel), DSIK's RIFF modules (.dsm: Epic's and Apogee's DOS games), Imago Orpheus (.imf) | WSD (.wsd: the 1-bit Audio Consortium's DSD files, Japanese hi-res shops; DSD64 stereo, written byte by byte) |
+| Quite OK Audio (.qoa: games, raylib; encoded here, as Ubuntu's FFmpeg has no encoder for it) | Radical Entertainment's game sound (.rsd: RSD4 with PlayStation ADPCM in stereo, as the PS2 games hold it, and with PCM) |
+| Minecraft's ComputerCraft speakers (.dfpwm); Lego Mindstorms NXT (.rso) | Bluetooth sound as captured: SBC (.sbc) and wideband speech's mSBC (.msbc) |
+| Voice modems' Portable Voice Format (.pvf: vgetty) | Other names of offered types: raw G.722 (.722), IRCAM (.sf, 16-bit), NIST SPHERE (.nist) |
+
+Ten of these names are other programs' too (id Software's game music
+.imf, ZeroC's .ice, Visual C++ 6's .dsm, PlantUML's .wsd, Java's .SF,
+Space Engineers' .sbc, Rosetta Stone's .rsd, PC Stitch's .pvf,
+Nintendo's .rso; and .msbc captures with their radio framing): a folder
+lists such a file only where its first bytes are the media's
+(`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). In one folder with such files, every sample
+here that Ubuntu 24.04's FFmpeg makes (all but .qoa) was listed and
+played to its end (by hand, 16 December 2026).
+
+Tried and left out, as they play with a fault on both engines (the
+Windows build's libmpv and Linux's): raw H.261 (.h261), which FFmpeg reads
+at 25 pictures a second whatever the call's rate, so a 15-per-second clip
+played in 0.6 s of its 1 s; raw G.723.1 (.tco, .g723_1), half of a 3 s
+file played; Konami's .svag, Sony's .xvag and GENH files, PlayStation
+ADPCM that FFmpeg can't seek in, as .ss2 was before the app read it
+straight through (isPs2Stream()): mpv loses packets at their start (a
+stereo .svag with 2 KB interleave came out 0.33 s short, a stereo GENH
+with 4 KB interleave 0.65 s short, and a mono .xvag's start garbled, 0.5
+dB over its level); .vpk, of which mpv played nothing; and
+Capcom's .mca, whose last unfinished block FFmpeg itself drops (4 ms of
+3 s here, up to 9 ms in a real file). Raw aptX (.aptx, .aptxhd) holds no
+rate: FFmpeg takes 48 kHz, so a 44.1 kHz capture plays 9% fast.
+
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
