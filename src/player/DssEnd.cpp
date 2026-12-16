@@ -63,6 +63,9 @@ struct Stream {
     qint64 end = 0;
     QByteArray rewritten;   // the whole file as served, if reframed
     qint64 pos = 0;         // in `rewritten`
+    // setReadRateForTests(): bytes served since the first read, and when.
+    qint64 paced = 0;
+    std::chrono::steady_clock::time_point pacedFrom;
 };
 
 int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
@@ -74,8 +77,13 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
         return 0;
     qint64 want = std::min<qint64>(left, qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30)));
     if (const qint64 rate = g_readRate.load(std::memory_order_relaxed)) {
+        // Due when the drive would have given it, counted from the first
+        // read: a sleep that runs long (Windows' 15.6 ms ticks) is made up.
+        if (!s->paced)
+            s->pacedFrom = std::chrono::steady_clock::now();
         want = std::min<qint64>(want, 4096);
-        std::this_thread::sleep_for(std::chrono::microseconds(want * 1000000 / rate));
+        s->paced += want;
+        std::this_thread::sleep_until(s->pacedFrom + std::chrono::microseconds(s->paced * 1000000 / rate));
     }
     if (!s->rewritten.isEmpty()) {
         std::memcpy(buf, s->rewritten.constData() + at, size_t(want));

@@ -2643,8 +2643,10 @@ private slots:
                 .arg(readTo());
         };
         QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()), kTimeoutMs);
-        QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && std::abs(sound().toDouble() - kTarget) < 0.15,
-                                  qPrintable(where()), kTimeoutMs);
+        // Landed (a moment for mpv's report of the sound's time): a seek that
+        // went short has landed too, elsewhere, and fails here at once.
+        const auto landed = [&] { return sound().isValid() && std::abs(sound().toDouble() - kTarget) < 0.15; };
+        QVERIFY2(QTest::qWaitFor(landed, 2000), qPrintable(where()));
         qInfo("landed at %.3f s, %lld ms after the seek; mpv had read to %.1f s then", sound().toDouble(),
               clock.elapsed() - startedMs, readAtSeek);
     }
