@@ -13,8 +13,8 @@ generate_clips.py writes them, and checks:
   - with the offered samples: every main clip, control (the silent one too,
     which the check fails by its recorded sound's level; bar the still one
     and the two that freeze or go black halfway, whose picture this check
-    doesn't follow, and the silent-late one, whose late sound it doesn't
-    judge) and offered sample is played,
+    doesn't follow, and the silent-late and silent-end ones, whose late
+    sound it doesn't judge) and offered sample is played,
     once, in the manifest's order; each offered one, and only those, is marked; no FAIL;
     the counts line splits main and offered;
   - without them (a folder made without --offered): the main clips play, and
@@ -117,10 +117,11 @@ def main():
         full = {"clips": main_clips + off, "controls": controls, "skipped": []}
         # Not the controls whose picture only the Linux format check follows:
         # colour bars that never change, and a picture that freezes or goes
-        # black halfway; nor the one whose sound goes silent late, which only
-        # that check judges.
+        # black halfway; nor the ones whose sound goes silent late or before
+        # the end, which only that check judges.
         want = [c["name"] for c in main_clips + off + controls
-                if c.get("control") not in ("still", "still_late", "lost_late", "silent_late")]
+                if c.get("control") not in ("still", "still_late", "lost_late", "silent_late",
+                                                            "silent_end")]
         played, results, text = run_play(cw, full, tmp)
         expect(played == want, f"with the offered samples, all {len(want)} clips play once, in order ({len(played)})")
         expect(all(r["ok"] for r in results), "no FAIL when every offered sample is there: "
