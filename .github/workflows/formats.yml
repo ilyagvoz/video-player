@@ -16,13 +16,15 @@ name: Format playback
 #
 # Linux only, one job, about 2-3 minutes. The owner's rule for this
 # repository: no macOS or Windows runners (those runs are done on the owner's
-# own computers), and no workflow run may take more than 4 minutes in total
-# across its jobs. One job, because GitHub bills each job rounded up to a
-# whole minute. The clips play in ten lanes at once, each on a virtual
-# display of its own (playback is real-time, so the 4 cores are partly
-# idle): about 110 s for all ~364 of them (the audio-only ones last 3 s each,
-# see tests/formats/generate_clips.py, SOUND_SECONDS), instead of several
-# minutes one after another. The job's timeout is the hard cap.
+# own computers), and "never more than 4-5 minutes total per workflow run
+# across all jobs" (the owner's words). One job, because GitHub bills each
+# job rounded up to a whole minute. The clips play in ten lanes at once, each
+# on a virtual display of its own (playback is real-time, so the 4 cores are
+# partly idle): about 138 s for all 411 of them (the audio-only ones last 3 s
+# each, see tests/formats/generate_clips.py, SOUND_SECONDS), instead of
+# several minutes one after another. The job's timeout, 5 minutes, is the
+# hard cap (4 minutes until 16 December 2026: see the step that plays the
+# clips).
 
 on:
   push:
@@ -66,7 +68,7 @@ jobs:
   linux:
     name: Play formats on Linux
     runs-on: ubuntu-26.04
-    timeout-minutes: 4
+    timeout-minutes: 5
     env:
       APT_PACKAGES: >-
         qt6-base-dev libgl-dev libmpv-dev ninja-build
@@ -147,13 +149,17 @@ jobs:
           path: ~/apt-cache
           key: ${{ steps.debs.outputs.cache-primary-key }}
 
+      # The compiler cache's and the clips' names carry a version (-v2):
+      # raising both starts them empty, the slowest start this job can have
+      # (every clip made, every file compiled), to prove that it still ends
+      # in time. Both went to v2 on 16 December 2026 for that proof.
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-u2604-release-${{ github.sha }}
-          restore-keys: ccache-formats-u2604-release-
+          key: ccache-formats-u2604-release-v2-${{ github.sha }}
+          restore-keys: ccache-formats-u2604-release-v2-
 
       # The clips as an earlier run made them. They are made only from what
       # the key names: the two scripts that make them, the ready-made
@@ -170,7 +176,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+          key: format-clips-v2-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
@@ -234,20 +240,50 @@ jobs:
       # With the 411 clips of later still (16 more offered types), the same
       # Docker, 10 lanes on 4 cores, two runs each: 117 and 115 s, against
       # 112 and 112 s for the 394 before them.
-      # A lane still playing 3 min 40 s after the job began is stopped
+      # A lane still playing 4 min 40 s after the job began is stopped
       # (--stop-at), and the step fails naming it and the clip it was
-      # playing, with its log, inside the
-      # job's 4-minute cap and with time left to keep the results: each clip
-      # has a 60 s limit of its own, but many clips that each hang up to it
-      # would outrun the job. This step normally ends 2-3 min after the job
-      # began (the build before it takes 20-65 s, by how much of it the
-      # compiler cache holds), so 40 s or more before that stop.
+      # playing, with its log, inside the job's 5-minute cap and with time
+      # left to keep the results: each clip has a 60 s limit of its own, but
+      # many clips that each hang up to it would outrun the job.
+      #
+      # The stop was 3 min 40 s under a 4-minute cap until 16 December 2026.
+      # The lanes take about 138 s for the 411 clips of that day, whatever
+      # the caches hold (playback is real-time). What comes before them
+      # does not: 18 s with the clips and the compiled code cached, but on
+      # the first run after a change to what makes the clips, with many
+      # files to compile again (file types batch 9, run 49694504115), the
+      # step that makes the clips and builds the app took 74 s and the
+      # lanes began 83 s in; the stop cut five of them off on their last
+      # clip, every clip played until then passing. Making every clip (about
+      # 97 CPU-s) and compiling every file (about 130 CPU-s) both keep the 4
+      # cores busy: on 4 cores here, doing both at once took 61-70 s, and
+      # neither letting the compiler go first (clips made at a lower
+      # priority) nor letting the app's parts compile side by side gained
+      # anything. One more minute, within the owner's 4-5 minutes per run,
+      # gives such a start 60 s more; a run with its caches takes no longer.
+      #
+      # The step says how long before the stop the lanes ended ("room"),
+      # and warns under 40 s.
       - name: Play every clip in the app
         run: |
+          stop_at=$((VP_JOB_START + 280))
+          if [ "$(date +%s)" -ge "$stop_at" ]; then
+            echo "::error::Making the clips and building the app took the whole job's time: no time is left to play the clips."
+            exit 1
+          fi
+          echo "Lanes stop at $(date -d "@$stop_at" +%H:%M:%S), 4 min 40 s after the job began; they start $(( $(date +%s) - VP_JOB_START )) s after it."
+          rc=0
           python3 tests/formats/play_lanes.py --lanes 10 --clips clips \
-            --out results --lanes-dir lanes --stop-at "$((VP_JOB_START + 220))" -- \
+            --out results --lanes-dir lanes --stop-at "$stop_at" -- \
             --app build/bin/VideoPlayer --label Linux --screen-grab \
-            --mpv-option gpu-dumb-mode=yes
+            --mpv-option gpu-dumb-mode=yes || rc=$?
+          now=$(date +%s)
+          room=$((stop_at - now))
+          echo "Lanes ended $((now - VP_JOB_START)) s after the job began: room $room s before the stop."
+          if [ "$room" -lt 40 ]; then
+            echo "::warning::The lanes ended only $room s before their stop: a slow start (clips made and code compiled anew) or more clips leave a normal run little room."
+          fi
+          exit "$rc"
 
       - name: Results table
         if: always() && hashFiles('results/results.json') != ''

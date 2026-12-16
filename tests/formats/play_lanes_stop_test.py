@@ -3,7 +3,7 @@
 play_lanes.py --stop-at), run by ctest on Linux (each lane runs on a
 virtual display of its own, tests/tools/with-xvfb.sh, which needs Xvfb).
 
-CI's format check has a 4-minute cap on its whole job. Each clip has a
+CI's format check has a 5-minute cap on its whole job. Each clip has a
 limit of its own in play_clips.py, but many clips that each hang up to it
 would run the job into the cap, which ends it with no word on what hung.
 So play_lanes.py stops the lanes still playing at --stop-at and fails,
