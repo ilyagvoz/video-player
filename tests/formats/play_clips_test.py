@@ -1306,22 +1306,15 @@ def check_move_pair():
     base, later = play_clips.move_pair(0.5, PLAYED_BAR, 0.125)
     expect("a 0.5 s clip, too short for a late pair, gets the early one, by 80% of it",
            base is None and abs(later - 0.4) < 1e-9, f"{base}, {later}")
-    # A late frame lost to zeros decodes black (SER), or to one flat colour
-    # (DV: brightness 130, contrast 7): either fails, a real picture doesn't.
-    from PIL import Image
-    work = tempfile.mkdtemp(prefix="vp-play-clips-blank-")
-    try:
-        cases = {"black": Image.new("L", (64, 36), 0), "flat": Image.new("L", (64, 36), 130),
-                 "bars": Image.linear_gradient("L").resize((64, 36))}
-        said = {}
-        for name, im in cases.items():
-            path = os.path.join(work, name + ".jpg")
-            im.convert("RGB").save(path)
-            said[name] = play_clips.blank_problem(path, "the frame")
-        expect("a black late frame, and a flat one, are named as lost; a real picture is not",
-               said["black"] and said["flat"] and said["bars"] is None, repr(said))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    # A late frame lost to zeros decodes black (SER: brightness 0, contrast
+    # 0), or to one flat colour (DV: 130 and 7): either fails. The late
+    # frames of every good sample clip, in Ubuntu 26.04 Docker on 16
+    # December 2026: brightness 110 or more, contrast 55 or more. (Numbers,
+    # not pictures: CI's tests have no PIL.)
+    said = {n: play_clips.is_blank(m, sd) for n, (m, sd) in
+            {"black": (0, 0), "flat": (130, 7), "dark": (19, 60), "good": (110, 55)}.items()}
+    expect("a black late frame, a flat one and a dark one are taken as lost; the good samples' are not",
+           said == {"black": True, "flat": True, "dark": True, "good": False}, repr(said))
 
 
 def main():

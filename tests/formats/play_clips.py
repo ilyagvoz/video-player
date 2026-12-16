@@ -681,11 +681,17 @@ def move_pair(duration, bar, shot_pos):
     return None, min(shot_pos + MOVE_GAP, end)
 
 
+def is_blank(mean, sd):
+    """A picture of this brightness and contrast (0-255, of its grey copy:
+    frame_stats) is black or blank, too dark or too flat, as a decoded
+    frame of any sample clip never is."""
+    return mean < 20 or sd < 8
+
+
 def blank_problem(png, what):
-    """A problem if the picture in `png` is black or blank (too dark, or
-    too flat), as a decoded frame of any sample clip never is, else None."""
+    """A problem if the picture in `png` is black or blank (is_blank), else None."""
     w, h, mean, sd = frame_stats(png)
-    if mean < 20 or sd < 8:
+    if is_blank(mean, sd):
         return f"{what} is black or blank (brightness {mean:.0f}, contrast {sd:.0f})"
     return None
 
@@ -1677,7 +1683,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             try:
                 w, h, mean, sd = frame_stats(frame)
                 r["frame"] = {"w": w, "h": h, "mean": round(mean, 1), "stddev": round(sd, 1)}
-                if mean < 20 or sd < 8:
+                if is_blank(mean, sd):
                     r["problems"].append(f"picture is black or blank (brightness {mean:.0f}, contrast {sd:.0f})")
                 # mpv's "video" screenshot is the decoded frame before
                 # rotation; the renderer turns it by video-params' rotate.
