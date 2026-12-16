@@ -2104,6 +2104,10 @@ QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
 
 void MpvPlayer::countFramesIfNeeded(const QString &format)
 {
+    if (format == QLatin1String("dss")) {
+        countDictationLength();
+        return;
+    }
     const quint64 generation = m_fileGeneration;
     const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
     const bool avi = format.contains(QLatin1String("avi"));
@@ -2245,6 +2249,49 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
                 self->m_cutGrowthTimer->start();
                 self->holdAtDownloadEdgeIfWritten(writtenMsAgo);
             }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::countDictationLength()
+{
+    // FFmpeg tells a dictation's length only from its bitrate, if at all:
+    // up to 8.0 a guess from its size, right in SP but short in LP (27601 s
+    // for 28761 in an 8-hour recording); its newer reader (the Windows
+    // build's) none, 0.9 s at first, and then as far as mpv has read. mpv
+    // holds an hour and a half of it at a time (LocalStreams.h,
+    // kDictationHoldBytes), so a longer recording looked that long, and
+    // only a seek or playback carried the length on. Its blocks say how
+    // many frames it holds (dssend::countFrames()), and every reader takes
+    // that many, at the rate it says (mpv's track: SP's differs).
+    QPointer<MpvPlayer> self(this);
+    const QString path = m_currentFile;
+    const quint64 generation = m_fileGeneration;
+    if (path.contains(QLatin1String("://")))
+        return;
+    QThreadPool::globalInstance()->start([self, path, generation, live = m_liveGeneration] {
+        if (!QFileInfo(path).isFile())
+            return;
+        const std::optional<dssend::FrameCount> count
+            = dssend::countFrames(path, [&] { return live->load() == generation; });
+        if (!count) {
+            sayIfStopped(path, live->load(), generation);
+            return;
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, count = *count] {
+            if (!self || self->m_fileGeneration != generation || self->m_endLookKept)
+                return;
+            const bool sp = count.codec == dssend::kCodecSp;
+            double rate = self->getMpvProperty(QStringLiteral("current-tracks/audio/demux-samplerate")).toDouble();
+            if (!(rate > 0))
+                rate = sp ? 11025 : 8000;
+            const double s = double(count.frames) * (sp ? dssend::kSpFrameSamples : dssend::kLpFrameSamples) / rate;
+            if (std::abs(s - self->m_duration) <= std::max(0.5, self->m_duration * 0.01))
+                return;   // mpv's length is right already
+            qInfo("mpv: the dictation says it lasts %.1f s; its %lld frames last %.1f s", self->m_duration,
+                  count.frames, s);
+            self->m_dictationCounted = true;
+            self->setDurationOverride(std::max(s, self->m_position));
         }, Qt::QueuedConnection);
     });
 }
@@ -3034,8 +3081,10 @@ void MpvPlayer::readLengthNow()
 bool MpvPlayer::seekWaitsForReading(double seconds)
 {
     // As readLengthNow(): mpv's own length, of the file asked for, loaded.
-    if (!m_mpv || m_durationOverride >= 0 || m_durationEstimated || !m_fileWasLoaded || m_starting
-        || !readsStraightThrough())
+    // Or a dictation's, counted (countDictationLength()): mpv still seeks
+    // only among what it has read of it.
+    if (!m_mpv || (m_durationOverride >= 0 && !m_dictationCounted) || m_durationEstimated || !m_fileWasLoaded
+        || m_starting || !readsStraightThrough())
         return false;
     const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
     // Before what mpv still holds of the file's start, once it has let go
@@ -3962,6 +4011,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_bitrateTimer->stop();
         m_durationOverride = -1;
         m_durationEstimated = false;
+        m_dictationCounted = false;
         // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
         // as mpv says it is how far it has read (1 s or so at the start).
         // None until its pictures are counted (countFramesIfNeeded()); its

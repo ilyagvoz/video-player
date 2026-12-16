@@ -518,6 +518,9 @@ private:
     /// length is what is there (medialength::scanCutShort()), looked at in
     /// the background.
     void countCutShortLength();
+    /// A dictation's length, from the frames its blocks state, counted in
+    /// the background: it overrides mpv's where that is off.
+    void countDictationLength();
     /// Such a file still being written as it opened (a download, a copy)
     /// grows: looked at again (its size, then its frames), its length
     /// grows with it, and once it is whole, it has the length it states.
@@ -878,6 +881,7 @@ private:
     qint64 m_motionJpegQuickCountBytes = medialength::kMotionJpegQuickCountBytes;
     bool m_motionJpegCounted = true;
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
+    bool m_dictationCounted = false;  // m_durationOverride is a dictation's frames (countDictationLength())
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;

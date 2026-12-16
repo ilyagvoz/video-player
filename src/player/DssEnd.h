@@ -3,6 +3,9 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
+#include <optional>
+
 class QIODevice;
 struct mpv_handle;
 
@@ -82,7 +85,9 @@ struct mpv_handle;
 /// what it still holds opens the file again from its start, both out of
 /// sight (MpvPlayer::startReach()): with all of a recording of up to 6
 /// hours held, a seek back to the start of an 8-hour one after a seek near
-/// its end did nothing at all, the sound stuck where it was.
+/// its end did nothing at all, the sound stuck where it was. Its length is
+/// counted from its blocks (countFrames()), as mpv knows it only once it
+/// has read it through.
 ///
 /// Which files need it is decided as mpv opens them, on a thread of its own,
 /// never on the window's (LocalStreams.h). On Windows the stream opens the
@@ -142,6 +147,29 @@ bool isDssFile(const QString &path);
 
 /// soundEnd() of the file at `path`; -1 if it can't be read.
 qint64 soundEndOfFile(const QString &path);
+
+/// The frames of a DSS recording, as its block headers state them: as many
+/// as FFmpeg's newer reader takes from each block, and as the stream serves
+/// the older ones (soundEnd(), reframed()).
+struct FrameCount {
+    qint64 frames = 0;
+    int codec = kCodecSp;   ///< kCodecSp or kCodecLp
+};
+
+/// Samples in a frame: 264 in SP, 240 in LP (G.723.1). A frame lasts that
+/// over the rate FFmpeg's reader gives (SP: 11025 Hz up to 8.0, 11000 in the
+/// newer reader, so 23.9 or 24 ms; LP: 8000 Hz, 30 ms).
+constexpr int kSpFrameSamples = 264;
+constexpr int kLpFrameSamples = 240;
+
+/// The frames of the DSS file at `path`, every block header's count added
+/// up (framesStated()): the whole file is read, 64 KB at a time (6 MB an
+/// hour of SP, 3 MB of LP). Nothing if it isn't a DSS file of SP or LP,
+/// states no frame, states more than its blocks can hold (in SP, frames of
+/// 41 bytes; in LP, 4 bytes each on average), can't be read, or `goOn`
+/// said to stop (asked before each read). For the length mpv can't tell
+/// until it has read the file through (MpvPlayer::countDictationLength()).
+std::optional<FrameCount> countFrames(const QString &path, const std::function<bool()> &goOn);
 
 /// Registers the "vpdss" protocol on this mpv core (call once). False if
 /// libmpv refused.

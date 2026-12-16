@@ -2651,6 +2651,54 @@ private slots:
               clock.elapsed() - startedMs, readAtSeek);
     }
 
+    // A dictation's length, shown as it opens, is all of it: the frames its
+    // blocks state, at the rate FFmpeg's reader gives
+    // (MpvPlayer::countDictationLength()), though mpv holds only part of a
+    // long one. FFmpeg's own was a guess from its size, 4% short in LP, or
+    // in its newer reader (the Windows build's) as far as mpv had read: a
+    // recording longer than what mpv holds looked only that long.
+    void aLongDictationShowsItsWholeLengthAtOnce()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        localstreams::setDictationHoldForTests("4MiB", "1MiB");
+        const auto holdBack = qScopeGuard([] { localstreams::setDictationHoldForTests({}, {}); });
+        struct Case {
+            const char *name;
+            int codec;
+            int frames;   // writeLongDss()'s
+            int times;
+            int samples;  // a frame's
+        };
+        const Case cases[] = {{"SP", dssend::kCodecSp, 506, 100, dssend::kSpFrameSamples},   // 20 minutes
+                              {"LP", dssend::kCodecLp, 44, 909, dssend::kLpFrameSamples}};   // 20 minutes
+        for (const Case &c : cases) {
+            const QString path = dir.filePath(QStringLiteral("%1.dss").arg(QLatin1String(c.name)));
+            QVERIFY(writeLongDss(path, c.codec, c.frames, c.times));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            player.pause();
+            player.load(path);
+            const auto rate = [&] {
+                return player.getMpvProperty(QStringLiteral("current-tracks/audio/demux-samplerate")).toDouble();
+            };
+            QTRY_VERIFY_WITH_TIMEOUT(rate() > 0, kTimeoutMs);
+            const double whole = double(c.frames) * c.times * c.samples / rate();
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - whole) < 0.05,
+                                      qPrintable(QStringLiteral("%1: shown %2 s long, not %3 s")
+                                                     .arg(QLatin1String(c.name))
+                                                     .arg(player.duration())
+                                                     .arg(whole)),
+                                      kTimeoutMs);
+            const QVariantMap cache = player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
+            QVERIFY2(!cache.value(QStringLiteral("eof")).toBool()
+                         && cache.value(QStringLiteral("cache-end")).toDouble() < whole / 2,
+                     qPrintable(QStringLiteral("%1: mpv read to %2 s").arg(QLatin1String(c.name))
+                                    .arg(cache.value(QStringLiteral("cache-end")).toDouble())));
+        }
+    }
+
     // A dictation longer than what mpv holds of it (DssEnd.h: an 8-hour SP
     // recording held 6.2 hours) is played anywhere in it all the same. mpv
     // reads it straight through, never seeked in by FFmpeg, and holds only

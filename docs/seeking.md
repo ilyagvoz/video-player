@@ -119,7 +119,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   the one it replaces to end, nor its length to go (`swallowForReach()`).
   Another file or a stop meanwhile ends the reach. An 8-hour SP dictation:
   every seek landed in 0.8 s at most, one back to its start in 0.26 s (tst_player
-  `aDictationLongerThanWhatIsHeldSeeksAnywhere`).
+  `aDictationLongerThanWhatIsHeldSeeksAnywhere`). The length shown is all
+  of it from the start, counted from the frames its blocks state
+  (`countDictationLength()`): FFmpeg's was a guess from its size, 4% short
+  in LP, and in the Windows build's newer reader only as far as mpv had
+  read, so a recording looked as long as what mpv held, and no seek could
+  reach past that (`aLongDictationShowsItsWholeLengthAtOnce`).
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the
