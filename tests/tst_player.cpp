@@ -9901,10 +9901,15 @@ private slots:
     // long radio recording (longChainedOggSeekAsItLoadsWaitsForTheReading).
     // The seek is made once the player has heard the whole length, as the
     // file loads: before that it waited already, as one past the length.
+    // Each file is read as from a slow drive, whole in kReadMs: at full
+    // speed mpv had read up to 3,056 s of the xWMA as its length came (a
+    // median of 2,440 s, Ubuntu 24.04 on 4 cores), and a faster computer
+    // could read past the place, where the seek proves nothing.
     void longPs2AndXwmaSeekAsTheyLoadWaitForTheReading()
     {
         constexpr double kSeconds = 60 * 60;
         constexpr double kTarget = kSeconds - 10;
+        constexpr qint64 kReadMs = 2000;
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto le32 = [](quint32 v) {
@@ -9991,12 +9996,17 @@ private slots:
         for (const QString &path : {ps2, xwma}) {
             const QString name = QFileInfo(path).fileName();
             QCOMPARE(localstreams::routeFor(path).url, realaudio1::linearStreamUrl(path));
+            realaudio1::setReadRateForTests(QFileInfo(path).size() * 1000 / kReadMs);
+            const auto fullSpeed = qScopeGuard([] { realaudio1::setReadRateForTests(0); });
             MpvPlayer player(MpvPlayer::Mode::Headless);
             showLog(player);
             player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
             const auto timePos = [&] { return player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
-            // How far mpv had read as the seek was made, none if it wasn't.
+            // How far mpv had read as the seek was made, none if it wasn't,
+            // and when, from the load.
             std::optional<double> readThen;
+            qint64 seekMs = 0;
+            QElapsedTimer clock;
             QMetaObject::Connection once;
             once = connect(&player, &MpvPlayer::durationChanged, &player, [&](double length) {
                 if (length < kTarget)
@@ -10006,14 +10016,20 @@ private slots:
                                .toMap()
                                .value(QStringLiteral("cache-end"))
                                .toDouble();
+                seekMs = clock.elapsed();
                 player.seek(kTarget);
             });
             player.pause();
+            clock.start();
             player.load(path);
-            QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs);
-            QVERIFY2(readThen, qPrintable(name));
+            QVERIFY2(QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs), qPrintable(name));
+            qInfo("%s: the seek went %lld ms after the load, mpv had read to %.0f s", qPrintable(name), seekMs,
+                  *readThen);
             // Else mpv had read past the place: the seek proves nothing.
-            QVERIFY2(*readThen < kTarget - 60, qPrintable(QStringLiteral("%1: read to %2").arg(name).arg(*readThen)));
+            QVERIFY2(*readThen < kTarget - 60, qPrintable(QStringLiteral("%1: read to %2 s, %3 ms after the load")
+                                                              .arg(name)
+                                                              .arg(*readThen)
+                                                              .arg(seekMs)));
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
             QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos() - kTarget) < 0.15,
                                       qPrintable(QStringLiteral("%1: at %2, length %3")
@@ -10135,7 +10151,7 @@ private slots:
         QVERIFY(loaded.wait(kTimeoutMs));
         // (A wait by the clock: with mpv's pool kept, each look at the heap
         // takes about half a second.)
-        QTest::qWaitFor([&] { return heldMb() - before < held / 4; }, kTimeoutMs);
+        (void)QTest::qWaitFor([&] { return heldMb() - before < held / 4; }, kTimeoutMs);
         const qint64 left = heldMb() - before;
         QVERIFY2(left < held / 4, qPrintable(QStringLiteral("%1 MB of %2").arg(left).arg(held)));
 #endif
@@ -10183,7 +10199,7 @@ private slots:
             });
             player.pause();
             player.load(path);
-            QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs);
+            (void)QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs);
             return readThen;
         };
 

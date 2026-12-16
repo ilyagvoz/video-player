@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QString>
+#include <QtGlobal>
 
 class QIODevice;
 struct mpv_handle;
@@ -61,5 +62,13 @@ bool isStreamUrl(const QString &url);
 /// True if mpv opened `url` (its stream-open-filename) through
 /// linearStreamUrl(): mpv can seek only among what it has read of it.
 bool isLinearStreamUrl(const QString &url);
+
+/// For tests: from now on both streams serve at most `bytesPerSecond`, in
+/// pieces of 4 KB, as a slow drive does, so that how far mpv has read as a
+/// file loads is the test's to set, not the computer's (tst_player
+/// longPs2AndXwmaSeekAsTheyLoadWaitForTheReading: a fast computer read all
+/// of an hour of xWMA before its length came). For all players; 0, as the
+/// app has it: as fast as the file reads.
+void setReadRateForTests(qint64 bytesPerSecond);
 
 } // namespace realaudio1
