@@ -400,6 +400,51 @@ qint64 soundEndOfFile(const QString &path)
     return soundEnd(file);
 }
 
+std::optional<FrameCount> countFrames(const QString &path, const std::function<bool()> &goOn)
+{
+    QFile file;
+    if (!localstreams::openToRead(file, path, /*unbuffered=*/true) || file.isSequential())
+        return std::nullopt;
+    unsigned char head[4];
+    if (file.read(reinterpret_cast<char *>(head), 4) != 4 || (head[0] != 2 && head[0] != 3)
+        || std::memcmp(head + 1, "dss", 3) != 0)
+        return std::nullopt;
+    char codecByte = 0;
+    if (!file.seek(kCodecAt) || !file.getChar(&codecByte))
+        return std::nullopt;
+    FrameCount count;
+    count.codec = static_cast<unsigned char>(codecByte);
+    if (count.codec != kCodecSp && count.codec != kCodecLp)
+        return std::nullopt;
+    if (!file.seek(head[0] * kBlock))
+        return std::nullopt;
+    QByteArray chunk(int(kBlock * 128), Qt::Uninitialized);
+    qint64 payload = 0;
+    for (bool more = true; more;) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        // Whole blocks, so that each read starts at a block's header.
+        qint64 got = 0;
+        while (got < chunk.size()) {
+            const qint64 n = file.read(chunk.data() + got, chunk.size() - got);
+            if (n < 0)
+                return std::nullopt;
+            if (n == 0)
+                break;
+            got += n;
+        }
+        more = got == chunk.size();
+        for (qint64 at = 0; at + kBlockHeader <= got; at += kBlock) {
+            count.frames += framesStated(reinterpret_cast<const unsigned char *>(chunk.constData() + at));
+            payload += std::min(kBlock, got - at) - kBlockHeader;
+        }
+    }
+    const bool fits = count.codec == kCodecSp ? count.frames * 41 <= payload + 82 : count.frames * 4 <= payload + 24;
+    if (count.frames <= 0 || !fits)
+        return std::nullopt;
+    return count;
+}
+
 bool registerProtocol(mpv_handle *mpv)
 {
     return mpv_stream_cb_add_ro(mpv, kProtocol, nullptr, streamOpen) >= 0;

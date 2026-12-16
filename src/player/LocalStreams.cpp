@@ -56,6 +56,14 @@ constexpr uint64_t kOnPreloadedHook = 2;
 // Route::holdAll: kHoldAllBytes.)
 constexpr char kWholeFileReadahead[] = "86400";
 
+// What Olympus dictation is held with (Route::holdBytes) in place of
+// kDictationHoldBytes, if not empty: tests change it
+// (setDictationHoldForTests()), and routeFor() reads it off the window's
+// thread.
+std::mutex g_dictationHoldMutex;
+QByteArray g_dictationHold;
+QByteArray g_dictationHoldBack;
+
 enum class WeakSuffix { None, Avr, Vdr };
 
 // The names of weaklyFoundFormat()'s files.
@@ -118,6 +126,13 @@ void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
 
 } // namespace
 
+void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back)
+{
+    const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
+    g_dictationHold = ahead;
+    g_dictationHoldBack = back;
+}
+
 Route routeFor(const QString &path, const std::function<bool()> &goOn)
 {
     Route route;
@@ -134,6 +149,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.url = dssend::streamUrl(path);
         route.readWhole = true;
         route.holdAll = true;
+        // Less than other files held whole: a long recording is reached
+        // wherever it is asked for all the same (kDictationHoldBytes).
+        const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
+        route.holdBytes = g_dictationHold.isEmpty() ? QByteArray(kDictationHoldBytes) : g_dictationHold;
+        route.holdBackBytes = g_dictationHoldBack.isEmpty() ? QByteArray(kDictationHoldBackBytes) : g_dictationHoldBack;
     } else if (ra144fix::isRealMediaFileName(path)) {
         // RealAudio's old format (".ra" 0xfd) can't be seeked in, and a
         // newer mpv's first seek in it lost its sound (RealAudio1.h).
@@ -797,9 +817,12 @@ void OnLoad::run()
                     }
                     holdsAll = route.holdAll;
                     if (route.holdAll) {
-                        mpv_set_property_string(m_client, "file-local-options/demuxer-max-bytes", kHoldAllBytes);
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-max-bytes",
+                                                route.holdBytes.isEmpty() ? kHoldAllBytes
+                                                                          : route.holdBytes.constData());
                         mpv_set_property_string(m_client, "file-local-options/demuxer-max-back-bytes",
-                                                kHoldAllBackBytes);
+                                                route.holdBackBytes.isEmpty() ? kHoldAllBackBytes
+                                                                              : route.holdBackBytes.constData());
                         mpv_set_property_string(m_client, "file-local-options/demuxer-donate-buffer", "yes");
                     }
                     if (route.crop.isValid())
