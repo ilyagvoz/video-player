@@ -504,7 +504,16 @@ shows at least three new pictures and then lands exactly, a click seeks once, th
 shows the target at once and never jumps back, a drag shows pictures and
 lands on the handle; and, with loose limits, that a single exact press takes
 less than 4 s; and that a held key's repeats ask for keyframe seeks, not
-exact ones. `tst_player` checks that exact seeks land in an MPEG-TS
+exact ones. It also checks a held key's pacing from the player's own seek
+log, which no busy machine changes: each seek that can go is sent in the
+very call that handles the key, or the picture it waited for, before the
+player handles anything else (`SeekPacing` in `tst_seek.cpp`). One such
+wait is made to happen on any machine: the picture of the fourth press's
+seek is held back until the fifth press has come. A count of pictures
+can't do this: a player that sent each waiting seek 300 ms after the
+picture passed it in 9 runs of 24 on a busy machine, and in every run on a
+quiet one, where no seek waits; the pacing check failed it in every run.
+`tst_player` checks that exact seeks land in an MPEG-TS
 (`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
 target-while-seeking position, and the AVI frame count (`noindex.avi`).
 In a few milliseconds it checks that a skip to 1 s in a 6 s IMA ADPCM WAV
@@ -600,3 +609,15 @@ seek's picture is the last such frame since the restart before, if every
 request is answered by then; otherwise it is the next one the widget
 draws. A widget that ignores mpv's requests while paused, or repaints
 without drawing mpv's frame, fails both checks.
+
+A held key still "landed" 15-20 s short now and then on a busy machine
+(100 s for 120 s, 80 s for 95.7 s: the keyframe picture before the
+target), and the seek log again showed the player right: the burst's
+exact seek was sent and run by mpv every time, but the test had stopped
+waiting before it landed. It waited a fixed 300 ms after the key was let
+go for the window's 250 ms timer to send that seek, then for no seek to
+run, then for 800 ms without a new picture. On a busy machine the timer
+fired after the 300 ms, when the last keyframe seek was already done, and
+the exact seek, from the keyframe 20 s back, took longer than 800 ms. The
+test now waits until the player has asked for that exact seek
+(`isKeyframeSeek()` false) and it is done.

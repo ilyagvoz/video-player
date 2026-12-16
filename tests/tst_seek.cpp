@@ -33,6 +33,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSlider>
@@ -46,6 +47,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <mutex>
 
 namespace {
 
@@ -202,6 +204,140 @@ private:
     bool m_pixels = false;
     int m_restarts = 0;
     bool m_soundOnly = false;
+};
+
+/// Checks the player's own pacing of a burst of seeks (a held key), from
+/// its seek log (vp.seek, MpvPlayer.cpp; docs/seeking.md), in a way no
+/// busy machine can change.
+///
+/// Each repeat of a held key asks for a keyframe seek. The player sends it
+/// to mpv at once, or, while a keyframe seek still runs, keeps it waiting
+/// until that seek's picture is there and sends it with that picture
+/// (MpvPlayer::seekTo(), endSeek()). Either way it goes in the very call
+/// that handles the key or the picture: the player never goes back to its
+/// event loop while a seek that could go is still held back. One that
+/// paced its seeks more slowly (300 ms after each keyframe picture, or
+/// leaving a waiting seek for the next repeat) does. On a busy machine,
+/// where every picture comes late anyway, no count of pictures told that
+/// apart from a sound player (300 ms more passed 10 runs in 12), and the
+/// slower pacing is just what someone scrolling through a film there
+/// sees. Here it fails every time, at the first seek it holds back.
+///
+/// Each log line that leaves a seek to go now (one asked for and not told
+/// to wait; a picture, or a wait given up, with a seek waiting behind it)
+/// posts a check to the event loop. It fails if, by the time it runs, no
+/// seek has been sent (or dropped as passed, or told to wait for something
+/// else) since. Lines that close one: "sent", "not made", "waits for".
+class SeekPacing
+{
+public:
+    SeekPacing()
+    {
+        // The log is off unless asked for (QT_LOGGING_RULES): on for this
+        // check, and then kept out of the test's output.
+        m_shown = QLoggingCategory("vp.seek", QtInfoMsg).isDebugEnabled();
+        if (!m_shown)
+            QLoggingCategory::setFilterRules(QStringLiteral("vp.seek.debug=true"));
+        m_clock.start();
+        const std::lock_guard<std::mutex> lock(s_mutex);
+        s_self = this;
+        m_previous = qInstallMessageHandler(&SeekPacing::handle);
+    }
+    ~SeekPacing()
+    {
+        qInstallMessageHandler(m_previous);
+        {
+            const std::lock_guard<std::mutex> lock(s_mutex);
+            s_self = nullptr;
+        }
+        if (!m_shown)
+            QLoggingCategory::setFilterRules(QString());
+    }
+
+    int sent() const { return m_sent; }
+    /// Seeks that waited for a keyframe seek's picture and went with it.
+    int waited() const { return m_waited; }
+    /// The longest time from a picture with a seek waiting behind it to
+    /// that seek sent (ms): about 0 when it goes with the picture.
+    qint64 longestWaitMs() const { return m_longestWaitMs; }
+    /// The log lines after which the player went back to its event loop
+    /// with a seek held back, and how long until it went (ms).
+    const QStringList &faults() const { return m_faults; }
+
+private:
+    enum class Open { None, Asked, Waiting };
+
+    static void handle(QtMsgType type, const QMessageLogContext &context, const QString &message)
+    {
+        QtMessageHandler previous = nullptr;
+        bool swallow = false;
+        {
+            const std::lock_guard<std::mutex> lock(s_mutex);
+            if (s_self) {
+                previous = s_self->m_previous;
+                if (qstrcmp(context.category, "vp.seek") == 0 && QThread::currentThread() == qApp->thread()) {
+                    s_self->line(message);
+                    swallow = !s_self->m_shown;
+                }
+            }
+        }
+        if (previous && !swallow)
+            previous(type, context, message);
+    }
+
+    // The player's own words (MpvPlayer.cpp, lcSeek).
+    void line(const QString &text)
+    {
+        const qint64 now = m_clock.elapsed();
+        const bool waitingGoes = text.contains(QLatin1String("the waiting seek goes"));
+        const bool closes = text.contains(QLatin1String(" sent: "))
+                            || (text.contains(QLatin1String("not made")) && !waitingGoes)
+                            || text.contains(QLatin1String("waits for the file's first picture"))
+                            || text.contains(QLatin1String("waits for mpv to read"));
+        if (text.contains(QLatin1String(" sent: ")))
+            ++m_sent;
+        if (closes && m_open != Open::None) {
+            if (m_open == Open::Waiting) {
+                ++m_waited;
+                m_longestWaitMs = std::max(m_longestWaitMs, now - m_openAt);
+            }
+            if (m_late)
+                m_faults.last() += QStringLiteral(" (it went %1 ms later)").arg(now - m_openAt);
+            m_open = Open::None;
+            m_late = false;
+        }
+        const bool asked = text.contains(QLatin1String(" asked: ")) && !text.contains(QLatin1String("not made"))
+                           && !text.contains(QLatin1String("waits for the running keyframe seek"));
+        if (!waitingGoes && !asked)
+            return;
+        m_open = waitingGoes ? Open::Waiting : Open::Asked;
+        m_openAt = now;
+        m_openLine = text;
+        m_late = false;
+        const quint64 serial = ++m_serial;
+        QMetaObject::invokeMethod(qApp, [serial] {
+            const std::lock_guard<std::mutex> lock(s_mutex);
+            if (s_self && s_self->m_serial == serial && s_self->m_open != Open::None && !s_self->m_late) {
+                s_self->m_late = true;
+                s_self->m_faults << s_self->m_openLine.trimmed();
+            }
+        }, Qt::QueuedConnection);
+    }
+
+    inline static std::mutex s_mutex;
+    inline static SeekPacing *s_self = nullptr;
+    QtMessageHandler m_previous = nullptr;
+    bool m_shown = false;
+    QElapsedTimer m_clock;
+    Open m_open = Open::None;
+    qint64 m_openAt = 0;
+    QString m_openLine;
+    bool m_late = false;
+    quint64 m_serial = 0;
+    int m_sent = 0;
+    int m_waited = 0;
+    qint64 m_longestWaitMs = 0;
+    QStringList m_faults;
 };
 
 double median(QList<double> v)
@@ -510,19 +646,40 @@ private:
     /// ends it (the key's comes 250 ms after the last press) to finish, and
     /// then for the pictures to stop. On a slow file that seek decodes for
     /// seconds without a new picture, so quiet alone doesn't mean done.
+    ///
+    /// Not just for no seek to run 300 ms on: on a busy machine the
+    /// window's 250 ms timer came later than that, the burst's last
+    /// keyframe seek was done by then, and the exact seek, sent a moment
+    /// later from the keyframe up to 20 s back, took longer than `quietMs`.
+    /// The keyframe picture before it was then read as the landing, 15-20 s
+    /// short (100 s for 120 s, 80 s for 95.7 s): 22 runs in 128 of the
+    /// held-key test beside 15 other copies, six CPU hogs and a build. In
+    /// all 22 the seek log shows the exact seek sent, and run by mpv, after
+    /// the test had stopped waiting. Until the player has asked for that
+    /// exact seek it says the newest seek is a keyframe one
+    /// (isKeyframeSeek()).
     Picture settle(int quietMs)
     {
         QTest::qWait(300);
-        (void)QTest::qWaitFor([&] { return !m_window->player()->isSeeking(); }, 30000);
+        MpvPlayer *player = m_window->player();
+        (void)QTest::qWaitFor([&] { return !player->isKeyframeSeek() && !player->isSeeking(); }, 30000);
         return m_watch->waitSettled(quietMs);
     }
 
     /// The key held down for `holdMs`, repeating every `repeatMs` as a
     /// keyboard does, then let go.
+    /// With `holdPress` > 0, mpv's playback-restarts are held back
+    /// (MpvPlayer::holdPlaybackRestartsForTests()) from just before that
+    /// press until just after the next: the seek running when that next
+    /// press comes shows its picture only then, as on a machine where a
+    /// keyframe seek takes longer than a repeat, so that press waits for it
+    /// on any machine, idle or busy (SeekPacing has a wait to check).
     Result keyHeld(const QString &name, Qt::Key key, double step, double from, int holdMs,
-                   bool paused = false, int repeatMs = 33)
+                   bool paused = false, int repeatMs = 33, int holdPress = 0)
     {
         Result r{QFileInfo(m_window->player()->currentFile()).fileName(), name};
+        MpvPlayer *player = m_window->player();
+        auto letGo = qScopeGuard([&] { player->holdPlaybackRestartsForTests(false); });
         startAt(from);
         if (paused) {
             // Paused, every press counts from where the last one went, so
@@ -541,22 +698,36 @@ private:
         qint64 lastPress = m_watch->now();
         // A keyboard waits ~500 ms, then repeats every `repeatMs` whether or
         // not the app keeps up: presses it was too busy for arrive late, in
-        // a burst, as they would from the system's queue.
-        while (m_watch->now() - t0 < holdMs) {
-            QTest::qWait(5);
-            const qint64 due = 1 + std::max<qint64>(0, (m_watch->now() - t0 - 500) / repeatMs + 1);
-            while (presses < due && m_watch->now() - t0 >= 500) {
+        // a burst, as they would from the system's queue, and all before the
+        // key goes up, at `holdMs`. However late this loop runs, the count
+        // is the same: 1 + (holdMs - 501) / repeatMs + 1. (Counting by the
+        // time of a late pass, a busy machine went to 22-28 presses for 21,
+        // the target past the file's end.)
+        auto pressDue = [&](qint64 at) {
+            const qint64 held = std::min<qint64>(at - t0, holdMs - 1);
+            const qint64 due = held < 500 ? 1 : 1 + (held - 500) / repeatMs + 1;
+            while (presses < due) {
                 const qint64 sinceLast = m_watch->now() - lastPress;
                 lastPress = m_watch->now();
+                if (presses + 1 == holdPress)
+                    player->holdPlaybackRestartsForTests(true);
                 press(key, Qt::NoModifier, true);
                 ++presses;
+                if (presses == holdPress + 1)
+                    player->holdPlaybackRestartsForTests(false);
                 // A repeat that comes soon after the one before is a burst
                 // (the first comes 500 ms after the press, as a single
                 // press would; so may one after this machine stalled).
-                if (sinceLast < 150 && !m_window->player()->isKeyframeSeek())
+                if (sinceLast < 150 && !player->isKeyframeSeek())
                     ++r.exactRepeats;
             }
+        };
+        while (m_watch->now() - t0 < holdMs) {
+            QTest::qWait(5);
+            pressDue(m_watch->now());
         }
+        pressDue(t0 + holdMs);
+        player->holdPlaybackRestartsForTests(false);
         const qint64 up = m_watch->now();
         release(key);
         QList<Picture> during;
@@ -811,8 +982,29 @@ private slots:
         // inside the 120 s file, so the landing is still exact and not the
         // file's end; one every 50 ms is still a burst to the app
         // (kSeekBurstMs, 200 ms).
-        const Result r = keyHeld(QStringLiteral("Right held 1.5 s, paused"), Qt::Key_Right, 5, 5, 1500, true, 50);
+        //
+        // But a count of pictures can't tell a player that paces its seeks
+        // too slowly from a busy machine: one that sent each waiting seek
+        // 300 ms after the keyframe picture before it passed 9 runs in 24
+        // beside 7 other copies, a build and four CPU hogs, and every run on
+        // a machine with little else to do, where no seek waits. So the
+        // pacing itself is checked too, from the player's seek
+        // log (SeekPacing): every seek that can go goes in the call that
+        // handles the key or the picture. The fourth press's picture is held
+        // back until the fifth press has come (keyHeld()), so at least that
+        // one waits for a keyframe picture on any machine; on a busy one,
+        // many do.
+        SeekPacing pacing;
+        const Result r = keyHeld(QStringLiteral("Right held 1.5 s, paused"), Qt::Key_Right, 5, 5, 1500, true, 50, 4);
         report(r);
+        qInfo("pacing: %d seeks sent; %d waited for a keyframe seek's picture and went %lld ms after it at most",
+              pacing.sent(), pacing.waited(), pacing.longestWaitMs());
+        QVERIFY2(pacing.sent() >= 3, "the seek log shows no seeks sent: have its words changed (MpvPlayer.cpp, lcSeek)?");
+        QVERIFY2(pacing.waited() >= 1,
+                 "a repeat that came while a keyframe seek ran didn't wait for its picture (or the seek log's words changed)");
+        QVERIFY2(pacing.faults().isEmpty(),
+                 qPrintable(QStringLiteral("the player went back to its event loop with a seek it could send held back, after: ")
+                            + pacing.faults().join(QStringLiteral("; "))));
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
         QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
         QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");

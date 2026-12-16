@@ -1003,10 +1003,12 @@ if(VP_UI_TESTS)
     set_tests_properties(tst_mixed_folder PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox")
 
-    # tst_seek times how fast the picture follows keys and drags, and waits
-    # a fixed 300 ms after a key is let go for the app's last exact seek
+    # tst_seek times how fast the picture follows keys and drags. It waited
+    # a fixed 300 ms after a key was let go for the app's last exact seek
     # (250 ms later). Beside the other tests (ctest -j on CI's 2 cores) that
     # seek came late every time, so it runs without them (vp_quiet_tests).
+    # It now waits for the app to ask for that seek (settle()), but its
+    # counts of pictures still want a quiet machine.
 
     # tst_seek's key tests again, the way they go on a Mac whose Terminal
     # stays in front: the window shown without being activated and made
