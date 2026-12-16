@@ -149,6 +149,23 @@ WINE_FDS_NOTE = ("open files not judged under Wine: the Wine process's descripto
                  "and about 20 more; its Windows handles are judged instead")
 
 
+def moved_on_before_key(events, t_key, slack=0.05):
+    """When N is pressed as a file ends by itself, the list moves on by
+    itself, and a press that lands before the next file plays is that same
+    move, by the player's design (MainWindow::playNext(),
+    movingOnByItself()). events: mpv's events since the file began to play,
+    as (t, event). The time of that file's own end (end-file, reason eof or
+    error) if it came before the key (slack: the time an event takes to
+    reach the soak) and the next file wasn't playing yet at the key; else
+    None. N's own change ends the file with reason "stop", which never
+    counts, however soon after the key it comes (on Linux about 40 ms)."""
+    for t, e in events:
+        if e.get("event") == "end-file" and e.get("reason") in ("eof", "error") and t <= t_key + slack:
+            played = [u for u, f in events if f.get("event") == "playback-restart" and t < u < t_key]
+            return None if played else t
+    return None
+
+
 def handles_not_judged(rows):
     """Under Wine, open files are left to the handles: a run whose handle
     count couldn't be read (the helper's probe failed) must say that
@@ -721,7 +738,6 @@ def main():
                 fault("stuck", "the player ended (exit %s)" % app.returncode)
                 break
             i += 1
-            t_path = now()
             try:
                 path = ipc.get("path")
             except TimeoutError:
@@ -754,16 +770,15 @@ def main():
                 t0 = now()
                 extra["focus"] = x.key(wid, "n")
                 trigger = "N"
-                # A short file may end while the person reaches for N: the
-                # list moves on by itself, and a press that lands while the
-                # file that ended is still on screen is that same move, by
-                # the player's design (MainWindow::playNext(),
-                # movingOnByItself()). Timed from the key, the switch would
-                # then run on to the end of the next file (seconds, past
-                # --limit for a long one): time it from the file's own end.
-                moved = [t for t, _ in ipc.since(t_path, "start-file") if t <= t0 + 0.05]
-                if moved:
-                    t0 = moved[0]
+                # A short file may end while the person reaches for N, and
+                # the press is then that same move (moved_on_before_key()).
+                # Timed from the key, the switch would run on to the end of
+                # the next file (seconds, past --limit for a long one): time
+                # it from the file's own end, as a file that ends by itself.
+                time.sleep(0.1)   # an end just before the key reaches the soak
+                ended = moved_on_before_key(ipc.since(last_restart), t0)
+                if ended is not None:
+                    t0 = ended
                     trigger = "end, N pressed as the list moved on"
             elif act == "previous":
                 time.sleep(rng.uniform(0.2, 0.6))

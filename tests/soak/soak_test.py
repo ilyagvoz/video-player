@@ -148,6 +148,42 @@ class GrowthVerdict(unittest.TestCase):
         self.assertTrue(soak.handles_not_judged(gone)[0].startswith("handles not judged"))
         self.assertEqual(soak.handles_not_judged(gone[:90]), [])   # too short for either anyway
 
+    def test_ns_own_file_change_is_timed_from_the_key(self):
+        # On Linux N's own change follows the key by about 40 ms: it ends
+        # the file with reason "stop", and is N's switch, not a move-on.
+        key = 100.0
+        ev = [(key + 0.040, {"event": "end-file", "reason": "stop"}),
+              (key + 0.042, {"event": "start-file"}),
+              (key + 0.120, {"event": "playback-restart"})]
+        self.assertIsNone(soak.moved_on_before_key(ev, key))
+        self.assertIsNone(soak.moved_on_before_key([], key))
+
+    def test_n_pressed_as_the_list_moved_on_is_timed_from_the_files_end(self):
+        key = 100.0
+        # The file ended before the key and the next one wasn't playing yet
+        # (under Wine a file opens in 0.2-0.5 s): the press is that move.
+        ev = [(key - 0.30, {"event": "end-file", "reason": "eof"}),
+              (key - 0.29, {"event": "start-file"}),
+              (key + 0.20, {"event": "playback-restart"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.30)
+        # An end that reached the soak just after the key still counts.
+        ev = [(key + 0.02, {"event": "end-file", "reason": "eof"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key + 0.02)
+        # A file that couldn't play ends with "error": the list moves on too.
+        ev = [(key - 0.1, {"event": "end-file", "reason": "error"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.1)
+
+    def test_n_pressed_after_the_next_file_plays_is_its_own_switch(self):
+        key = 100.0
+        ev = [(key - 1.0, {"event": "end-file", "reason": "eof"}),
+              (key - 0.9, {"event": "start-file"}),
+              (key - 0.6, {"event": "playback-restart"}),
+              (key + 0.04, {"event": "end-file", "reason": "stop"})]
+        self.assertIsNone(soak.moved_on_before_key(ev, key))
+        # An end long after the key isn't the file the person saw end.
+        ev = [(key + 0.5, {"event": "end-file", "reason": "eof"})]
+        self.assertIsNone(soak.moved_on_before_key(ev, key))
+
     def test_wine_paths(self):
         self.assertEqual(soak.win_path("/a/b c.mp4"), "Z:\\a\\b c.mp4")
         self.assertEqual(soak.linux_path("Z:\\a\\b c.mp4"), "/a/b c.mp4")
