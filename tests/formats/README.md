@@ -546,7 +546,8 @@ Windows build's libmpv and Linux's): raw H.261 (.h261), which FFmpeg reads
 at 25 pictures a second whatever the call's rate, so a 15-per-second clip
 played in 0.6 s of its 1 s; raw G.723.1 (.tco, .g723_1), half of a 3 s
 file played; Konami's .svag, Sony's .xvag and GENH files, PlayStation
-ADPCM with no time stamps (as .ss2): mpv loses packets at their start (a
+ADPCM that FFmpeg can't seek in, as .ss2 was before the app read it
+straight through (isPs2Stream()): mpv loses packets at their start (a
 stereo .svag with 2 KB interleave came out 0.33 s short, a stereo GENH
 with 4 KB interleave 0.65 s short, and a mono .xvag's start garbled, 0.5
 dB over its level); .vpk, of which mpv played nothing; and
