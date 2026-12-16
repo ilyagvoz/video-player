@@ -353,6 +353,15 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME wine_checks_offered_types
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_offered_clips_test.py")
         set_tests_properties(wine_checks_offered_types PROPERTIES TIMEOUT 60)
+        # Every Wine start after build-and-test.sh (scripts/wine/run.sh,
+        # stress.sh, check-upgrade.sh) keeps that script's fonts, and lets
+        # Wine settle its font list first after a start without them, in
+        # which the app has grown to many GB (scripts/wine/fonts.sh): the
+        # scripts read, and run.sh run with stand-ins for wine and
+        # wineserver. About a second.
+        add_test(NAME wine_runs_keep_fonts
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_fonts_test.py")
+        set_tests_properties(wine_runs_keep_fonts PROPERTIES TIMEOUT 60)
     endif()
     # The long-playlist soak's verdict (tests/soak/soak.py, run by hand: see
     # tests/soak/README.md): a warm-up that levels off passes; memory, open
