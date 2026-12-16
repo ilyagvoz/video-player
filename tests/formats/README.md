@@ -184,6 +184,84 @@ same scripts run on the owner's own computers (see "Run it yourself").
      quiet passes once it gets loud. The app's volume and mute act after the
      measure, so the player must also not be muted or at volume 0. A level
      never measured fails too;
+   - its sound **is still heard late in the clip**: that peak is the
+     loudest moment since the file opened, so a copy whose sound is lost
+     after its first moments (zeros from some byte on, as a disk error or
+     an unfinished copy leaves a file) peaked loud before the loss and
+     passed. Zeros decode to silence, or, for 8-bit, mu-law and A-law PCM,
+     DSD and most ADPCM (the game sound), to one flat level that nobody
+     hears, which the peak counts as loud. A second `astats` follows the
+     first (`@vplate`, its numbers started anew with each block the
+     decoder gives), so `af-metadata/vplate` is the block decoded last. From
+     60% of the clip on (of a file cut short, that share of its own bar),
+     the check reads it every round until a block is heard: its peak above
+     -60 dB and not one flat level (some step between two samples). A clip
+     whose every block from there is silent or flat fails, its sound "went
+     silent late". The decoder runs ahead of what plays, never behind, so
+     a block read at a position is from there or later. A clip whose sound
+     ends early by design names that time (`sound_ends`: the MIDI clips,
+     whose notes end at 2 s of 3; the IAMF sample with an output gain, a
+     0.5 s tone): it is judged from 0.6 s before it, or not late at all.
+     A clip so short that no position past that point is read before it
+     ends is not judged late, with a warning. Measured in Ubuntu 26.04
+     Docker on 16 December 2026, against the check before it:
+
+     | Copies (each played whole by the app) | Passed before | Pass now |
+     |---|---|---|
+     | 405 sound clips, zeroed from half their bytes on | 62 | 5 |
+     | 356 sound clips, zeroed after their first 4 KB | 57 | 6 |
+     | 127 videos with sound, their sound silenced from 30% on (picture as it was) | 121 | 0 |
+     | Batch 12's 16 new samples (pull request #486), zeroed from half / after 4 KB | 8 / 4 | 0 / 0 |
+     | The clips and controls themselves, two runs each (with batch 12's types) | all 462 | all 463 (the new control fails, as it must) |
+     | 48 good sound files: fading out over the whole clip or its second half, fading to silence at 70%, a pause from 50% to 80%, a -50 dB tone, 0.2-0.5 s long; WAV, MP3, AAC, Opus, FLAC, Vorbis | 48 | 48 |
+
+     Those that still pass decode zeros to a loud buzz, not to silence
+     (G.722, GSM), or keep their sound past 80% of the clip (4 KB of
+     low-rate GSM or RealAudio 14.4). The rule read one value, once, on
+     each good clip (all were heard at the first read), so it cost the
+     lanes nothing that shows: with batch 12's types, 74.6 and 75.9 s
+     against 75.2 and 75.5 s for the check before it, runs alternated (18
+     lanes, 4 cores; before batch 12, 78.7, 76.6, 73.9 and 73.0 s against
+     76.4, 73.2 and 75.6 s). A read that finds no level (as the file ends between a
+     round's position and its read) is no block; three such, and none
+     with a level, fail as never measured;
+   - its sound **is heard to near its end**: the rule above asks for one
+     heard block from 60% on, so a copy whose sound is lost after that
+     (silenced from 70% or 80% of the clip, zeros from 75% of its bytes)
+     passed. So once a clip is heard late, the check reads the block
+     decoded last on every round to the end, and keeps the run of reads
+     after the last heard one that were all silent or flat. If that silent
+     end began before 85% of the clip (`SOUND_TO_END`; of a short clip,
+     0.15 s before its end if that is earlier; of a file cut short, that
+     share of its own bar), with two reads or more, the clip fails: its
+     sound "stopped before the end". The decoder runs 0.02-0.12 s ahead of
+     what plays, so a silent end shows a little before it begins: copies
+     silenced from 80% showed theirs from 75-80% of their length. A clip
+     whose sound ends early by design (`sound_ends`) is judged from 0.6 s
+     before that end, as above. A file whose sound fades to silence at 70%
+     and then holds silence to its end fails like a lost one: nothing in
+     the sound tells the two apart, so such a sample would name its
+     `sound_ends`. Of the 458 samples, only the MIDI ones (by design) show
+     a silent end at all. Measured in Ubuntu 26.04 Docker on 16 December
+     2026, 18 lanes, against the check before it (each played whole by the
+     app; three runs, the last held to 2 cores, the same each time):
+
+     | Copies | Passed before | Pass now |
+     |---|---|---|
+     | Sound silenced from 70% and from 80%: WAV, 8-bit and mu-law WAV, IMA ADPCM, MP3, AAC, Opus, FLAC, Vorbis, AC-3, ALAC, WavPack (3 s), and WAV, MP3, AAC, Opus, FLAC, Vorbis at 1, 2 and 10 s, MP3, AAC, Opus at 60 s | 58 of 66 | 0 |
+     | Videos with sound (H.264 with AAC, VP9 with Opus; 2 and 10 s), sound silenced from 70% and 80% | 8 of 8 | 0 |
+     | WAV, 8-bit and mu-law WAV and IMA ADPCM, zeros from 75% and from 85% of their bytes | 8 of 8 | 0 |
+     | The clips and controls themselves | all 465 | all 466 (the new control fails, as it must) |
+     | Good files: a pause from 50% to 75%, a fade over the whole clip or its second half, -55 dB from 60%, speech-like bursts that end in silence at 90%, silence from 92%, 0.25 and 0.4 s long, a fade over 0.4 s and over the second half of 1 s (12 sound types; no -55 dB in 8-bit WAV, which can't hold it); a -50 dB mono tone, quiet pink noise, a 10 s file fading over its last 2 s, a 60 s one with a pause from 30 to 45 s (4 types) | all but tiny WavPack | all but tiny WavPack |
+     | A fade to silence at 70%, then silence (WAV, MP3, AAC, Opus) | 4 of 4 | 0 |
+
+     The tiny WavPack files (0.25 and 0.4 s) fail now and then, before and
+     after this rule alike: their level is never measured at all. Good
+     files' silent ends began at 86.7% of their length at the earliest
+     (the bursts), lost copies' at 82.7% at the latest (zeros from 85% of
+     the bytes). The lanes took 71.9, 71.9 and 72.0 s against 72.1 and
+     72.2 s for the check before it (4 cores), and 108 s held to 2 cores,
+     every clip passing;
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
@@ -214,8 +292,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
      at 80% of it (`move_pair` in play_clips.py), and at least 0.3% of a
      128x128 copy of the picture must have changed brightness by 16 of 255
      or more (`LATE_GAP`, `MOVE_SHARE`); neither of the two may be black or
-     flat. Every moving sample changes by about 2% or more (the 4K ones
-     least, their moving parts being small); two pictures of one frame, by
+     flat. If the two are the same, frames are taken on, each new one the
+     clip shows, until one has moved on, and one must have by 0.3 s after
+     the first (`further_after`): a file stored at 25 frames a second
+     whose picture changes only 5 times a second (each picture repeated
+     for 0.2 s) can show one picture in both frames of the pair, though it
+     plays fine, while a picture that froze stays the same. Every moving
+     sample changes by about 2% or more (the 4K ones least, their moving
+     parts being small); two pictures of one frame, by
      0. A file whose later pictures are lost can decode to one picture that
      never changes, or to black, and still play to its end: the Bink
      sample zeroed after its first 4 KB (a disk error, an unfinished copy)
@@ -249,7 +333,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Six **controls** must fail every time: an all-black video (it must be
+   Eight **controls** must fail every time: an all-black video (it must be
    caught by the window check), a video of colour bars that never change
    (bright, with sound and the right shape: it must be caught by the check
    that the picture moves), two videos that move for their first half and
@@ -258,7 +342,11 @@ same scripts run on the owner's own computers (see "Run it yourself").
    a picture lost later, black; every frame taken earlier is good, so if
    the late pair or its black check stops working, they pass, and the run
    fails), a 3 s WAV of digital silence (it plays to
-   its end, decoded, and must be caught by the sound level check below) and
+   its end, decoded, and must be caught by the sound level check below), a
+   3 s WAV of a tone for 1 s, then silence (it must be caught by the check
+   that the sound is still heard late, not by its peak), a 3 s WAV of a
+   tone for 2.1 s, then silence (heard late, it must be caught by the check
+   that the sound is heard to near its end) and
    a text file named `.mp4` (the app must report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
 4. **Report.** A Markdown table goes into the job summary and the

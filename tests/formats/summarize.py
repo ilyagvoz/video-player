@@ -57,7 +57,7 @@ def main():
              f"{len(fmt_names)} sample files ({n_video} video, {len(fmt_names) - n_video} audio-only), "
              "each played to the end in the real app. " + " · ".join(totals), ""]
     if n_ctrl:
-        lines += [f"Plus {n_ctrl} controls (a black video, still ones, ones that freeze or go black halfway, a silent sound file, a text file named .mp4) that must fail; "
+        lines += [f"Plus {n_ctrl} controls (a black video, still ones, ones that freeze or go black halfway, a silent sound file, ones that go silent after 1 s and after 2.1 s of 3, a text file named .mp4) that must fail; "
                   "✅ on a control row means it failed as expected, proving the checks work.", ""]
     if missing:
         lines += [f"**No results from: {', '.join(missing)}** (that job failed before playing anything, or played no clip).", ""]

@@ -37,6 +37,14 @@ A clip passes when all of these hold:
     the app's sound output peaks above AUDIBLE_PEAK (-60 dB), measured on
     the way to that output (LEVEL_FILTER), and the app's player is not
     muted or at volume 0,
+  * its sound is still heard late in the clip: from late_sound_at() on
+    (60% of it), a block of what the decoder gives peaks above
+    AUDIBLE_PEAK and is not one flat level (LATE_FILTER), so a copy whose
+    sound is lost after its first moments fails,
+  * its sound is heard to near its end: once heard late, it may not stand
+    silent or flat from before sound_end_at() (85% of the clip) to the end
+    of what played (end_silence_problems), so a copy whose sound is lost at
+    70% or 80% of it fails too,
   * for a surround sample that lists each channel's level (the IAMF 5.1
     ones, and the IAMF one whose base layer asks for an output gain): every
     channel reaches the output, each at its own level (channel_problems;
@@ -136,9 +144,83 @@ CHANNEL_PEAK_SLACK = 1.5
 # peaks between -23 and -5 dB (all 310 with sound, on Ubuntu 24.04 and
 # 26.04, 15 December 2026); a file of digital silence peaks at -inf.
 AUDIBLE_PEAK = -60.0
+# The sound must still be heard late in the clip, not only at its start.
+# The peak above is the loudest moment since the file opened, so a copy
+# whose sound is lost after its first moments (zeros from some byte on, as
+# a disk error or an unfinished copy leaves a file) peaked loud before the
+# loss, and passed. Zeros decode to silence, or, for 8-bit, mu-law and
+# A-law PCM, DSD and most ADPCM (game sound: THP, ADX, Yamaha), to one flat
+# level that nobody hears, held at up to full scale, which the peak counts
+# as loud.
+#
+# So a second measure follows the first in the same chain (LATE_FILTER):
+# astats again, its numbers started anew with each block the decoder gives
+# (reset=1), so af-metadata/vplate is the block decoded last: its peak, and
+# the largest step between two of its samples (Max_difference, 0 for a
+# flat level). From late_sound_at() on, the watch reads it every round
+# until a block is heard (peak above AUDIBLE_PEAK, not flat); a clip whose
+# every block read from there was silent or flat fails: its sound "went
+# silent late". The decoder runs ahead of what plays, never behind, so a
+# block read at position p is from p or later, and once the decoder has
+# reached the end it stays the file's last block. Measured on Ubuntu 26.04
+# with all 405 sound clips, 16 December 2026 (tests/formats/README.md):
+# copies zeroed from half their bytes on, 62 passed before and 5 now;
+# zeroed after their first 4 KB, 57 and 6. Those left decode zeros to a
+# loud buzz, not to silence (G.722, GSM), or keep their sound past 80% of
+# the clip (4 KB of low-rate GSM or RealAudio 14.4). Every good clip is
+# heard there.
+LATE_LABEL = "vplate"
+LATE_PROPERTY = "af-metadata/" + LATE_LABEL
+LATE_FILTER = (f"@{LATE_LABEL}:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none"
+               ":measure_overall=Peak_level+Max_difference]")
+LATE_STEP_KEY = "lavfi.astats.Overall.Max_difference"
+# Where the late sound is judged from: this share of the clip (of a file
+# cut short, that share of what its own bar asks, as for the late picture
+# pair: move_pair). Copies zeroed from half their bytes on go silent near
+# half their length. A clip whose sound ends early by design names that
+# time, in seconds, as "sound_ends" (MIDI: its notes end at 2 s of 3, and
+# the synthesizer's release dies away by about 2.3 s; the IAMF sample with
+# an output gain: a 0.5 s tone, then silence): its sound is judged from
+# SOUND_END_SLACK before that, or not late at all if that is no later than
+# the clip's start.
+LATE_SOUND = 0.6
+SOUND_END_SLACK = 0.6
+# A read that finds no level (af-metadata/vplate unavailable) is no block:
+# one can come as the file ends, between a round's position and its read.
+# This many, with no level read at all, and the late level was never
+# measured, which fails, as for the level since the start.
+LATE_UNMEASURED_FAIL = 3
+# The sound must still be heard near the clip's end. The rule above stops
+# reading once one block is heard from 60% on, so a copy whose sound is
+# lost after that (silenced from 70% or 80% of the clip, zeros from 75% of
+# its bytes) passed. So the watch reads the block decoded last on every
+# round to the end, and keeps the run of reads, after the last heard one,
+# that were all silent or flat: the sound's silent end. One that began
+# before sound_end_at() (SOUND_TO_END of the clip), with END_QUIET_READS
+# reads or more, fails: its sound "stopped before the end".
+#
+# The decoder runs ahead of what plays (0.02-0.12 s measured, Ubuntu 26.04,
+# 16 December 2026), so a silent end is seen a little before it begins: a
+# copy silenced from 80% shows one from 75-80% of its length (2, 3, 10 and
+# 60 s; 1 s: 70-75%), and the end of a fade to digital silence is seen up
+# to that lead before the file's end. Measured there, with every block read
+# from 60% to the end: of the 458 samples none had a silent end but the
+# MIDI ones, whose sound ends by design ("sound_ends", which moves the line
+# to the same time as for the rule above); good files with 8% of silence at
+# their end, or speech-like bursts, showed one from 86-91% of their length.
+# A file whose sound ends well before its end by design, a fade to silence
+# at 70% and then nothing, fails as a lost one does: nothing tells the two
+# apart; such a sample names its "sound_ends". A clip so short that the
+# lead is a large share of it is judged from END_LEAD before its end, if
+# that is earlier.
+SOUND_TO_END = 0.85
+END_LEAD = 0.15
+# A silent end of fewer reads is not judged (one read can be the file's
+# last block, read as the file ends).
+END_QUIET_READS = 2
 BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
                 "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no",
-                LEVEL_FILTER]
+                LEVEL_FILTER + "," + LATE_FILTER]
 
 
 def sound_peak(level):
@@ -151,6 +233,39 @@ def sound_peak(level):
     except (TypeError, ValueError):
         return None
     return None if peak != peak else peak   # NaN: none
+
+
+def late_sound_at(clip, bar):
+    """Where, in seconds of the clip, its sound must still be heard from
+    (LATE_SOUND, and the clip's "sound_ends"), for a clip played to `bar`
+    of its length; None if it isn't judged late."""
+    at = clip["duration"] * LATE_SOUND * min(1.0, bar / PLAYED_BAR)
+    if clip.get("sound_ends") is not None:
+        at = min(at, float(clip["sound_ends"]) - SOUND_END_SLACK)
+    return at if at > 0 else None
+
+
+def sound_end_at(clip, bar):
+    """Where, in seconds of the clip, a silent end may begin at the
+    earliest (SOUND_TO_END, END_LEAD, and the clip's "sound_ends"), for a
+    clip played to `bar` of its length; None if no end is judged."""
+    length = clip["duration"] * min(1.0, bar / PLAYED_BAR)
+    at = min(length * SOUND_TO_END, length - END_LEAD)
+    if clip.get("sound_ends") is not None:
+        at = min(at, float(clip["sound_ends"]) - SOUND_END_SLACK)
+    return at if at > 0 else None
+
+
+def late_level(level):
+    """(peak, flat) of the block that af-metadata/vplate measured last (a
+    value of mpv's, see LATE_FILTER): its peak in dB, or None if it holds
+    none, and whether it is one flat level (no step between two samples)."""
+    peak = sound_peak(level)
+    try:
+        flat = float(level.get(LATE_STEP_KEY)) == 0.0
+    except (AttributeError, TypeError, ValueError):
+        flat = False
+    return peak, flat
 
 
 def channel_peaks(level):
@@ -658,11 +773,20 @@ MOVE_END = 0.8
 # 1 s clip (most samples) at 0.6 s, not 0.45 s, and a copy whose picture
 # freezes from 0.6 s on is still caught (with MOVE_GAP, 4 of 5 copies that
 # froze from 0.6 s passed). The later frame is taken once mpv's position,
-# the time of the picture it shows, has passed the first by LATE_GAP, so
-# it is always a newer picture, however slow the clip's frame rate (the
-# VFR clips' 5 and 7.5 a second too). Every moving sample changed by
-# 1.5% or more in 0.15 s (Ubuntu 26.04 Docker, 16 December 2026, the 448
-# clips and controls), against 1.7% in 0.3 s.
+# the time of the frame it shows, has passed the first by LATE_GAP, so it
+# is always a newer frame, however slow the clip's frame rate (the VFR
+# clips' 5 and 7.5 a second too). Every moving sample changed by 1.5% or
+# more in 0.15 s (Ubuntu 26.04 Docker, 16 December 2026, the 448 clips and
+# controls), against 1.7% in 0.3 s.
+# A newer frame need not be a newer picture: a file stored at 25 frames a
+# second whose picture changes 5 times a second (an animation or slide show
+# made at a low rate, then saved at a fixed one) repeats each picture for
+# 0.2 s, and both frames of the pair can show the same one: copies of the
+# 119 1 s and 2 s video samples made so (FFmpeg -vf fps=5,fps=<the file's
+# own rate>) failed as "stood still" in 61 of 119 (Ubuntu 26.04 Docker,
+# 16 December 2026). So when the two late frames are the same, frames are
+# taken on, each new one the clip shows, until one has moved on from the
+# pair's first, or until MOVE_GAP after it (see further_after).
 LATE_GAP = 0.15
 
 
@@ -694,6 +818,30 @@ def move_pair(duration, bar, shot_pos):
     return None, min(shot_pos + MOVE_GAP, end)
 
 
+def further_after(base_pos, last_pos, change):
+    """After a late pair whose two frames are the same: the position (s of
+    the clip) after which the next frame is taken, or None to take no more.
+    `last_pos` is where the last frame taken was (the pair's second, then
+    each further one), `change` how much of it differs from the pair's
+    first (base_pos), as picture_change says (None: couldn't be measured).
+    Frames are taken on, each new one the clip shows, until one has moved
+    on (MOVE_SHARE), or one is MOVE_GAP or more after the pair's first:
+    by then every clip that moves shows a new picture, however long each is
+    repeated (at least every 0.3 s in every sample, the VFR clips' 5 a
+    second too: see MOVE_GAP), and a picture that froze is still the same.
+    Each new frame, not one MOVE_GAP on: that one was the last frame of a
+    1 s clip (0.92 s) in most of those copies at 5 pictures a second, and
+    one copy ended before it was taken. Taken frame by frame, every copy
+    had moved on within 0.22 s of the pair's first, in one or two frames,
+    also with two CPU hogs running. A clip that ends first keeps the
+    verdict of the last frame taken."""
+    if change is not None and change >= MOVE_SHARE:
+        return None
+    if last_pos is None or last_pos >= base_pos + MOVE_GAP - 1e-6:
+        return None
+    return last_pos
+
+
 def is_blank(mean, sd):
     """A picture of this brightness and contrast (0-255, of its grey copy:
     frame_stats) is black or blank, too dark or too flat, as a decoded
@@ -707,6 +855,14 @@ def blank_problem(png, what):
     if is_blank(mean, sd):
         return f"{what} is black or blank (brightness {mean:.0f}, contrast {sd:.0f})"
     return None
+
+
+def frame_change(png_a, png_b):
+    """picture_change, or None if either picture can't be read."""
+    try:
+        return picture_change(png_a, png_b)
+    except Exception:
+        return None
 
 
 def picture_change(png_a, png_b):
@@ -1108,6 +1264,61 @@ def heard(r, ipc):
     return bool(peaks) and max(peaks) > AUDIBLE_PEAK
 
 
+def late_silence_problems(r):
+    """Why a clip heard at its start can't be heard late (see LATE_FILTER):
+    every block read from r["late_at"] on was silent or flat. Each starts
+    "its sound went silent late" or "its sound level late". A clip whose
+    sound was never read there (the file ended first, as a busy machine can
+    see it) is said, not failed (r["late_unchecked"], a warning)."""
+    if r.get("late_at") is None or r.get("late_heard_at") is not None:
+        return []
+    reads = r.get("late_reads", 0)
+    unmeasured = r.get("late_unmeasured", 0)
+    if not reads and unmeasured >= LATE_UNMEASURED_FAIL:
+        return [f"its sound level late in the clip was never measured (its player showed no "
+                f"{LATE_PROPERTY} in {unmeasured} reads from {r['late_at']:.2f} s on), so it can't be told "
+                "that it was still heard"]
+    if not reads:
+        r["late_unchecked"] = (f"no position at or after {r['late_at']:.2f} s was read while its sound "
+                               "played" + (f" ({unmeasured} read with no level: the file had ended)"
+                                           if unmeasured else ""))
+        return []
+    loudest = r.get("late_loudest")
+    if loudest == float("-inf"):
+        what = "every sample was zero"
+    elif r.get("late_flat"):
+        what = f"its level stood flat, which can't be heard (no step between two samples; at {loudest:.1f} dB)"
+    else:
+        what = f"its loudest block was {loudest:.1f} dB, below the {AUDIBLE_PEAK:g} dB that can be heard"
+    return [f"its sound went silent late: heard at its start, but from {r['late_quiet']:.2f} s of the "
+            f"{r['duration']:g} s clip on (it must still be heard after {r['late_at']:.2f} s; "
+            f"{reads} reads) {what}"]
+
+
+def end_silence_problems(r):
+    """Why a clip heard late can't be heard to its end (see SOUND_TO_END):
+    after the last block heard, END_QUIET_READS or more reads to the end of
+    what played were all silent or flat, from before r["end_at"]. Starts
+    "its sound stopped before the end". Only for a clip heard late
+    (late_heard_at): one never heard there is late_silence_problems'."""
+    if r.get("late_heard_at") is None or r.get("end_at") is None or r.get("end_quiet") is None:
+        return []
+    reads = r.get("end_reads", 0)
+    if reads < END_QUIET_READS or r["end_quiet"] >= r["end_at"]:
+        return []
+    loudest = r.get("end_loudest")
+    if loudest == float("-inf"):
+        what = "every sample was zero"
+    elif r.get("end_flat"):
+        what = f"its level stood flat, which can't be heard (no step between two samples; at {loudest:.1f} dB)"
+    else:
+        what = f"its loudest block was {loudest:.1f} dB, below the {AUDIBLE_PEAK:g} dB that can be heard"
+    return [f"its sound stopped before the end: last heard at {r['late_last_heard']:.2f} s, then from "
+            f"{r['end_quiet']:.2f} s of the {r['duration']:g} s clip to the last position read "
+            f"({r['played']:.2f} s; {reads} reads) {what}; it must still be heard after "
+            f"{r['end_at']:.2f} s"]
+
+
 def silence_problems(r):
     """Why a clip whose sound was decoded can't be heard: its peak (see
     LEVEL_FILTER) never rose above AUDIBLE_PEAK, or was never measured, or
@@ -1152,7 +1363,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
     later_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".later.jpg"))
     base_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".base.jpg"))
-    for old in (later_frame, base_frame):
+    further_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".further.jpg"))
+    for old in (later_frame, base_frame, further_frame):
         if os.path.exists(old):
             os.remove(old)
     window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
@@ -1184,7 +1396,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
          "container": clip["container"], "video_codec": clip["video_codec"],
          "audio_codec": clip["audio_codec"], "duration": clip["duration"],
          "exit_code": None, "played": 0.0, "decoder_video": None,
-         "decoder_audio": None, "frame": None, "problems": []}
+         "decoder_audio": None, "frame": None, "problems": [],
+         "late_at": late_sound_at(clip, min_played), "end_at": sound_end_at(clip, min_played)}
+    for key in ("late_at", "end_at"):
+        if r[key] is not None:
+            r[key] = round(r[key], 2)
     refused = clip.get("expect") == "refused"
     want_video = clip["kind"] == "video" and not refused
     want_audio = clip["audio_codec"] not in ("", "(none)", "—") and not refused
@@ -1215,6 +1431,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         shot_taken = False
         base_at = None        # where to take the first frame of a late pair (move_pair)
         later_at = None       # where to take the frame MOVE_GAP after the pair's first
+        further = None        # after which position to take another frame of a late pair (further_after)
         hw_settled = False
         window_asked = None
         picture_at = None     # one-frame clip: when its picture was first seen
@@ -1324,6 +1541,43 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     peak = sound_peak(ipc.get(LEVEL_PROPERTY))
                     if peak is not None:
                         r["sound_peak"] = max(peak, r.get("sound_peak", peak))
+                if want_audio and r["decoder_audio"] and r["late_at"] is not None \
+                        and r.get("late_heard_at") is not None and isinstance(pos, (int, float)):
+                    # Heard late: the block decoded last, every round to the
+                    # end, for the sound's silent end (see SOUND_TO_END).
+                    peak, flat = late_level(ipc.get(LATE_PROPERTY))
+                    if peak is not None and peak > AUDIBLE_PEAK and not flat:
+                        r["late_last_heard"] = round(float(pos), 2)
+                        for key in ("end_quiet", "end_reads", "end_loudest", "end_flat"):
+                            r.pop(key, None)
+                    elif peak is not None:
+                        if r.get("end_quiet") is None:
+                            r["end_quiet"] = round(float(pos), 2)
+                        r["end_reads"] = r.get("end_reads", 0) + 1
+                        if r.get("end_loudest") is None or peak > r["end_loudest"]:
+                            r["end_loudest"] = round(peak, 1)
+                        if flat and peak > AUDIBLE_PEAK:
+                            r["end_flat"] = r.get("end_flat", 0) + 1
+                elif want_audio and r["decoder_audio"] and r["late_at"] is not None \
+                        and isinstance(pos, (int, float)) and pos >= r["late_at"]:
+                    # The block of sound decoded last, from late_sound_at()
+                    # on, until one is heard (see LATE_FILTER).
+                    peak, flat = late_level(ipc.get(LATE_PROPERTY))
+                    if peak is None:
+                        # Unavailable: as when the file ended between this
+                        # round's position and this read. Counted apart.
+                        r["late_unmeasured"] = r.get("late_unmeasured", 0) + 1
+                    else:
+                        r["late_reads"] = r.get("late_reads", 0) + 1
+                    if peak is not None and peak > AUDIBLE_PEAK and not flat:
+                        r["late_heard_at"] = r["late_last_heard"] = round(float(pos), 2)
+                    elif peak is not None:
+                        if r.get("late_quiet") is None:
+                            r["late_quiet"] = round(float(pos), 2)
+                        if r.get("late_loudest") is None or peak > r["late_loudest"]:
+                            r["late_loudest"] = round(peak, 1)
+                        if flat and peak > AUDIBLE_PEAK:
+                            r["late_flat"] = r.get("late_flat", 0) + 1
                 if clip.get("subtitle") and not r.get("subtitle_seen"):
                     txt = ipc.get("sub-text")
                     if txt:
@@ -1353,6 +1607,30 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     reply = ipc.command("screenshot-to-file", later_frame, "video")
                     if reply.get("error") != "success":
                         r["problems"].append(f"second screenshot failed: {reply.get('error')}")
+                    elif r.get("base_pos") is not None and os.path.exists(base_frame):
+                        # A late pair whose two frames are the same may show
+                        # one picture repeated (see LATE_GAP): then frames
+                        # further on (further_after). Measured here, still
+                        # paused, so the time it takes doesn't count as playing.
+                        later_pos = r["later_pos"] if isinstance(r["later_pos"], (int, float)) else float(pos)
+                        further = further_after(r["base_pos"], later_pos, frame_change(base_frame, later_frame))
+                    paused += time.monotonic() - paused_at
+                    ipc.command("set_property", "pause", False)
+                if further is not None and isinstance(pos, (int, float)) and pos > further:
+                    # The next frame after a late pair that was the same
+                    # (further_after). Paused too, and compared here.
+                    ipc.command("set_property", "pause", True)
+                    paused_at = time.monotonic()
+                    further_pos = ipc.get("time-pos")
+                    r["further_pos"] = further_pos if isinstance(further_pos, (int, float)) else float(pos)
+                    reply = ipc.command("screenshot-to-file", further_frame, "video")
+                    r["further_frames"] = r.get("further_frames", 0) + 1
+                    if reply.get("error") != "success":
+                        r["problems"].append(f"further screenshot failed: {reply.get('error')}")
+                        further = None
+                    else:
+                        further = further_after(r["base_pos"], r["further_pos"],
+                                                frame_change(base_frame, further_frame))
                     paused += time.monotonic() - paused_at
                     ipc.command("set_property", "pause", False)
                 if want_video and not shot_taken and isinstance(pos, (int, float)) \
@@ -1655,7 +1933,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # looks like plain CD audio) and plays as noise if taken for it.
         r["problems"].append(f"its sound was decoded as {r['decoder_audio']}, not {clip['audio_decoder']}")
     if want_audio and r["decoder_audio"]:
-        r["problems"] += silence_problems(r)
+        silent = silence_problems(r)
+        r["problems"] += silent
+        if not silent:
+            r["problems"] += late_silence_problems(r)
+            r["problems"] += end_silence_problems(r)
         r["problems"] += channel_problems(r, clip)
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(
@@ -1749,6 +2031,23 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["problems"] += [f"the picture was lost later: {p}" for p in late_blank]
                     elif change >= MOVE_SHARE:
                         pass
+                    elif first == base_frame and os.path.exists(further_frame):
+                        # The late pair's frames are the same: has the
+                        # picture moved on by the last frame taken further
+                        # on (further_after)? A picture repeated for longer
+                        # than LATE_GAP has; a frozen one has not.
+                        further_pos = r.get("further_pos") or 0
+                        moved_on = picture_change(first, further_frame)
+                        r["further_change"] = round(moved_on, 4)
+                        lost = blank_problem(further_frame, f"the frame at {further_pos:.2f} s")
+                        if lost:
+                            r["problems"].append(f"the picture was lost later: {lost}")
+                        elif moved_on < MOVE_SHARE:
+                            r["problems"].append(
+                                f"the picture stood still: the frames at {first_pos:.2f} s and "
+                                f"{r['later_pos']:.2f} s are the same ({change:.2%} of it changed), "
+                                f"and so is the last of {r.get('further_frames', 0)} taken on, "
+                                f"at {further_pos:.2f} s ({moved_on:.2%})")
                     elif gap < want_gap - 0.01:
                         # Taken too close to tell (the clip's first frame
                         # came late, and the second can't wait past 80% of
@@ -1770,6 +2069,15 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         elif clip["control"] == "still":
             # Must be caught by the check that the picture moves.
             r["passed"] = "the picture stood still" in text
+        elif clip["control"] == "silent_late":
+            # Heard at its start, then silence: must be caught by the check
+            # that the sound is still heard late (LATE_FILTER).
+            r["passed"] = "its sound went silent late: " in text
+        elif clip["control"] == "silent_end":
+            # Heard late, then silence before the end: must be caught by
+            # the check that the sound is heard to near its end
+            # (SOUND_TO_END), not by the one that it is heard late.
+            r["passed"] = "its sound stopped before the end: " in text
         elif clip["control"] == "still_late":
             # Must be caught by the late pair of frames (move_pair): its
             # first half moves, so an early pair sees it move.
@@ -1863,6 +2171,8 @@ def add_warnings(r):
                              "the start of its sound, and it fell short without that time")
     if r.get("move_unchecked"):
         r["warnings"].append(f"not seen to move: {r['move_unchecked']}")
+    if r.get("late_unchecked"):
+        r["warnings"].append(f"sound not judged late: {r['late_unchecked']}")
     if r.get("slowest_answer", 0) > SLOW_ANSWER:
         r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
                              "to answer one request (busy, as when it sets up a decoder)")

@@ -8,7 +8,7 @@ the clips describes each one for play_clips.py:
     {"clips": [{"name", "file", "kind": "video"|"audio", "container",
                 "video_codec", "audio_codec", "display_w", "display_h",
                 "duration", "note"}],
-     "controls": [same fields + "control": "black"|"unplayable"|"silent"|"still"
+     "controls": [same fields + "control": "black"|"unplayable"|"silent"|"silent_late"|"silent_end"|"still"
                   |"still_late"|"lost_late"],
      "skipped": [{"name", "reason"}]}
 
@@ -701,8 +701,10 @@ CLIPS = [
     # plays the notes with its own (src/player/MidiStream.h): 2 s of notes
     # and its 1 s release tail, SOUND_SECONDS in all, as long as the other
     # sound clips, so it is judged as strictly (see SOUND_SECONDS).
+    # Its sound ends with its notes and their release (sound_ends: see
+    # play_clips.py, LATE_SOUND).
     dict(name="audio_midi", dur=MIDI_NOTES_SECONDS + 1.0, file="audio_midi.mid", container="Standard MIDI file", ac="MIDI (the app's synthesizer, TimGM6mb sounds)", kind="audio",
-         data=midi_file(MIDI_NOTES_SECONDS)),
+         sound_ends=MIDI_NOTES_SECONDS, data=midi_file(MIDI_NOTES_SECONDS)),
     # Tracker music: FFmpeg reads it only through libopenmpt, which the
     # Mac's self-built libmpv must include (packaging/macos/build-libmpv.sh).
     # The smoke tests' tune (tests/data/make_tune_mod.py), 25 rows long
@@ -792,9 +794,10 @@ CLIPS = [
     # Scalable IAMF whose base layer asks for an output gain, as AOM's own
     # test files 225, 226, 228 and 229 do: the app must raise those channels
     # (src/player/IamfMix.h, graphFor), each to within 0.3 dB of the
-    # reference decoder's level.
+    # reference decoder's level. Its tones last 0.5 s, then silence
+    # (sound_ends: see play_clips.py, LATE_SOUND).
     dict(name="audio_iamf_gain_mp4", dur=SOUND_SECONDS, file="audio_iamf_gain_mp4.mp4", container="MP4", ac="IAMF, FLAC scalable (3.1.2 base with output gain, 5.1.2 layer)", kind="audio",
-         channel_peaks=IAMF_GAIN_PEAKS, channel_peak_slack=IAMF_GAIN_SLACK,
+         sound_ends=0.5, channel_peaks=IAMF_GAIN_PEAKS, channel_peak_slack=IAMF_GAIN_SLACK,
          output_gain=dict(db=IAMF_GAIN_DB, channels=IAMF_GAIN_CHANNELS), data=lambda: sample("audio_iamf_gain_mp4.mp4")),
     # Bluetooth LE Audio's codec: FFmpeg decodes it only through liblc3, which
     # neither the Windows nor the Mac build has, so the app must refuse it at
@@ -1401,10 +1404,12 @@ CLIPS = [
 
 # Controls: files that MUST fail, so every run also proves its checks can
 # fail on that machine. play_clips.py counts a control as passed only when it
-# fails for the expected reason ("black", "unplayable", "silent", "still",
-# "still_late" or "lost_late").
+# fails for the expected reason ("black", "unplayable", "silent",
+# "silent_late", "silent_end", "still", "still_late" or "lost_late").
 # Where the late controls' pictures are lost (s, of their 2 s).
 LATE_LOSS_AT = 1.0
+# Where the silent-end control's tone stops (s, of its SOUND_SECONDS).
+SILENT_END_AT = 2.1
 CONTROLS = [
     dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
          vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
@@ -1422,12 +1427,13 @@ CONTROLS = [
     # half, then freeze, or go black, from LATE_LOSS_AT on. Only the late
     # pair of frames (play_clips.py, move_pair) can catch them: the frame
     # the other checks judge (0.3 s), and an early pair (0.3 s and 0.6 s),
-    # all fall before the loss, and the late pair (1.25 s and 1.55 s of
-    # these 2 s clips) after it. So if the late pair, or its check for a
-    # black or flat picture, stops working, these pass, and the run fails;
-    # the four controls above fail for other reasons, whatever the late
-    # check does. play_clips_test.py (check_late_controls) holds the loss
-    # between the two pairs.
+    # all fall before the loss, and the late pair (1.4 s and 1.55 s of
+    # these 2 s clips, then each frame to 1.7 s, as those two are the
+    # same) after it. So if the late pair, or its check for a black or
+    # flat picture, stops working, these pass, and the run fails; the four
+    # controls above fail for other reasons, whatever the late check does.
+    # play_clips_test.py (check_late_controls) holds the loss between the
+    # two pairs.
     dict(name="control_freezes_late", file="control_freezes_late.mp4", container="MP4",
          vc="H.264, moves, then one picture from halfway", ac="AAC", size=(640, 360), expect="still_late",
          args=vsrc(640, 360) + asrc() + X264 + AAC
@@ -1442,6 +1448,22 @@ CONTROLS = [
          ac="PCM 16-bit, silence", kind="audio", expect="silent",
          args=["-f", "lavfi", "-i", "anullsrc=sample_rate=44100:channel_layout=stereo",
                "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
+    # Plays to its end, decoded, heard at its start, then every sample from
+    # 1 s on is zero (apad, a filter every FFmpeg command has: see
+    # clip_ffmpeg_parts.py), as a copy whose sound is lost after its first moments:
+    # it must be caught by the check that the sound is still heard late
+    # (play_clips.py, LATE_SOUND), not by its peak, which its first second
+    # sets.
+    dict(name="control_silent_late", dur=SOUND_SECONDS, file="control_silent_late.wav", container="WAV",
+         ac="PCM 16-bit, a tone for 1 s, then silence", kind="audio", expect="silent_late",
+         args=asrc(rate=44100, dur=1.0) + ["-af", "apad", "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
+    # The same, its tone lasting to 70% of the clip (SILENT_END_AT), so it is
+    # heard late, and the check that it is still heard late passes it: it
+    # must be caught by the check that the sound is heard to near its end
+    # (play_clips.py, SOUND_TO_END), as a copy whose sound is lost at 70%.
+    dict(name="control_silent_end", dur=SOUND_SECONDS, file="control_silent_end.wav", container="WAV",
+         ac="PCM 16-bit, a tone for 2.1 s, then silence", kind="audio", expect="silent_end",
+         args=asrc(rate=44100, dur=SILENT_END_AT) + ["-af", "apad", "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
 ]
 
 
@@ -1683,7 +1705,8 @@ def manifest_entry(c, nbytes):
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
     for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
-                "audio_decoder", "whole_length", "channel_peaks", "channel_peak_slack", "output_gain", "loud_start"):
+                "audio_decoder", "whole_length", "channel_peaks", "channel_peak_slack", "output_gain", "loud_start",
+                "sound_ends"):
         if key in c:
             entry[key] = c[key]
     return entry

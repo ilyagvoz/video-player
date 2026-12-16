@@ -510,6 +510,25 @@ scaling and top-left corner, and whether it was maximised. At start-up,
 It comes back maximised if it was maximised. Full screen is not restored: the
 window comes back at its normal size.
 
+**To the pixel at any scaling (Windows).** Windows sizes a window in
+physical pixels, and Qt reports it in logical ones, rounded: at 150 % a
+window 880 px wide is 586.67 logical pixels, reported as 587, and 587 set
+back is 880.5 physical pixels, which Qt rounds to 881. So a window the
+person left at 880 x 500 at 50,70 came back at 881 x 500 at 50,71 (measured
+under Wine at 144 dpi; at 125 %, 175 % and 200 % the same happens to other
+sizes). The client area's physical pixels are therefore saved beside the
+logical geometry (`nativeGeometry`, from `GetClientRect`), and right after
+the window is shown it gets them exactly (`exactNativeGeometry()`), before
+its first picture is drawn. Only where nothing changed since the save: the
+same screen by name, once, at the same scaling and corner; the placement
+used as saved (step 1, not moved, shrunk or rescaled); not maximised; and
+the saved pixels still round to the saved logical geometry, so pixels that
+an older version left beside a newer size are ignored. Undo after a Fit
+brings back the person's own pixels the same way. Started maximised, the
+normal size it returns to is Qt's rounding. macOS sizes windows in points,
+whole logical pixels, so it saves none and needs none; nor does Linux, where
+the app does not ask the window system.
+
 **The playlist comes back as it was left.** The open panel takes its part
 of the window beside the picture (rule 2, "With the playlist open"), so the
 picture's size depends on it as much as on the window's. Each opening and
@@ -566,9 +585,10 @@ own size, because it was lost is different: its new place is saved.
 
 `savePlacement()` / `loadPlacement()` store it in `QSettings` under
 `window/` (x, y, width, height, frame margins, screen, scale, screenX,
-screenY, maximized). Missing or
-absurd positions and sizes count as nothing saved; unreadable frame margins
-as none; anything but `true` as not maximised.
+screenY, maximized, and on Windows nativeX, nativeY, nativeWidth,
+nativeHeight). Missing or absurd positions and sizes count as nothing saved;
+unreadable frame margins as none; anything but `true` as not maximised;
+unreadable physical pixels as unknown.
 
 **Known limit:** on Windows with monitors at different scaling, Qt's logical
 coordinates leave a gap between those screens, so a window that spanned them

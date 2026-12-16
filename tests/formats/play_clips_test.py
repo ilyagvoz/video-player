@@ -377,6 +377,16 @@ CODEC = opts.get("stand-in-codec", "flac")   # mpv's name for its sound decoder
 PEAK = opts.get("stand-in-peak", "-18.06")
 PEAK_FROM = float(opts.get("stand-in-peak-from", 0))
 LEVEL = "af-metadata/vplevel"
+# The block of sound decoded last (play_clips.py LATE_FILTER): the peak
+# given, with steps between its samples, until stand-in-late-quiet=SECONDS
+# of the file has played, then silence (-inf, or stand-in-late-peak=DB),
+# up to its end or, with stand-in-late-quiet=FROM,TO, until TO (a pause);
+# or with stand-in-late-flat=SECONDS one flat level at full scale (no step
+# between two samples); with stand-in-late-none, never measured.
+LATE = "af-metadata/vplate"
+LATE_QUIET = [float(t) for t in opts["stand-in-late-quiet"].split(",")] if "stand-in-late-quiet" in opts else None
+LATE_PEAK = opts.get("stand-in-late-peak", "-inf")
+LATE_FLAT = float(opts["stand-in-late-flat"]) if "stand-in-late-flat" in opts else None
 VOLUME = float(opts["stand-in-volume"]) if "stand-in-volume" in opts else None
 MUTE = True if "stand-in-muted" in opts else None
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -450,6 +460,21 @@ def level():
         return None
     loud = PEAK_FROM == 0 or (started is not None and position() >= PEAK_FROM)
     return {"lavfi.astats.Overall.Peak_level": PEAK if loud else "-inf"}
+
+
+def late_level():
+    if PEAK == "none" or "stand-in-late-none" in opts:
+        return None
+    now = position() if started is not None else 0.0
+    if LATE_FLAT is not None and now >= LATE_FLAT:
+        return {"lavfi.astats.Overall.Peak_level": "0.000000", "lavfi.astats.Overall.Max_difference": "0.000000"}
+    quiet = LATE_QUIET is not None and now >= LATE_QUIET[0] and (len(LATE_QUIET) == 1 or now < LATE_QUIET[1])
+    if PEAK_FROM and now < PEAK_FROM:
+        return {"lavfi.astats.Overall.Peak_level": "-inf", "lavfi.astats.Overall.Max_difference": "0.000000"}
+    if quiet:
+        return {"lavfi.astats.Overall.Peak_level": LATE_PEAK,
+                "lavfi.astats.Overall.Max_difference": "0.000000" if LATE_PEAK == "-inf" else "0.000300"}
+    return {"lavfi.astats.Overall.Peak_level": PEAK, "lavfi.astats.Overall.Max_difference": "0.050000"}
 
 
 def check_hold():
@@ -608,6 +633,13 @@ while True:
         # delays, which count the other requests (the watch asks for it
         # only while the sound is not yet loud enough).
         lv = level() if started is not None else None
+        send(json.dumps(dict({"request_id": req["request_id"]},
+                             **({"error": "success", "data": lv} if lv is not None
+                                else {"error": "property unavailable"}))).encode() + b"\n")
+        continue
+    if req["command"][:2] == ["get_property", LATE]:
+        # The block decoded last: answered at once too, as the level above.
+        lv = late_level() if started is not None else None
         send(json.dumps(dict({"request_id": req["request_id"]},
                              **({"error": "success", "data": lv} if lv is not None
                                 else {"error": "property unavailable"}))).encode() + b"\n")
@@ -1309,6 +1341,31 @@ def check_move_pair():
     base, later = play_clips.move_pair(0.5, PLAYED_BAR, 0.125)
     expect("a 0.5 s clip, too short for a late pair, gets the early one, by 80% of it",
            base is None and abs(later - 0.4) < 1e-9, f"{base}, {later}")
+    # A file stored at 25 frames a second whose picture changes 5 times a
+    # second repeats each picture for 0.2 s, longer than the pair's 0.15 s:
+    # both its frames can be one picture (61 of 119 such copies of the 1 s
+    # and 2 s samples failed as "stood still"). Then frames are taken on,
+    # each new one the clip shows, until one has moved on, or until 0.3 s
+    # after the pair's first, by when every clip that moves shows a new
+    # picture.
+    share = play_clips.MOVE_SHARE
+    said = {n: play_clips.further_after(0.6, last, c) for n, (last, c) in {
+        "pair the same": (0.76, 0.0), "pair nearly the same": (0.76, share / 2),
+        "pair unmeasured": (0.76, None), "pair moved": (0.76, share), "pair moved a lot": (0.76, 0.08),
+        "next the same": (0.8, 0.0), "next moved": (0.8, 0.03),
+        "the same 0.28 s on": (0.88, 0.0), "the same 0.3 s on": (0.9, 0.0),
+        "the same later still": (0.92, 0.0), "no position": (None, 0.0)}.items()}
+    expect("after a late pair at 0.6 s whose frames are the same (or couldn't be compared), each new "
+           "frame is taken until one has moved on, or until one 0.3 s after the pair's first; "
+           "a pair that moved takes none",
+           said == {"pair the same": 0.76, "pair nearly the same": 0.76, "pair unmeasured": 0.76,
+                    "pair moved": None, "pair moved a lot": None, "next the same": 0.8,
+                    "next moved": None, "the same 0.28 s on": 0.88, "the same 0.3 s on": None,
+                    "the same later still": None, "no position": None}, repr(said))
+    expect("... so frames are taken on for longer than a picture repeated 5 times a second lasts, "
+           "and longer than the pair's own gap",
+           play_clips.MOVE_GAP > play_clips.LATE_GAP and play_clips.MOVE_GAP > 0.2 + 0.05,
+           f"{play_clips.MOVE_GAP}, {play_clips.LATE_GAP}")
     # A late frame lost to zeros decodes black (SER: brightness 0, contrast
     # 0), or to one flat colour (DV: 130 and 7): either fails. The late
     # frames of every good sample clip, in Ubuntu 26.04 Docker on 16
@@ -1318,6 +1375,131 @@ def check_move_pair():
             {"black": (0, 0), "flat": (130, 7), "dark": (19, 60), "good": (110, 55)}.items()}
     expect("a black late frame, a flat one and a dark one are taken as lost; the good samples' are not",
            said == {"black": True, "flat": True, "dark": True, "good": False}, repr(said))
+
+
+def check_late_sound():
+    """Where the sound must still be heard from (play_clips.py
+    late_sound_at), for every clip with sound that the format check makes,
+    with no player: at LATE_SOUND of the clip, of a file cut short that
+    share of its own bar, and for a clip whose sound ends by design
+    ("sound_ends") early enough that its sound is still playing there."""
+    every = generate_clips.CLIPS + generate_clips.offered_module().offered(generate_clips) + generate_clips.CONTROLS
+    plain, wrong, ends = 0, [], {}
+    for c in every:
+        e = generate_clips.manifest_entry(c, 0)
+        if e.get("expect") == "refused" or e.get("one_frame"):
+            continue
+        d = e["duration"]
+        bar = play_clips.clip_bar(e, PLAYED_BAR)
+        at = play_clips.late_sound_at(e, bar)
+        if "sound_ends" in e:
+            ends[e["name"]] = at
+            if not 0 < e["sound_ends"] < d or (at is not None and at > e["sound_ends"] - 0.5):
+                wrong.append(f"{e['name']}: sound ends at {e['sound_ends']} of {d:g} s, judged from {at}")
+        elif at is None or abs(at - d * play_clips.LATE_SOUND * min(1.0, bar / PLAYED_BAR)) > 1e-9:
+            wrong.append(f"{e['name']} ({d:g} s, bar {bar:g}): judged from {at}")
+        else:
+            plain += 1
+    expect(f"every clip ({plain}) has its sound judged from {play_clips.LATE_SOUND:.0%} of it "
+           "(of a file cut short, that share of its own bar), and one whose sound ends early by design "
+           "from 0.6 s before that end, or not at all",
+           not wrong and plain > 400, "; ".join(wrong) or f"only {plain}")
+    expect("the MIDI clips are judged from 1.4 s of 3 (their notes end at 2 s), the IAMF sample with "
+           "an output gain (a 0.5 s tone) not late at all",
+           ends.get("audio_midi") is not None and abs(ends["audio_midi"] - 1.4) < 1e-9
+           and all(ends.get(n) == ends["audio_midi"] for n in ("off_midi", "off_kar", "off_rmi"))
+           and "audio_iamf_gain_mp4" in ends and ends["audio_iamf_gain_mp4"] is None, repr(ends))
+    at = play_clips.late_sound_at({"duration": 3.0}, PLAYED_BAR)
+    cut = play_clips.late_sound_at({"duration": 2.0}, 0.3)
+    expect("a 3 s clip's sound is judged from 1.8 s, a 2 s one cut short (bar 30%) from 0.48 s",
+           abs(at - 1.8) < 1e-9 and abs(cut - 0.48) < 1e-9, f"{at}, {cut}")
+    said = {n: play_clips.late_level(v) for n, v in {
+        "tone": {"lavfi.astats.Overall.Peak_level": "-18.1", "lavfi.astats.Overall.Max_difference": "0.005"},
+        "zeros": {"lavfi.astats.Overall.Peak_level": "-inf", "lavfi.astats.Overall.Max_difference": "0.000000"},
+        "flat": {"lavfi.astats.Overall.Peak_level": "-0.2", "lavfi.astats.Overall.Max_difference": "0.000000"},
+        "none": None}.items()}
+    expect("a block of the test tone reads as heard, one of zeros as silent, one flat level as flat",
+           said == {"tone": (-18.1, False), "zeros": (float("-inf"), True), "flat": (-0.2, True),
+                    "none": (None, False)}, repr(said))
+    cases = {"one read with no level (the file ended)": {"late_unmeasured": 1},
+             "no read": {},
+             "three reads with no level": {"late_unmeasured": 3},
+             "a heard read": {"late_reads": 1, "late_heard_at": 0.7, "late_unmeasured": 5}}
+    verdicts = {}
+    for name, extra in cases.items():
+        r = dict({"late_at": 0.6, "duration": 1.0, "seconds": 2.0, "passed": True}, **extra)
+        problems = play_clips.late_silence_problems(r)
+        play_clips.add_warnings(r)
+        verdicts[name] = (len(problems), [w for w in r["warnings"] if w.startswith("sound not judged late")] != [])
+    expect("a clip with no late level read is said, not failed (one read that found none, as the file "
+           "ended, or none at all); three reads that find none fail it as never measured; a heard read passes",
+           verdicts == {"one read with no level (the file ended)": (0, True), "no read": (0, True),
+                    "three reads with no level": (1, False), "a heard read": (0, False)}, repr(verdicts))
+
+
+def check_sound_end():
+    """Where a silent end may begin at the earliest (play_clips.py
+    sound_end_at), and how one is judged (end_silence_problems), with no
+    player."""
+    end = play_clips.sound_end_at
+    got = {"3 s": end({"duration": 3.0}, PLAYED_BAR), "60 s": end({"duration": 60.0}, PLAYED_BAR),
+           "1 s": end({"duration": 1.0}, PLAYED_BAR), "0.4 s": end({"duration": 0.4}, PLAYED_BAR),
+           "0.1 s": end({"duration": 0.1}, PLAYED_BAR),
+           "2 s cut short (bar 30%)": end({"duration": 2.0}, 0.3),
+           "MIDI (3 s, its sound ends at 2 s)": end({"duration": 3.0, "sound_ends": 2.0}, PLAYED_BAR)}
+    want = {"3 s": 2.55, "60 s": 51.0, "1 s": 0.85, "0.4 s": 0.25, "0.1 s": None,
+            "2 s cut short (bar 30%)": 0.65, "MIDI (3 s, its sound ends at 2 s)": 1.4}
+    expect("a silent end may begin from 85% of the clip on (2.55 s of 3, 51 s of 60, 0.85 s of 1), of a "
+           "short one from 0.15 s before its end (0.25 s of 0.4; none for 0.1 s), of a file cut short that "
+           "share of its own bar, and of one whose sound ends by design from 0.6 s before that end",
+           all((got[k] is None) == (want[k] is None) and (want[k] is None or abs(got[k] - want[k]) < 1e-9)
+               for k in want), repr(got))
+    every = generate_clips.CLIPS + generate_clips.offered_module().offered(generate_clips) + generate_clips.CONTROLS
+    wrong = []
+    for c in every:
+        e = generate_clips.manifest_entry(c, 0)
+        if e.get("expect") == "refused" or e.get("one_frame"):
+            continue
+        bar = play_clips.clip_bar(e, PLAYED_BAR)
+        late, at = play_clips.late_sound_at(e, bar), end(e, bar)
+        if late is not None and (at is None or at < late):
+            wrong.append(f"{e['name']}: late from {late}, end from {at}")
+    expect("for every clip judged late, its silent end is judged from no earlier than its late sound",
+           not wrong, "; ".join(wrong))
+    base = {"late_at": 1.8, "end_at": 2.55, "duration": 3.0, "played": 2.85, "late_heard_at": 1.85,
+            "late_last_heard": 2.05, "end_loudest": float("-inf")}
+    cases = {"silent from 2.1 s, 20 reads": {"end_quiet": 2.1, "end_reads": 20},
+             "silent from 2.1 s, one read": {"end_quiet": 2.1, "end_reads": 1},
+             "silent from 2.6 s, 8 reads": {"end_quiet": 2.6, "end_reads": 8},
+             "silent from 2.55 s, 8 reads": {"end_quiet": 2.55, "end_reads": 8},
+             "flat from 2.4 s": {"end_quiet": 2.4, "end_reads": 12, "end_loudest": -0.2, "end_flat": 12},
+             "-65 dB from 2.4 s": {"end_quiet": 2.4, "end_reads": 12, "end_loudest": -65.0},
+             "never heard late": {"late_heard_at": None, "end_quiet": 2.1, "end_reads": 20},
+             "heard to the end": {}}
+    verdicts = {}
+    for name, extra in cases.items():
+        problems = play_clips.end_silence_problems(dict(base, **extra))
+        verdicts[name] = problems[0].split(";")[1].strip()[:12] if problems else None
+    expect("a silent end from before 2.55 s of a 3 s clip, of two reads or more, fails, saying how "
+           "(zeros, flat, too faint); one read, one from 2.55 s on, a clip never heard late (the rule "
+           "before this one says why) and a clip heard to the end don't",
+           verdicts == {"silent from 2.1 s, 20 reads": "20 reads) ev", "silent from 2.1 s, one read": None,
+                        "silent from 2.6 s, 8 reads": None, "silent from 2.55 s, 8 reads": None,
+                        "flat from 2.4 s": "12 reads) it", "-65 dB from 2.4 s": "12 reads) it",
+                        "never heard late": None, "heard to the end": None}, repr(verdicts))
+    flat = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-0.2, end_flat=12))
+    faint = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-65.0))
+    expect("... a flat one as flat, a faint one by its level",
+           len(flat) == 1 and len(faint) == 1 and "stood flat" in flat[0] and "-65.0 dB, below" in faint[0]
+           and flat[0].startswith("its sound stopped before the end: "), f"{flat}; {faint}")
+    c = next(c for c in generate_clips.CONTROLS if c.get("expect") == "silent_end")
+    e = generate_clips.manifest_entry(c, 0)
+    bar = play_clips.clip_bar(e, PLAYED_BAR)
+    stop = generate_clips.SILENT_END_AT
+    late, at = play_clips.late_sound_at(e, bar), play_clips.sound_end_at(e, bar)
+    expect(f"the silent-end control's tone stops at {stop:g} s of {e['duration']:g}: well after its late "
+           f"sound is judged ({late:g} s), so that rule hears it, and well before its end is ({at:g} s)",
+           late + 0.2 <= stop <= at - 0.3 and str(stop) in " ".join(c["args"]), f"{late}, {stop}, {at}")
 
 
 def check_late_controls():
@@ -1348,6 +1530,8 @@ def main():
     check_bar()
     check_window()
     check_move_pair()
+    check_late_sound()
+    check_sound_end()
     check_late_controls()
     check_channel_peaks()
     check_output_gain_peaks()
@@ -1377,7 +1561,7 @@ def main():
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
         def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None, decoder=None,
-                 whole=False, control=None):
+                 whole=False, control=None, extra=None):
             # listed: the clip's length in the list, if not the file's (duration);
             # decoder: the one sound decoder the list allows it (audio_decoder);
             # whole: its player must say all of its length (whole_length)
@@ -1392,6 +1576,7 @@ def main():
                 clip["whole_length"] = True
             if control:
                 clip["control"] = control
+            clip.update(extra or {})
             if duration != 1.0:
                 options = options + [f"stand-in-duration={duration}"]
             r = play_clips.play_clip(app, clip, clips, out, options, timeout, PLAYED_BAR)
@@ -1580,6 +1765,54 @@ def main():
                       "control-silent-heard": ([], 30.0, "audio", 1.0, None, None, None, False, "silent"),
                       "control-silent-unsaid": (["stand-in-peak=none"], 30.0, "audio", 1.0, None, None, None, False,
                                                 "silent")})
+        # Sound heard at its start, then lost (play_clips.py LATE_FILTER):
+        # silent, or one flat level, from 0.3 s of a 1 s file; silent only
+        # past 0.9 s; a 3 s file silent from 1.2 s, as a MIDI song whose
+        # notes end there, with and without its "sound_ends"; never
+        # measured late; and the control (generate_clips.py
+        # control_silent_late), silent late or heard.
+        cases.update({"late-silent": (["stand-in-late-quiet=0.3"], 30.0),
+                      "late-flat": (["stand-in-late-flat=0.3"], 30.0),
+                      "late-silent-at-end": (["stand-in-late-quiet=0.9"], 30.0),
+                      "late-silent-by-design": (["stand-in-late-quiet=1.2"], 30.0, "audio", SOUND_SECONDS,
+                                                None, None, None, False, None, {"sound_ends": 1.2}),
+                      "late-silent-not-by-design": (["stand-in-late-quiet=1.2"], 30.0, "audio", SOUND_SECONDS),
+                      "late-unmeasured": (["stand-in-late-none"], 30.0),
+                      "late-pause": (["stand-in-late-quiet=1.2,2.2"], 30.0, "audio", SOUND_SECONDS),
+                      "late-faint": (["stand-in-late-quiet=0.3", "stand-in-late-peak=-65"], 30.0),
+                      "late-soft": (["stand-in-late-quiet=0.3", "stand-in-late-peak=-55"], 30.0),
+                      "control-silent-late": (["stand-in-late-quiet=0.3"], 30.0, "audio", 1.0, None, None, None,
+                                              False, "silent_late"),
+                      "control-silent-late-heard": ([], 30.0, "audio", 1.0, None, None, None, False,
+                                                    "silent_late")})
+        # Sound heard late, then lost before the end (play_clips.py
+        # SOUND_TO_END), in a 3 s file: silent from 70% and 80%, one flat
+        # level from 80%, -65 and -55 dB from 80%; silent only from 92% (a
+        # quiet ending); a pause from 2.2 to 2.6 s; silent from 70% by
+        # design ("sound_ends"); and the control (generate_clips.py
+        # control_silent_end), silent at its end, heard to it, or silent so
+        # early that the rule before this one catches it; and the
+        # silent-late control silent only from 70%, which that rule doesn't
+        # catch.
+        cases.update({"end-silent-70": (["stand-in-late-quiet=2.1"], 30.0, "audio", SOUND_SECONDS),
+                      "end-silent-80": (["stand-in-late-quiet=2.4"], 30.0, "audio", SOUND_SECONDS),
+                      "end-flat-80": (["stand-in-late-flat=2.4"], 30.0, "audio", SOUND_SECONDS),
+                      "end-faint-80": (["stand-in-late-quiet=2.4", "stand-in-late-peak=-65"], 30.0, "audio",
+                                       SOUND_SECONDS),
+                      "end-soft-80": (["stand-in-late-quiet=2.4", "stand-in-late-peak=-55"], 30.0, "audio",
+                                      SOUND_SECONDS),
+                      "end-silent-92": (["stand-in-late-quiet=2.76"], 30.0, "audio", SOUND_SECONDS),
+                      "end-pause": (["stand-in-late-quiet=2.2,2.6"], 30.0, "audio", SOUND_SECONDS),
+                      "end-silent-by-design": (["stand-in-late-quiet=2.1"], 30.0, "audio", SOUND_SECONDS,
+                                               None, None, None, False, None, {"sound_ends": 2.1}),
+                      "control-silent-end": (["stand-in-late-quiet=2.1"], 30.0, "audio", SOUND_SECONDS, None, None,
+                                             None, False, "silent_end"),
+                      "control-silent-end-heard": ([], 30.0, "audio", SOUND_SECONDS, None, None, None, False,
+                                                   "silent_end"),
+                      "control-silent-end-early": (["stand-in-late-quiet=1.0"], 30.0, "audio", SOUND_SECONDS, None,
+                                                   None, None, False, "silent_end"),
+                      "control-silent-late-at-end": (["stand-in-late-quiet=2.1"], 30.0, "audio", SOUND_SECONDS,
+                                                     None, None, None, False, "silent_late")})
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -1865,6 +2098,85 @@ def main():
         expect("... nor when its level was never measured: that is no proof the check bites",
                not r["passed"] and r["problems"][0].startswith("control did not fail as expected (silent)"),
                show(r))
+        r = res["late-silent"]
+        expect("a player whose sound is heard at its start but silent from 0.3 s of the 1 s file on fails: "
+               "its sound went silent late",
+               only_silence(r, "its sound went silent late") and "every sample was zero" in r["problems"][0]
+               and r.get("late_at") == 0.6, show(r))
+        r = res["late-flat"]
+        expect("... and so does one whose sound turns to one flat level at full scale (as zeros decode in "
+               "8-bit or mu-law PCM, DSD and most ADPCM): loud by its peak, but nothing to hear",
+               only_silence(r, "its sound went silent late") and "stood flat" in r["problems"][0], show(r))
+        r = res["late-silent-at-end"]
+        expect("a player whose sound goes silent only past 0.9 s of the 1 s file passes: heard after 0.6 s",
+               r["passed"] and r.get("late_heard_at") is not None and r["late_heard_at"] >= 0.6, show(r))
+        r = res["late-silent-not-by-design"]
+        expect("a 3 s file silent from 1.2 s on fails",
+               only_silence(r, "its sound went silent late"), show(r))
+        r = res["late-silent-by-design"]
+        expect("... but passes when its sound ends there by design (\"sound_ends\": 1.2): judged from 0.6 s",
+               r["passed"] and r.get("late_at") == 0.6 and r.get("late_heard_at") is not None, show(r))
+        r = res["late-unmeasured"]
+        expect("a player whose sound is never measured late fails, saying so",
+               only_silence(r, "its sound level late in the clip was never measured"), show(r))
+        r = res["late-pause"]
+        expect("a 3 s file silent from 1.2 s to 2.2 s, then heard again, passes: read on until heard",
+               r["passed"] and (r.get("late_heard_at") or 0) >= 2.2 and r.get("late_reads", 0) > 1, show(r))
+        r = res["late-faint"]
+        expect(f"a file whose late sound peaks at -65 dB, below the {play_clips.AUDIBLE_PEAK:g} dB that can be "
+               "heard, fails",
+               only_silence(r, "its sound went silent late") and "-65.0 dB, below" in r["problems"][0], show(r))
+        r = res["late-soft"]
+        expect("... but at -55 dB it passes", r["passed"] and r.get("late_heard_at") is not None, show(r))
+        r = res["control-silent-late"]
+        expect("the silent-late control passes as a control (fails as expected) when its sound goes silent late",
+               r["passed"] and r.get("control") == "silent_late", show(r))
+        r = res["control-silent-late-heard"]
+        expect("... but not when its sound is heard to the end (the control did not fail)",
+               not r["passed"] and "control did not fail as expected (silent_late): it passed" in r["problems"],
+               show(r))
+
+        for name, at in (("end-silent-70", 2.1), ("end-silent-80", 2.4)):
+            r = res[name]
+            expect(f"a 3 s file heard late, then silent from {at:g} s to its end, fails: its sound stopped "
+                   "before the end (not: went silent late, as it was heard after 1.8 s)",
+                   only_silence(r, "its sound stopped before the end: ") and "every sample was zero" in r["problems"][0]
+                   and r.get("late_heard_at") is not None and r.get("end_at") == 2.55
+                   and r.get("end_quiet") is not None and abs(r["end_quiet"] - at) < 0.2, show(r))
+        r = res["end-flat-80"]
+        expect("... and so does one whose sound turns to one flat level from 2.4 s",
+               only_silence(r, "its sound stopped before the end: ") and "stood flat" in r["problems"][0], show(r))
+        r = res["end-faint-80"]
+        expect("... and one whose sound falls to -65 dB from 2.4 s",
+               only_silence(r, "its sound stopped before the end: ") and "-65.0 dB, below" in r["problems"][0],
+               show(r))
+        r = res["end-soft-80"]
+        expect("... but at -55 dB it passes, heard to its end", r["passed"] and r.get("end_quiet") is None, show(r))
+        r = res["end-silent-92"]
+        expect("a 3 s file silent only from 2.76 s (a quiet ending) passes",
+               r["passed"] and (r.get("end_quiet") or 0) >= 2.55, show(r))
+        r = res["end-pause"]
+        expect("a 3 s file silent from 2.2 to 2.6 s, then heard again, passes",
+               r["passed"] and (r.get("late_last_heard") or 0) >= 2.6, show(r))
+        r = res["end-silent-by-design"]
+        expect("a 3 s file silent from 2.1 s by design (\"sound_ends\": 2.1) passes",
+               r["passed"] and r.get("end_at") == 1.5, show(r))
+        r = res["control-silent-end"]
+        expect("the silent-end control passes as a control (fails as expected) when its sound stops before the end",
+               r["passed"] and r.get("control") == "silent_end", show(r))
+        r = res["control-silent-end-heard"]
+        expect("... but not when its sound is heard to the end",
+               not r["passed"] and "control did not fail as expected (silent_end): it passed" in r["problems"],
+               show(r))
+        r = res["control-silent-end-early"]
+        expect("... nor when its sound is lost so early that the rule that it is heard late catches it",
+               not r["passed"] and r["problems"][0].startswith("control did not fail as expected (silent_end)")
+               and "its sound went silent late" in r["problems"][0], show(r))
+        r = res["control-silent-late-at-end"]
+        expect("the silent-late control does not pass by a silent end alone (from 2.1 s of 3): that is "
+               "the other rule's",
+               not r["passed"] and r["problems"][0].startswith("control did not fail as expected (silent_late)")
+               and "its sound stopped before the end" in r["problems"][0], show(r))
 
         r = res["decoder-as-listed"]
         expect("a file whose sound must go to one decoder (audio_decoder) passes when that decoder plays it",
