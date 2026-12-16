@@ -1554,11 +1554,16 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player.isIdle() && player.getMpvProperty(QStringLiteral("idle-active")).toBool(),
                                  kTimeoutMs);
         QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        holdmpv::FileStarts starts(player);
         player.load(self);
         player.play();
         // mpv stops the list and waits, idle; then the next file plays.
-        // Every word of both waits unread, its log last.
+        // Every word of both waits unread, its log last. mpv is idle from
+        // before until it has taken the list: the idle waited for is the
+        // one after the list started, or the next file would take its place
+        // before it plays, and nothing here would be tested.
         QTest::qWait(0);
+        QVERIFY(starts.untilStarted());
         QVERIFY(holdmpv::untilIdle(player));
         player.load(next);
         QVERIFY(holdmpv::untilPlaying(player, next));
