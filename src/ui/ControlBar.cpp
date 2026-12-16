@@ -351,6 +351,7 @@ void ControlBar::setSeekable(bool seekable, bool clockRuns)
 void ControlBar::setVolume(double volume)
 {
     m_volumeLevel = volume;
+    sayVolumeAgain();
     for (JumpSlider *slider : {m_volume, m_popupVolume}) {
         if (!slider->isSliderDown()) {
             const QSignalBlocker block(slider);
@@ -364,7 +365,30 @@ void ControlBar::setVolume(double volume)
 void ControlBar::setMuted(bool muted)
 {
     m_muted = muted;
+    sayVolumeAgain();
     updateVolumeIcon();
+}
+
+void ControlBar::sayVolumeAgain()
+{
+    // A volume message still showing says the level as it is now, not as it
+    // was: dragging or clicking the slider right after M or Ctrl+Up left
+    // "Muted" or "Volume 75 %" on the bar while the sound played at 20 %
+    // (the Windows walk of 16 December). It keeps the time it has left.
+    if (!m_volumeMessage && !m_heldVolume)
+        return;
+    const int level = int(std::lround(m_volumeLevel));
+    const QString text = m_muted ? tr("Muted") : tr("Volume %1 %").arg(level);
+    const QString shortText = m_muted ? tr("Muted") : tr("%1 %").arg(level);
+    if (m_heldVolume) {
+        m_heldText = text;
+        m_heldShort = shortText;
+    }
+    if (m_volumeMessage) {
+        m_messageText = text;
+        m_messageShort = shortText;
+        updateInfo();
+    }
 }
 
 void ControlBar::updateVolumeIcon()
@@ -422,12 +446,15 @@ void ControlBar::showMessage(const QString &text, int ms, const QString &name, c
         m_heldText = m_messageText;
         m_heldName = m_messageName;
         m_heldShort = m_messageShort;
+        m_heldVolume = m_volumeMessage;
         m_heldUntil.setRemainingTime(left);
     } else if (m_heldText == text || m_heldUntil.remainingTime() <= ms) {
         m_heldText.clear();   // it would end before this one anyway
         m_heldName.clear();
         m_heldShort.clear();
+        m_heldVolume = false;
     }
+    m_volumeMessage = false;   // showVolume() says so after
     m_messageText = text;
     m_messageName = name;
     m_messageShort = shortText;
@@ -444,6 +471,7 @@ void ControlBar::showVolume(int level, bool muted)
         showMessage(tr("Muted"), 1000, QString(), tr("Muted"));
     else
         showMessage(tr("Volume %1 %").arg(level), 1000, QString(), tr("%1 %").arg(level));
+    m_volumeMessage = true;
 }
 
 int ControlBar::volumeMessageNeed() const
@@ -465,6 +493,7 @@ void ControlBar::endMessage(const QString &text)
         m_heldText.clear();
         m_heldName.clear();
         m_heldShort.clear();
+        m_heldVolume = false;
     }
 }
 
@@ -483,6 +512,8 @@ void ControlBar::showUndoUntil(const QString &text, QDeadlineTimer until)
     m_heldText.clear();
     m_heldName.clear();
     m_heldShort.clear();
+    m_volumeMessage = false;
+    m_heldVolume = false;
     m_undoText = text;
     m_undoTimer->start(static_cast<int>(std::max<qint64>(1, until.remainingTime())));
     updateInfo();
@@ -509,6 +540,7 @@ void ControlBar::clearMessage()
     m_messageText = std::exchange(m_heldText, QString());
     m_messageName = std::exchange(m_heldName, QString());
     m_messageShort = std::exchange(m_heldShort, QString());
+    m_volumeMessage = std::exchange(m_heldVolume, false);
     const qint64 left = m_heldUntil.remainingTime();
     if (!m_messageText.isEmpty() && left > 0) {
         m_messageTimer->start(int(left));
@@ -516,6 +548,7 @@ void ControlBar::clearMessage()
         m_messageText.clear();
         m_messageName.clear();
         m_messageShort.clear();
+        m_volumeMessage = false;
     }
     updateInfo();
 }

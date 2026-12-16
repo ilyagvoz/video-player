@@ -167,6 +167,7 @@ private:
     /// slider beside it is hidden; closed a moment after the pointer has
     /// left both, or at once when the slider shows again.
     void showVolumePopup();
+    void sayVolumeAgain();
     void placeVolumePopup();
     void hideVolumePopup();
     bool pointerOnVolume() const;
@@ -217,6 +218,8 @@ private:
     QString m_heldName;
     QString m_heldShort;        // and its short form
     QDeadlineTimer m_heldUntil; // when it would have ended
+    bool m_volumeMessage = false;   // the message is showVolume()'s
+    bool m_heldVolume = false;      // the held one is
     int m_messageRoom = 0;      // room made for the message showing
     int m_messageNeedRoom = 0;  // readableRoom() of the message, for:
     int m_messageNeedFitted = 0;   // ...as fitControlsToWidth() last used it
