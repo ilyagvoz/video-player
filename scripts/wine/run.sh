@@ -18,8 +18,12 @@ export WINEPREFIX="$WORK/wineprefix" WINEARCH=win64 WINEDEBUG="${WINEDEBUG:--all
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
 [ -f "$WINEPREFIX/system.reg" ] || {
     echo "no Wine prefix at $WINEPREFIX: run scripts/wine/build-and-test.sh first (same VP_WINE_WORK)" >&2; exit 1; }
-rt="/run/user/$(id -u)"   # Wine 9.0 fails to start without it (build-and-test.sh)
-[ -d "$rt" ] || { mkdir -p "$rt" && chmod 700 "$rt"; }
+# Wine 9.0 fails to start on Linux without it (build-and-test.sh). Not made
+# elsewhere: a Mac runs this script only in its test, with stand-ins.
+rt="/run/user/$(id -u)"
+if [ "$(uname)" = Linux ] && [ ! -d "$rt" ]; then
+    { mkdir -p "$rt" && chmod 700 "$rt"; } 2>/dev/null || echo "can't make $rt, which Wine 9.0 needs to start" >&2
+fi
 # shellcheck source=fonts.sh
 . "$REPO/scripts/wine/fonts.sh"
 check_fonts

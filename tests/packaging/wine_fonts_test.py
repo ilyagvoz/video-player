@@ -22,7 +22,9 @@ goes through fonts.sh's check_fonts before its first Wine start. This test:
         the font, after two cmd starts;
       - no left-out fonts on this machine: the reads, then the program;
       - no fonts.conf (build-and-test.sh never ran): exit 1, no Wine call;
-      - no arguments: the installed app.
+      - no arguments: the installed app;
+      - on a Mac (stand-in uname and id): no /run/user folder made, the
+        program still runs.
 
 Linux and macOS only (the stand-ins start by their #! line).
 """
@@ -103,7 +105,11 @@ def reg_line(path):
     return f"    {os.path.basename(path)}    REG_SZ    {win}\n"
 
 
-def run_case(tmp, label, registry, left_out=(NOTO,), sticks=False, conf=True, args=("prog.exe", "--x", "y z")):
+FAKE_UID = "4242424"
+
+
+def run_case(tmp, label, registry, left_out=(NOTO,), sticks=False, conf=True, args=("prog.exe", "--x", "y z"),
+             mac=False):
     case = os.path.join(tmp, label)
     work, state, bin_dir = (os.path.join(case, d) for d in ("work", "state", "bin"))
     for d in (os.path.join(work, "wineprefix"), os.path.join(work, "fontconfig"), state, bin_dir):
@@ -116,7 +122,10 @@ def run_case(tmp, label, registry, left_out=(NOTO,), sticks=False, conf=True, ar
     open(os.path.join(state, "registry.txt"), "w").writelines(reg_line(p) for p in registry)
     if sticks:
         open(os.path.join(state, "sticks"), "w").close()
-    for tool, text in (("wine", STAND_IN_WINE), ("wineserver", STAND_IN_WINESERVER)):
+    tools = [("wine", STAND_IN_WINE), ("wineserver", STAND_IN_WINESERVER)]
+    if mac:
+        tools += [("uname", "#!/bin/sh\necho Darwin\n"), ("id", f"#!/bin/sh\necho {FAKE_UID}\n")]
+    for tool, text in tools:
         p = os.path.join(bin_dir, tool)
         open(p, "w").write(text)
         os.chmod(p, 0o755)
@@ -181,6 +190,12 @@ def check_run_sh(tmp):
     p, calls, conf = run_case(tmp, "no-conf", [other, NOTO], conf=False)
     expect(p.returncode == 1 and not calls and "build-and-test.sh first" in p.stderr,
            f"no fonts.conf: exit 1, no Wine start (exit {p.returncode}, {len(calls)} calls)")
+
+    p, calls, conf = run_case(tmp, "mac", [other], mac=True)
+    expect(p.returncode == 0 and kinds(calls)[-1:] == ["program"]
+           and not os.path.exists(f"/run/user/{FAKE_UID}") and not p.stderr.strip(),
+           f"on a Mac: no /run/user folder made, the program runs (exit {p.returncode}, {kinds(calls)}, "
+           f"{p.stderr.strip()[-100:]!r})")
 
     p, calls, conf = run_case(tmp, "no-args", [other], args=())
     expect(p.returncode == 0 and calls and calls[-1]["args"] == ["C:\\vp-test\\Video Player\\VideoPlayer.exe"],
