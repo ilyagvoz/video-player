@@ -6,11 +6,13 @@
 #include <mpv/stream_cb.h>
 
 #include <QFile>
+#include <QScopeGuard>
 #include <QFileInfo>
 #include <QUrl>
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace dssend {
 
@@ -48,25 +50,40 @@ struct Walk {
     }
 };
 
+// The stream mpv reads: the file up to `end`, or, for a recording that
+// reframed() rewrote, those bytes from memory.
 struct Stream {
     QFile file;
     qint64 end = 0;
+    QByteArray rewritten;   // the whole file as served, if reframed
+    qint64 pos = 0;         // in `rewritten`
 };
 
 int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
 {
     auto *s = static_cast<Stream *>(cookie);
-    const qint64 left = s->end - s->file.pos();
+    const qint64 at = s->rewritten.isEmpty() ? s->file.pos() : s->pos;
+    const qint64 left = s->end - at;
     if (left <= 0)
         return 0;
-    const qint64 n = s->file.read(buf, std::min<qint64>(left, qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30))));
+    const qint64 want = std::min<qint64>(left, qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30)));
+    if (!s->rewritten.isEmpty()) {
+        std::memcpy(buf, s->rewritten.constData() + at, size_t(want));
+        s->pos += want;
+        return want;
+    }
+    const qint64 n = s->file.read(buf, want);
     return n < 0 ? -1 : n;
 }
 
 int64_t streamSeek(void *cookie, int64_t offset)
 {
     auto *s = static_cast<Stream *>(cookie);
-    if (offset < 0 || offset > s->end || !s->file.seek(offset))
+    if (offset < 0 || offset > s->end)
+        return MPV_ERROR_GENERIC;
+    if (!s->rewritten.isEmpty())
+        s->pos = offset;
+    else if (!s->file.seek(offset))
         return MPV_ERROR_GENERIC;
     return offset;
 }
@@ -93,11 +110,18 @@ int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
         return MPV_ERROR_LOADING_FAILED;
     }
     // Looked at again here: the file may have changed since it was looked
-    // at as mpv opened it (localstreams::OnLoad). With no end found it is
-    // read whole, as it is.
-    const qint64 end = soundEnd(s->file);
-    s->end = end >= 0 ? end : s->file.size();
-    s->file.seek(0);
+    // at as mpv opened it (localstreams::OnLoad). A recording whose frames
+    // FFmpeg 8.0 would read out of step is served rewritten, from memory;
+    // otherwise with no end found it is read whole, as it is.
+    s->rewritten = reframed(s->file);
+    if (!s->rewritten.isEmpty()) {
+        s->end = s->rewritten.size();
+        s->file.close();
+    } else {
+        const qint64 end = soundEnd(s->file);
+        s->end = end >= 0 ? end : s->file.size();
+        s->file.seek(0);
+    }
     info->cookie = s;
     info->read_fn = streamRead;
     info->seek_fn = streamSeek;
@@ -179,7 +203,150 @@ qint64 findEnd(QIODevice &file)
     return endAt;
 }
 
+// The frames of an SP recording as FFmpeg's newer reader takes them, each
+// as where it starts in the frames' own byte order, counted in the bytes of
+// the blocks' payloads run together (`payload`: the bytes past each block's
+// 6-byte header). On disk the frames run on as 16-bit words with their bytes
+// swapped, so byte k of a frame that starts at t lies at payload byte
+// (t + k) ^ 1. A block's header gives where its first frame starts as FFmpeg
+// reads it: an unswapped frame (the first of a pair) at its own first byte;
+// a swapped one (the second, odd t) one byte later, past the byte it shares
+// a word with, which sits two bytes before that.
+struct SpWalk {
+    const QByteArray &data;
+    qint64 headerSize;
+
+    // Payload bytes the file holds: whole blocks, and the start of a last
+    // short one.
+    qint64 payload() const
+    {
+        const qint64 body = data.size() - headerSize;
+        const qint64 whole = body / kBlock;
+        return whole * kPayload + std::max<qint64>(0, body % kBlock - kBlockHeader);
+    }
+
+    unsigned char at(qint64 p) const
+    {
+        return static_cast<unsigned char>(data[qsizetype(headerSize + (p / kPayload) * kBlock + kBlockHeader + p % kPayload)]);
+    }
+
+    // Where each frame starts, as above; empty if the file can't be read so.
+    std::vector<qint64> frames() const
+    {
+        std::vector<qint64> starts;
+        const qint64 have = payload();
+        const qint64 blocks = (data.size() - headerSize) / kBlock + ((data.size() - headerSize) % kBlock >= kBlockHeader);
+        for (qint64 b = 0; b < blocks; ++b) {
+            const auto *header = reinterpret_cast<const unsigned char *>(data.constData() + headerSize + b * kBlock);
+            const int n = framesStated(header);
+            if (n == 0)
+                continue;
+            const bool swapped = header[0] & 0x80;
+            qint64 cont = 2 * qint64(header[1]) + (swapped ? 2 : 0) - kBlockHeader;
+            if (cont < 0 || cont > kPayload)
+                cont = 0;   // as FFmpeg's newer reader takes a start it can't use
+            const qint64 first = b * kPayload + cont - (swapped ? 1 : 0);
+            for (int i = 0; i < n; ++i) {
+                const qint64 t = first + 41 * i;
+                // FFmpeg reads 42 bytes from an unswapped frame's start, and
+                // 40 from one byte past a swapped one's: the file must hold
+                // them, or the sound ends there.
+                if (t + (t & 1 ? 41 : 42) > have)
+                    return starts;
+                // A swapped frame's first byte, two bytes before where it is
+                // read from, before the first block: the newer reader leaves
+                // the frame out.
+                if ((t ^ 1) < 0)
+                    continue;
+                starts.push_back(t);
+            }
+        }
+        return starts;
+    }
+};
+
+// The 41 bytes of the frame that starts at t (SpWalk), in its own order.
+void appendFrame(QByteArray &out, const SpWalk &walk, qint64 t)
+{
+    for (qint64 k = 0; k < 41; ++k)
+        out.append(char(walk.at((t + k) ^ 1)));
+}
+
 } // namespace
+
+QByteArray reframed(QIODevice &file)
+{
+    if (file.isSequential())
+        return {};
+    const qint64 start = file.pos();
+    const auto restore = qScopeGuard([&] { file.seek(start); });
+    const qint64 size = file.size();
+    if (size > kMaxReframeBytes || size < 1024 || !file.seek(0))
+        return {};
+    const QByteArray data = file.read(size);
+    if (data.size() != size)
+        return {};
+    const auto *u = reinterpret_cast<const unsigned char *>(data.constData());
+    if ((u[0] != 2 && u[0] != 3) || std::memcmp(u + 1, "dss", 3) != 0 || u[kCodecAt] != kCodecSp)
+        return {};
+    const SpWalk walk{data, u[0] * kBlock};
+    if (walk.headerSize > size)
+        return {};
+    const std::vector<qint64> starts = walk.frames();
+    if (starts.empty())
+        return {};
+    // FFmpeg 8.0 reads frame after frame from the first block's first byte:
+    // frame j at 41 j. Where the stated frames are those, a cut is enough.
+    bool inStep = true;
+    for (size_t j = 0; j < starts.size() && inStep; ++j)
+        inStep = starts[j] == qint64(41 * j);
+    if (inStep)
+        return {};
+
+    // The frames, run on as one recording: in their own order, 41 bytes
+    // each (and a byte to fill the last word), then each 16-bit word's bytes
+    // swapped, in blocks of 506 behind a 6-byte header, as recorders write
+    // them. Frame k starts at 82 (k / 2), or, the second of a pair (swapped),
+    // 42 into it, past the byte it shares with the first.
+    QByteArray frames;
+    frames.reserve(qsizetype(starts.size()) * 41 + 1);
+    for (const qint64 t : starts)
+        appendFrame(frames, walk, t);
+    if (frames.size() % 2)
+        frames.append('\0');
+    for (qsizetype i = 0; i + 1 < frames.size(); i += 2)
+        std::swap(frames[i], frames[i + 1]);
+
+    QByteArray out = data.left(qsizetype(walk.headerSize));
+    const qint64 count = qint64(starts.size());
+    qint64 k = 0;   // the first frame that starts in or after this block
+    for (qint64 at = 0; at < frames.size(); at += kPayload) {
+        const auto readFrom = [](qint64 f) { return 82 * (f / 2) + (f % 2 ? 42 : 0); };
+        while (k < count && readFrom(k) < at)
+            ++k;
+        qint64 stated = 0;
+        while (k + stated < count && readFrom(k + stated) < at + kPayload)
+            ++stated;
+        // Byte 1: where the first frame is read from, in words, less one if
+        // it is swapped (bit 7 of byte 0); past the last frame, where the
+        // sound ends.
+        const bool odd = stated > 0 && (k % 2);
+        const qint64 first = (stated > 0 ? readFrom(k) : frames.size()) - at;
+        const char header[kBlockHeader] = {char(odd ? 0x80 : 0), char((kBlockHeader + first) / 2 - (odd ? 1 : 0)),
+                                           char(stated), 0, 0, 0};
+        out.append(header, kBlockHeader);
+        out.append(frames.mid(at, kPayload));
+    }
+    return out;
+}
+
+bool needsStream(const QString &path)
+{
+    if (soundEndOfFile(path) >= 0)
+        return true;
+    QFile file;
+    return localstreams::openToRead(file, path) && !reframed(file).isEmpty();
+}
 
 qint64 soundEnd(QIODevice &file)
 {

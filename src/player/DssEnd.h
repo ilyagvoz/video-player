@@ -38,6 +38,28 @@ struct mpv_handle;
 /// (another codec, a file cut short, a count past the file's end), is opened
 /// as before. The file on disk is never changed.
 ///
+/// SP recordings that were paused, resumed or edited on the recorder need
+/// more than a cut. Where a recording resumes, the recorder starts the frames
+/// afresh at a new block and says so in that block's header (where its first
+/// frame starts, and whether it is swapped); the block before ends early,
+/// the rest of it padding. FFmpeg up to 8.0 reads straight on from the
+/// frame before, so from that block on it reads every frame out of step:
+/// noise to the end, at full scale in places (FFmpeg's notes of November
+/// 2026 found it in 3 of 7 real Olympus and Philips recordings; on a paused
+/// recording made here, FFmpeg 6.1 and 8.0 decode what follows the pause
+/// with a correlation of 0.005 to its sound). FFmpeg's newer reader takes
+/// each block's frames from its header (libavformat/dss.c, from
+/// November 2026: no release has it yet). For such a file the stream serves
+/// the same frames, taken out as that reader takes them, written again as
+/// one unbroken recording, as the recorder writes one: the file's own
+/// header, then blocks whose headers state where the frames start, as they
+/// run on (reframed()). FFmpeg 8.0 reads that frame by frame as the newer
+/// reader reads the file itself, and so does the newer reader, so every
+/// engine plays the same samples. A file is rewritten only where its
+/// frames, as its headers state them, are not the ones FFmpeg 8.0 would read
+/// anyway; it is read whole into memory to do it (6 MB an hour of SP), up
+/// to kMaxReframeBytes.
+///
 /// Which files need it is decided as mpv opens them, on a thread of its own,
 /// never on the window's (LocalStreams.h). On Windows the stream opens the
 /// file the way mpv does (localstreams::openToRead()).
@@ -59,6 +81,31 @@ constexpr int kCodecLp = 2;   ///< LP: long play, G.723.1 frames of 24, 20, 4 or
 /// block's swap bit, then every other frame) takes 42 bytes, its last one
 /// the byte the next frame starts with, and a swapped one 40.
 qint64 soundEnd(QIODevice &file);
+
+/// The largest file reframed() rewrites: 256 MB, about 40 hours of SP.
+constexpr qint64 kMaxReframeBytes = qint64(256) << 20;
+
+/// An SP recording whose frames, as its block headers state them, are not
+/// the ones FFmpeg 8.0 reads (a recording paused, resumed or edited on the
+/// recorder; a file cut out of a longer one): the whole file rewritten with
+/// those frames running on unbroken from its first block, its header as it
+/// was, and ending right after its last frame. Empty where nothing needs
+/// rewriting (the frames FFmpeg 8.0 reads begin with the ones the headers
+/// state, as in an undisturbed recording: soundEnd() is then enough), and
+/// for LP, other codecs, files that aren't DSS, files over
+/// kMaxReframeBytes and files whose headers state no frame. The frames are
+/// taken as FFmpeg's newer reader takes them: each block's from where its
+/// header says the first starts (byte 1, in 16-bit words, and whether it
+/// is swapped, bit 7 of byte 0), as many as it states (byte 2, or the pause
+/// form, byte 5), running on into the next block when they straddle; a
+/// frame whose bytes run past the file's end ends the sound there, and a
+/// swapped first frame whose first byte comes before the first block is
+/// left out. Leaves the position where it was.
+QByteArray reframed(QIODevice &file);
+
+/// True if the DSS file at `path` is read through the app's stream:
+/// soundEndOfFile() finds an end to cut at, or reframed() rewrites it.
+bool needsStream(const QString &path);
 
 /// True for the file names a DSS file may have (.dss, any case).
 bool isDssFileName(const QString &path);
