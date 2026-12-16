@@ -54,9 +54,18 @@ FAILURES = []
 # hangs only on its first clip call (a marker file says it has hung).
 STAND_IN = r"""#!/bin/sh
 case "$*" in *-version*) echo "ffmpeg version stand-in"; exit 0;; esac
+case "$*" in *-decoders*)
+    # The decoder list (generate_clips.py, has_decoder). MODE noqoa: an
+    # FFmpeg older than 7.0, with no QOA decoder.
+    printf 'Decoders:\n ------\n A....D pcm_s16le   PCM signed 16-bit little-endian\n'
+    [ "$MODE" = noqoa ] || printf ' A....D qoa   QOA (Quite OK Audio)\n'
+    exit 0;;
+esac
 case "$*" in *astats*)
     # A whole clip's level report (generate_clips.py, check_file_peaks).
-    # MODE click: the channel peaks at full scale.
+    # MODE click: the channel peaks at full scale. MODE noqoa: it can't
+    # decode the file (as FFmpeg 6.1 can't open a .qoa).
+    [ "$MODE" = noqoa ] && { echo "Error opening input: Invalid data found when processing input"; exit 1; }
     peak=-8.726098; [ "$MODE" = click ] && peak=0.000000
     printf '[Parsed_astats_0 @ 0x1] Channel: 1\n[Parsed_astats_0 @ 0x1] Peak level dB: %s\n' "$peak"
     exit 0;;
@@ -266,6 +275,21 @@ def main():
         rc, log, took, man, started, left = run_tool(work, "quiet", "--offered", "--only", "off_sds")
         expect("a written clip at the tone's level: made, and the run passes",
                rc == 0 and [c["name"] for c in man.get("clips", [])] == ["off_sds"] and not man.get("skipped"),
+               "exit %s\n%s" % (rc, log))
+
+        # A written clip whose measure needs a decoder this FFmpeg lacks
+        # (QOA before FFmpeg 7.0): made, its peaks marked as not measured.
+        # With the decoder, it is measured as any other (a click fails it).
+        rc, log, took, man, started, left = run_tool(work, "noqoa", "--offered", "--only", "off_qoa")
+        clips = man.get("clips", [])
+        expect("a written QOA clip, no QOA decoder: made, peaks marked not measured, and the run passes",
+               rc == 0 and [c["name"] for c in clips] == ["off_qoa"] and not man.get("skipped")
+               and "no qoa decoder" in clips[0].get("file_peaks_unchecked", "")
+               and "note: off_qoa: made, peaks not measured" in log,
+               "exit %s\n%s\n%s" % (rc, log, json.dumps(man, indent=1)))
+        rc, log, took, man, started, left = run_tool(work, "click", "--offered", "--only", "off_qoa")
+        expect("a written QOA clip with the decoder: measured, so a click still fails it",
+               rc == 1 and "off_qoa" in {s["name"] for s in man.get("skipped", [])},
                "exit %s\n%s" % (rc, log))
     finally:
         shutil.rmtree(work, ignore_errors=True)

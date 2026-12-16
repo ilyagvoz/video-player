@@ -3,11 +3,17 @@
 # for 64-bit Windows, makes the Windows installer with Inno Setup under Wine,
 # then, under Wine, installs it silently, runs the unit tests and the
 # big-folder, odd-names and HDR colour window tests, plays the format test's
-# sample clips with the installed app, checks the window-size and Fit rules, checks that the size
+# sample clips with the installed app (the main list and the sample of every
+# other file type the app offers, as the Linux format check does), checks the window-size and Fit rules, checks that the size
 # comes back after a restart (with "Fit Every Video Automatically" off, as shipped, and turned on), and uninstalls. Prints PASS/FAIL per check and the time of every step.
 #
 #   scripts/wine/build-and-test.sh            # everything
 #   scripts/wine/build-and-test.sh --no-apt   # don't install Ubuntu packages
+#   scripts/wine/build-and-test.sh --no-offered
+#       # play only the main list's clips, not the samples of the other offered
+#       # types (tests/formats/offered_clips.py): 173 of 411 clips on
+#       # 16 December 2026, 13 minutes of the checks' 52 on 4 cores. Making
+#       # those needs sox and mpcenc (Ubuntu's sox and musepack-tools) too.
 #
 # It changes the machine's package setup (use a throwaway machine or
 # container, or --no-apt after installing its step 1 packages yourself): it adds
@@ -49,10 +55,12 @@ JOBS="${JOBS:-$(nproc)}"
 XDISPLAY="${VP_WINE_DISPLAY:-:93}"
 SCREEN="${VP_WINE_SCREEN:-1920x1080}"
 DO_APT=1
+OFFERED=1
 CHECK_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-apt) DO_APT=0 ;;
+        --no-offered) OFFERED=0; CHECK_ARGS+=(--no-offered) ;;
         --phases) CHECK_ARGS+=(--phases "$2"); shift ;;
         --only) CHECK_ARGS+=(--only "$2"); shift ;;
         --mpv-option) CHECK_ARGS+=(--mpv-option "$2"); shift ;;
@@ -115,10 +123,11 @@ packages() {
     # wine: the wine, wineserver and wineboot commands (wine64 and wine32
     # are only the loaders); xz-utils: llvm-mingw's .tar.xz; g++ and git:
     # Qt's source and its Linux build (the build tools). The colour emoji
-    # font comes with the downloads (emoji_font).
+    # font comes with the downloads (emoji_font). sox and musepack-tools
+    # (mpcenc): some samples of the offered types (offered_clips.py).
     local pkgs=(wine wine64 wine32:i386 xz-utils p7zip-full patch xvfb openbox tint2 wmctrl xdotool x11-utils imagemagick
                 libgl1-mesa-dri ffmpeg cmake ninja-build g++ git
-                python3 python3-pil curl ca-certificates fontconfig)
+                python3 python3-pil curl ca-certificates fontconfig sox musepack-tools)
     if [ $DO_APT -eq 1 ]; then
         grep -qx i386 <<<"$(dpkg --print-foreign-architectures)" || $SUDO dpkg --add-architecture i386
         $SUDO apt-get update -qq
@@ -128,6 +137,11 @@ packages() {
         command -v "$c" >/dev/null || { echo "missing: $c (run without --no-apt, or install it)"; exit 1; }
     done
     /usr/bin/python3 -c 'import PIL' || { echo "missing: python3-pil"; exit 1; }
+    if [ $OFFERED -eq 1 ]; then
+        for c in sox mpcenc; do
+            command -v "$c" >/dev/null || { echo "missing: $c, for the offered types' samples (install sox and musepack-tools, or run with --no-offered)"; exit 1; }
+        done
+    fi
     # Ubuntu's Wine 9.0 crashes at start ("free(): invalid pointer" in
     # wineserver) when the user's runtime folder is missing, as on servers
     # and containers. A desktop session always has it.
@@ -460,11 +474,36 @@ installer() {
 }
 
 # ---- 7. sample clips ------------------------------------------------------------------
+# What the format clips are made from: the inputs the format check's clip
+# cache is keyed on (.github/workflows/formats.yml), and FFmpeg's version.
+clips_made_from() {
+    cd "$REPO"
+    {
+        sha256sum tests/formats/generate_clips.py tests/formats/offered_clips.py src/playlist/MediaFiles.cpp
+        find tests/formats/samples tests/data -type f -print0 | sort -z | xargs -0 sha256sum
+        ffmpeg -version | sed -n 1p
+    } | sha256sum | cut -c1-16
+}
+
 clips() {
-    # The format test's clips and their manifest (tests/formats/generate_clips.py).
+    # The format test's clips and their manifest (tests/formats/generate_clips.py),
+    # with the sample of every other offered type (--offered, as the Linux
+    # format check makes them) unless --no-offered. Made anew when what
+    # makes them changed (clips_made_from). A folder made with the offered
+    # samples also serves --no-offered (check-wine.py leaves them out); one
+    # made without them is made anew for a run with them.
     local gen="$REPO/tests/formats/generate_clips.py"
-    if [ ! -f "$CLIPS/manifest.json" ]; then
-        /usr/bin/python3 "$gen" "$CLIPS" | tail -3
+    local made_from have
+    made_from="$(clips_made_from)"
+    have="$(cat "$CLIPS/made-from" 2>/dev/null || true)"
+    if [ ! -f "$CLIPS/manifest.json" ] || { [ "$have" != "$made_from offered=$OFFERED" ] && [ "$have" != "$made_from offered=1" ]; }; then
+        rm -rf "$CLIPS"
+        local more=()
+        [ $OFFERED -eq 0 ] || more=(--offered)
+        /usr/bin/python3 "$gen" "$CLIPS" "${more[@]}" --jobs "$JOBS" | tail -3
+        echo "$made_from offered=$OFFERED" > "$CLIPS/made-from"
+    else
+        echo "clips: as made before from the same inputs ($have)"
     fi
     # Solid blue clips for the window-size checks (the same set as the Linux
     # window review): sizes from tiny to 4K, portrait, very wide, very tall,

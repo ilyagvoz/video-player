@@ -36,6 +36,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QtEndian>
 
 #include <algorithm>
 #include <array>
@@ -9885,6 +9886,143 @@ private slots:
         QVERIFY(!localstreams::isXwma(other));
         QVERIFY(localstreams::routeFor(other).url.isEmpty());
         QVERIFY(!localstreams::routeFor(other).holdAll);
+    }
+
+    // An hour of PS2 music (.ss2) or xWMA game sound, files whose length
+    // their header gives from the start. Undo of a cleared list goes back
+    // into such a file near its end the moment it loads
+    // (MainWindow::onFileLoaded()), when mpv has read only some of it. Read
+    // straight through (LocalStreams.h, isPs2Stream(), isXwma()), mpv can't
+    // seek past what it has read ("Cannot seek in this stream"), and the
+    // seek, inside the length known, went to mpv at once: it wasn't made,
+    // and the sound stayed at the start (mpv 0.37 and 0.41: an hour of
+    // 48 kHz PS2 music 3 times in 3, an hour of xWMA 7 in 7). It waits for
+    // the reading, showing that place meanwhile, and lands there, as in a
+    // long radio recording (longChainedOggSeekAsItLoadsWaitsForTheReading).
+    // The seek is made once the player has heard the whole length, as the
+    // file loads: before that it waited already, as one past the length.
+    void longPs2AndXwmaSeekAsTheyLoadWaitForTheReading()
+    {
+        constexpr double kSeconds = 60 * 60;
+        constexpr double kTarget = kSeconds - 10;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto le32 = [](quint32 v) {
+            QByteArray b;
+            for (int i = 0; i < 4; ++i)
+                b.append(char(v >> (8 * i)));
+            return b;
+        };
+
+        // An hour of 8 kHz stereo PlayStation ADPCM (33 MB): sound all
+        // through (filter 0, shift 2, steps at random), one piece of 1 KB a
+        // channel, again and again.
+        const QString ps2 = dir.filePath(QStringLiteral("hour.ss2"));
+        {
+            constexpr int kRate = 8000;
+            constexpr int kInterleave = 0x400;
+            QByteArray piece;
+            quint32 seed = 12345;
+            for (int f = 0; f < kInterleave / 16; ++f) {
+                QByteArray frame(16, '\0');
+                frame[0] = char(0x02);
+                for (int n = 0; n < 28; ++n) {
+                    seed = seed * 1103515245u + 12345u;
+                    const int step = int((seed >> 16) % 15) - 7;
+                    frame[2 + n / 2] = char(quint8(frame[2 + n / 2]) | (step & 15) << (n % 2 ? 4 : 0));
+                }
+                piece += frame;
+            }
+            const int pieces = int(std::ceil(kSeconds * kRate / (kInterleave / 16 * 28)));
+            const QByteArray body = (piece + piece).repeated(pieces);
+            QFile f(ps2);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            const QByteArray file = "SShd" + le32(0x18) + le32(0x10) + le32(kRate) + le32(2) + le32(kInterleave)
+                                    + le32(0xFFFFFFFF) + le32(0xFFFFFFFF) + "SSbd" + le32(quint32(body.size()))
+                                    + body;
+            QVERIFY(f.write(file) == file.size());
+        }
+        QVERIFY(localstreams::isPs2Stream(ps2));
+
+        // An hour of xWMA (22 MB): the 1.1 s sample's packets again and
+        // again, its "dpds" chunk (the sound decoded by the end of each
+        // packet) counting on. Each copy's first packet starts a frame of
+        // its own; where the frame before it runs on, the decoder drops
+        // that frame, which only shortens the sound heard.
+        const QString xwma = dir.filePath(QStringLiteral("hour.xwma"));
+        {
+            QFile sample(media("xwma_loud_start.xwma"));
+            QVERIFY(sample.open(QIODevice::ReadOnly));
+            const QByteArray in = sample.readAll();
+            QByteArray fmt;
+            QByteArray data;
+            std::vector<quint32> decoded;
+            for (qint64 at = 12; at + 8 <= in.size();) {
+                const QByteArray id = in.mid(at, 4);
+                const qint64 size = qFromLittleEndian<quint32>(in.constData() + at + 4);
+                const QByteArray chunk = in.mid(at + 8, size);
+                if (id == "fmt ")
+                    fmt = chunk;
+                else if (id == "data")
+                    data = chunk;
+                else if (id == "dpds")
+                    for (qint64 i = 0; i + 4 <= chunk.size(); i += 4)
+                        decoded.push_back(qFromLittleEndian<quint32>(chunk.constData() + i));
+                at += 8 + size + (size & 1);
+            }
+            QVERIFY(!fmt.isEmpty() && !data.isEmpty() && !decoded.empty());
+            const int bytesPerSecond = 44100 * 2 * 2;   // decoded: 44.1 kHz stereo, 16 bits
+            const int copies = int(std::ceil(kSeconds * bytesPerSecond / decoded.back()));
+            QByteArray dpds;
+            for (int c = 0; c < copies; ++c)
+                for (const quint32 d : decoded)
+                    dpds += le32(quint32(c) * decoded.back() + d);
+            const QByteArray body = "XWMA" + QByteArray("fmt ") + le32(quint32(fmt.size())) + fmt
+                                    + (fmt.size() & 1 ? QByteArray(1, '\0') : QByteArray()) + "dpds"
+                                    + le32(quint32(dpds.size())) + dpds + "data"
+                                    + le32(quint32(data.size()) * quint32(copies)) + data.repeated(copies);
+            QFile f(xwma);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            const QByteArray file = "RIFF" + le32(quint32(body.size())) + body;
+            QVERIFY(f.write(file) == file.size());
+        }
+        QVERIFY(localstreams::isXwma(xwma));
+
+        for (const QString &path : {ps2, xwma}) {
+            const QString name = QFileInfo(path).fileName();
+            QCOMPARE(localstreams::routeFor(path).url, realaudio1::linearStreamUrl(path));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            const auto timePos = [&] { return player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
+            // How far mpv had read as the seek was made, none if it wasn't.
+            std::optional<double> readThen;
+            QMetaObject::Connection once;
+            once = connect(&player, &MpvPlayer::durationChanged, &player, [&](double length) {
+                if (length < kTarget)
+                    return;
+                disconnect(once);
+                readThen = player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                               .toMap()
+                               .value(QStringLiteral("cache-end"))
+                               .toDouble();
+                player.seek(kTarget);
+            });
+            player.pause();
+            player.load(path);
+            QTest::qWaitFor([&] { return readThen.has_value(); }, kTimeoutMs);
+            QVERIFY2(readThen, qPrintable(name));
+            // Else mpv had read past the place: the seek proves nothing.
+            QVERIFY2(*readThen < kTarget - 60, qPrintable(QStringLiteral("%1: read to %2").arg(name).arg(*readThen)));
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(timePos() - kTarget) < 0.15,
+                                      qPrintable(QStringLiteral("%1: at %2, length %3")
+                                                     .arg(name)
+                                                     .arg(timePos())
+                                                     .arg(player.duration())),
+                                      kTimeoutMs);
+            QCOMPARE(player.position(), kTarget);
+        }
     }
 
     // A long chained Ogg file (a 2.5-hour internet radio recording: five

@@ -46,7 +46,14 @@ Phases (in this order; --phases picks some):
              OpenGL renderer and decode the sound; mid-clip a picture of the
              window must not be black; a text file named .mp4 must fail;
              a file the manifest marks expect=refused (damaged, empty, MIDI)
-             must be refused: exit code 1, quickly, with no picture
+             must be refused: exit code 1, quickly, with no picture. The
+             manifest must also hold the sample of every other file type the
+             app offers (tests/formats/offered_clips.py; generate_clips.py
+             --offered makes them, as the Linux format check and
+             build-and-test.sh do): they play in the same list, each line
+             marked [offered], and one missing is a FAIL. --no-offered
+             leaves them out (13 of the play phase's 31 minutes on 16
+             December 2026, 4 cores: 173 of 411 clips)
   window     the window-size rules, both ways the app can work. With "Fit
              Every Video Automatically" turned on (the person's saved
              choice): each video that starts, from a size the user set,
@@ -73,7 +80,7 @@ Phases (in this order; --phases picks some):
 usage: check-wine.py --setup SETUP.exe --build DIR --qt DIR --runtime-bin DIR
                      --clips DIR --color-clips DIR --out DIR
                      [--phases install,play,...] [--only CLIP,...]
-                     [--mpv-option OPTION]
+                     [--no-offered] [--mpv-option OPTION]
 """
 
 import argparse
@@ -673,29 +680,73 @@ def refused_verdict(r, clip, text, secs):
     return r
 
 
+def offered_names():
+    """The names of the offered types' samples, as tests/formats/
+    offered_clips.py lists them today (generate_clips.py --offered makes
+    them). Loaded by path, as generate_clips.py loads it."""
+    import importlib.util
+    here = os.path.join(REPO, "tests", "formats")
+    spec = importlib.util.spec_from_file_location("generate_clips", os.path.join(here, "generate_clips.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    return [c["name"] for c in gen.offered_module().offered(gen)]
+
+
+def clips_to_play(manifest, offered, only=None, no_offered=False):
+    """The manifest's clips this phase plays, in its order, and the offered
+    types' samples it should hold and doesn't. offered: the names of every
+    offered type's sample (offered_names()). With `only`, just those names,
+    and nothing counts as missing; with no_offered, none of the offered
+    samples, and none missing either."""
+    # The silent control (a WAV of digital silence) must fail the format
+    # check's sound level measure (tests/formats/play_clips.py,
+    # LEVEL_FILTER), which this check doesn't take: here it would play and
+    # pass, which for a control would read as "failed as expected".
+    clips = [c for c in manifest["clips"] + manifest.get("controls", []) if c.get("control") != "silent"]
+    offered = set(offered)
+    if no_offered:
+        clips = [c for c in clips if not (c.get("offered") or c["name"] in offered)]
+    if only:
+        keep = set(only.split(","))
+        return [c for c in clips if c["name"] in keep], []
+    if no_offered:
+        return clips, []
+    # Only a sample that was made counts: one the clip maker skipped (listed
+    # under "skipped") is as missing as one never tried.
+    have = {c["name"] for c in manifest["clips"] + manifest.get("controls", [])}
+    return clips, [n for n in sorted(offered) if n not in have]
+
+
 def phase_play(a):
     exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
     manifest = json.load(open(os.path.join(a.clips, "manifest.json")))
     outdir = os.path.join(a.out, "play")
     for sub in ("logs", "window"):
         os.makedirs(os.path.join(outdir, sub), exist_ok=True)
-    # The silent control (a WAV of digital silence) must fail the format
-    # check's sound level measure (tests/formats/play_clips.py,
-    # LEVEL_FILTER), which this check doesn't take: here it would play and
-    # pass, which for a control would read as "failed as expected".
-    clips = [c for c in manifest["clips"] + manifest.get("controls", []) if c.get("control") != "silent"]
-    if a.only:
-        keep = set(a.only.split(","))
-        clips = [c for c in clips if c["name"] in keep]
+    offered = offered_names()
+    clips, missing = clips_to_play(manifest, offered, a.only, a.no_offered)
+    is_offered = {c["name"]: bool(c.get("offered") or c["name"] in offered) for c in clips}
+    if not a.only and not a.no_offered:
+        # A clips folder made without --offered would play only the main
+        # list and still pass: the types that only offered_clips.py samples
+        # would go unchecked on Windows.
+        log(not missing, "the clips include a sample of every other file type the app offers",
+            f"{len(offered) - len(missing)} of {len(offered)}"
+            + (f"; missing: {' '.join(missing[:12])}{' ...' if len(missing) > 12 else ''} (make the clips "
+               "with tests/formats/generate_clips.py --offered, as build-and-test.sh does)" if missing else ""))
+    elif a.no_offered:
+        note(f"the samples of the {len(offered)} other offered file types are left out (--no-offered)")
     rows = []
     for clip in clips:
         r = play_one(a, exe, clip, a.clips, outdir)
+        r["offered"] = is_offered[clip["name"]]
         rows.append(r)
-        what = f"play {r['name']} ({r['container']}; {r['video'] or '-'} / {r['audio'] or '-'})"
+        mark = " [offered]" if r["offered"] else ""
+        what = f"play {r['name']}{mark} ({r['container']}; {r['video'] or '-'} / {r['audio'] or '-'})"
         if clip.get("control"):
             what = f"control {r['name']} must fail ({clip['control']})"
         elif r.get("refused"):
-            what = f"refuse {r['name']} ({r['container']}) with exit code 1"
+            what = f"refuse {r['name']}{mark} ({r['container']}) with exit code 1"
         pic = r["picture"]
         detail = f"exit {r['exit']}, {r['seconds']} s"
         if r["vo"]:
@@ -718,6 +769,12 @@ def phase_play(a):
     refused = [r for r in rows if r["passed"] and r.get("refused")]
     note(f"{len(played)} of {len(to_play)} clips played; {len(refused)} of {len(to_refuse)} damaged or "
          "unplayable files refused as they should be")
+    off_play = [c for c in to_play if is_offered[c["name"]]]
+    if off_play or missing:
+        off_played = [r for r in played if r["offered"]]
+        note(f"of those to play: {len(played) - len(off_played)} of {len(to_play) - len(off_play)} from the main "
+             f"list, {len(off_played)} of {len(off_play)} samples of other offered types"
+             + (f" ({len(missing)} more offered types have no sample in the clips folder)" if missing else ""))
 
 
 # ---------------------------------------------------------- window / Fit --
@@ -1556,6 +1613,9 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--phases", default=",".join(PHASES))
     ap.add_argument("--only", help="play only these clips (names, comma-separated)")
+    ap.add_argument("--no-offered", action="store_true",
+                    help="leave out the samples of the other offered types (tests/formats/offered_clips.py), "
+                         "and don't require them in the clips folder")
     ap.add_argument("--mpv-option", action="append", default=[],
                     help="extra mpv option for every start, e.g. gpu-dumb-mode=yes")
     a = ap.parse_args()
