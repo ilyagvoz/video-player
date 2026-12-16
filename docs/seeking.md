@@ -124,7 +124,14 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   (`countDictationLength()`): FFmpeg's was a guess from its size, 4% short
   in LP, and in the Windows build's newer reader only as far as mpv had
   read, so a recording looked as long as what mpv held, and no seek could
-  reach past that (`aLongDictationShowsItsWholeLengthAtOnce`).
+  reach past that (`aLongDictationShowsItsWholeLengthAtOnce`). FFmpeg up
+  to 8.0 plays more of an LP recording that was paused (it reads on
+  through the padding at each pause), so the length grows as playback
+  passes it (`aPausedLpDictationNeverPlaysPastItsLength`). A seek back sent
+  while mpv still steps on toward a place far ahead opens the file again,
+  and mpv steps on from its start afresh: with the steps on through the
+  file before left counted, such a seek landed where the reading of the
+  file opened again stopped (`aSeekBackWhileSteppingOnLandsThere`).
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the

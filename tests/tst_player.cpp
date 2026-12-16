@@ -2699,6 +2699,53 @@ private slots:
         }
     }
 
+    // An LP dictation paused twice as it was recorded: each stretch's last
+    // block ends in padding, and the next starts its frames afresh. FFmpeg
+    // up to 8.0 (Linux's, the Mac's) reads on through the padding and out
+    // of step after it (DssEnd.h), so it plays longer than the frames the
+    // blocks state, which is the length shown (countDictationLength()):
+    // the time ran on past the end of the bar. Now the length grows as
+    // playback passes it. FFmpeg's newer reader (the Windows build's)
+    // plays the frames stated, and ends at the length.
+    void aPausedLpDictationNeverPlaysPastItsLength()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("paused.dss"));
+        // Three stretches of 444 frames (13.3 s), each to the end of its
+        // last block, dated as FFmpeg 8.0 needs.
+        const QByteArray stretch = dssFile(dssend::kCodecLp, 444);
+        QByteArray file = stretch;
+        file.replace(0x26, 12, "261216100000");
+        file.replace(0x32, 12, "261216110000");
+        file += stretch.mid(1024) + stretch.mid(1024);
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly) && out.write(file) == file.size());
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        double pastTheBar = 0;
+        connect(&player, &MpvPlayer::positionChanged, &player,
+                [&](double seconds) { pastTheBar = std::max(pastTheBar, seconds - player.duration()); });
+        player.pause();
+        player.load(path);
+        const double counted = 3 * 444 * 0.03;
+        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && std::abs(player.duration() - counted) < 0.05,
+                                  qPrintable(QStringLiteral("shown %1 s long").arg(player.duration())), kTimeoutMs);
+        restarted.clear();
+        player.seekTo(counted - 1, true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kTimeoutMs);
+        player.play();
+        // To 1 s past the frames stated, or the end.
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty() || player.position() > counted + 1, kTimeoutMs);
+        qInfo("played to %.2f s; shown %.2f s long", player.position(), player.duration());
+        QVERIFY2(pastTheBar < 0.05, qPrintable(QStringLiteral("the time ran %1 s past the length").arg(pastTheBar)));
+    }
+
     // A dictation longer than what mpv holds of it (DssEnd.h: an 8-hour SP
     // recording held 6.2 hours) is played anywhere in it all the same. mpv
     // reads it straight through, never seeked in by FFmpeg, and holds only
@@ -2822,6 +2869,71 @@ private slots:
         QVERIFY(ended.isEmpty());
         QCOMPARE(player.currentFile(), path);
         QCOMPARE(player.volume(), 37.0);
+    }
+
+    // A seek back sent while mpv still steps on toward a place far ahead in
+    // such a dictation, once it has let go of the place asked for now: the
+    // file is opened again from its start, and mpv steps on from there
+    // afresh (MpvPlayer::reopenFromStart()). With the steps on toward the
+    // end still counted, mpv stepped no further than what it read of the
+    // file opened again, and the seek landed there after 2 s: 2:53 for 5:00
+    // and 10:00. The drive gives 1 MB a second (dssend::
+    // setReadRateForTests()), so that the steps on toward 19:10 take about
+    // 2 s, and the seek back comes while they go on.
+    void aSeekBackWhileSteppingOnLandsThere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("long.dss"));
+        QVERIFY(writeLongDss(path, dssend::kCodecSp, 506, 100));   // 20 minutes, 2.1 MB
+        localstreams::setDictationHoldForTests("4MiB", "1MiB");
+        dssend::setReadRateForTests(1 << 20);
+        const auto restore = qScopeGuard([] {
+            localstreams::setDictationHoldForTests({}, {});
+            dssend::setReadRateForTests(0);
+        });
+        for (const double back : {300.0, 600.0}) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            player.pause();
+            player.load(path);
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1200, kTimeoutMs);
+            const auto heldFrom = [&] {
+                const QVariantList ranges = player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                                .toMap()
+                                                .value(QStringLiteral("seekable-ranges"))
+                                                .toList();
+                return ranges.isEmpty() ? -1.0 : ranges.first().toMap().value(QStringLiteral("start")).toDouble();
+            };
+            const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+            player.seekTo(1150, true);
+            // Stepped on past the place asked for next, and still stepping on.
+            QTRY_VERIFY2_WITH_TIMEOUT(heldFrom() > back + 30 || !player.isSeeking(),
+                                      qPrintable(QStringLiteral("mpv holds from %1 s").arg(heldFrom())), kTimeoutMs);
+            QVERIFY2(player.isSeeking(), qPrintable(QStringLiteral("the seek to 1150 s landed before mpv let go of "
+                                                                   "%1 s: the drive reads too fast for this test")
+                                                        .arg(back)));
+            restarted.clear();
+            QElapsedTimer clock;
+            clock.start();
+            player.seekTo(back, true);
+            QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking() && sound().isValid()
+                                          && std::abs(sound().toDouble() - back) < 0.15,
+                                      qPrintable(QStringLiteral("back to %1 s: sound at '%2', shown %3 s, %4")
+                                                     .arg(back)
+                                                     .arg(sound().toString())
+                                                     .arg(player.position())
+                                                     .arg(player.isSeeking() ? QStringLiteral("seeking")
+                                                                             : QStringLiteral("not seeking"))),
+                                      kTimeoutMs);
+            QCOMPARE(player.position(), back);
+            QVERIFY(player.isPaused());
+            QCOMPARE(loaded.count(), 1);
+            qInfo("back to %.0f s as mpv stepped on: landed in %lld ms", back, clock.elapsed());
+        }
     }
 
     // A seek in such a dictation given up for another file, or a stop, as

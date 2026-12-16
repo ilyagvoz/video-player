@@ -2263,7 +2263,9 @@ void MpvPlayer::countDictationLength()
     // kDictationHoldBytes), so a longer recording looked that long, and
     // only a seek or playback carried the length on. Its blocks say how
     // many frames it holds (dssend::countFrames()), and every reader takes
-    // that many, at the rate it says (mpv's track: SP's differs).
+    // that many, at the rate it says (mpv's track: SP's differs). FFmpeg up
+    // to 8.0 plays more of an LP recording that was paused: the length
+    // grows as playback passes it (applyTimePos()).
     QPointer<MpvPlayer> self(this);
     const QString path = m_currentFile;
     const quint64 generation = m_fileGeneration;
@@ -3291,6 +3293,14 @@ bool MpvPlayer::reopenFromStart()
     m_reopen = Reopen{};
     m_reopen.token = token;
     m_reopen.oldEntry = m_playingEntry;
+    // mpv reads the file again from its start: the steps on so far went
+    // through the file before, and a seek past what it reads now steps on
+    // afresh (checkReading()). Left as they were, a seek back sent while it
+    // stepped on toward the end landed where the reading stopped (2:54 for
+    // 10:00, an hour and a half into an 8-hour recording): no step went
+    // past the last one, nor did one wait for the old file's answer.
+    m_reach.lastHop = -1;
+    m_reach.hopSent = false;
     // mpv says the length again, from none: unread until the reach is over
     // (endReach()). And in a file whose length grows as mpv reads it (a
     // chained Ogg recording), it is no shorter than known now
@@ -3605,8 +3615,14 @@ void MpvPlayer::applyTimePos(double v)
         sayWaitingForDownload(false);
     // An estimated length that playback passes was too short; so was the
     // length of a file found cut short, which has grown since (a download
-    // still being written; lookForCutGrowth() says how far).
-    if ((m_durationEstimated || m_cutShortStated >= 0 || m_soundCutStated >= 0) && v > m_duration && m_duration > 0)
+    // still being written; lookForCutGrowth() says how far). And a
+    // dictation's counted length (countDictationLength()), where FFmpeg
+    // plays more than its blocks state: up to 8.0, it reads on through the
+    // rest of the block where an LP recording was paused, and out of step
+    // after it (DssEnd.h), 3 minutes of it with two pauses playing 8.7 s
+    // longer, the time running on past the end of the bar.
+    if ((m_durationEstimated || m_dictationCounted || m_cutShortStated >= 0 || m_soundCutStated >= 0)
+        && v > m_duration && m_duration > 0)
         setDurationOverride(v);
     // Played on from a held seek: mpv's time is the place once it
     // reaches the target, or turns out to be elsewhere.
