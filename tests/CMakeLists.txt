@@ -931,6 +931,9 @@ if(VP_UI_TESTS)
             set_tests_properties(${test} PROPERTIES
                 ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
                 TIMEOUT 120 COST 50)
+            if("fitUsesTheFrameItGetsBackWhenItComes" IN_LIST functions)
+                set(vp_openbox_late_frame_test ${test})
+            endif()
         endforeach()
     endif()
 
@@ -1433,7 +1436,26 @@ if(VP_TEST_OWN_DISPLAY)
     # (tests/ci-resources.json, 16), the light tests none: they then run
     # beside the 16 busy tests instead of taking their places (ci.yml). A
     # ctest run without a resource file (scripts/local/test.sh) ignores this.
-    set_tests_properties(${vp_busy_tests} PROPERTIES RESOURCE_GROUPS "busy:1")
+    # tst_player's shares take a busy place too, though they don't hold back
+    # the timing tests: they wait on real reading, with QTest's time limit
+    # per program, and beside 16 busy tests on 3 cores (a slow runner) or 2
+    # their long Ogg and growing-file functions ran out of time (4 of 5 runs
+    # on 3 cores, 16 December 2026). Only the script checks run beside them.
+    set(vp_player_shares "")
+    foreach(test IN LISTS vp_light_tests_here)
+        if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")
+            list(APPEND vp_player_shares ${test})
+        endif()
+    endforeach()
+    set_tests_properties(${vp_busy_tests} ${vp_player_shares} PROPERTIES RESOURCE_GROUPS "busy:1")
+    # The share with fitUsesTheFrameItGetsBackWhenItComes starts first: it
+    # needs openbox's answer within a moment, and in the middle of the run,
+    # every place taken by a busy test, 3 cores (a slow runner) made it miss
+    # all three tries (2 of 6 runs here, 16 December 2026). At the start
+    # tst_player's shares, which mostly wait, hold 9 of the 16 places.
+    if(vp_openbox_late_frame_test)
+        set_tests_properties(${vp_openbox_late_frame_test} PROPERTIES COST 1000)
+    endif()
     # ctest starts the tests that others wait for first, the most waited-for
     # (deepest) first: the busy tests, which the timing tests wait for. The
     # light tests, which only the quit checks below wait for, would start

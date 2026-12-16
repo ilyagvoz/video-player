@@ -194,18 +194,22 @@ How the time is kept down, all inside the one job:
   CPU saved is time saved). Light tests that
   disturb no timing (`vp_light_tests`: scripts, headless checks,
   `tst_player`) start with the busy ones but don't hold back the quiet
-  tests at the end, and take none of the 16 busy places: each busy test
-  takes one "busy" place of the 16 that `tests/ci-resources.json` gives
-  ctest (its `RESOURCE_GROUPS`), and ctest runs up to 28 tests in all.
-  Before that (16 December 2026) the light tests took 10 of the 16 places
-  for the run's first 20-25 s, with the 4 cores 50-80 % busy; beside them
-  the cores are busy from the start. The quiet tests at the end run in
+  tests at the end. Each busy test takes one "busy" place of the 16 that
+  `tests/ci-resources.json` gives ctest (its `RESOURCE_GROUPS`), and ctest
+  runs up to 28 tests in all: the script checks take no place, and run
+  beside the 16. `tst_player`'s shares still take a place each: beside 16
+  busy tests, on 3 cores (a slow runner) or 2, their long Ogg and
+  growing-file functions ran out of time (16 December 2026). The share
+  with `fitUsesTheFrameItGetsBackWhenItComes` starts first (`COST`), while
+  those shares, which mostly wait, hold 9 of the places: in the middle of
+  the run, 3 cores made it miss all three tries in 2 of 6 runs. The quiet tests at the end run in
   shares too: `tst_seek` in five, `tst_seek_keys_without_system` and
   `tst_launch` in two (`tst_launch`'s check that its runs left the
   person's settings alone runs in each share, after that share's runs:
   `VP_SHARD_EVERY_LAST` in `tests/tools/qtest-shard.sh`). Together that
-  part went from 14 s to 10.5 s here, and the whole run from 135-139 s to
-  123-128 s on 4 cores, every test passing. A `ctest` run without the
+  part went from 14 s to 10.5 s here, and the whole run to 116-118 s on 4
+  cores and 138-140 s on 3 (`taskset`), every test passing; on GitHub
+  about 10-20 s more room than before. A `ctest` run without the
   resource file (`scripts/local/test.sh`) ignores the busy places.
   One after another the tests take ~130 s; side by side about 46 s.
   About a quarter of the tests' CPU on CI is Qt putting each test window
