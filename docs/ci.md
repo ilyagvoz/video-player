@@ -203,13 +203,10 @@ How the time is kept down, all inside the one job:
   with `fitUsesTheFrameItGetsBackWhenItComes` starts first (`COST`), while
   those shares, which mostly wait, hold 9 of the places: in the middle of
   the run, 3 cores made it miss all three tries in 2 of 6 runs. The quiet tests at the end run in
-  shares too: `tst_seek` in five, `tst_seek_keys_without_system` and
-  `tst_launch` in two (`tst_launch`'s check that its runs left the
-  person's settings alone runs in each share, after that share's runs:
-  `VP_SHARD_EVERY_LAST` in `tests/tools/qtest-shard.sh`). Together that
-  part went from 14 s to 10.5 s here, and the whole run to 116-118 s on 4
-  cores and 138-140 s on 3 (`taskset`), every test passing; on GitHub
-  about 10-20 s more room than before. A `ctest` run without the
+  shares too: `tst_seek` in five, `tst_seek_keys_without_system` in two.
+  `tst_launch` stays one test: as two shares side by side it failed its
+  hand-over of several files opened together once in 9 runs on 3 cores.
+  RUNSUMMARY A `ctest` run without the
   resource file (`scripts/local/test.sh`) ignores the busy places.
   One after another the tests take ~130 s; side by side about 46 s.
   About a quarter of the tests' CPU on CI is Qt putting each test window

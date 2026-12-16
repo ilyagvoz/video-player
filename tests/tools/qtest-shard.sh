@@ -52,22 +52,6 @@ if [ -n "${VP_SHARD_ONLY:-}" ]; then
     done
     all=("${only[@]}")
 fi
-# VP_SHARD_EVERY_LAST="f1 ...": functions that check what the functions
-# before them did in the same process (tst_launch's check that its runs left
-# the person's settings alone). They go to no one share: each share runs
-# them after its own functions, so each share's runs are checked.
-last=()
-if [ -n "${VP_SHARD_EVERY_LAST:-}" ]; then
-    rest=()
-    for f in "${all[@]}"; do
-        if [[ " $VP_SHARD_EVERY_LAST " == *" $f "* ]]; then last+=("$f"); else rest+=("$f"); fi
-    done
-    if [ "${#last[@]}" -eq 0 ]; then
-        echo "qtest-shard: $program has none of $VP_SHARD_EVERY_LAST (VP_SHARD_EVERY_LAST)" >&2
-        exit 1
-    fi
-    all=("${rest[@]}")
-fi
 if [ "${#all[@]}" -eq 0 ]; then
     echo "qtest-shard: $program listed no test functions:" >&2
     printf '%s\n' "$listing" >&2
@@ -129,10 +113,8 @@ trap 'rm -rf "$home"' EXIT
 export HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_CACHE_HOME="$home/.cache" \
        XDG_DATA_HOME="$home/.local/share"
 
+echo "qtest-shard: share $index of $count runs ${#mine[@]} of ${#all[@]} functions: ${mine[*]:-none}"
 if [ "${#mine[@]}" -eq 0 ]; then
-    echo "qtest-shard: share $index of $count runs none of ${#all[@]} functions"
     exit 0      # fewer functions than shares: nothing left for this one
 fi
-mine+=("${last[@]}")
-echo "qtest-shard: share $index of $count runs ${#mine[@]} of $(( ${#all[@]} + ${#last[@]} )) functions: ${mine[*]}"
 "$program" "$@" "${mine[@]}"

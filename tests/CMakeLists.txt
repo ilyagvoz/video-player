@@ -50,10 +50,10 @@ set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 # The timing tests at the end of the run (vp_quiet_tests, below) run in
 # shares too, so that their part, with most of the machine idle, ends
 # sooner: tst_seek, the longest of them (about 40 s of functions alone),
-# in five; tst_seek_keys_without_system and tst_launch (about 11 s each)
-# in two. In three, two and one, its shares took 12-16 s there on 16
-# December 2026, tst_launch and tst_seek_keys_without_system 11-14 s, and
-# the rest of the run waited for them.
+# in five; tst_seek_keys_without_system (about 11 s) in two. In three and
+# one, its shares took 12-16 s there on 16 December 2026, and
+# tst_seek_keys_without_system 11-14 s, and the rest of the run waited for
+# them. tst_launch stays one test (below).
 if(VP_TEST_SHARDS GREATER 1)
     set(vp_seek_shards 5)
     if(VP_TEST_SHARDS GREATER 5)
@@ -1224,29 +1224,16 @@ if(VP_UI_TESTS)
     add_dependencies(tst_launch VideoPlayer)
     target_compile_definitions(tst_launch PRIVATE
         VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
-    if(vp_quiet_pair_shards GREATER 1)
-        # In shares, as the quiet tests at the end run (VP_TEST_SHARDS,
-        # above). Its last function checks that the app runs before it, in
-        # the same process, left the person's own settings alone: each share
-        # runs it after its own functions (VP_SHARD_EVERY_LAST).
-        set(vp_launch_tests "")
-        foreach(i RANGE 1 ${vp_quiet_pair_shards})
-            set(test "tst_launch_${i}of${vp_quiet_pair_shards}")
-            add_test(NAME ${test}
-                     COMMAND ${VP_DISPLAY_LAUNCHER}
-                             "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
-                             ${i} ${vp_quiet_pair_shards} $<TARGET_FILE:tst_launch>)
-            list(APPEND vp_launch_tests ${test})
-        endforeach()
-    else()
-        add_test(NAME tst_launch COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_launch>)
-        set(vp_launch_tests tst_launch)
-    endif()
+    add_test(NAME tst_launch COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_launch>)
+    set(vp_launch_tests tst_launch)
     # It starts four copies of the app at once, and the files they hand over
     # must join one list in name order. Beside the other tests (ctest -j on
     # CI's 2 cores) a hand-over once came too late for that, so it runs alone.
-    set_tests_properties(${vp_launch_tests} PROPERTIES
-        ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000;VP_SHARD_EVERY_LAST=runsLeaveThePersonsSettingsAlone"
+    # It stays one test, though it ends the run with the other timing tests:
+    # as two shares side by side it failed that hand-over once in 9 runs on
+    # 3 cores (severalFilesOpenedTogetherJoinOneList, 16 December 2026).
+    set_tests_properties(tst_launch PROPERTIES
+        ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
         TIMEOUT 300)
 
     # tst_shipped: the app program as the owner gets it, with its shipped
