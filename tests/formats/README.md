@@ -623,7 +623,9 @@ controls played in 128.8 and 116.7 s, against 123.2 and 111.4 s for the 426
 before them, and making every clip took 33.3 s against 33.2 s. On GitHub, with both of the check's caches empty,
 the first run left 45 s of room before its stop on a slow runner (its 4K
 HEVC clip took 17.8 s to make, against 10.9 s in the cold run before this
-group), and the second 79 s. With the app's sound off
+group), and the second 79 s; the next, on a new runner image with only
+the compiler cache (packages installed and every clip made anew), 89 s.
+With the app's sound off
 (`aid=no`) every new sample with sound fails (all but Bink's and the raw
 H.266), and with its picture off (`vid=no`) every new video. Each new
 sample also played to its end in the Windows build's pinned libmpv under

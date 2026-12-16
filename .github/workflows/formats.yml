@@ -166,7 +166,8 @@ jobs:
       # (VP8 clips on one thread, ccache's depend mode, the build's order:
       # see the step that makes the clips and builds the app), and to v6 and
       # v7 for file types batch 11's (its first cold run met a slow runner
-      # and left 45 s of room, its second 79 s).
+      # and left 45 s of room, its second 79 s; the next, on a new runner
+      # image, had only the compiler cache and left 89 s).
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
