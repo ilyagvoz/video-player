@@ -1320,8 +1320,8 @@ def check_move_pair():
             early.append(e["name"])
         elif base is None:
             wrong.append(f"{e['name']} ({d:g} s): no late pair, {later}")
-        elif not (base > shot + 0.05 and d * 0.5 < base + play_clips.MOVE_GAP <= d * 0.8 + 1e-9):
-            wrong.append(f"{e['name']} ({d:g} s): {base:.2f} and {base + play_clips.MOVE_GAP:.2f} s")
+        elif not (base > shot + 0.05 and d * 0.5 < base + play_clips.LATE_GAP <= d * 0.8 + 1e-9):
+            wrong.append(f"{e['name']} ({d:g} s): {base:.2f} and {base + play_clips.LATE_GAP:.2f} s")
         else:
             late.append(e["name"])
     expect(f"every video clip that isn't cut short ({len(late)}) is judged moving by a late pair, "
@@ -1330,11 +1330,14 @@ def check_move_pair():
     expect(f"... and each cut-short one ({len(early)}) by the pair it had before",
            len(early) >= 4, ", ".join(early))
     base, later = play_clips.move_pair(2.0, PLAYED_BAR, 0.3)
-    expect("a 2 s clip's pair is at 1.25 s and 1.55 s", base is not None and abs(base - 1.25) < 1e-9
-           and later is None, f"{base}, {later}")
+    expect("a 2 s clip's pair is at 1.4 s and 1.55 s", base is not None and abs(base - 1.4) < 1e-9
+           and later is None and abs(base + play_clips.LATE_GAP - 1.55) < 1e-9, f"{base}, {later}")
     base, later = play_clips.move_pair(2.0, 0.9, 0.3)
-    expect("... and a run's higher bar moves it no later", base is not None and abs(base - 1.25) < 1e-9,
+    expect("... and a run's higher bar moves it no later", base is not None and abs(base - 1.4) < 1e-9,
            f"{base}, {later}")
+    base, later = play_clips.move_pair(1.0, PLAYED_BAR, 0.25)
+    expect("a 1 s clip's pair is at 0.6 s and 0.75 s, so a freeze from 0.6 s on is caught",
+           base is not None and abs(base - 0.6) < 1e-9 and later is None, f"{base}, {later}")
     base, later = play_clips.move_pair(0.5, PLAYED_BAR, 0.125)
     expect("a 0.5 s clip, too short for a late pair, gets the early one, by 80% of it",
            base is None and abs(later - 0.4) < 1e-9, f"{base}, {later}")
@@ -1409,11 +1412,36 @@ def check_late_sound():
                     "three reads with no level": (1, False), "a heard read": (0, False)}, repr(verdicts))
 
 
+def check_late_controls():
+    """The two controls whose pictures are lost late (generate_clips.py,
+    control_freezes_late and control_black_late) guard the late pair of
+    frames (move_pair) only while their loss falls after every frame taken
+    early and before the late pair: then an early pair, or the late pair
+    without its black check, lets them pass, and the run fails."""
+    late = {c["name"]: c for c in generate_clips.CONTROLS if c.get("expect") in ("still_late", "lost_late")}
+    expect("there are two late controls, one that freezes and one that goes black",
+           sorted(c["expect"] for c in late.values()) == ["lost_late", "still_late"], ", ".join(late))
+    at = generate_clips.LATE_LOSS_AT
+    for name, c in late.items():
+        e = generate_clips.manifest_entry(c, 0)
+        d = e["duration"]
+        shot = min(0.3, d * 0.25)
+        base, later = play_clips.move_pair(d, play_clips.clip_bar(e, PLAYED_BAR), shot)
+        early_end = min(shot + play_clips.MOVE_GAP, d * play_clips.MOVE_END)
+        expect(f"{name}: its picture is lost at {at:g} s, after the early frames "
+               f"({shot:g} and {early_end:g} s) and before the late pair ({base} s)",
+               base is not None and later is None and early_end + 0.2 < at < base - 0.1,
+               f"{base}, {later}")
+        vf = c["args"][c["args"].index("-vf") + 1] if "-vf" in c["args"] else ""
+        expect(f"... and its filter loses the picture there ({vf})", str(at) in vf, vf)
+
+
 def main():
     check_bar()
     check_window()
     check_move_pair()
     check_late_sound()
+    check_late_controls()
     check_channel_peaks()
     check_output_gain_peaks()
     check_loud_start_peaks()

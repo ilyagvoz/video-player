@@ -25,6 +25,8 @@
 #include <QWindow>
 #include <QtMath>
 
+#include <cmath>
+
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #endif
@@ -58,6 +60,10 @@ void *getProcAddress(void * /*ctx*/, const char *name)
 /// directly: the controls' fade and a quick show again don't flip the way to
 /// the screen back and forth.
 constexpr int kDirectDelayMs = 250;
+
+/// Below this, a fraction of a physical pixel is rounding, not a place
+/// between two pixels (updateOverlay()).
+constexpr qreal kPixelHair = 1e-4;
 
 /// How long a change over the picture waits for the next frame to show it
 /// on, while a video plays, before the picture is drawn again for it: longer
@@ -946,17 +952,61 @@ void MpvVideoWidget::updateOverlay()
         }
         return;
     }
+    // Laid over the frame pixel for pixel, each widget drawn as Qt draws it
+    // in the window. Qt draws a widget at its place in the window's logical
+    // pixels times the scaling: at 125 %, 150 % or 175 %, often between two
+    // physical pixels. The copy starts at a logical place whose physical
+    // one is a whole pixel (a multiple of 4 logical pixels at 125 % and
+    // 175 %, of 2 at 150 %), and each widget sits in it a whole number of
+    // logical pixels in: every line, letter and icon falls on the copy's
+    // pixels as on the window's, and the copy covers whole pixels of the
+    // frame. A copy made from the widgets' own corner and laid over their
+    // logical box times the scaling (not whole pixels) was stretched and
+    // shifted by a fraction of a pixel: the controls looked soft, up to a
+    // pixel away from where Qt draws them (tst_window_size,
+    // controlsOverThePictureLookAsQtDrawsThem).
     const qreal dpr = devicePixelRatioF();
-    QImage image(qCeil(box.width() * dpr), qCeil(box.height() * dpr), QImage::Format_ARGB32_Premultiplied);
-    image.setDevicePixelRatio(dpr);
-    image.fill(Qt::transparent);
+    QRect logical;   // in the window
+    const QRect mineInWindow(mapTo(window(), QPoint(0, 0)), size());
+    for (const QWidget *w : over)
+        logical |= QRect(w->mapTo(window(), QPoint(0, 0)), w->size()) & mineInWindow;
+    int step = 1;   // logical pixels from one whole physical pixel to the next
+    for (int n = 1; n <= 8; ++n) {
+        if (qAbs(n * dpr - qRound(n * dpr)) < kPixelHair) {
+            step = n;
+            break;
+        }
+    }
+    const auto down = [step](int v) { return int(std::floor(double(v) / step)) * step; };
+    const QPoint start(down(logical.left()), down(logical.top()));
+    const QPointF origin = overlayOrigin(dpr);
+    const QPoint first(qRound(start.x() * dpr - origin.x()), qRound(start.y() * dpr - origin.y()));
+    const QPoint end(qCeil((logical.right() + 1) * dpr - origin.x() - kPixelHair),
+                     qCeil((logical.bottom() + 1) * dpr - origin.y() - kPixelHair));
+    const QRect pixels(first, QSize(end.x() - first.x(), end.y() - first.y()));
+    if (pixels.isEmpty()) {
+        if (!m_overlay.isNull()) {
+            m_overlay = QImage();
+            presentSoon();
+        }
+        return;
+    }
+    const auto canvas = [&] {
+        QImage image(pixels.size(), QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        return image;
+    };
+    // Where `w` starts in the copy: whole logical pixels.
+    const auto at = [&](const QWidget *w) { return w->mapTo(window(), QPoint(0, 0)) - start; };
+    QImage image = canvas();
     // Each as Qt draws it in the window, bottom one first. Their paint
     // events meanwhile are this copy's, not Qt's.
     m_copyingOverlay = true;
     for (QWidget *w : over) {
         auto *fade = qobject_cast<QGraphicsOpacityEffect *>(w->graphicsEffect());
         if (!fade || !fade->isEnabled()) {
-            w->render(&image, w->pos() - box.topLeft(), QRegion(), QWidget::DrawChildren);
+            w->render(&image, at(w), QRegion(), QWidget::DrawChildren);
             continue;
         }
         // A fade (the controls' opacity effect): copied without it and laid
@@ -969,21 +1019,52 @@ void MpvVideoWidget::updateOverlay()
                 &MpvVideoWidget::scheduleOverlayUpdate, Qt::UniqueConnection);
         if (fade->opacity() <= 0.0)
             continue;
-        QImage layer(qCeil(w->width() * dpr), qCeil(w->height() * dpr), QImage::Format_ARGB32_Premultiplied);
+        if (fade->opacity() >= 1.0) {
+            // Whole: Qt draws it as if it had no effect
+            // (QGraphicsOpacityEffect::draw()). (Until anything in it
+            // changes, Qt may still lay the picture of it that the fade
+            // made, as below: as sharp, its letters and icons maybe a pixel
+            // apart.)
+            setEffectQuietly(w, false);
+            w->render(&image, at(w), QRegion(), QWidget::DrawChildren);
+            setEffectQuietly(w, true);
+            continue;
+        }
+        // As Qt draws a widget through its effect: into a picture of its
+        // own, from its own corner, then laid in the window at its place
+        // there rounded to a whole physical pixel
+        // (QGraphicsOpacityEffect::draw()).
+        QImage layer(QSize(w->size()) * dpr, QImage::Format_ARGB32_Premultiplied);
         layer.setDevicePixelRatio(dpr);
         layer.fill(Qt::transparent);
         setEffectQuietly(w, false);
         w->render(&layer, QPoint(), QRegion(), QWidget::DrawChildren);
         setEffectQuietly(w, true);
-        QPainter painter(&image);
-        painter.setOpacity(fade->opacity());
-        painter.drawImage(w->pos() - box.topLeft(), layer);
+        const QPointF place = QPointF(w->mapTo(window(), QPoint(0, 0))) * dpr - origin;
+        // Both on physical pixels for this: no scaling in between.
+        layer.setDevicePixelRatio(1);
+        image.setDevicePixelRatio(1);
+        {
+            QPainter painter(&image);
+            painter.setOpacity(fade->opacity());
+            painter.drawImage(QPoint(qRound(place.x()), qRound(place.y())) - pixels.topLeft(), layer);
+        }
+        image.setDevicePixelRatio(dpr);
     }
     m_copyingOverlay = false;
     m_overlay = std::move(image);
-    m_overlayRect = box.translated(-mine.topLeft());
+    m_overlayPixels = pixels;
     m_overlayUploaded = false;
     presentSoon();
+}
+
+QPointF MpvVideoWidget::overlayOrigin(qreal dpr) const
+{
+    // This widget's corner on the window's physical pixels, where Qt puts
+    // the native window, as it rounds a child window's place
+    // (QHighDpi::toNativeLocalPosition()); a whole pixel.
+    const QPoint corner = mapTo(window(), QPoint(0, 0));
+    return QPointF(qRound(corner.x() * dpr), qRound(corner.y() * dpr));
 }
 
 void MpvVideoWidget::presentSoon()
@@ -1052,9 +1133,13 @@ void MpvVideoWidget::drawOverlay(QOpenGLContext *ctx, int fbWidth, int fbHeight)
     f->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     f->glEnable(GL_BLEND);
     f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    const qreal dpr = qreal(fbWidth) / qMax(1, width());
-    const QRectF target(m_overlayRect.x() * dpr, m_overlayRect.y() * dpr,
-                        m_overlayRect.width() * dpr, m_overlayRect.height() * dpr);
+    // Pixel for pixel (updateOverlay()), unless the native window's
+    // framebuffer isn't the size the copy was made for.
+    const qreal dpr = devicePixelRatioF();
+    const qreal sx = qreal(fbWidth) / qMax(1, qRound(width() * dpr));
+    const qreal sy = qreal(fbHeight) / qMax(1, qRound(height() * dpr));
+    const QRectF target(m_overlayPixels.x() * sx, m_overlayPixels.y() * sy,
+                        m_overlayPixels.width() * sx, m_overlayPixels.height() * sy);
     m_blitter->bind();
     m_blitter->blit(m_overlayTexture, QOpenGLTextureBlitter::targetTransform(target, QRect(0, 0, fbWidth, fbHeight)),
                     QOpenGLTextureBlitter::OriginTopLeft);

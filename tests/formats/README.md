@@ -251,10 +251,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
    - for video, mpv's decoded frame (before drawing) must also be non-black
      with the right shape;
    - for video, **the picture moves, to the end**: mpv's decoded frame is
-     taken twice more, late in the clip, 0.3 s of it apart and the second
+     taken twice more, late in the clip, 0.15 s of it apart and the second
      at 80% of it (`move_pair` in play_clips.py), and at least 0.3% of a
      128x128 copy of the picture must have changed brightness by 16 of 255
-     or more (`MOVE_GAP`, `MOVE_SHARE`); neither of the two may be black or
+     or more (`LATE_GAP`, `MOVE_SHARE`); neither of the two may be black or
      flat. Every moving sample changes by about 2% or more (the 4K ones
      least, their moving parts being small); two pictures of one frame, by
      0. A file whose later pictures are lost can decode to one picture that
@@ -268,7 +268,8 @@ same scripts run on the owner's own computers (see "Run it yourself").
      judged first and 0.3 s later. So does a clip too short for a late pair
      after that frame. A one-frame file is left out. If the file ends before
      the second frame is due (a busy machine that saw the clip late), the
-     clip gets a "not seen to move" warning, not a failure;
+     clip gets a "not seen to move" warning, not a failure, unless the
+     late first frame is black or flat;
    - for the subtitle clip, mpv must be showing its subtitle line.
 
    A **damaged or unplayable file** (cut off before its index, a
@@ -289,10 +290,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Five **controls** must fail every time: an all-black video (it must be
+   Seven **controls** must fail every time: an all-black video (it must be
    caught by the window check), a video of colour bars that never change
    (bright, with sound and the right shape: it must be caught by the check
-   that the picture moves), a 3 s WAV of digital silence (it plays to
+   that the picture moves), two videos that move for their first half and
+   then freeze, or go black (they must be caught by the late pair of
+   frames: the one that freezes as standing still there, the black one as
+   a picture lost later, black; every frame taken earlier is good, so if
+   the late pair or its black check stops working, they pass, and the run
+   fails), a 3 s WAV of digital silence (it plays to
    its end, decoded, and must be caught by the sound level check below), a
    3 s WAV of a tone for 1 s, then silence (it must be caught by the check
    that the sound is still heard late, not by its peak) and

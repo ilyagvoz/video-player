@@ -726,6 +726,16 @@ MOVE_SHARE = 0.003
 # Where the pair ends: no later than this share of the clip, as mpv shows
 # the last picture at 81-98% of every sample clip.
 MOVE_END = 0.8
+# The late pair's own gap, shorter, so its first frame comes later: on a
+# 1 s clip (most samples) at 0.6 s, not 0.45 s, and a copy whose picture
+# freezes from 0.6 s on is still caught (with MOVE_GAP, 4 of 5 copies that
+# froze from 0.6 s passed). The later frame is taken once mpv's position,
+# the time of the picture it shows, has passed the first by LATE_GAP, so
+# it is always a newer picture, however slow the clip's frame rate (the
+# VFR clips' 5 and 7.5 a second too). Every moving sample changed by
+# 1.5% or more in 0.15 s (Ubuntu 26.04 Docker, 16 December 2026, the 448
+# clips and controls), against 1.7% in 0.3 s.
+LATE_GAP = 0.15
 
 
 def move_pair(duration, bar, shot_pos):
@@ -733,7 +743,7 @@ def move_pair(duration, bar, shot_pos):
     positions of the clip in seconds. base_at None: the pair starts at the
     frame the checks above judge (taken at shot_pos) and the later one is
     due at later_at; else the first is due at base_at, and the later one
-    MOVE_GAP after it.
+    LATE_GAP after it.
 
     Late in the clip: the pair ends at MOVE_END of it, so a copy whose
     second half is lost is judged where the loss is. Taken early (0.3 s and
@@ -747,9 +757,12 @@ def move_pair(duration, bar, shot_pos):
     A clip too short for a late pair after the frame judged above (shot_pos)
     gets the early one, ending no later than MOVE_END of the clip."""
     end = duration * MOVE_END
-    late_base = end * min(1.0, bar / PLAYED_BAR) - MOVE_GAP - 0.05
-    if late_base > shot_pos + 0.05:
-        return late_base, None
+    late_end = end * min(1.0, bar / PLAYED_BAR)
+    # Which clips get a late pair is as with a MOVE_GAP pair, so a file cut
+    # short, or a clip too short, keeps the early one; the pair itself is
+    # LATE_GAP long, ending at late_end as before.
+    if late_end - MOVE_GAP - 0.05 > shot_pos + 0.05:
+        return late_end - LATE_GAP - 0.05, None
     return None, min(shot_pos + MOVE_GAP, end)
 
 
@@ -1455,11 +1468,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["problems"].append(f"late screenshot failed: {reply.get('error')}")
                     paused += time.monotonic() - paused_at
                     ipc.command("set_property", "pause", False)
-                    later_at = r["base_pos"] + MOVE_GAP
+                    later_at = r["base_pos"] + LATE_GAP
                 if later_at is not None and isinstance(pos, (int, float)) and pos >= later_at:
-                    # The frame MOVE_GAP after the pair's first, to see the
-                    # picture move. Paused too, so the time it takes
-                    # doesn't count as playing.
+                    # The frame MOVE_GAP (a late pair: LATE_GAP) after the
+                    # pair's first, to see the picture move. Paused too, so
+                    # the time it takes doesn't count as playing.
                     later_at = None
                     ipc.command("set_property", "pause", True)
                     paused_at = time.monotonic()
@@ -1830,13 +1843,25 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         if os.path.exists(frame) and not clip.get("one_frame"):
             # The picture must move on from the pair's first frame (MOVE_GAP):
             # the frame judged above, or a late one (move_pair).
-            first, first_pos = frame, r.get("shot_pos")
+            first, first_pos, want_gap = frame, r.get("shot_pos"), MOVE_GAP
             if os.path.exists(base_frame):
-                first, first_pos = base_frame, r.get("base_pos")
+                first, first_pos, want_gap = base_frame, r.get("base_pos"), LATE_GAP
             if not os.path.exists(later_frame):
                 # The file ended before the second frame was due: a busy
                 # machine that saw the clip late. Said, not failed.
                 r["move_unchecked"] = "the file ended before a second frame was taken"
+                # But a late first frame that is black is a picture lost
+                # all the same: a Theora copy of a 2 s clip, black from
+                # 1.4 s on, gave the late pair's first frame at 1.72 s,
+                # black, and no second (Ubuntu 26.04 Docker, 16 December
+                # 2026: mpv's position skipped ahead over the black part).
+                if first == base_frame:
+                    try:
+                        lost = blank_problem(first, f"the frame at {first_pos:.2f} s")
+                    except Exception as e:  # unreadable image
+                        lost = f"the frame at {first_pos:.2f} s is unreadable: {e}"
+                    if lost:
+                        r["problems"].append(f"the picture was lost later: {lost}")
             else:
                 try:
                     change = picture_change(first, later_frame)
@@ -1854,7 +1879,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["problems"] += [f"the picture was lost later: {p}" for p in late_blank]
                     elif change >= MOVE_SHARE:
                         pass
-                    elif gap < MOVE_GAP - 0.01:
+                    elif gap < want_gap - 0.01:
                         # Taken too close to tell (the clip's first frame
                         # came late, and the second can't wait past 80% of
                         # it): said, not failed.
@@ -1879,6 +1904,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             # Heard at its start, then silence: must be caught by the check
             # that the sound is still heard late (LATE_FILTER).
             r["passed"] = "its sound went silent late: " in text
+        elif clip["control"] == "still_late":
+            # Must be caught by the late pair of frames (move_pair): its
+            # first half moves, so an early pair sees it move.
+            r["passed"] = "the picture stood still" in text and r.get("base_pos") is not None
+        elif clip["control"] == "lost_late":
+            # Must be caught by the late pair's check for a black or flat
+            # picture: without it, two black frames are only "the same".
+            r["passed"] = "the picture was lost later: " in text
         elif clip["control"] == "silent":
             # Must be caught by the sound's level, measured, not by the
             # lack of a measure: it plays to its end, decoded.

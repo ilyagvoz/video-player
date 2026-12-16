@@ -849,6 +849,13 @@ def offered_names():
     return [c["name"] for c in gen.offered_module().offered(gen)]
 
 
+# Controls only the Linux format check's moving-picture test can fail
+# (generate_clips.py, CONTROLS).
+MOVING_PICTURE_CONTROLS = ("still", "still_late", "lost_late")
+# ... and those only its test that the sound is still heard late can fail.
+LINUX_ONLY_CONTROLS = MOVING_PICTURE_CONTROLS + ("silent_late",)
+
+
 def clips_to_play(manifest, offered, only=None, no_offered=False):
     """The manifest's clips this phase plays, in its order, and the offered
     types' samples it should hold and doesn't. offered: the names of every
@@ -858,14 +865,16 @@ def clips_to_play(manifest, offered, only=None, no_offered=False):
     # The silent control (a WAV of digital silence) is played too: it must
     # fail by its sound's level, which play_one measures from what the app
     # wrote (sound_problems). The still one (colour bars that never change)
-    # must fail the Linux format check's test that the picture moves
-    # (tests/formats/play_clips.py, MOVE_GAP), which this check doesn't
-    # take: here it would play and pass, which for a control would read as
-    # "failed as expected". So would the silent-late one (a tone for 1 s,
-    # then silence), made for the Linux check's test that the sound is
-    # still heard late in the clip (play_clips.py, LATE_SOUND).
+    # and the two that freeze or go black halfway must fail the Linux format
+    # check's test that the picture moves (tests/formats/play_clips.py,
+    # MOVE_GAP, move_pair), which this check doesn't take: here they would
+    # play and pass, which for a control would read as "failed as expected"
+    # (or, the black one, fail if its window picture fell in its black half).
+    # So would the silent-late one (a tone for 1 s, then silence), made for
+    # the Linux check's test that the sound is still heard late in the clip
+    # (play_clips.py, LATE_SOUND).
     clips = [c for c in manifest["clips"] + manifest.get("controls", [])
-             if c.get("control") not in ("still", "silent_late")]
+             if c.get("control") not in LINUX_ONLY_CONTROLS]
     offered = set(offered)
     if no_offered:
         clips = [c for c in clips if not (c.get("offered") or c["name"] in offered)]
