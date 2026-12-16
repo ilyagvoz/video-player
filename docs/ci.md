@@ -137,7 +137,7 @@ the busy part lasted the tests' seconds over 12. Shares of even seconds and
 
 How the time is kept down, all inside the one job:
 
-- **CI tests run side by side** (`ctest -j 16`). Every test that opens a
+- **CI tests run side by side** (`ctest -j 28`, at most 16 of them busy). Every test that opens a
   window gets a virtual display of its own (`tests/tools/with-xvfb.sh`,
   `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
   error output and starts it once more before the test fails (when both
@@ -194,8 +194,24 @@ How the time is kept down, all inside the one job:
   CPU saved is time saved). Light tests that
   disturb no timing (`vp_light_tests`: scripts, headless checks,
   `tst_player`) start with the busy ones but don't hold back the quiet
-  tests at the end. One after another the tests take ~130 s; side by side
-  about 46 s.
+  tests at the end, and take none of the 16 busy places: each busy test
+  takes one "busy" place of the 16 that `tests/ci-resources.json` gives
+  ctest (its `RESOURCE_GROUPS`), and ctest runs up to 28 tests in all.
+  Before that (16 December 2026) the light tests took 10 of the 16 places
+  for the run's first 20-25 s, with the 4 cores 50-80 % busy; beside them
+  the cores are busy from the start. The quiet tests at the end run in
+  shares too: `tst_seek` in five, `tst_seek_keys_without_system` and
+  `tst_launch` in two (`tst_launch`'s check that its runs left the
+  person's settings alone runs in each share, after that share's runs:
+  `VP_SHARD_EVERY_LAST` in `tests/tools/qtest-shard.sh`). Together that
+  part went from 14 s to 10.5 s here, and the whole run from 135-139 s to
+  123-128 s on 4 cores, every test passing. A `ctest` run without the
+  resource file (`scripts/local/test.sh`) ignores the busy places.
+  One after another the tests take ~130 s; side by side about 46 s.
+  About a quarter of the tests' CPU on CI is Qt putting each test window
+  together again, in software, after every change to its widgets (a
+  window with an OpenGL widget in it is put together whole each time);
+  so the tests' time follows how many window tests there are.
 - **The clips play in eighteen lanes** (`tests/formats/play_lanes.py --lanes 18`;
   ten until file types batch 10, fourteen until batch 11, 16 December 2026),
   each on its own display, split so that each lane takes about as long;

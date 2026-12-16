@@ -178,10 +178,18 @@ jobs:
       # tests/shard-seconds.txt; in two, their longest shares took 80-110 s
       # and the rest of the run waited for them). Every test function still
       # runs. The longest tests start first (COST, from CI's own times:
-      # tests/CMakeLists.txt). 16 at once: with 12, all 12 were taken until
-      # the timing tests at the end (the tests' seconds over 12 was the busy
-      # part's length), and on 4 cores 16 ended the run about 10 s sooner
-      # with every test passing.
+      # tests/CMakeLists.txt). 16 busy tests at once: with 12, all 12 were
+      # taken until the timing tests at the end (the tests' seconds over 12
+      # was the busy part's length), and on 4 cores 16 ended the run about
+      # 10 s sooner with every test passing; with 20 or 24, more CPU went to
+      # tests waiting their turn, and at 24 a timing test failed.
+      # The light tests (tst_player's shares and the script checks: mostly
+      # waiting, a few per cent of a core each, vp_light_tests) take none of
+      # those 16 places (tests/ci-resources.json, the busy tests'
+      # RESOURCE_GROUPS): they took 10 of the 16 for the run's first 20-25 s,
+      # when the 4 cores were 50-80 % busy, and the busy tests behind them
+      # started late. Beside them, the cores are busy from the start: the
+      # whole run took 123-129 s here instead of 135-139 s (16 December 2026).
       # tst_window_size_at_*x run a few of its cases at 125-200 % display
       # scaling under openbox (a window manager, with its resize steps).
       # sound_follows_output plays a film against a PulseAudio server of its
@@ -249,7 +257,8 @@ jobs:
           stop="$(date -d "@$stop_at" +%H:%M:%S)"
           echo "Tests stop at $stop, 4 min 40 s after the job began."
           rc=0
-          ctest --test-dir build --output-on-failure -j 16 --stop-time "$stop" || rc=$?
+          ctest --test-dir build --output-on-failure -j 28 \
+            --resource-spec-file tests/ci-resources.json --stop-time "$stop" || rc=$?
           # ctest stops the tests up to a second before the stop it was
           # given (seen on GitHub), so "at the stop" is within 5 s of it.
           now=$(date +%s)

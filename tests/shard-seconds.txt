@@ -528,3 +528,13 @@ tst_playlist symbolsInsideANameSortBeforeDigits 0.00
 tst_playlist unplayableFileIsMarkedUntilItPlays 0.00
 tst_playlist videosBesideOne 0.00
 tst_playlist windowsCloudOnlyFiles 0.00
+tst_launch launchWithFilesPlaysThemInFolderOrder 4.31
+tst_launch startAfterCrash 1.52
+tst_launch launchWithOneFilePlaysIt 0.94
+tst_launch severalFilesOpenedTogetherJoinOneList 0.82
+tst_launch secondStartHandsFilesToOpenWindow 0.79
+tst_launch fileHandedToAnEmptyWindowIsAskedForAtOnce 0.68
+tst_launch severalFilesOpenedTogetherStartOneWindow 0.51
+tst_launch launchedFileIsAskedForAtOnce 0.41
+tst_launch launchedFileWaitsFromTheStart 0.40
+tst_launch runsLeaveThePersonsSettingsAlone 0.00
