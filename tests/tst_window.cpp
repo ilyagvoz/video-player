@@ -1961,13 +1961,19 @@ private slots:
         QVERIFY2(!xStackedInFront(window, other, &where), qPrintable(where));
 
         // The drop, on the part of the player that shows: the clip plays.
+        // It lands where it is meant to: the open playlist takes its own
+        // drops (pathsDropped), the picture leaves them to the window.
         QWidget *target = onList ? static_cast<QWidget *>(window->playlistPanel()) : window;
         const QPoint at = target->mapToGlobal(QPoint(target->width() * 3 / 4, target->height() / 2));
         QVERIFY2(at.x() > over.right(), "the drop point is under the other program's window");
+        QVERIFY(onList == (QApplication::widgetAt(at) && window->playlistPanel()->isAncestorOf(QApplication::widgetAt(at))));
+        QSignalSpy onTheList(window->playlistPanel(), &PlaylistPanel::pathsDropped);
+        const QRect geometry = window->geometry();
         source.write(QStringLiteral("drop %1 %2\n").arg(at.x()).arg(at.y()).toUtf8());
         QVERIFY2(readLine(QStringLiteral("dropped ")), "the drag never ended");
         QCOMPARE(out, QStringLiteral("dropped %1").arg(int(Qt::CopyAction)));
         QTRY_COMPARE(window->playlist()->count(), 1);
+        QCOMPARE(onTheList.count(), onList ? 1 : 0);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused() && player->position() > 0, 10000);
 
         // The keyboard is the player's, by the system: Space pauses and M
@@ -1981,6 +1987,8 @@ private slots:
         QTRY_VERIFY(player->isMuted());
         // And it came to the front.
         QVERIFY2(QTest::qWaitFor([&] { return xStackedInFront(window, other, &where); }, 2000), qPrintable(where));
+        // Neither moved nor resized (the size the person gave it stays).
+        QCOMPARE(window->geometry(), geometry);
 #endif
     }
 

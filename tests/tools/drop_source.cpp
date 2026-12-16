@@ -10,11 +10,14 @@
 // input focus) and prints "ready <X window id>". On a line "drop AX AY" on
 // its input it drags PATH... as file URLs, as a file manager does, and lets
 // go at AX,AY on the screen. Qt's own drag code does the XDND part; only the
-// mouse is played by the program itself (the moves and the release go to
-// Qt as a mouse's would), so no xdotool or XTest is needed. Prints
+// mouse is played by the program itself, so no xdotool or XTest is needed:
+// the pointer is moved to AX,AY first (Qt's X11 drag finds the window under
+// the real pointer, whatever position its mouse events carry), then the
+// moves and the release go to Qt as a mouse's would. Prints
 // "dropped <Qt::DropAction>" when the drop is done, and stays until its
 // input closes, so the player can still read the dragged data.
 #include <QApplication>
+#include <QCursor>
 #include <QDrag>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -104,6 +107,9 @@ int main(int argc, char **argv)
         if (std::sscanf(line, "drop %d %d", &x, &y) != 2)
             return;
         QTimer::singleShot(0, &window, [&window, &urls, x, y] {
+            // The person's hand: the pointer over the drop point. Without
+            // it the drop lands wherever the pointer happens to be.
+            QCursor::setPos(QPoint(x, y));
             auto *drag = new QDrag(&window);
             auto *mime = new QMimeData;
             mime->setUrls(urls);
