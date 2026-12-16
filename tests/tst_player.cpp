@@ -1528,10 +1528,18 @@ private slots:
     // The same, while another file was asked for (Next pressed as the list
     // stopped): mpv gives out its log after its other reports, so its word
     // on the loop can come after the next file has started. That file is
-    // not the one it speaks of: stopped later, by the person, it is no file
-    // that can't be played.
+    // not the one it speaks of: stopped later by the person, or left for a
+    // third file picked after it, it is no file that can't be played.
+    void aPlaylistThatNamesItselfSaysNothingOfTheNextFile_data()
+    {
+        QTest::addColumn<bool>("thirdFile");
+        QTest::newRow("stopped") << false;
+        QTest::newRow("another file picked") << true;
+    }
+
     void aPlaylistThatNamesItselfSaysNothingOfTheNextFile()
     {
+        QFETCH(bool, thirdFile);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString self = dir.filePath(QStringLiteral("self.mp4"));
@@ -1546,24 +1554,37 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player.isIdle() && player.getMpvProperty(QStringLiteral("idle-active")).toBool(),
                                  kTimeoutMs);
         QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        holdmpv::FileStarts starts(player);
         player.load(self);
         player.play();
         // mpv stops the list and waits, idle; then the next file plays.
-        // Every word of both waits unread, its log last.
+        // Every word of both waits unread, its log last. mpv is idle from
+        // before until it has taken the list: the idle waited for is the
+        // one after the list started, or the next file would take its place
+        // before it plays, and nothing here would be tested.
         QTest::qWait(0);
+        QVERIFY(starts.untilStarted());
         QVERIFY(holdmpv::untilIdle(player));
         player.load(next);
         QVERIFY(holdmpv::untilPlaying(player, next));
         QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == next && !player.isIdle(), kTimeoutMs);
         QTest::qWait(300);   // the log, read by now
-        // Stopped as any file is (Clear): no file that can't be played.
+        // Stopped as any file is (Clear), or as any file is when another is
+        // picked: no file that can't be played.
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
-        player.stop();
+        if (thirdFile) {
+            const QString third = media("clip_160x90.mp4");
+            player.load(third);
+            QVERIFY(holdmpv::untilPlaying(player, third));
+        } else {
+            player.stop();
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
         QTest::qWait(300);
         for (const QList<QVariant> &args : failed)
             QVERIFY2(args.at(0).toString() != next, qPrintable(args.at(1).toString()));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+        QCOMPARE(ended.first().at(1).toString(), next);
     }
 
     // MIDI is notes, not sound: the app's synthesizer plays them
