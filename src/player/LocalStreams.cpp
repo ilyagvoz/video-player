@@ -77,9 +77,23 @@ bool mayGoThroughAStream(const QString &path)
            || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
-           || isRawDiracFileName(path) || isOggSoundFileName(path) || tsjoin::isTsFileName(path)
+           || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
            || weakSuffix(path) != WeakSuffix::None;
 }
+
+// The files that FFmpeg can't seek in right, each told by its name, then by
+// a look inside: read straight through by the stream that can't seek
+// (RealAudio1.h, linearStreamUrl()), and held whole by mpv, which seeks
+// among what it holds (Route::readWhole, Route::holdAll). Another such
+// format is one more line here.
+struct StraightRead {
+    bool (*named)(const QString &path);
+    bool (*is)(const QString &path);
+};
+constexpr StraightRead kStraightReads[] = {
+    {isOggSoundFileName, isChainedOgg},    // FFmpeg's seek loses every stream after the first
+    {isPs2StreamFileName, isPs2Stream},    // FFmpeg's seek reads on past the place, the start lost
+};
 
 // Shows only `crop` of the file about to open, with these settings for it
 // alone (ContainerCrop.h): its frames are cut in a video filter, and mpv
@@ -156,15 +170,23 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     // land (TsJoins.h).
     if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed())
         route.url = tsjoin::streamUrl(path);
-    if (isOggSoundFileName(path) && isChainedOgg(path)) {
-        // Read straight through, never seeked in by FFmpeg (whose seek in
-        // a chained file loses every stream after the first), and held
-        // whole by mpv, which seeks among what it has read.
-        route.url = realaudio1::linearStreamUrl(path);
-        route.readWhole = true;
-        route.holdAll = true;
+    // Read straight through, never seeked in by FFmpeg, and held whole by
+    // mpv, which seeks among what it has read (kStraightReads).
+    for (const StraightRead &kind : kStraightReads) {
+        if (kind.named(path) && kind.is(path)) {
+            route.url = realaudio1::linearStreamUrl(path);
+            route.readWhole = true;
+            route.holdAll = true;
+            break;
+        }
     }
     return route;
+}
+
+bool mayBeReadStraight(const QString &path)
+{
+    return std::any_of(std::begin(kStraightReads), std::end(kStraightReads),
+                       [&](const StraightRead &kind) { return kind.named(path); });
 }
 
 bool isRawDiracFileName(const QString &path)
@@ -377,6 +399,22 @@ bool isChainedOgg(const QString &path)
     // Another stream at the end than the one it started with: streams one after
     // another (an internet radio recording, each song a stream of its own).
     return last && !first.contains(*last);
+}
+
+bool isPs2StreamFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("ss2") || suffix == QLatin1String("ads");
+}
+
+bool isPs2Stream(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/ads.c, ads_probe()).
+    const QByteArray head = file.read(36);
+    return head.size() == 36 && head.startsWith("SShd") && head.mid(32, 4) == "SSbd";
 }
 
 bool isMotionJpegFileName(const QString &path)

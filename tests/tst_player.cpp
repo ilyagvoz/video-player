@@ -9094,6 +9094,146 @@ private slots:
         QVERIFY(localstreams::routeFor(other).url.isEmpty());
     }
 
+    // PlayStation 2 music (.ss2: Sony's "SShd"/"SSbd" stream, stereo, 1 KB
+    // of each channel in turn) plays from its very first sample, each
+    // channel its own, and a seek lands where it is asked to. FFmpeg can't
+    // seek in it: its search reads on past the place asked for and gives
+    // up, leaving its reading there. A newer mpv than Ubuntu's 0.37 seeks
+    // to the start as it turns the sound on: the song started 0.06 s in
+    // (mpv 0.41, and the Windows build's libmpv under Wine), and on every
+    // mpv a seek to 1.3 s landed a packet or more late. Read straight
+    // through and held whole (LocalStreams.h, isPs2Stream()), mpv makes no
+    // such seek, and seeks among what it holds. The sound goes to a file
+    // as fast as mpv decodes it.
+    void ps2MusicPlaysFromItsFirstSampleAndSeeksWhereAsked()
+    {
+        // 2 s of 22050 Hz stereo PlayStation ADPCM, written with no
+        // prediction (filter 0), so that each sample decodes to its step
+        // alone (step * 4096 >> 2) whatever came before it: each channel's
+        // steps made up at random, so that sound from elsewhere in the file
+        // can't pass for its start.
+        constexpr int kRate = 22050;
+        constexpr int kInterleave = 0x400;
+        constexpr int kFrames = 2 * kRate / 28 + 1;
+        const int pieces = (kFrames * 16 + kInterleave - 1) / kInterleave;
+        std::array<QByteArray, 2> data;
+        std::array<std::vector<qint16>, 2> expected;
+        quint32 seed = 12345;
+        for (int c = 0; c < 2; ++c) {
+            for (int f = 0; f < pieces * kInterleave / 16; ++f) {
+                QByteArray frame(16, '\0');
+                frame[0] = char(0x02);   // filter 0, shift 2
+                for (int n = 0; n < 28; ++n) {
+                    int step = 0;
+                    if (f < kFrames) {
+                        seed = seed * 1103515245u + 12345u;
+                        step = int((seed >> 16) % 15) - 7;
+                    }
+                    frame[2 + n / 2] = char(quint8(frame[2 + n / 2]) | (step & 15) << (n % 2 ? 4 : 0));
+                    expected[c].push_back(qint16(step * 4096 >> 2));
+                }
+                data[c] += frame;
+            }
+        }
+        QByteArray body;
+        for (int p = 0; p < pieces; ++p)
+            for (int c = 0; c < 2; ++c)
+                body += data[c].mid(p * kInterleave, kInterleave);
+        const auto le32 = [](quint32 v) {
+            QByteArray b;
+            for (int i = 0; i < 4; ++i)
+                b.append(char(v >> (8 * i)));
+            return b;
+        };
+        const QByteArray ss2 = "SShd" + le32(0x18) + le32(0x10) + le32(kRate) + le32(2) + le32(kInterleave)
+                               + le32(0xFFFFFFFF) + le32(0xFFFFFFFF) + "SSbd" + le32(quint32(body.size())) + body;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song.ss2"));
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(ss2) == ss2.size());
+        }
+        QVERIFY(localstreams::isPs2Stream(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(path));
+        QVERIFY(route.readWhole);
+        QVERIFY(route.holdAll);
+
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            for (const auto &[name, value] :
+                 {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr}, {"ao-pcm-waveheader", "no"},
+                  {"audio-format", "s16"}, {"audio-channels", "stereo"}, {"audio-samplerate", "22050"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+            QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            // All of it (mpv's sound output may still be writing the last
+            // of it as the file ends), each sample as the file has it.
+            const qint64 all = qint64(expected[0].size());
+            QTRY_VERIFY2_WITH_TIMEOUT(QFileInfo(out).size() / 4 >= all,
+                                      qPrintable(QStringLiteral("heard %1 of %2 samples")
+                                                     .arg(QFileInfo(out).size() / 4)
+                                                     .arg(all)),
+                                      3000);
+        }
+        QFile heardFile(out);
+        QVERIFY(heardFile.open(QIODevice::ReadOnly));
+        const QByteArray heard = heardFile.readAll();
+        const auto sampleAt = [&](qint64 i, int c) {
+            const qint64 at = (i * 2 + c) * 2;
+            return qint16(quint8(heard[at]) | quint8(heard[at + 1]) << 8);
+        };
+        for (qint64 i = 0; i < qint64(expected[0].size()); ++i) {
+            for (int c = 0; c < 2; ++c) {
+                if (sampleAt(i, c) != expected[c][i])
+                    QFAIL(qPrintable(QStringLiteral("sample %1 of the %2 channel: heard %3, not %4")
+                                         .arg(i)
+                                         .arg(c ? QStringLiteral("right") : QStringLiteral("left"))
+                                         .arg(sampleAt(i, c))
+                                         .arg(expected[c][i])));
+            }
+        }
+
+        // A seek lands where it is asked to, inside the second piece of
+        // 1 KB a channel (0.08 s each).
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.pause();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+            QVERIFY(player.canSeek());
+            for (const double target : {1.3, 0.1, 1.7}) {
+                restarted.clear();
+                player.seekTo(target, /*exact=*/true);
+                QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0, qPrintable(QString::number(target)), kTimeoutMs);
+                const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+                QVERIFY2(std::abs(at - target) < 0.02, qPrintable(QStringLiteral("%1: at %2").arg(target).arg(at)));
+            }
+        }
+
+        // A file of another kind under that name is played as it is.
+        const QString other = dir.filePath(QStringLiteral("other.ss2"));
+        QVERIFY(QFile::copy(media("tone.mp3"), other));
+        QVERIFY(!localstreams::isPs2Stream(other));
+        QVERIFY(localstreams::routeFor(other).url.isEmpty());
+        QVERIFY(!localstreams::routeFor(other).holdAll);
+    }
+
     // A long chained Ogg file (a 2.5-hour internet radio recording: five
     // songs of 30 minutes, each an Opus stream of its own) has its whole
     // length within moments, and a seek from late in it back to near its

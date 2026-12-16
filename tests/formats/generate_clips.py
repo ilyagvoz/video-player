@@ -351,6 +351,13 @@ def written_an_hour_ago(out, tmp):
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
+# Raw AAC (ADTS) holds no length: the player estimates one from the bitrate
+# of its first frames. FFmpeg 9's AAC encoder (the Mac's clip FFmpeg is 9.1,
+# scripts/local/build-macos.sh) starts near half its bitrate and rises, so a
+# 3 s clip is estimated at 3.36 s, past the format check's LENGTH_SLACK
+# (play_clips.py). Its fast coder spends evenly from the first frame: 3.08 s
+# there, 3.10 s with Ubuntu 24.04's FFmpeg 6.1.
+AAC_RAW = AAC + ["-aac_coder", "fast"]
 
 # Fields: name, file, container, vc/ac (video/audio codec as shown in the
 # report), kind ("audio" for audio-only), size (display w, h), dur (seconds,
@@ -435,7 +442,7 @@ CLIPS = [
     dict(name="audio_m4a_aac", dur=SOUND_SECONDS, file="audio_m4a_aac.m4a", container="MPEG-4 audio M4A", ac="AAC", kind="audio",
          args=asrc(dur=SOUND_SECONDS) + AAC),
     dict(name="audio_aac_adts", dur=SOUND_SECONDS, file="audio_aac_adts.aac", container="raw AAC (ADTS)", ac="AAC", kind="audio",
-         args=asrc(dur=SOUND_SECONDS) + AAC + ["-f", "adts"]),
+         args=asrc(dur=SOUND_SECONDS) + AAC_RAW + ["-f", "adts"]),
     dict(name="audio_m4a_alac", dur=SOUND_SECONDS, file="audio_m4a_alac.m4a", container="MPEG-4 audio M4A", ac="Apple Lossless (ALAC)", kind="audio",
          args=asrc(rate=44100, dur=SOUND_SECONDS) + ["-c:a", "alac"]),
     dict(name="audio_flac", dur=SOUND_SECONDS, file="audio_flac.flac", container="FLAC", ac="FLAC", kind="audio",
@@ -1052,14 +1059,17 @@ CLIPS = [
          size=(853, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + [
              "-c:v", "mpeg2video", "-b:v", "4M", "-aspect", "16:9", "-c:a", "pcm_dvd", "-f", "dvd"]),
     # Sony IMX (D-10): MPEG-2 4:2:2 intra at 50 Mbit/s, 720x608 (576 lines
-    # of picture and 32 of the blanking interval), in D-10's MXF; TV archives
+    # of picture and 32 of the blanking interval), in D-10's MXF; TV archives.
+    # Top field first by the setfield filter: FFmpeg 9 has no -top option
+    # (the Mac's clip FFmpeg, scripts/local/build-macos.sh, is 9.1), and
+    # Ubuntu's 6.1 writes the same file either way.
     dict(name="mxf_d10_imx", dur=1.0, file="mxf_d10_imx.mxf", container="MXF D-10 (Sony IMX 50)",
          vc="MPEG-2 4:2:2 intra, 720x608, 50 Mbit/s", ac="PCM 24-bit, 4 channels",
          size=(811, 608), args=vsrc(720, 576, dur=1.0) + asrc(dur=1.0, layout="4.0") + [
-             "-vf", "pad=720:608:0:32", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-g", "1",
+             "-vf", "pad=720:608:0:32,setfield=tff", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-g", "1",
              "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M", "-bufsize", "2000000",
              "-rc_init_occupancy", "2000000", "-intra_vlc", "1", "-qmin", "1", "-qmax", "12",
-             "-dc", "10", "-ps", "1", "-flags", "+ildct+low_delay", "-top", "1", "-aspect", "4:3",
+             "-dc", "10", "-ps", "1", "-flags", "+ildct+low_delay", "-aspect", "4:3",
              "-c:a", "pcm_s24le", "-f", "mxf_d10"]),
     # Avid Media Composer's own media files: OP-Atom MXF, one track per file
     # (the picture here, its sound in files beside it)
@@ -1068,12 +1078,13 @@ CLIPS = [
          size=(1920, 1080), args=vsrc(1920, 1080, dur=1.0) + [
              "-c:v", "dnxhd", "-b:v", "36M", "-pix_fmt", "yuv422p", "-an", "-f", "mxf_opatom"]),
     # HDV camcorders (2004-2010): MPEG-2 1440x1080 interlaced, shown
-    # 1920x1080, with MPEG Layer II, captured over FireWire to .m2t
+    # 1920x1080, with MPEG Layer II, captured over FireWire to .m2t (top
+    # field first by setfield, as for IMX above)
     dict(name="m2t_hdv_mpeg2", dur=1.0, file="m2t_hdv_mpeg2.m2t", container="MPEG-TS (HDV camcorder .m2t)",
          vc="MPEG-2 1440x1080 interlaced, shown 1920x1080", ac="MPEG Layer II 384 kbit/s",
          size=(1920, 1080), args=vsrc(1440, 1080, dur=1.0) + asrc(dur=1.0) + [
-             "-c:v", "mpeg2video", "-b:v", "25M", "-maxrate", "25M", "-bufsize", "7M",
-             "-flags", "+ilme+ildct", "-top", "1", "-aspect", "16:9", "-g", "12", "-bf", "2",
+             "-vf", "setfield=tff", "-c:v", "mpeg2video", "-b:v", "25M", "-maxrate", "25M", "-bufsize", "7M",
+             "-flags", "+ilme+ildct", "-aspect", "16:9", "-g", "12", "-bf", "2",
              "-c:a", "mp2", "-b:a", "384k", "-f", "mpegts"]),
     # Super Video CD (late 1990s-2000s): MPEG-2 480x480, shown 4:3
     dict(name="mpg_svcd", dur=1.0, file="mpg_svcd.mpg", container="MPEG-2 program stream (Super Video CD)",
@@ -1239,7 +1250,7 @@ CLIPS = [
     # Raw AAC named .mp3 (podcast and ringtone sites, old phones)
     dict(name="wrongext_aac_named_mp3", dur=SOUND_SECONDS, file="wrongext_aac_named_mp3.mp3", container="raw AAC (ADTS), named .mp3",
          ac="AAC", kind="audio",
-         args=asrc(rate=44100, dur=SOUND_SECONDS) + AAC + ["-f", "adts"]),
+         args=asrc(rate=44100, dur=SOUND_SECONDS) + AAC_RAW + ["-f", "adts"]),
     # A TV recording with reception errors: packets lost and damaged across
     # the middle of the file (rain on a satellite dish, a weak aerial)
     dict(name="ts_reception_errors", file="ts_reception_errors.ts", container="MPEG-TS (TV recording with reception errors)",
