@@ -162,6 +162,8 @@ private:
     /// over the picture shows while paused or on a slow video too.
     void presentSoon();
     void drawOverlay(QOpenGLContext *ctx, int fbWidth, int fbHeight);
+    /// This widget's corner in the window's physical pixels (whole ones).
+    QPointF overlayOrigin(qreal dpr) const;
     void freeOverlayGl();
     void watchTree(QObject *o);
     void enterDirect();
@@ -192,7 +194,7 @@ private:
 
     // What the widgets over the picture look like, for the native window.
     QImage m_overlay;                         // none: nothing over the picture
-    QRect m_overlayRect;                      // where, in this widget
+    QRect m_overlayPixels;                    // where, in this widget's framebuffer's pixels
     bool m_overlayUploaded = false;
     bool m_overlayPosted = false;
     bool m_overlayShown = true;               // the newest copy is on screen
