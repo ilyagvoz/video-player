@@ -1639,11 +1639,18 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         if (!m_readingWait->isActive()) {
             m_readingWaitClock.start();
             m_readingGrewClock.start();
-            m_readingLastEnd = m_duration;
+            // How far mpv has read: not the length, which in dictation is
+            // FFmpeg's estimate of the whole file, so that reading on would
+            // never be seen and the seek would go short after
+            // kReadingStillMs, on a slow drive.
+            m_readingLastEnd = getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                   .toMap()
+                                   .value(QStringLiteral("cache-end"))
+                                   .toDouble();
             m_readingWait->start();
         }
         qCDebug(lcSeek, "[%05lld] waits for mpv to read that far (it has read to %.3f s)", seekLogClock(),
-                m_duration);
+                m_readingLastEnd);
         emit positionChanged(position());
         return;
     }
