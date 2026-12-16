@@ -365,6 +365,47 @@ private slots:
         QCOMPARE(played(log), QStringList{file});
     }
 
+    // The same for a file double-clicked while the app is open with nothing
+    // in it (started with no file, from the Start menu or the Dock): the
+    // later start hands it over, and the open window asks mpv for it at
+    // once, out of sight, while the batch waits for other selected files.
+    // That same open plays: its first picture is decoded during the wait,
+    // instead of after it (docs/startup-time.md).
+    void fileHandedToAnEmptyWindowIsAskedForAtOnce()
+    {
+        qputenv("QT_LOGGING_RULES", "vp.startup.info=true");
+        auto first = start({QStringLiteral("--mpv-option"), QStringLiteral("loop-file=inf")});
+        qunsetenv("QT_LOGGING_RULES");
+        QString log;
+        QVERIFY2(waitLog(first.get(), &log,
+                         [](const QString &l) { return l.contains(QStringLiteral("video surface ready")); }),
+                 qPrintable(log));
+        const QString file = data("clip_160x90.mp4");
+        auto second = start({file});
+        QVERIFY(second->waitForFinished(15000));
+        QVERIFY2(second->exitCode() == 0, qPrintable(QString::fromUtf8(second->readAll())));
+        QVERIFY2(waitLog(first.get(), &log,
+                         [](const QString &l) { return l.contains(QStringLiteral("picture on screen")); }),
+                 qPrintable(log));
+        stop(first.get());
+        const auto at = [&log](const QString &step) {
+            const QRegularExpression line(QStringLiteral("vp\\.startup: ([\\d.]+) ms \\(\\d+\\): ")
+                                          + QRegularExpression::escape(step));
+            const QRegularExpressionMatch m = line.match(log);
+            return m.hasMatch() ? m.captured(1).toDouble() : -1.0;
+        };
+        const double ahead = at(QStringLiteral("file asked of mpv ahead, out of sight: ") + file);
+        const double wait = at(QStringLiteral("files from outside wait for the rest of their batch"));
+        const double batch = at(QStringLiteral("batch complete"));
+        const double taken = at(QStringLiteral("file asked of mpv (opened ahead): ") + file);
+        QVERIFY2(ahead >= 0, "mpv must be asked for the file as it is handed over, not once its batch is complete");
+        QVERIFY2(wait >= 0 && batch >= 0 && taken >= 0, qPrintable(log));
+        QVERIFY2(ahead <= wait, "mpv must be asked for the file before the batch's wait begins");
+        QVERIFY(taken >= batch);
+        QVERIFY2(!log.contains(QStringLiteral("file asked of mpv: ")), "the file must not be opened a second time");
+        QCOMPARE(played(log), QStringList{file});
+    }
+
     // A crash (killed, no clean-up) leaves the lock and the socket behind:
     // the next start must open and play as normal.
     void startAfterCrash()

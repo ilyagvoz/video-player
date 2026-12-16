@@ -22,6 +22,13 @@ void ExternalOpen::add(const QStringList &files)
 {
     if (files.isEmpty())
         return;
+    // One file, the first of its batch (a double-click while the app is
+    // open): into an empty window mpv opens it now, out of sight, while the
+    // batch waits, as it does a start's own file (addAtStart()). A window
+    // with a list keeps it as it is meanwhile, playing or not
+    // (openAheadFromOutside() opens nothing there).
+    if (m_messages.isEmpty() && files.size() == 1)
+        m_window->openAheadFromOutside(files.first());
     m_messages.append(files);
     // Restarts: the batch ends a moment after its last file.
     m_timer.start(m_batchMs);
