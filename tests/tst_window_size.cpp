@@ -55,6 +55,7 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QtMath>
 #include <QTest>
 #include <QTimer>
 #include <QWindow>
@@ -950,6 +951,74 @@ private slots:
         QSettings().remove(QLatin1String(sizing::kSettingsGroup));
         QSettings().remove(QStringLiteral("view/autoFit"));   // a test that turned it on and failed
         QSettings().remove(QStringLiteral("view/playlistOpen"));   // a window as the app starts left it
+    }
+
+    // The controls over a playing picture look as Qt draws them, at any
+    // display scaling. While a video plays, mpv draws into a window of its
+    // own (MpvVideoWidget, "direct"), and a copy of the controls is laid
+    // over each frame there. At 125 %, 150 % and 175 % that copy was laid
+    // over the frame stretched by a fraction of a pixel and up to a pixel
+    // away: the buttons, their edges and the text looked soft (worst pixel
+    // 17-90 levels off on Linux, 64 under Wine at 120 dpi). Compared, pixel
+    // for pixel, with the same window drawn by Qt alone (VP_VIDEO_DIRECT=0):
+    // the buttons at the bar's right end, which nothing playing changes.
+    // Runs at 1.25x and 1.5x (CMakeLists.txt). Not at 1.75x: there two
+    // windows asked for the same size can come out a logical pixel apart
+    // under openbox, and the buttons then aren't in the same place.
+    void controlsOverThePictureLookAsQtDrawsThem()
+    {
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            VP_SKIP("Needs X11: the screen's own pixels, mpv's window among them");
+        bool scaled = false;
+        const double scale = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble(&scaled);
+        if (!scaled || scale == std::round(scale))
+            VP_SKIP("Runs at 125 % and 150 % (tst_window_size_at_1.25x, _1.5x): at a whole scaling every "
+                    "place is a whole pixel, and the copy is drawn exactly anyway");
+        QImage direct, drawnByQt;
+        QSize size;
+        const qreal dpr = QGuiApplication::primaryScreen()->devicePixelRatio();
+        STEP(controlsOnScreen(true, direct, size));
+        const QSize directSize = size;
+        STEP(controlsOnScreen(false, drawnByQt, size));
+        QVERIFY2(size == directSize && drawnByQt.size() == direct.size(),
+                 qPrintable(QStringLiteral("window %1x%2 drawn directly, %3x%4 by Qt; buttons %5x%6 and %7x%8 px")
+                                .arg(directSize.width()).arg(directSize.height()).arg(size.width())
+                                .arg(size.height()).arg(direct.width()).arg(direct.height())
+                                .arg(drawnByQt.width()).arg(drawnByQt.height())));
+        // Qt's own drawing and the native window can be a row apart where
+        // the window's physical size isn't its logical one times the
+        // scaling: each loses the row past the window's edge at its own
+        // side. So the best of the shifts by up to a pixel.
+        int best = 256;
+        QPoint shift;
+        const int m = 1;
+        for (int dy = -m; dy <= m; ++dy) {
+            for (int dx = -m; dx <= m; ++dx) {
+                int worst = 0;
+                for (int y = m; y < direct.height() - m; ++y)
+                    for (int x = m; x < direct.width() - m; ++x) {
+                        const QRgb a = direct.pixel(x, y), b = drawnByQt.pixel(x + dx, y + dy);
+                        worst = std::max({worst, std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)),
+                                          std::abs(qBlue(a) - qBlue(b))});
+                    }
+                if (worst < best) {
+                    best = worst;
+                    shift = QPoint(dx, dy);
+                }
+            }
+        }
+        qInfo("Controls over the picture at %.2fx, window %dx%d: worst pixel %d levels from Qt's own drawing "
+              "(shifted %d,%d)", dpr, size.width(), size.height(), best,
+              shift.x(), shift.y());
+        if (best > 2) {
+            const QString dir = QDir::tempPath();
+            direct.save(dir + QStringLiteral("/controls-direct.png"));
+            drawnByQt.save(dir + QStringLiteral("/controls-qt.png"));
+        }
+        QVERIFY2(best <= 2, qPrintable(QStringLiteral("the controls laid over mpv's own window are %1 levels off "
+                                                      "from Qt's own drawing of them at the worst pixel (shifted "
+                                                      "%2,%3; both pictures in %4)")
+                                           .arg(best).arg(shift.x()).arg(shift.y()).arg(QDir::tempPath())));
     }
 
     void firstStartGetsTheDefaultSize()
@@ -4327,6 +4396,70 @@ private:
     /// Called by a helper just before its QFAIL or QSKIP: STEP then ends the
     /// test function too.
     void stop() { m_stopped = true; }
+
+    /// A window drawn the app's way (`direct`: mpv in its own window, the
+    /// controls laid over it) or by Qt alone, at the user's size, paused on
+    /// a solid-colour picture with the controls shown: the buttons at the
+    /// bar's right end as they are on the screen, in physical pixels. The
+    /// window is closed again.
+    void controlsOnScreen(bool direct, QImage &out, QSize &size)
+    {
+        const QByteArray before = qgetenv("VP_VIDEO_DIRECT");
+        if (direct)
+            qunsetenv("VP_VIDEO_DIRECT");
+        else
+            qputenv("VP_VIDEO_DIRECT", "0");
+        openWindow();
+        if (before.isNull())
+            qunsetenv("VP_VIDEO_DIRECT");
+        else
+            qputenv("VP_VIDEO_DIRECT", before);
+        if (QTest::currentTestFailed() || m_stopped)
+            return;
+        // Odd logical sizes: at 150 % the bar and its buttons then start
+        // half-way between two physical pixels.
+        STEP(setUserGeometry(QPoint(40, 60), QSize(821, 381)));
+        size = m_window->size();
+        STEP(play(QStringLiteral("color_640x360.mkv"), {640, 360}));
+        // The pointer away from the window: no button lit up under it.
+        const QRect frame = m_window->frameGeometry();
+        const QRect screen = m_window->screen()->geometry();
+        for (const QPoint &corner : {screen.bottomRight(), screen.topLeft(), screen.bottomLeft(), screen.topRight()}) {
+            if (!frame.contains(corner)) {
+                QCursor::setPos(m_window->screen(), corner);
+                break;
+            }
+        }
+        m_window->player()->pause();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isPaused(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->controlsShown() && m_window->controls()->isVisible(), 5000);
+        if (direct) {
+            QTRY_VERIFY_WITH_TIMEOUT(m_video->isDirect() && m_video->hasOverlay(), 5000);
+        } else {
+            QTest::qWait(500);
+            QVERIFY(!m_video->isDirect());
+        }
+        QTest::qWait(800);   // the controls' fade in, on the screen
+        const auto *fit = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(fit);
+        const ControlBar *bar = m_window->controls();
+        const qreal dpr = m_window->devicePixelRatioF();
+        // From the Fit button to the bar's right end, in the window's
+        // physical pixels.
+        const QPoint from = fit->mapTo(m_window.get(), QPoint(0, 0));
+        const QPoint to(bar->mapTo(m_window.get(), QPoint(bar->width(), 0)).x(), from.y() + fit->height());
+        const QRect logical = QRect(from, to).adjusted(-2, -2, 2, 2);
+        const QRect physical(QPoint(qFloor(logical.left() * dpr), qFloor(logical.top() * dpr)),
+                             QPoint(qCeil((logical.right() + 1) * dpr) - 1, qCeil((logical.bottom() + 1) * dpr) - 1));
+        const QImage shot =
+            m_window->screen()->grabWindow(m_window->winId()).toImage().convertToFormat(QImage::Format_RGB32);
+        const QRect inside = physical & shot.rect();
+        QVERIFY2(inside.width() > physical.width() / 2 && inside.height() > physical.height() / 2,
+                 qPrintable(QStringLiteral("the buttons at %1 lie outside the window's %2x%3 physical px")
+                                .arg(describe(physical)).arg(shot.width()).arg(shot.height())));
+        out = shot.copy(inside);
+        cleanupWindow();
+    }
 
     void cleanupWindow()
     {
