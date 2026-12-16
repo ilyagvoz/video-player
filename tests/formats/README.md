@@ -238,7 +238,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
    `format-results-linux` artifact (with logs, the window pictures, the
    decoded frames, and pictures of the whole screen as extra evidence).
    `summarize.py` can join the results of several systems into one table.
-   Any failure fails the workflow. CI plays the clips in ten lanes at
+   Any failure fails the workflow. CI plays the clips in fourteen lanes at
    once (`play_lanes.py`), each on its own virtual display, joins the
    results, and fails unless every clip has exactly one result. A clip
    that takes more than 5× its length plus 5 s is flagged "slow" (not a
@@ -586,7 +586,10 @@ folder reading, "Open with" on Windows and Mac), each with a sample here
 app plays for what is inside (a folder's .dat is looked inside, not
 offered by name). In Ubuntu 26.04 Docker with 10 lanes on 4 cores, two
 runs each, the 426 clips and controls played in 121 and 122 s, against 117
-and 116 s for the 411 before them. With the app's sound off (`aid=no`) all
+and 116 s for the 411 before them. On GitHub, with both of the check's caches
+empty, they left 32 s of room in 10 lanes, so the check now plays them in
+14 lanes (102.6 s in the same Docker, 120.7 s held to 3 cores, every clip
+passing: `.github/workflows/formats.yml`). With the app's sound off (`aid=no`) all
 14 new sound samples fail, and with its picture off (`vid=no`) the Video
 CD's. Each new sample also played to its end in Ubuntu 24.04 and 26.04,
 in the Windows build's pinned libmpv under Wine, and decoded to its end

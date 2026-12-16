@@ -53,7 +53,7 @@ a desktop), so each workflow keeps a clock from the job's first step:
   stop to 4 min 40 s, as for `ci.yml`. The step prints how long before the
   stop the lanes ended ("room"), and warns under 40 s. To prove the slowest
   start, raise the version in the compiler cache's and the clips' cache
-  names (`-v3` in `formats.yml`): both then start empty.
+  names (`-v4` in `formats.yml`): both then start empty.
 
 Each job's `timeout-minutes` (5 for both) stays the hard cap behind them.
 
@@ -195,15 +195,19 @@ How the time is kept down, all inside the one job:
   `tst_player`) start with the busy ones but don't hold back the quiet
   tests at the end. One after another the tests take ~130 s; side by side
   about 46 s.
-- **The clips play in ten lanes** (`tests/formats/play_lanes.py --lanes 10`),
+- **The clips play in fourteen lanes** (`tests/formats/play_lanes.py --lanes 14`;
+  ten until file types batch 10, 16 December 2026),
   each on its own display; the step fails unless every clip has exactly one
   result. Each clip costs about 1 s more than its length (the app starts
   anew for it), so lanes, not cores, set the pace. For the 288 clips of 14
   December 2026, in Ubuntu 26.04 in Docker on 4 cores with every clip
   passing: six lanes 126 s (CI's: 128 s), seven 112 s, eight 108 s, ten
   77-93 s; held to 3 cores, ten lanes 87-111 s; held to 2 cores, 107-110 s.
-  On GitHub, ten lanes played them in 81-101 s. More than ten leaves a slow
-  runner too little CPU (`formats.yml`, the step's comment). FFmpeg
+  On GitHub, ten lanes played them in 81-101 s. For the 426 clips of 16
+  December 2026, in the same Docker, every clip passing: on 4 cores ten
+  lanes 123.5 s, twelve 109-111 s, fourteen 102.6 s; held to 3 cores, ten
+  134.1 s, twelve 125.8 s, fourteen 120.7 s (`formats.yml`, the step's
+  comment). FFmpeg
   makes the clips while the app builds, as many at a time as there are
   cores (`--jobs`): about 9 s for all of them, against 18 s one by one.
 - **The clips are made once per change to what makes them.** The format

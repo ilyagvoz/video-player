@@ -18,10 +18,11 @@ name: Format playback
 # repository: no macOS or Windows runners (those runs are done on the owner's
 # own computers), and "never more than 4-5 minutes total per workflow run
 # across all jobs" (the owner's words). One job, because GitHub bills each
-# job rounded up to a whole minute. The clips play in ten lanes at once, each
-# on a virtual display of its own (playback is real-time, so the 4 cores are
-# partly idle): about 138 s for all 411 of them (the audio-only ones last 3 s
-# each, see tests/formats/generate_clips.py, SOUND_SECONDS), instead of
+# job rounded up to a whole minute. The clips play in fourteen lanes at once,
+# each on a virtual display of its own (playback is real-time, so the 4 cores
+# are partly idle): about 141 s for all 426 of them in ten lanes on GitHub,
+# and less in fourteen, as the step's comment shows (the audio-only ones
+# last 3 s each, see tests/formats/generate_clips.py, SOUND_SECONDS), instead of
 # several minutes one after another. The job's timeout, 5 minutes, is the
 # hard cap (4 minutes until 16 December 2026: see the step that plays the
 # clips).
@@ -153,14 +154,15 @@ jobs:
       # raising both starts them empty, the slowest start this job can have
       # (every clip made, every file compiled), to prove that it still ends
       # in time. Both went to v2 on 16 December 2026 for that proof, and to
-      # v3 the same day for file types batch 10's.
+      # v3 and v4 the same day for file types batch 10's (before and after
+      # its lanes went from 10 to 14).
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-u2604-release-v3-${{ github.sha }}
-          restore-keys: ccache-formats-u2604-release-v3-
+          key: ccache-formats-u2604-release-v4-${{ github.sha }}
+          restore-keys: ccache-formats-u2604-release-v4-
 
       # The clips as an earlier run made them. They are made only from what
       # the key names: the two scripts that make them, the ready-made
@@ -177,7 +179,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v3-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+          key: format-clips-v4-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
@@ -218,8 +220,8 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       # Software OpenGL (Mesa llvmpipe) on virtual displays: mpv needs
-      # gpu-dumb-mode there or frames come out black. Ten lanes play a
-      # tenth of the clips each, every lane on a display of its own; their
+      # gpu-dumb-mode there or frames come out black. Fourteen lanes play a
+      # fourteenth of the clips each, every lane on a display of its own; their
       # results are joined into one results.json (one Linux column below),
       # and the step fails unless every clip has exactly one result.
       # Lanes, for the 288 clips of 14 December 2026, in Ubuntu 26.04 Docker
@@ -243,7 +245,14 @@ jobs:
       # 112 and 112 s for the 394 before them.
       # With the 426 clips of file types batch 10 (15 more), the same Docker,
       # 10 lanes on 4 cores, two runs each: 121 and 122 s, against 117 and
-      # 116 s for the 411 before them.
+      # 116 s for the 411 before them. On GitHub, with the compiler cache and
+      # the clips both empty, those 426 took 141 s in 10 lanes, which began
+      # 107 s into the job: 32 s of room. More lanes then, as the cores were
+      # never full: in the same Docker, every clip passing each time, on 4
+      # cores 10 lanes 123.5 s, 12 lanes 110.6 and 109.0 s, 14 lanes 102.6 s;
+      # held to 3 cores, 10 lanes 134.1 s, 12 lanes 125.8 s, 14 lanes 120.7 s.
+      # So 14 lanes since file types batch 10 (10 until then): the
+      # "more than 10" above, measured on fewer clips, no longer held.
       # A lane still playing 4 min 40 s after the job began is stopped
       # (--stop-at), and the step fails naming it and the clip it was
       # playing, with its log, inside the job's 5-minute cap and with time
@@ -277,7 +286,7 @@ jobs:
           fi
           echo "Lanes stop at $(date -d "@$stop_at" +%H:%M:%S), 4 min 40 s after the job began; they start $(( $(date +%s) - VP_JOB_START )) s after it."
           rc=0
-          python3 tests/formats/play_lanes.py --lanes 10 --clips clips \
+          python3 tests/formats/play_lanes.py --lanes 14 --clips clips \
             --out results --lanes-dir lanes --stop-at "$stop_at" -- \
             --app build/bin/VideoPlayer --label Linux --screen-grab \
             --mpv-option gpu-dumb-mode=yes || rc=$?
