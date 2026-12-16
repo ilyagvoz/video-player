@@ -89,6 +89,53 @@ inline bool untilIdle(MpvPlayer &player, int ms = 10000)
     return false;
 }
 
+/// Watches, on an mpv client of its own, for mpv to start a file. Made
+/// before a file is asked for, it tells when mpv has taken that ask: until
+/// then mpv can still be idle from before it, and untilIdle() would see
+/// that idle at once, on a busy computer, not the one after the file. mpv
+/// tells every client of a file's start in one go: the player's report of
+/// it then waits unread too.
+class FileStarts
+{
+public:
+    explicit FileStarts(MpvPlayer &player)
+        : m_client(mpv_create_client(player.handle(), "test-starts"))
+    {
+        if (!m_client)
+            return;
+        // Only a file's start comes to this client.
+        for (int id = 1; id < 64; ++id) {
+            if (mpv_event_name(static_cast<mpv_event_id>(id)) && id != MPV_EVENT_SHUTDOWN)
+                mpv_request_event(m_client, static_cast<mpv_event_id>(id), 0);
+        }
+        mpv_request_event(m_client, MPV_EVENT_START_FILE, 1);
+    }
+    ~FileStarts()
+    {
+        if (m_client)
+            mpv_destroy(m_client);
+    }
+    FileStarts(const FileStarts &) = delete;
+    FileStarts &operator=(const FileStarts &) = delete;
+
+    /// Holds this thread, without reading the player's reports, until mpv
+    /// has started a file since this was made. True if it had within `ms`.
+    bool untilStarted(int ms = 10000)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        while (m_client && m_starts == 0 && clock.elapsed() < ms) {
+            if (mpv_wait_event(m_client, 0.05)->event_id == MPV_EVENT_START_FILE)
+                ++m_starts;
+        }
+        return m_starts > 0;
+    }
+
+private:
+    mpv_handle *m_client;
+    int m_starts = 0;
+};
+
 /// Holds this thread, without reading the player's reports, until mpv is
 /// (`seeking` true) or is no longer (false) busy with a seek or with a
 /// file's first picture (mpv's "seeking": from a seek, or a file's start,
