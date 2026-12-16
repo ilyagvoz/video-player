@@ -205,6 +205,11 @@ private slots:
         // Cut inside its index: nothing in it can be read.
         QVERIFY(make("06 cut in its header.mp4", head(QStringLiteral("clip_30s.mp4"), 1500)));
         QVERIFY(add("07 notes.mkv", QStringLiteral("not_media.txt")));              // text, named .mkv
+        // A damaged ZIP under a media name (another program's file, as
+        // Finale's .musx scores are ZIPs): mpv reads it as a list of files,
+        // finds none in it ("Empty playlist!") and has nothing to play.
+        QVERIFY(make("07a broken zip.mp3", QByteArray("PK\x03\x04\x14\x00\x00\x00\x00\x00", 10) + QByteArray(16, '\0')
+                                               + "mimetypeapplication/vnd.makemusic.notation" + QByteArray(400, '\0')));
         QVERIFY(add("08 video.mp4", QStringLiteral("rotated_90.mp4")));
 
         STEP(openWindow());
@@ -313,8 +318,9 @@ private slots:
         // should, with its "ended early" note below.)
         QCOMPARE(ranToEnd, QStringList({"01 video.mp4", "02 song.flac", "03 song with cover.mp3", "05 cut short.mp4"}));
         // Every file that can't failed once, and was told.
-        QCOMPARE(names(failed), QStringList({"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv"}));
-        for (const char *name : {"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv"}) {
+        QCOMPARE(names(failed),
+                 QStringList({"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv", "07a broken zip.mp3"}));
+        for (const char *name : {"04 empty.mp4", "06 cut in its header.mp4", "07 notes.mkv", "07a broken zip.mp3"}) {
             QVERIFY2(watch.sawNoteAbout(QStringLiteral("Can't play %1").arg(QLatin1String(name))),
                      qPrintable(QStringLiteral("no note about %1; notes: %2")
                                     .arg(QLatin1String(name), watch.notes.join(QStringLiteral(" | ")))));
@@ -328,7 +334,7 @@ private slots:
         // The window kept the size and place the user gave it throughout.
         QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(QStringLiteral("the window changed to ")
                                                             + watch.otherSizes.join(QStringLiteral(", "))));
-        QCOMPARE(m_window->playlist()->currentIndex(), 7);
+        QCOMPARE(m_window->playlist()->currentIndex(), 8);
         QVERIFY(!player->isIdle());
         QCOMPARE(player->volume(), 70.0);   // the volume set stays for the files after
     }
