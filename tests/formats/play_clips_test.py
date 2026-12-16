@@ -1341,6 +1341,31 @@ def check_move_pair():
     base, later = play_clips.move_pair(0.5, PLAYED_BAR, 0.125)
     expect("a 0.5 s clip, too short for a late pair, gets the early one, by 80% of it",
            base is None and abs(later - 0.4) < 1e-9, f"{base}, {later}")
+    # A file stored at 25 frames a second whose picture changes 5 times a
+    # second repeats each picture for 0.2 s, longer than the pair's 0.15 s:
+    # both its frames can be one picture (61 of 119 such copies of the 1 s
+    # and 2 s samples failed as "stood still"). Then frames are taken on,
+    # each new one the clip shows, until one has moved on, or until 0.3 s
+    # after the pair's first, by when every clip that moves shows a new
+    # picture.
+    share = play_clips.MOVE_SHARE
+    said = {n: play_clips.further_after(0.6, last, c) for n, (last, c) in {
+        "pair the same": (0.76, 0.0), "pair nearly the same": (0.76, share / 2),
+        "pair unmeasured": (0.76, None), "pair moved": (0.76, share), "pair moved a lot": (0.76, 0.08),
+        "next the same": (0.8, 0.0), "next moved": (0.8, 0.03),
+        "the same 0.28 s on": (0.88, 0.0), "the same 0.3 s on": (0.9, 0.0),
+        "the same later still": (0.92, 0.0), "no position": (None, 0.0)}.items()}
+    expect("after a late pair at 0.6 s whose frames are the same (or couldn't be compared), each new "
+           "frame is taken until one has moved on, or until one 0.3 s after the pair's first; "
+           "a pair that moved takes none",
+           said == {"pair the same": 0.76, "pair nearly the same": 0.76, "pair unmeasured": 0.76,
+                    "pair moved": None, "pair moved a lot": None, "next the same": 0.8,
+                    "next moved": None, "the same 0.28 s on": 0.88, "the same 0.3 s on": None,
+                    "the same later still": None, "no position": None}, repr(said))
+    expect("... so frames are taken on for longer than a picture repeated 5 times a second lasts, "
+           "and longer than the pair's own gap",
+           play_clips.MOVE_GAP > play_clips.LATE_GAP and play_clips.MOVE_GAP > 0.2 + 0.05,
+           f"{play_clips.MOVE_GAP}, {play_clips.LATE_GAP}")
     # A late frame lost to zeros decodes black (SER: brightness 0, contrast
     # 0), or to one flat colour (DV: 130 and 7): either fails. The late
     # frames of every good sample clip, in Ubuntu 26.04 Docker on 16
