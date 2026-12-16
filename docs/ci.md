@@ -9,8 +9,8 @@ The rule for this repository's GitHub Actions:
   job: "never more than 4-5 minutes total per workflow run across all
   jobs", in the owner's words. GitHub rounds each job up to a whole minute,
   so each workflow is one job, and that job's `timeout-minutes` is the hard
-  cap: 5 for `ci.yml` (4 until 14 December 2026, below), 4 for
-  `formats.yml`.
+  cap: 5 for `ci.yml` (4 until 14 December 2026, below), 5 for
+  `formats.yml` (4 until 16 December 2026, below).
 
 Check a workflow against this rule before pushing a change that would start
 it (a commit message with `[skip ci]` starts nothing).
@@ -38,15 +38,24 @@ a desktop), so each workflow keeps a clock from the job's first step:
   timing tests at the end, so no start order wins that back: the cap went
   to 5 minutes and the stop to 4 min 40 s, which gives such a run 60 s more
   and a normal run the same time as before.
-- `formats.yml` gives `play_lanes.py` `--stop-at` 3 min 40 s after the job
-  began. Lanes still playing then are stopped (with their app and display)
+- `formats.yml` gives `play_lanes.py` `--stop-at` 4 min 40 s after the job
+  began (3 min 40 s under a 4-minute cap until 16 December 2026). Lanes still playing then are stopped (with their app and display)
   and named, with the clip each was playing. Each clip has
   its own 60 s limit too, so one clip that hangs fails by itself. With ten
   lanes the step took 81-101 s on 14 December 2026 and ended 1 min 42 s-2 min
   11 s after the job began, 89-118 s before the stop; the build before it
-  took 15-23 s there, on a warm compiler cache.
+  took 15-23 s there, on a warm compiler cache. By 16 December 2026 the
+  lanes took about 138 s for 411 clips, and on the first run after a change
+  to what makes the clips, with many files to compile again, the start
+  before them took 83 s: the stop cut five lanes off on their last clip.
+  Making every clip and compiling every file both keep the 4 cores busy,
+  so no order of the two wins that back: the cap went to 5 minutes and the
+  stop to 4 min 40 s, as for `ci.yml`. The step prints how long before the
+  stop the lanes ended ("room"), and warns under 40 s. To prove the slowest
+  start, raise the version in the compiler cache's and the clips' cache
+  names (`-v2` in `formats.yml`): both then start empty.
 
-Each job's `timeout-minutes` (5 and 4) stays the hard cap behind them.
+Each job's `timeout-minutes` (5 for both) stays the hard cap behind them.
 
 **A Fit that never comes** fails its test at once, not at that stop. Qt
 6.4's `QTRY_*` (Ubuntu 24.04) counts its steps, not the time, and a step
