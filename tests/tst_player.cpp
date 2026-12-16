@@ -644,6 +644,76 @@ QByteArray dssFile(int codec, int frames, char fill = 0, bool wholeBlock = true,
     return head + body;
 }
 
+// SP frames for dssend::reframed(): `count` frames of 41 bytes, each byte
+// telling the frame (its number from `first`) and its place in it apart, so
+// that a frame read out of step or out of order shows.
+QList<QByteArray> dssSpFrames(int count, int first = 0)
+{
+    QList<QByteArray> frames;
+    for (int k = first; k < first + count; ++k) {
+        QByteArray frame(41, '\0');
+        for (int i = 0; i < 41; ++i)
+            frame[i] = char((k * 7 + i * 13 + 1) & 0xff);
+        frames.append(frame);
+    }
+    return frames;
+}
+
+// Blocks holding one stretch of SP frames from a fresh start, as a recorder
+// writes them after its file header, or where it resumes after a pause: the
+// frames run on, 41 bytes each, each 16-bit word's bytes swapped; frame k
+// read from 82 (k / 2), or 42 into its pair, swapped, if it is the second.
+// Each block's header: bit 7 of byte 0, its first frame is swapped; byte
+// 1, where that frame is read from, in words, less one if swapped; byte 2,
+// how many frames start in it (with `pauseForm`, the last block's count in
+// byte 5 and 0 in byte 2, as a recorder writes it where it pauses). The
+// last block filled with zeros, unless `wholeBlock` is false.
+// `skip` leaves out the stream's first bytes (an even number), as in a file
+// cut out of a longer recording; frames read from before that are left out
+// of the counts.
+QByteArray dssSpBlocks(const QList<QByteArray> &frames, bool pauseForm = false, bool wholeBlock = true,
+                       qsizetype skip = 0)
+{
+    QByteArray stream = frames.join();
+    if (stream.size() % 2)
+        stream.append('\0');
+    for (qsizetype i = 0; i + 1 < stream.size(); i += 2)
+        std::swap(stream[i], stream[i + 1]);
+    stream.remove(0, skip);
+    const auto readFrom = [skip](qsizetype k) { return 82 * (k / 2) + (k % 2 ? 42 : 0) - skip; };
+    QByteArray body;
+    for (qsizetype at = 0; at < stream.size(); at += 506) {
+        qsizetype first = -1, count = 0;
+        for (qsizetype k = 0; k < frames.size(); ++k) {
+            if (readFrom(k) >= at && readFrom(k) < at + 506 && count++ == 0)
+                first = k;
+        }
+        const int odd = first >= 0 ? int(first % 2) : 0;
+        const qsizetype from = (first >= 0 ? readFrom(first) : stream.size()) - at;
+        const bool last = at + 506 >= stream.size();
+        body.append(char(0x80 * odd));
+        body.append(char((6 + from) / 2 - odd));
+        body.append(char(pauseForm && last ? 0 : count));
+        body.append(2, '\0');
+        body.append(char(pauseForm && last ? count : 0));
+        const QByteArray piece = stream.mid(at, 506);
+        body.append(piece);
+        if (piece.size() < 506 && wholeBlock)
+            body.append(QByteArray(506 - piece.size(), '\0'));
+    }
+    return body;
+}
+
+// A DSS file's 1024-byte header for SP ("\x02dss", codec 0 at 0x2A4).
+QByteArray dssSpHead()
+{
+    QByteArray head(1024, '\0');
+    head[0] = 2;
+    head.replace(1, 3, "dss");
+    head[0x2A4] = char(dssend::kCodecSp);
+    return head;
+}
+
 double toneAt(const std::vector<qint16> &pcm, double from, double length)
 {
     const auto begin = size_t(from * 8000);
@@ -2159,6 +2229,191 @@ private slots:
         QVERIFY(dssend::isDssFileName(QStringLiteral("/rec/DS400012.DSS")));
         QVERIFY(dssend::isDssFileName(QStringLiteral("memo.dss")));
         QVERIFY(!dssend::isDssFileName(QStringLiteral("memo.ds2")));
+    }
+
+    // An SP recording paused, resumed or edited on the recorder starts its
+    // frames afresh at the block where it resumes, as that block's header
+    // states (DssEnd.h). FFmpeg 8.0 and older read straight on, out of step
+    // from there; reframed() writes the same frames again as one unbroken
+    // recording, which they read right: byte for byte what the recorder
+    // writes without the pause, ending at the last frame. Files whose
+    // frames FFmpeg 8.0 reads right anyway, LP and files it can't follow
+    // are left alone.
+    void dssPausedSpIsReframedAsOneRecording()
+    {
+        const auto reframe = [](QByteArray bytes) {
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::ReadOnly);
+            const qint64 at = std::min<qint64>(5, bytes.size());
+            buffer.seek(at);
+            const QByteArray out = dssend::reframed(buffer);
+            return buffer.pos() == at ? out : QByteArray("moved");   // the position is left where it was
+        };
+        const QByteArray head = dssSpHead();
+        // The frames run on unbroken, as the recorder writes them, ending at
+        // the last frame: what FFmpeg 8.0 reads right.
+        const auto unbroken = [&](const QList<QByteArray> &frames) { return head + dssSpBlocks(frames, false, false); };
+        const QList<QByteArray> before = dssSpFrames(61), after = dssSpFrames(65, 61);
+        const QByteArray expected = unbroken(before + after);
+
+        // Paused after an odd number of frames (the first after the pause
+        // then starts a pair, unswapped, where unbroken it would be the second
+        // of one), and after an even one; the block it paused in in the
+        // pause form, or not.
+        QCOMPARE(reframe(head + dssSpBlocks(before, true) + dssSpBlocks(after)), expected);
+        QCOMPARE(reframe(head + dssSpBlocks(before) + dssSpBlocks(after)), expected);
+        const QList<QByteArray> before62 = dssSpFrames(62), after64 = dssSpFrames(64, 62);
+        QCOMPARE(reframe(head + dssSpBlocks(before62, true) + dssSpBlocks(after64)),
+                 unbroken(before62 + after64));
+        // Two pauses, the last stretch shorter than a block, its block cut
+        // where the recording ends; and a block stating no frame between.
+        const QList<QByteArray> a = dssSpFrames(30), b = dssSpFrames(25, 30), c = dssSpFrames(5, 55);
+        QCOMPARE(reframe(head + dssSpBlocks(a) + QByteArray(512, '\0') + dssSpBlocks(b, true)
+                         + dssSpBlocks(c, false, false)),
+                 unbroken(a + b + c));
+        // A block in the middle that states fewer frames than it holds (an
+        // edit cut the rest): the frames it states, then on from the next
+        // block's header.
+        QByteArray cut = head + dssSpBlocks(before) + dssSpBlocks(after);
+        // before: 61 frames, 2501 bytes: 5 blocks, the 5th stating 11
+        // (frames 50 to 60). Say 9: frames 59 and 60 are cut.
+        QCOMPARE(int(cut[1024 + 4 * 512 + 2]), 11);
+        cut[1024 + 4 * 512 + 2] = 9;
+        QCOMPARE(reframe(cut), unbroken(before.mid(0, 59) + after));
+        // A file cut out of a longer recording: it starts mid-frame, its
+        // first block's header says where the first whole frame starts.
+        const QByteArray whole = head + dssSpBlocks(dssSpFrames(126));
+        const QByteArray tail = head + whole.mid(1024 + 512);
+        // The second block's first frame is frame 13, read from 534 (82 x 6
+        // + 42), swapped: its first byte, 2 bytes before that, is in the
+        // block too. Frame 12 started in the block left out.
+        QCOMPARE(reframe(tail), unbroken(dssSpFrames(126).mid(13)));
+        // Cut right where a swapped frame is read from (frame 1, 42 bytes
+        // in): its first byte, 2 bytes before, is not in the file, so FFmpeg's
+        // newer reader leaves it out, and so does reframed().
+        QCOMPARE(reframe(head + dssSpBlocks(dssSpFrames(126), false, true, 42)),
+                 unbroken(dssSpFrames(126).mid(2)));
+
+        // Left alone: an unbroken recording, padded or not (soundEnd() cuts
+        // the padding), LP, another codec, not DSS, no frame stated.
+        QVERIFY(reframe(whole).isEmpty());
+        QVERIFY(reframe(expected).isEmpty());
+        QByteArray other = head + dssSpBlocks(before) + dssSpBlocks(after);
+        other[0x2A4] = char(dssend::kCodecLp);
+        QVERIFY(reframe(other).isEmpty());
+        other[0x2A4] = 1;
+        QVERIFY(reframe(other).isEmpty());
+        other[0x2A4] = 0;
+        other[0] = 4;
+        QVERIFY(reframe(other).isEmpty());
+        QVERIFY(reframe(QByteArray()).isEmpty());
+        QVERIFY(reframe(head).isEmpty());
+        QVERIFY(reframe(head + QByteArray(2048, '\0')).isEmpty());
+        // A paused recording that ends right at its last frame has no end to
+        // cut, but is still read through the app's stream, rewritten.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("DS0001.DSS"));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(head + dssSpBlocks(before) + dssSpBlocks(after, false, false));
+        }
+        QCOMPARE(dssend::soundEndOfFile(path), qint64(-1));
+        QVERIFY(dssend::needsStream(path));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(expected);
+        }
+        QVERIFY(!dssend::needsStream(path));   // unbroken, and no padding: opened as it is
+        // Headers that state far more frames than the file holds (255 in
+        // every block): no recording; left as it is, not held in memory.
+        QByteArray overstated = head + dssSpBlocks(before) + dssSpBlocks(after);
+        for (qsizetype at = 1024; at < overstated.size(); at += 512)
+            overstated[at + 2] = char(255);
+        QVERIFY(reframe(overstated).isEmpty());
+        // A paused recording whose last frame runs past the file's end: the
+        // sound ends with the frame before.
+        const QByteArray short_ = head + dssSpBlocks(before) + dssSpBlocks(after, false, false);
+        QCOMPARE(reframe(short_.left(short_.size() - 3)), unbroken(before + after.mid(0, 64)));
+    }
+
+    // A dictation paused after its 61st frame, as a recorder writes it
+    // (tests/data/dictation_sp_paused.dss), plays through the app's player
+    // sample for sample as the same frames recorded without the pause
+    // (dictation_sp_unbroken.dss), on every FFmpeg (DssEnd.h). FFmpeg 8.0
+    // and 6.1 alone read it out of step after the pause: noise that
+    // correlates 0.015 with the sound, at full scale.
+    void aPausedDictationPlaysOnAfterThePause()
+    {
+        const auto heard = [&](const char *name, std::vector<qint16> &pcm) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString out = dir.filePath(QStringLiteral("heard.raw"));
+            const QString path = media(name);
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            for (const auto &[option, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                                {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                                {"audio-channels", "mono"}, {"gapless-audio", "no"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), option, v.constData()) >= 0, option);
+            }
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            player.load(path);
+            QVERIFY2(ended.wait(kTimeoutMs), name);
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            // Its 126 frames, within a frame: mpv's sound output may still be
+            // writing the last of them when the file has ended.
+            constexpr size_t kSamples = 126 * 264;
+            const auto samples = [&] {
+                QFile file(out);
+                if (!file.open(QIODevice::ReadOnly))
+                    return size_t(0);
+                const QByteArray bytes = file.readAll();
+                pcm.resize(size_t(bytes.size() / 2));
+                std::memcpy(pcm.data(), bytes.constData(), pcm.size() * 2);
+                return pcm.size();
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(samples() + 264 > kSamples && samples() < kSamples + 264,
+                                      qPrintable(QStringLiteral("%1: heard %2 samples, its frames hold %3")
+                                                     .arg(QLatin1String(name)).arg(pcm.size()).arg(kSamples)),
+                                      3000);
+        };
+        // The paused one is rewritten; the other only cut at its last frame.
+        for (const auto &[name, rewritten] : {std::pair{"dictation_sp_paused.dss", true},
+                                              {"dictation_sp_unbroken.dss", false}}) {
+            QFile file(media(name));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(!dssend::reframed(file).isEmpty(), rewritten);
+            QVERIFY2(dssend::needsStream(media(name)), name);
+        }
+        std::vector<qint16> unbroken, paused;
+        heard("dictation_sp_unbroken.dss", unbroken);
+        if (QTest::currentTestFailed())
+            return;
+        heard("dictation_sp_paused.dss", paused);
+        if (QTest::currentTestFailed())
+            return;
+        // Sample for sample, up to the last frame (whose last samples the
+        // sound output may not have written yet).
+        const size_t compared = 125 * 264;
+        QVERIFY(unbroken.size() >= compared && paused.size() >= compared);
+        size_t differ = 0, first = compared;
+        int peak = 0;
+        for (size_t i = 0; i < compared; ++i) {
+            if (unbroken[i] != paused[i] && differ++ == 0)
+                first = i;
+            peak = std::max(peak, std::abs(int(paused[i])));
+        }
+        QVERIFY2(differ == 0, qPrintable(QStringLiteral("%1 of %2 samples differ from the recording without the "
+                                                        "pause, from frame %3 (the pause is after frame 61)")
+                                             .arg(differ)
+                                             .arg(compared)
+                                             .arg(first / 264 + 1)));
+        // Its sound peaks at -15.5 dB; read out of step, at full scale.
+        QVERIFY2(20 * std::log10(std::max(peak, 1) / 32768.0) < -14.0, qPrintable(QString::number(peak)));
     }
 
     // Olympus dictation as recorders write it, its last block filled with
