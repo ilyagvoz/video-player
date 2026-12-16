@@ -382,8 +382,18 @@ LEVEL = "af-metadata/vplevel"
 # of the file has played, then silence (-inf, or stand-in-late-peak=DB),
 # up to its end or, with stand-in-late-quiet=FROM,TO, until TO (a pause);
 # or with stand-in-late-flat=SECONDS one flat level at full scale (no step
-# between two samples); with stand-in-late-none, never measured.
+# between two samples); with stand-in-late-none, never measured. Each
+# answer also says how many samples of each channel were decoded so far
+# (play_clips.LATE_COUNT_KEY, at 44.1 kHz, in blocks of
+# play_clips.LATE_BLOCK), and the block it measures is the one that ends
+# there: by default where the file has played to, with
+# stand-in-lead=SECONDS that far ahead of it (a decoder that runs ahead, as
+# mpv's does by 0.1-0.23 s), and with stand-in-no-count as a player that
+# doesn't say it (the position alone is then judged, play_clips.END_LEAD).
 LATE = "af-metadata/vplate"
+LATE_BLOCK = @LATE_BLOCK@
+LATE_COUNT_KEY = "@LATE_COUNT_KEY@"
+LEAD = float(opts.get("stand-in-lead", 0))
 LATE_QUIET = [float(t) for t in opts["stand-in-late-quiet"].split(",")] if "stand-in-late-quiet" in opts else None
 LATE_PEAK = opts.get("stand-in-late-peak", "-inf")
 LATE_FLAT = float(opts["stand-in-late-flat"]) if "stand-in-late-flat" in opts else None
@@ -465,16 +475,23 @@ def level():
 def late_level():
     if PEAK == "none" or "stand-in-late-none" in opts:
         return None
-    now = position() if started is not None else 0.0
+    played = position() if started is not None else 0.0
+    # The block decoded last: it ends at `count` samples, and starts one
+    # block before (`now`, which decides what it holds).
+    count = int(min(played + LEAD, DURATION) * 44100) // LATE_BLOCK * LATE_BLOCK
+    now = max(0.0, (count - LATE_BLOCK) / 44100)
+    said = {} if "stand-in-no-count" in opts else {LATE_COUNT_KEY: f"{count:.6f}"}
     if LATE_FLAT is not None and now >= LATE_FLAT:
-        return {"lavfi.astats.Overall.Peak_level": "0.000000", "lavfi.astats.Overall.Max_difference": "0.000000"}
+        return dict(said, **{"lavfi.astats.Overall.Peak_level": "0.000000",
+                             "lavfi.astats.Overall.Max_difference": "0.000000"})
     quiet = LATE_QUIET is not None and now >= LATE_QUIET[0] and (len(LATE_QUIET) == 1 or now < LATE_QUIET[1])
     if PEAK_FROM and now < PEAK_FROM:
-        return {"lavfi.astats.Overall.Peak_level": "-inf", "lavfi.astats.Overall.Max_difference": "0.000000"}
+        return dict(said, **{"lavfi.astats.Overall.Peak_level": "-inf",
+                             "lavfi.astats.Overall.Max_difference": "0.000000"})
     if quiet:
-        return {"lavfi.astats.Overall.Peak_level": LATE_PEAK,
-                "lavfi.astats.Overall.Max_difference": "0.000000" if LATE_PEAK == "-inf" else "0.000300"}
-    return {"lavfi.astats.Overall.Peak_level": PEAK, "lavfi.astats.Overall.Max_difference": "0.050000"}
+        return dict(said, **{"lavfi.astats.Overall.Peak_level": LATE_PEAK,
+                             "lavfi.astats.Overall.Max_difference": "0.000000" if LATE_PEAK == "-inf" else "0.000300"})
+    return dict(said, **{"lavfi.astats.Overall.Peak_level": PEAK, "lavfi.astats.Overall.Max_difference": "0.050000"})
 
 
 def check_hold():
@@ -1487,6 +1504,43 @@ def check_sound_end():
                         "silent from 2.6 s, 8 reads": None, "silent from 2.55 s, 8 reads": None,
                         "flat from 2.4 s": "12 reads) it", "-65 dB from 2.4 s": "12 reads) it",
                         "never heard late": None, "heard to the end": None}, repr(verdicts))
+    # By the time of the sound (decoded_to), where the player says it: the
+    # last block heard and the first quiet one after it (each ends there;
+    # 512 samples at 44.1 kHz), the decoder seen behind the position by
+    # dec_behind. Their position (end_quiet) is then not judged.
+    dec = dict(base, end_line=2.55, dec_block=0.0116, end_reads=8)
+    cases = {"heard to 2.42 s, quiet by 2.45 s": {"late_last_heard_dec": 2.42, "end_quiet_dec": 2.45,
+                                                  "end_quiet": 2.3},
+             "heard to 2.72 s, quiet by 2.75 s, read from 2.5 s on": {"late_last_heard_dec": 2.72,
+                                                                      "end_quiet_dec": 2.75, "end_quiet": 2.5},
+             "heard to 2.5 s, quiet by 2.66 s": {"late_last_heard_dec": 2.5, "end_quiet_dec": 2.66, "end_quiet": 2.4},
+             "heard to 2.47 s, quiet by 2.5 s, sound 0.15 s behind": {"late_last_heard_dec": 2.47,
+                                                                     "end_quiet_dec": 2.5, "end_quiet": 2.4,
+                                                                     "dec_behind": 0.15},
+             "heard to 2.42 s, quiet by 2.45 s, one read": {"late_last_heard_dec": 2.42, "end_quiet_dec": 2.45,
+                                                            "end_quiet": 2.3, "end_reads": 1}}
+    verdicts = {name: bool(play_clips.end_silence_problems(dict(dec, **extra))) for name, extra in cases.items()}
+    expect("judged by the time of the sound, a silent end that began before 2.55 s of a 3 s clip (the middle of "
+           "the last heard block and the first quiet one) fails, wherever it was read; one from after it passes, "
+           "also read at a position before it, and so does one the player's sound is seen behind by; one read "
+           "doesn't count",
+           verdicts == {"heard to 2.42 s, quiet by 2.45 s": True,
+                        "heard to 2.72 s, quiet by 2.75 s, read from 2.5 s on": False,
+                        "heard to 2.5 s, quiet by 2.66 s": False,
+                        "heard to 2.47 s, quiet by 2.5 s, sound 0.15 s behind": False,
+                        "heard to 2.42 s, quiet by 2.45 s, one read": False}, repr(verdicts))
+    said = play_clips.end_silence_problems(dict(dec, late_last_heard_dec=2.42, end_quiet_dec=2.45, end_quiet=2.3))
+    expect("... saying where in the sound it went silent",
+           len(said) == 1 and "silent from about 2.42 s of its sound" in said[0], repr(said))
+    late = {"quiet block from 2.6 s": play_clips.past_end_line({"end_line": 2.55, "dec_block": 0.0116}, 2.62),
+            "quiet block from 2.5 s": play_clips.past_end_line({"end_line": 2.55, "dec_block": 0.0116}, 2.51),
+            "quiet block from 2.5 s, sound 0.1 s behind":
+                play_clips.past_end_line({"end_line": 2.55, "dec_block": 0.0116, "dec_behind": 0.1}, 2.51),
+            "no time of the sound": play_clips.past_end_line({"end_line": 2.55}, None)}
+    expect("a quiet block read late that began where a quiet ending may begin (2.55 s of 3) is set apart from "
+           "the late sound's reads; one from before it, or with no time of the sound, isn't",
+           late == {"quiet block from 2.6 s": True, "quiet block from 2.5 s": False,
+                    "quiet block from 2.5 s, sound 0.1 s behind": True, "no time of the sound": False}, repr(late))
     flat = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-0.2, end_flat=12))
     faint = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-65.0))
     expect("... a flat one as flat, a faint one by its level",
@@ -1549,7 +1603,8 @@ def main():
     try:
         app = os.path.join(work, "VideoPlayer")
         with open(app, "w", encoding="utf-8") as f:
-            f.write("#!" + sys.executable + " -I\n" + STAND_IN)
+            f.write("#!" + sys.executable + " -I\n" + STAND_IN.replace("@LATE_BLOCK@", str(play_clips.LATE_BLOCK))
+                    .replace("@LATE_COUNT_KEY@", play_clips.LATE_COUNT_KEY))
         os.chmod(app, os.stat(app).st_mode | stat.S_IXUSR)
         clips = os.path.join(work, "clips")
         out = os.path.join(work, "out")
@@ -1813,6 +1868,25 @@ def main():
                                                    None, None, False, "silent_end"),
                       "control-silent-late-at-end": (["stand-in-late-quiet=2.1"], 30.0, "audio", SOUND_SECONDS,
                                                      None, None, None, False, "silent_late")})
+        # Short files, judged by the time of the sound (the samples
+        # decoded, play_clips.py decoded_to), not by the position, which
+        # the decoder runs ahead of: a 1 s file with a quiet last 10%, its
+        # decoder 0.23 s ahead (as mpv's on 2 busy cores) or 0.1 s, and one
+        # whose sound is lost from 80%; the same quiet tail judged by the
+        # position alone (a player that doesn't say how much it decoded:
+        # stand-in-no-count), and a 3 s file lost from 80% so; a 0.4 s file
+        # whose last 8% is quiet, its decoder there already at 60%.
+        cases.update({"short-quiet-90-lead": (["stand-in-late-quiet=0.9", "stand-in-lead=0.23"], 30.0, "audio", 1.0),
+                      "short-quiet-90-lead-0.1": (["stand-in-late-quiet=0.9", "stand-in-lead=0.1"], 30.0, "audio",
+                                                  1.0),
+                      "short-lost-80": (["stand-in-late-quiet=0.8"], 30.0, "audio", 1.0),
+                      "short-lost-80-lead": (["stand-in-late-quiet=0.8", "stand-in-lead=0.23"], 30.0, "audio", 1.0),
+                      "short-quiet-90-lead-no-count": (["stand-in-late-quiet=0.9", "stand-in-lead=0.23",
+                                                        "stand-in-no-count"], 30.0, "audio", 1.0),
+                      "end-silent-80-no-count": (["stand-in-late-quiet=2.4", "stand-in-no-count"], 30.0, "audio",
+                                                 SOUND_SECONDS),
+                      "tiny-quiet-tail-lead": (["stand-in-late-quiet=0.37", "stand-in-lead=0.15"], 30.0, "audio",
+                                               0.4)})
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2161,6 +2235,37 @@ def main():
         r = res["end-silent-by-design"]
         expect("a 3 s file silent from 2.1 s by design (\"sound_ends\": 2.1) passes",
                r["passed"] and r.get("end_at") == 1.5, show(r))
+        for name, lead in (("short-quiet-90-lead", 0.23), ("short-quiet-90-lead-0.1", 0.1)):
+            r = res[name]
+            expect(f"a 1 s file whose last 10% is quiet, its decoder {lead:g} s ahead of the position, passes: "
+                   "its silent end is judged by the time of the sound (from about 0.9 s), not by the position "
+                   "it was read at",
+                   r["passed"] and r.get("end_line") == 0.85 and r.get("end_quiet_dec") is not None
+                   and 0.87 <= (r.get("silent_by", 0) + r.get("heard_after", 0)) / 2 <= 0.93, show(r))
+        r = res["short-lost-80"]
+        expect("a 1 s file whose sound is lost from 0.8 s fails: its sound stopped before the end, silent by "
+               "0.85 s of the sound",
+               only_silence(r, "its sound stopped before the end: ") and r.get("silent_by") is not None
+               and r["silent_by"] < 0.85, show(r))
+        r = res["short-lost-80-lead"]
+        expect("... and so does one whose decoder is 0.23 s ahead (lost before its late sound is judged, or after)",
+               not r["passed"] and r["played"] > 0.9 and len(r["problems"]) == 1
+               and r["problems"][0].startswith(("its sound stopped before the end: ", "its sound went silent late: ")),
+               show(r))
+        r = res["short-quiet-90-lead-no-count"]
+        expect("... but a player that doesn't say how much it decoded is judged by the position (END_LEAD), "
+               "which its decoder's 0.23 s lead puts before the line: it fails, as every short quiet tail did",
+               only_silence(r, "its sound stopped before the end: ") and r.get("end_quiet_dec") is None, show(r))
+        r = res["end-silent-80-no-count"]
+        expect("... and so judged, a 3 s file lost from 2.4 s fails as before",
+               only_silence(r, "its sound stopped before the end: ") and r.get("silent_by") is None
+               and r.get("end_quiet") is not None and abs(r["end_quiet"] - 2.4) < 0.2, show(r))
+        r = res["tiny-quiet-tail-lead"]
+        expect("a 0.4 s file whose last 8% is quiet, its decoder 0.15 s ahead, so that every block read late is "
+               "from that tail, passes, not judged late (a warning): a quiet block from where a quiet ending may "
+               "begin says nothing of the late sound",
+               r["passed"] and r.get("late_past_line", 0) >= 1
+               and any(w.startswith("sound not judged late: each block read") for w in r["warnings"]), show(r))
         r = res["control-silent-end"]
         expect("the silent-end control passes as a control (fails as expected) when its sound stops before the end",
                r["passed"] and r.get("control") == "silent_end", show(r))
