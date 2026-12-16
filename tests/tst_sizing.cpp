@@ -2835,6 +2835,9 @@ void TestSizing::nativeMatchesLogicalRounds()
     QVERIFY(nativeMatchesLogical(QRect(50, 70, 881, 500), QRect(33, 47, 587, 333), at150));
     QVERIFY(!nativeMatchesLogical(QRect(50, 70, 882, 500), QRect(33, 47, 587, 333), at150));
     QVERIFY(!nativeMatchesLogical(QRect(53, 70, 880, 500), QRect(33, 47, 587, 333), at150));
+    // The top and the height count alike: 73 / 1.5 = 48.67 -> 49; 503 / 1.5 = 335.33 -> 335.
+    QVERIFY(!nativeMatchesLogical(QRect(50, 73, 880, 500), QRect(33, 47, 587, 333), at150));
+    QVERIFY(!nativeMatchesLogical(QRect(50, 70, 880, 503), QRect(33, 47, 587, 333), at150));
     // From the screen's corner, which keeps the system's coordinates.
     Screen right = at150;
     right.geometry.moveTopLeft(QPoint(1920, 0));
