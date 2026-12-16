@@ -183,6 +183,7 @@ tst_player motionJpegNameAloneChangesNothing 0.07
 tst_player soundOnlyRoqPlaysToItsEnd 0.07
 tst_player reportsFailureForMissingFile 0.04
 tst_player aDictationEndsAtItsLastFrame 0.03
+tst_player aPausedDictationPlaysOnAfterThePause 0.03
 tst_player cutShortFileStatesMoreThanIsThere 0.03
 tst_player reportsFailureForNonMedia 0.03
 tst_player untaggedHdrColoursDontOutliveAStop 0.03
@@ -201,6 +202,7 @@ tst_player longWindowsPathsGetThePrefix 0.00
 tst_player mpegAudioScanStoppedGivesNoLength 0.00
 tst_player mpvsSpellingOfAFileIsTheSameFile 0.00
 tst_player dssSoundEndIsItsLastStatedFrame 0.00
+tst_player dssPausedSpIsReframedAsOneRecording 0.00
 tst_player ra144CountStoppedGivesNoLength 0.00
 tst_player ra144TimeFixOnlyForStillSound 0.00
 tst_player rawDiracFrameRateIsReadFromItsHeader 0.00

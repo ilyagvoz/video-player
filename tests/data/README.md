@@ -267,6 +267,11 @@ ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=6" -ac 1 -c:a r
 python3 tests/formats/generate_clips.py --offered --only off_dss_sp,off_dss /tmp/dss
 cp /tmp/dss/off_dss_sp.dss tests/data/dictation_sp.dss
 cp /tmp/dss/off_dss.dss tests/data/dictation_lp.dss
+# Olympus dictation in SP mode paused after its 61st frame, as a recorder
+# writes it (the frames after the pause start afresh at the next block),
+# and the same 126 frames recorded without the pause (DssEnd.h,
+# make_dss_paused.py): 3.02 s each, about 7 KB
+python3 tests/data/make_dss_paused.py tests/data
 # RealAudio 1.0 (".ra" 0xfd), which FFmpeg can't write: the frames of
 # tone_ra144.ra with the old header (make_tone_ra1.py), 6 s
 python3 make_tone_ra1.py tone_ra144.ra tone_ra144_v1.ra
@@ -329,6 +334,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_24s.avi | AVI with its header filled in and an index: MPEG-4 160x90 at 10 fps + MP3 mono at 96 kbit/s, 24 s (about 440 KB) |
 | chained.opus | chained Ogg: two Opus mono streams of 1.5 s, one after the other (3 s, about 7 KB) |
 | xwma_loud_start.xwma | xWMA as Microsoft's encoder writes it (WMA 2, 44.1 kHz stereo at 48 kbit/s, 2230-byte packets, frames running on from one packet into the next), 1.07 s: a 440 Hz tone in each channel, peaking at 12000 (left) and 6000 (right) in the first frame (2048 samples) and 6 dB below after it, so that a sound that starts late can't pass for its start (tst_player). Written by the format check's own generator: `cd tests/formats && python3 -c 'import offered_clips as o; open("../data/xwma_loud_start.xwma", "wb").write(o.xwma_file(1.0, loud_start=True))'`. About 7 KB |
+| dictation_sp_paused.dss, dictation_sp_unbroken.dss | Olympus dictation in SP mode, the same 126 frames of a buzz whose pitch wanders (3.02 s, peaks at -15.5 dB): recorded with a pause after frame 61, the frames after it starting afresh at the next block, and without the pause. FFmpeg 8.0 and older read the paused one out of step after the pause, as noise |
 | dictation_sp.dss, dictation_lp.dss | Olympus dictation in SP mode (126 frames, 3.02 s, peaks at -12.7 dB) and LP mode (100 frames, 3 s, -16.7 dB), each last block filled with zeros past its last frame, as recorders write it: FFmpeg 8.0 and older play the zeros as more sound (in SP a burst at full scale) |
 | rotated_90.mp4 | H.264 160x90 with 90° display rotation, 1 s |
 | prores_1s.mov | Apple ProRes 422 Proxy 160x90 + PCM mono, 1 s (about 100 KB) |

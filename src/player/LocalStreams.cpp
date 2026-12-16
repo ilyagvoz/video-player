@@ -123,9 +123,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     Route route;
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
         route.url = wavfix::streamUrl(path);
-    } else if (dssend::isDssFileName(path) && dssend::soundEndOfFile(path) >= 0) {
+    } else if (dssend::isDssFileName(path) && dssend::needsStream(path)) {
         // Dictation padded past its last frame: read up to that frame, so
-        // that FFmpeg 8.0 and older don't play the padding (DssEnd.h).
+        // that FFmpeg 8.0 and older don't play the padding; and one paused
+        // or edited on the recorder, read with its frames run on, so that
+        // they don't read the rest out of step, as noise (DssEnd.h).
         route.url = dssend::streamUrl(path);
     } else if (ra144fix::isRealMediaFileName(path)) {
         // RealAudio's old format (".ra" 0xfd) can't be seeked in, and a
