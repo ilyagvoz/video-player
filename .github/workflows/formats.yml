@@ -118,12 +118,14 @@ jobs:
           echo "id=$ImageOS-$ImageVersion-$(echo "$APT_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       #
-      # The packages are saved as soon as they are installed (actions/cache/
-      # save), not at the end of the job: a first run on a new image, with
-      # nothing cached, may reach the job's time limit, and its packages
-      # then still speed up the next run. The compiled code and the clips
-      # are saved at the end, after the lanes' stop, still inside that
-      # limit (see there).
+      # The installed packages' snapshot is saved as soon as they are
+      # installed (actions/cache/save), not at the end of the job: a first
+      # run on a new image, with nothing cached, may reach the job's time
+      # limit, and the snapshot then still speeds up the next run. The
+      # compiled code, the clips and the .deb files (needed only when there
+      # is no snapshot) are saved at the end, after the lanes' stop (see
+      # there): saving the .deb files took 22 s of such a first run, on
+      # runner image 20261214.36.1, before its clips were made.
       - name: Restore the installed packages' snapshot
         id: snapshot
         uses: actions/cache/restore@v4
@@ -148,6 +150,7 @@ jobs:
       # no download), else update and install as before, and then make the
       # snapshot. dpkg skips fsync (a throwaway machine).
       - name: Install Qt 6, libmpv, FFmpeg, sox, mpcenc, Xvfb, ccache
+        id: install
         env:
           APT_SNAPSHOT: '1'
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
@@ -158,13 +161,6 @@ jobs:
         with:
           path: ~/apt-snapshot
           key: ${{ steps.snapshot.outputs.cache-primary-key }}
-
-      - name: Save apt packages
-        if: steps.snapshot.outputs.cache-hit != 'true' && steps.debs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/apt-cache
-          key: ${{ steps.debs.outputs.cache-primary-key }}
 
       # The compiler cache's and the clips' names carry a version (-v2):
       # raising both starts them empty, the slowest start this job can have
@@ -359,12 +355,15 @@ jobs:
             lanes/
           retention-days: 14
 
-      # The caches are saved last, once the clips have played: saving them
-      # took 4 s of a run that made the clips and compiled the app anew
-      # (main's first run after file types batch 11), and the lanes then
-      # started 4 s sooner. The lanes stop 4 min 40 s into the job (the
-      # step that plays the clips), so a run whose lanes are stopped still
-      # has about 15 s, after its results are kept, to save what it made.
+      # These caches are saved last, once the clips have played: saving the
+      # clips and the compiled code took 4 s of a run that made both anew
+      # (main's first run after file types batch 11), and the .deb files 22
+      # s of a first run on a new runner image; the lanes now start that
+      # much sooner. The lanes stop 4 min 40 s into the job (the step that
+      # plays the clips), so a run whose lanes are stopped still has about
+      # 15 s, after its results are kept, to save what it made; the .deb
+      # files come last, as the snapshot saved early makes them rarely
+      # needed.
       - name: Save the clips
         if: always() && steps.make.outcome == 'success' && steps.clips.outputs.cache-hit != 'true' && !inputs.cold
         uses: actions/cache/save@v4
@@ -378,3 +377,10 @@ jobs:
         with:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Save apt packages
+        if: always() && steps.install.outcome == 'success' && steps.snapshot.outputs.cache-hit != 'true' && steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/apt-cache
+          key: ${{ steps.debs.outputs.cache-primary-key }}
