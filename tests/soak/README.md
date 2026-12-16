@@ -138,6 +138,22 @@ What differs from a Linux run:
 - **Sound** goes through Windows' own output, which Wine hands to the
   stand-in PulseAudio; mpv's log goes to `OUT/mpv.log`.
 
+- **Slower opens.** Under Wine a file opens in about 0.2-0.5 s, so an N
+  pressed as a short file ends lands more often while the list is already
+  moving on by itself, which the player counts as that same move
+  (`MainWindow::playNext()`). Such a switch is timed from the file's end
+  and marked `end, N pressed as the list moved on` (before, it was timed
+  from the key and ran on to the end of the next file: up to 4.5 s).
+
+Measured on the Windows build of ba74e57 (16 December 2026, Wine 9.0,
+Qt 6.10.1, the installers' libmpv): 330 and 1,000 switches with Keep my
+size found no fault: the window kept the person's size at every switch and
+after a restart, nothing stuck, 124 picture grabs all showed a picture.
+Memory rose from about 440 MB and levelled off at 860-870 MB (means of
+each 100 switches over the last 300; 0.1 MB a switch over the last half),
+handles stayed at 137-158, threads at 19-32. Both runs are in
+`measured_runs.json` (`wine_clean_330`, `wine_clean_1000`).
+
 `--auto-fit` starts with "Fit Every Video Automatically" turned on: then a
 video may size the window, and each Fit pressed on a playing video must
 change nothing. `--plant-auto-fit` turns it on but judges by Keep my size,

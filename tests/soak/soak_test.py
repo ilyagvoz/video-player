@@ -49,10 +49,15 @@ def measured(name):
 
 
 CLEAN = ("clean_1000", "clean_330", "clean_301", "clean_151")
+WINE_CLEAN = ("wine_clean_330", "wine_clean_1000")
 
 
 def kinds(rows):
     return sorted(f["kind"] + ":" + f["msg"].split()[0] for f in soak.growth_faults(rows))
+
+
+def wine_kinds(rows):
+    return sorted(f["kind"] + ":" + f["msg"].split()[0] for f in soak.growth_faults(rows, open_files=False))
 
 
 def plus(rows, mb_a_switch=0.0, step_mb=0, step_at=1.0):
@@ -112,6 +117,29 @@ class GrowthVerdict(unittest.TestCase):
         rows = run(fd_every=20, handles=True, handle_every=2)
         self.assertEqual(sorted(f["kind"] + ":" + f["msg"].split()[0]
                                 for f in soak.growth_faults(rows, open_files=False)), ["growth:handles"])
+
+    def test_the_windows_builds_clean_runs_under_wine_pass_at_every_length(self):
+        # The Windows build under Wine, 330 and 1,000 switches: handles
+        # wander between about 137 and 158, memory levels off. Judged as
+        # under Wine (open files left to the handles), nothing grows.
+        for name in WINE_CLEAN:
+            rows = measured(name)
+            for n in range(100, len(rows) + 1, 7):
+                self.assertEqual(wine_kinds(rows[:n]), [], "%s cut at %d switches" % (name, n))
+
+    def test_a_handle_kept_from_every_other_file_under_wine_fails(self):
+        for name in WINE_CLEAN:
+            rows = [dict(r, handles=r["handles"] + k // 2) for k, r in enumerate(measured(name))]
+            for n in (100, 300, len(rows)):
+                self.assertEqual(wine_kinds(rows[:n]), ["growth:handles"], "%s cut at %d" % (name, n))
+
+    def test_the_wine_processs_descriptors_follow_its_threads(self):
+        # Why open files aren't judged under Wine: 4 for each thread, and
+        # about 20 more, in nearly every row.
+        for name in WINE_CLEAN:
+            rows = measured(name)
+            near = [r for r in rows if abs(r["fds"] - 4 * r["Threads"] - 20) <= 1]
+            self.assertGreater(len(near), 0.95 * len(rows), name)
 
     def test_wine_paths(self):
         self.assertEqual(soak.win_path("/a/b c.mp4"), "Z:\\a\\b c.mp4")

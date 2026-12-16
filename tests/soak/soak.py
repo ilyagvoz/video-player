@@ -707,6 +707,7 @@ def main():
                 fault("stuck", "the player ended (exit %s)" % app.returncode)
                 break
             i += 1
+            t_path = now()
             try:
                 path = ipc.get("path")
             except TimeoutError:
@@ -739,6 +740,17 @@ def main():
                 t0 = now()
                 extra["focus"] = x.key(wid, "n")
                 trigger = "N"
+                # A short file may end while the person reaches for N: the
+                # list moves on by itself, and a press that lands while the
+                # file that ended is still on screen is that same move, by
+                # the player's design (MainWindow::playNext(),
+                # movingOnByItself()). Timed from the key, the switch would
+                # then run on to the end of the next file (seconds, past
+                # --limit for a long one): time it from the file's own end.
+                moved = [t for t, _ in ipc.since(t_path, "start-file") if t <= t0 + 0.05]
+                if moved:
+                    t0 = moved[0]
+                    trigger = "end, N pressed as the list moved on"
             elif act == "previous":
                 time.sleep(rng.uniform(0.2, 0.6))
                 t0 = now()
