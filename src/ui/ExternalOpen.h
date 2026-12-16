@@ -43,7 +43,10 @@ class MainWindow;
 /// MpvPlayer::preload()), out of sight and paused, and its first picture is
 /// decoded while the batch waits. If the batch is that file, it plays as
 /// mpv has it; if other selected files came, the list's first plays, and
-/// nothing of the file opened ahead ever shows or sounds.
+/// nothing of the file opened ahead ever shows or sounds. So is the first
+/// file a later start hands over, or Finder sends, to a window that is open
+/// and empty (started with nothing, or its list cleared). A window with a
+/// list keeps it as it is, playing or not, while the batch waits.
 ///
 /// Into an empty window the batch becomes the playlist. Into a window that
 /// already has one it plays at once, as "Play now" does: right after the

@@ -22,6 +22,12 @@ ends, about 0.09 s sooner again warm (0.39 s) and 0.13 s sooner cold
 order, and nothing of another file shows or sounds first ("Opening the file
 while the wait runs", below).
 
+**16 December:** a file double-clicked into a window that is open and
+empty is opened ahead during the same wait too, so its picture shows as the
+wait ends: 0.08-0.2 s sooner on Linux (warm), about 0.3 s sooner under
+Wine ("A file double-clicked into an open, empty window", below). Measured
+again, nothing else was slow for no reason.
+
 ## The numbers
 
 Medians, in milliseconds from the start of the program to the first picture
@@ -208,6 +214,92 @@ with its safeguard taken out:
   ahead is let go as the batch opens (`ExternalOpen::flush()`), so mpv's
   reports aren't held back for as long as the reading takes.
 
+## A file double-clicked into an open, empty window
+
+Measured on 16 December 2026. A file double-clicked while the app is
+already open is handed over by the second start (`SingleInstance`; on a
+Mac, Finder sends it), and waits 0.3 s for other selected files, as above.
+A start's own file was opened ahead during that wait; a handed-over one
+wasn't: the window did nothing for 0.3 s, and only then asked mpv for the
+file, so its first picture came 0.07-0.1 s (a small clip) to 0.2-0.28 s
+(a 4K HEVC film) after the wait on Linux, and 0.37-0.52 s after it under
+Wine.
+
+Now, when the window is open and empty (started with nothing, or its list
+cleared), the first file of a hand-over is opened ahead the same way
+(`ExternalOpen::add()`, `MainWindow::openAheadFromOutside()`), and shows
+as the wait ends. A window with a list keeps it as it is, playing or
+paused, while the wait runs: opening ahead there would stop what plays for
+the length of the wait, for a file that may not even be the one played.
+Not done.
+
+Median ms from the second start to the new file's picture on screen,
+before → after, the same machine and setup as above (Linux: 7 runs warm, 5
+cold; Wine: 5 warm, 3 cold; cold: the file cache emptied just before the
+second start):
+
+| Opened into an empty window | Ubuntu 24.04 warm | cold | Ubuntu 26.04 warm | cold | Windows build under Wine, warm | cold |
+|---|---|---|---|---|---|---|
+| Small clip (10 s, 640×360) | 443 → 363 | 520 → 411 | 446 → 369 | 541 → 447 | 1028 → 716 | 1258 → 869 |
+| 4K HEVC clip (10-bit) | 571 → 367 | | 573 → 401 | | 1188 → 857 | |
+| 4K HEVC film (13 min, 1.5 GB) | 581 → 385 | 674 → 434 | 580 → 390 | 706 → 488 | 1211 → 863 | 1468 → 931 |
+
+On Linux the picture is now on screen 5-10 ms after the wait ends, where it
+came 70-280 ms after it. Under Wine the second start takes about 0.37 s to
+hand the file over (Wine's own start, not a real PC's), and mpv's opening
+takes most of the wait there (it tries the graphics card's decoders Wine
+lacks, about 0.25 s), so the picture follows the wait by 0.05-0.2 s instead
+of 0.37-0.52 s.
+
+The guards, in `tst_open_files`: `launchFileOpensAheadWhileItsBatchWaits`
+and `filesOpenedTogetherNeverShowTheFileOpenedAhead` run for the three ways
+a file comes (the start's own, a later start's into an empty window,
+Finder's into an open, empty window); `laterStartAfterClearOpensAhead`
+(a cleared list) and `laterStartWhilePlayingLetsItPlayOnMeanwhile` (a
+playing list plays on, unpaused, through the wait); in `tst_launch`,
+`fileHandedToAnEmptyWindowIsAskedForAtOnce` reads the real app's timing
+log. Each was seen to fail with the change taken out (the last-but-one
+with a window that plays opening ahead instead).
+
+### The rest, measured again
+
+The same day, nothing else the person waits for was slow for no reason.
+Median ms, warm, Linux 24.04 / 26.04 / Wine:
+
+| Case | Ubuntu 24.04 | Ubuntu 26.04 | Wine |
+|---|---|---|---|
+| Double-click, small clip (from the start) | 365 | 366 | 1655 |
+| Double-click, 4K HEVC film (from the start) | 398 | 437 | 1956 |
+| Double-click, 4K60 H.264 film, index at the end (from the start) | 365 | 361 | 1796 |
+| Double-click into a window that plays, 4K HEVC clip (from the second start) | 559 | 544 | 1220 |
+| Drop of one file on the empty window (from the drop) | 101 | 94 | 426 |
+| Drop of a folder of 3,000 clips (from the drop) | 137 | 118 | 484 |
+| Drop of 3,000 .ts files, looked inside for joins (from the drop) | 154 | 139 | |
+| Next in a list of 600 (to mpv's first picture ready) | 41 | 32 | |
+
+(A drop here takes 25-30 ms to reach the app from the program that drags;
+Next isn't timed under Wine, whose mpv has no Unix socket to press it
+through.)
+
+Where it goes: a double-click is the 0.3 s wait for other selected files
+(on Linux the picture is ready inside it for all but 4K HEVC, which mpv
+decodes on the CPU here; under Wine mpv's opening outlasts it); a drop is mostly mpv's own opening and first picture
+(reading a folder of 3,000 files, biggest first, takes 26-40 ms warm and
+45-60 ms cold; the bound on looks inside .ts files holds, 10-15 ms more);
+Next is mpv's time. A file double-clicked into a window that plays waits
+the whole 0.3 s and is opened only then (0.18-0.19 s more for 4K HEVC on
+Linux):
+opening it ahead would stop what plays, for a file that may not be the
+one played (above). Under Wine, Wine's own start (0.7-0.8 s before `Qt
+started`) and mpv trying decoders Wine lacks (about 0.25 s per file
+opened) are most of the time; neither happens on a real PC.
+
+After a file change (Next, a drop or "Play now" on a playing window), the
+`picture on screen` mark can come one frame (40-50 ms) after `mpv: first
+picture ready`: the new file's first frame may be drawn before mpv says
+playback restarted, and the mark counts only frames drawn after that. Read
+`mpv: first picture ready` for those.
+
 ## On a Mac: the window waits for Finder's file
 
 A file double-clicked in Finder doesn't come as an argument: it comes as an
@@ -229,6 +321,10 @@ comes, the window shows after 0.6 s (`ExternalOpen::kHoldWindowMs`).
   arriving after the list is made, and playing out of name order.
 - **Starting OpenGL and mpv's renderer** (about 75 ms here, as the window
   is shown). They need the window.
+- **A file double-clicked into a window that plays** waits the whole 0.3 s,
+  then opens (0.18-0.19 s for 4K HEVC here). Opening it ahead would stop
+  what plays for the length of the wait, for a file that may not be the one
+  played.
 
 ## Every format: opening and Next
 

@@ -129,6 +129,34 @@ class TestOpenFiles : public QObject
         QApplication::sendEvent(qApp, &event);
     }
 
+    // The ways one double-clicked file comes to the window, the first of
+    // its batch: as the start's own (its command line, or Finder's at
+    // launch); handed over by a later start while the app is open
+    // (Explorer); or, the app open, as Finder's open event. `external` takes
+    // Finder's events before the test's own ExternalOpen (installed last,
+    // its filter is asked first); deleting it uninstalls it.
+    enum Came { AtStart, LaterStart, FinderLater };
+
+    static void comes(ExternalOpen *external, int came, const QString &path)
+    {
+        if (came == AtStart) {
+            external->addAtStart({path}, 0);
+        } else if (came == LaterStart) {
+            external->addFromOtherStart({path});
+        } else {
+            qApp->installEventFilter(external);
+            finderOpens(path);
+        }
+    }
+
+    static void addCameRows()
+    {
+        QTest::addColumn<int>("came");
+        QTest::newRow("the start's own file") << int(AtStart);
+        QTest::newRow("a later start's, the window empty") << int(LaterStart);
+        QTest::newRow("Finder's, the window open and empty") << int(FinderLater);
+    }
+
     void waitPlaying(const QString &path)
     {
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), path, 15000);
@@ -681,15 +709,77 @@ private slots:
                  (QStringList{file("a-first.mp4"), file("c-third.mp4"), file("d-fourth.mp4"), file("b-second.mp4")}));
     }
 
+    // ... and the file that plays goes on playing while that batch waits:
+    // a window with a list opens nothing ahead (that is for an empty
+    // window, below), and plays the file handed over once its batch is
+    // complete.
+    void laterStartWhilePlayingLetsItPlayOnMeanwhile()
+    {
+        m_external->add({file("a-first.mp4"), file("b-second.mp4")});
+        waitPlaying(file("a-first.mp4"));
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.1, 10000);
+        auto *external = new ExternalOpen(m_window.get(), 1500);
+        external->addFromOtherStart({file("d-fourth.mp4")});
+        QVERIFY(external->hasPending());
+        QVERIFY2(!player->hasPreload(), "a window with a list must open nothing ahead");
+        const double from = player->position();
+        QTest::qWait(600);
+        QVERIFY(external->hasPending());
+        QCOMPARE(player->currentFile(), file("a-first.mp4"));
+        QCOMPARE(QFileInfo(player->getMpvProperty(QStringLiteral("path")).toString()).fileName(),
+                 QStringLiteral("a-first.mp4"));
+        QVERIFY(!player->isPaused());
+        QVERIFY(player->position() > from);
+        waitPlaying(file("d-fourth.mp4"));
+        QCOMPARE(m_window->playlist()->files(),
+                 (QStringList{file("a-first.mp4"), file("d-fourth.mp4"), file("b-second.mp4")}));
+        delete external;
+    }
+
+    // A window whose list was cleared is empty again: a file a later start
+    // hands over is opened ahead there too, and plays as it was opened.
+    void laterStartAfterClearOpensAhead()
+    {
+        m_external->add({file("a-first.mp4"), file("b-second.mp4")});
+        waitPlaying(file("a-first.mp4"));
+        MpvPlayer *player = m_window->player();
+        m_window->clearPlaylist();
+        QTRY_VERIFY(player->isIdle());
+        QTRY_VERIFY(player->getMpvProperty(QStringLiteral("idle-active")).toBool());
+        auto *external = new ExternalOpen(m_window.get(), 3000);
+        const QString path = file("c-third.mp4");
+        external->addFromOtherStart({path});
+        QVERIFY2(player->hasPreload(), "mpv must be asked for the file while its batch waits");
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 2500);
+        const qint64 entry = player->getMpvProperty(QStringLiteral("playlist/0/id")).toLongLong();
+        QVERIFY(entry > 0);
+        QVERIFY2(external->hasPending(), "the first picture took longer than the test's wait");
+        // Nothing of it in the window yet.
+        QVERIFY(player->isIdle());
+        QVERIFY(player->currentFile() != path);
+        QVERIFY(m_window->playlist()->isEmpty());
+        waitPlaying(path);
+        QCOMPARE(player->getMpvProperty(QStringLiteral("playlist/0/id")).toLongLong(), entry);
+        QTRY_VERIFY(!player->getMpvProperty(QStringLiteral("pause")).toBool());
+        QCOMPARE(m_window->playlist()->files(), QStringList{path});
+        delete external;
+    }
+
     // A double-clicked file (the start's own, alone): mpv is asked for it
     // at once, out of sight, while its batch still waits for other files
     // selected with it, and has its first picture ready by the time the
     // batch is opened. Until then the window shows nothing of it (black,
     // no name, no size, no sound: paused). When the batch turns out to be
     // that file alone, it plays as it was opened, not opened again
-    // (docs/startup-time.md).
+    // (docs/startup-time.md). The same for a file double-clicked while the
+    // app is open with nothing in it (started with no file): handed over by
+    // a later start, or sent by Finder.
+    void launchFileOpensAheadWhileItsBatchWaits_data() { addCameRows(); }
+
     void launchFileOpensAheadWhileItsBatchWaits()
     {
+        QFETCH(int, came);
         // A long wait, so the first picture is surely decoded before it ends.
         auto *external = new ExternalOpen(m_window.get(), 3000);
         MpvPlayer *player = m_window->player();
@@ -699,7 +789,7 @@ private slots:
         int pausedTold = 0;
         QObject watch;
         connect(player, &MpvPlayer::pausedChanged, &watch, [&](bool paused) { pausedTold += paused; });
-        external->addAtStart({path}, 0);
+        comes(external, came, path);
         QVERIFY(external->hasPending());
         QVERIFY2(player->hasPreload(), "mpv must be asked for the file while its batch waits");
         // mpv's own word (read from it, not from the window's view): the
@@ -742,10 +832,15 @@ private slots:
     // frame the window draws, and on everything the window is told: no
     // picture of it (all blue here), no name, no size (2.39:1 here), no
     // start, end or failure; and afterwards the window's view of mpv is
-    // mpv's own (playing, the right size, length and place).
+    // mpv's own (playing, the right size, length and place). The same for
+    // the first file of a later start, or of Finder, to an empty window.
+    void filesOpenedTogetherNeverShowTheFileOpenedAhead_data() { addCameRows(); }
+
     void filesOpenedTogetherNeverShowTheFileOpenedAhead()
     {
-        QVERIFY(QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
+        QFETCH(int, came);
+        if (!QFile::exists(file("z-blue.mp4")))
+            QVERIFY(QFile::copy(kData + QStringLiteral("/color_1920x804.mp4"), file("z-blue.mp4")));
         auto *external = new ExternalOpen(m_window.get(), 1500);
         MpvPlayer *player = m_window->player();
         auto *video = m_window->findChild<MpvVideoWidget *>();
@@ -794,7 +889,7 @@ private slots:
             }, Qt::QueuedConnection);
         });
 
-        external->addAtStart({ahead}, 0);
+        comes(external, came, ahead);
         QVERIFY(player->hasPreload());
         // Its picture decoded and handed over, out of sight...
         QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vo-configured")).toBool(), 1200);
