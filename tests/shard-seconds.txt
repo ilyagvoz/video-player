@@ -159,6 +159,7 @@ tst_player playsMidiFiles 0.44
 tst_player aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack 0.43
 tst_player emptySizeReadIsReadAgain 0.42
 tst_player realMediaWithNoIndexSkipsLand 0.42
+tst_player longPs2AndXwmaSeekAsTheyLoadWaitForTheReading 0.40
 tst_player motionJpegCountStopsWithThePlayer 0.37
 tst_player saysWhenAnMp4HasNoIndex 0.36
 tst_player midiSynthesizerMakesSound 0.32
