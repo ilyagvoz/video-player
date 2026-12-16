@@ -323,7 +323,11 @@ with marks of its own: id Software's game music and Imago Orpheus songs
 Engineers' data and Bluetooth SBC (".sbc", and ".msbc"), Rosetta Stone's
 and Radical's game sound (".rsd"), PC Stitch's patterns and voice
 modems' PVF (".pvf"), Nintendo's game modules and Lego Mindstorms' sound
-(".rso"). There a folder's file is listed only where its first bytes are
+(".rso"), Ada's package specs and PlayStation 2 sound (".ads"), and
+eleven trackers' songs against 3D models (".mdl": Quake, Half-Life,
+Simulink), STEP CAD parts (".stp"), terrain models (".dtm"),
+self-extracting archives' modules (".sfx"), DefleMask's songs (".dmf")
+and the like (".med", ".psm", ".j2b", ".mt2", ".ams", ".plm"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB

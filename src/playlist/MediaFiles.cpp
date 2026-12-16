@@ -116,6 +116,17 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // (.rsd); Quite OK Audio (.qoa)
         "pt36", "st26", "ice", "dsm", "imf", "wsd", "dfpwm", "rso", "sbc", "msbc", "722", "sf",
         "nist", "pvf", "rsd", "qoa",
+        // PlayStation 2 game music and sound under its most common name
+        // (.ads: the same SShd/SSbd stream as .ss2); PSP and PS3 games'
+        // ATRAC3 in a WAV (.at3); DTS-HD Master Audio as tools save it
+        // (.dtsma: the same file as .dtshd)
+        "ads", "at3", "dtsma",
+        // more Amiga and DOS trackers: OctaMED (.med), Epic MegaGames MASI
+        // (.psm), Jazz Jackrabbit 2's music (.j2b), X-Tracker (.dmf),
+        // MadTracker 2 (.mt2), Digitrakker (.mdl), Extreme's Tracker and
+        // Velvet Studio (.ams), SoundFX (.sfx), SoundTracker Pro II (.stp),
+        // Digital Tracker (.dtm), Disorder Tracker 2 (.plm)
+        "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -177,14 +188,19 @@ QString baseName(const QString &path);
 // (ZeroC's and Icestudio's sources), .dsm (Visual C++ 6's macros), .wsd
 // (PlantUML's diagrams), .sf (Java's signature files), .sbc (Space
 // Engineers' game data), .rsd (Rosetta Stone's), .pvf (PC Stitch's
-// patterns), .rso (Nintendo's game modules), and .msbc (a capture with
-// its radio framing): there a file is media only where its first bytes
-// say so. A folder's or neighbour's file under such a name is looked
-// inside (SharedNameLooks).
+// patterns), .rso (Nintendo's game modules), .ads (Ada's package specs),
+// the trackers' .med, .psm, .j2b, .dmf, .mt2, .mdl, .ams, .sfx, .stp,
+// .dtm and .plm (3D models, CAD parts, terrain models, game data and
+// other trackers' songs the engines don't read), and .msbc (a capture
+// with its radio framing): there a file is media only where its first
+// bytes say so. A folder's or neighbour's file under such a name is
+// looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
     static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts",  "mts", "mod", "mpp", "msf", "ser", "imf",
-                                                         "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso"};   // never destroyed, as above
+                                                         "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso",
+                                                         "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
+                                                         "dtm", "plm"};   // never destroyed, as above
     return set;
 }
 

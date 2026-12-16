@@ -580,6 +580,46 @@ Capcom's .mca, whose last unfinished block FFmpeg itself drops (4 ms of
 3 s here, up to 9 ms in a real file). Raw aptX (.aptx, .aptxhd) holds no
 rate: FFmpeg takes 48 kHz, so a 44.1 kHz capture plays 9% fast.
 
+Added last on 16 December 2026: 14 more types offered (Open dialog,
+folder reading, "Open with" on Windows and Mac), each with a sample here
+(sound 3 s), and a Video CD's track as copied from the disc, which the
+app plays for what is inside (a folder's .dat is looked inside, not
+offered by name). In Ubuntu 26.04 Docker with 10 lanes on 4 cores, two
+runs each, the 426 clips and controls played in 121 and 122 s, against 117
+and 116 s for the 411 before them. With the app's sound off (`aid=no`) all
+14 new sound samples fail, and with its picture off (`vid=no`) the Video
+CD's. Each new sample also played to its end in Ubuntu 24.04 and 26.04,
+in the Windows build's pinned libmpv under Wine, and decoded to its end
+with the Mac's engine pins (FFmpeg 8.0, libopenmpt 0.8.10) built on
+Linux; all 15 in one folder were listed and played to their end.
+
+| Video | |
+|---|---|
+| A Video CD track as copied from the disc (MPEGAV/AVSEQ01.DAT: RIFF "CDXA" around raw 2352-byte Mode 2 sectors, PAL MPEG-1 and MPEG Layer II, written sector by sector) | |
+
+| Audio-only | |
+|---|---|
+| PlayStation 2 game music under its most common name (.ads: the SShd/SSbd stream of .ss2, PlayStation ADPCM in stereo) | ATRAC3 in a WAV (.at3: PSP and PS3 games, written byte by byte, as no free tool encodes ATRAC3) |
+| DTS-HD Master Audio as tools save it (.dtsma: the same file as .dtshd) | Tracker music written byte by byte: OctaMED (.med), Epic MegaGames MASI (.psm), Jazz Jackrabbit 2 (.j2b, zlib-packed), X-Tracker (.dmf) |
+| More trackers, byte by byte: MadTracker 2 (.mt2), Digitrakker (.mdl), Velvet Studio (.ams), SoundFX (.sfx) | And SoundTracker Pro II (.stp), Digital Tracker (.dtm), Disorder Tracker 2 (.plm) |
+
+Twelve of these names (all but .at3 and .dtsma) are other programs' too (Ada's
+package specs .ads; Quake's, Half-Life's and Simulink's models .mdl;
+STEP CAD parts .stp; terrain models .dtm; self-extracting archives'
+modules .sfx; DefleMask's songs .dmf, which libopenmpt doesn't read): a
+folder lists such a file only where its first bytes are the marks
+libopenmpt's or FFmpeg's reader checks first (`media::headProvesMedia()`;
+tested by `tst_playlist` and `app_others_files_folder`).
+
+Tried and left out: raw VVC (.vvc, .266, .h266), as Ubuntu 24.04's
+FFmpeg 6.1 has no VVC decoder (CI's Linux engine); FMOD's sound banks
+(.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
+and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,
+Sony's .aea, Yamaha's .vqf, Bonk, OptimFROG DualStream (.osq), RK Audio
+(.rka), Cryo's .apc and Bink Audio (.binka), as no free tool makes a
+sample of them; AC-4 (no decoder); Codec 2, AVS2, AVS3 and EVC (.c2, .avs2, .avs3,
+.evc), as their decoders need libraries the Mac's engine pins leave out.
+
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls

@@ -152,14 +152,15 @@ jobs:
       # The compiler cache's and the clips' names carry a version (-v2):
       # raising both starts them empty, the slowest start this job can have
       # (every clip made, every file compiled), to prove that it still ends
-      # in time. Both went to v2 on 16 December 2026 for that proof.
+      # in time. Both went to v2 on 16 December 2026 for that proof, and to
+      # v3 the same day for file types batch 10's.
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-u2604-release-v2-${{ github.sha }}
-          restore-keys: ccache-formats-u2604-release-v2-
+          key: ccache-formats-u2604-release-v3-${{ github.sha }}
+          restore-keys: ccache-formats-u2604-release-v3-
 
       # The clips as an earlier run made them. They are made only from what
       # the key names: the two scripts that make them, the ready-made
@@ -176,7 +177,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v2-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+          key: format-clips-v3-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
@@ -240,6 +241,9 @@ jobs:
       # With the 411 clips of later still (16 more offered types), the same
       # Docker, 10 lanes on 4 cores, two runs each: 117 and 115 s, against
       # 112 and 112 s for the 394 before them.
+      # With the 426 clips of file types batch 10 (15 more), the same Docker,
+      # 10 lanes on 4 cores, two runs each: 121 and 122 s, against 117 and
+      # 116 s for the 411 before them.
       # A lane still playing 4 min 40 s after the job began is stopped
       # (--stop-at), and the step fails naming it and the clip it was
       # playing, with its log, inside the job's 5-minute cap and with time

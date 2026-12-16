@@ -59,6 +59,17 @@ STRANGERS = {
     # NeXT sound under IRCAM's name, and IRCAM's 64 a3 04 00, which FFmpeg refuses.
     "next.sf": b".snd" + bytes([0, 0, 0, 24, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 3, 0, 0, 0x1f, 0x40, 0, 0, 0, 1]) + bytes(800),
     "vax.sf": bytes([0x64, 0xa3, 0x04, 0x00]) + bytes(1020),
+    # An Ada package spec.
+    "Spec.ads": b"package Spec is\n   procedure Run (Delay_Seconds : Natural);\nend Spec;\n",
+    # A Quake model and a Half-Life one: binary, a magic of their own.
+    "player.mdl": b"IDPO" + bytes([6, 0, 0, 0]) + bytes(400),
+    "scientist.mdl": b"IDST" + bytes([10, 0, 0, 0]) + b"models/scientist.mdl" + bytes(380),
+    # A STEP CAD part.
+    "bracket.stp": b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('bracket'),'2;1');\nFILE_NAME('bracket.stp');\n"
+                   b"ENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n",
+    # A terrain model's grid of heights, and a self-extracting archive's module.
+    "hill.dtm": bytes([0x00, 0x00, 0xc8, 0x42, 0x00, 0x00, 0x48, 0x43]) * 64,
+    "setup.sfx": b"MZ\x90\x00" + bytes(60) + b"This program cannot be run in DOS mode.\r\n" + bytes(300),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
