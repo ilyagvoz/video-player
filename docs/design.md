@@ -185,6 +185,13 @@ finished: this plays now"); the files go to the end of the list. Hold **Shift** 
 to **replace** the playlist and play the drop right away. Dropping on the open
 playlist panel inserts the files where they are dropped.
 
+A drop from another app (Explorer, Finder) brings the window to the front
+with the keyboard, so Space, the arrows and M work at once, with no click
+on it first (`MainWindow::takeKeyboardAfterDrop`, `ui/ComeForward.h`): the
+app that started the drag keeps both otherwise, as Windows' foreground lock
+and macOS's active app have it. The window is neither moved nor resized,
+and a drag from within the window changes nothing.
+
 The items of one drop (and of one pick in the Open or Add dialog, one
 batch opened from Finder, or several items on one command line, as
 Explorer starts the app for files dropped on its shortcut) play in a fixed
