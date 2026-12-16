@@ -552,6 +552,16 @@ whole file, through the Windows build's pinned libmpv under Wine.
 | Minecraft's ComputerCraft speakers (.dfpwm); Lego Mindstorms NXT (.rso) | Bluetooth sound as captured: SBC (.sbc) and wideband speech's mSBC (.msbc) |
 | Voice modems' Portable Voice Format (.pvf: vgetty) | Other names of offered types: raw G.722 (.722), IRCAM (.sf, 16-bit), NIST SPHERE (.nist) |
 
+Ten of these names are other programs' too (id Software's game music
+.imf, ZeroC's .ice, Visual C++ 6's .dsm, PlantUML's .wsd, Java's .SF,
+Space Engineers' .sbc, Rosetta Stone's .rsd, PC Stitch's .pvf,
+Nintendo's .rso; and .msbc captures with their radio framing): a folder
+lists such a file only where its first bytes are the media's
+(`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). In one folder with such files, every sample
+here that Ubuntu 24.04's FFmpeg makes (all but .qoa) was listed and
+played to its end (by hand, 16 December 2026).
+
 Tried and left out, as they play with a fault on both engines (the
 Windows build's libmpv and Linux's): raw H.261 (.h261), which FFmpeg reads
 at 25 pictures a second whatever the call's rate, so a 15-per-second clip
