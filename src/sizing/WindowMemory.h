@@ -152,6 +152,17 @@ bool nativeMatchesLogical(const QRect &native, const QRect &logical, const Scree
 /// geometry's own pixels: nothing moves.
 QRect exactNativeGeometry(const WindowPlacement &saved, const RestoredPlacement &placed, const Screens &screens);
 
+/// Undo after a Fit, at a fractional scaling: the client area to give the
+/// window in the window system's physical pixels once Undo has set it to
+/// the logical geometry `back`, when `native` were its pixels at the
+/// logical geometry `before` that the Fit left, and it is on `screen` now.
+/// `native` only while Undo puts the window back where it was (`back` is
+/// `before`: not moved or shrunk onto a screen) and `native` is still what
+/// Qt reports as `back` on that screen (nativeMatchesLogical()): after a
+/// change of scaling or a move of the screens since the Fit, those pixels
+/// are another size or place, and Qt's geometry stands. Invalid otherwise.
+QRect nativeForUndo(const QRect &native, const QRect &before, const QRect &back, const Screen &screen);
+
 /// Rule 3 while the player runs: after the monitors changed (one unplugged,
 /// its resolution lowered, the screens rearranged), is the window lost? True
 /// when less than half of `visible` (the window as the user sees it, see
