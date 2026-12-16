@@ -37,6 +37,8 @@ signals:
     void removeRequested(const QList<int> &rows);
     /// Local files or folders dropped from outside, to insert before `row`.
     void pathsDropped(const QStringList &paths, int row);
+    /// After pathsDropped(), when the drag came from another app.
+    void droppedFromAnotherApp();
 
 protected:
     bool event(QEvent *event) override;
@@ -77,6 +79,9 @@ signals:
     void closeRequested();
     void removeRequested(const QList<int> &rows);
     void pathsDropped(const QStringList &paths, int row);
+    /// After pathsDropped(), when the drag came from another app (a file
+    /// manager): the window then takes the keyboard.
+    void droppedFromAnotherApp();
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;

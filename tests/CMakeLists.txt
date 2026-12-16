@@ -1038,6 +1038,22 @@ if(VP_UI_TESTS)
             # to its input focus window (keyboardShortcutsListTakesTheKeys).
             target_link_libraries(tst_window PRIVATE PkgConfig::VP_XCB)
             target_compile_definitions(tst_window PRIVATE VP_HAVE_XCB=1)
+            # Another app that drops files on the player through the X
+            # server, holding the keyboard until then
+            # (dropFromAnotherAppTakesTheKeyboard): a program of its own.
+            add_executable(vp_drop_source tools/drop_source.cpp)
+            target_link_libraries(vp_drop_source PRIVATE Qt6::Widgets)
+            add_dependencies(tst_window vp_drop_source)
+            target_compile_definitions(tst_window PRIVATE VP_DROP_SOURCE="$<TARGET_FILE:vp_drop_source>")
+            # The same under openbox, where the window manager decides on the
+            # player's asking (tst_window's own shares have none). About 3 s.
+            if(VP_TEST_OWN_DISPLAY)
+                add_test(NAME tst_window_drop_openbox
+                         COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window> dropFromAnotherAppTakesTheKeyboard)
+                set_tests_properties(tst_window_drop_openbox PROPERTIES
+                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}"
+                    TIMEOUT 120)
+            endif()
             # tst_window_size plays a window manager slow to give a window
             # its normal frame back after maximised, by holding back the X
             # events that bring it (automaticFitWaitsForTheNormalFrame).
@@ -1228,7 +1244,7 @@ set(vp_test_seconds
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6
     tst_window_size_short_1.5x 6 tst_window_size_short_1x 5
     local_build_not_tested 5 tst_window_keys_1366x768_1.25x 4
-    tst_window_keys_1920x1080_1x 4
+    tst_window_keys_1920x1080_1x 4 tst_window_drop_openbox 3
     tst_window_keys_1366x768_1.25x_no_wm 4 local_build_not_tested_pc 4
     tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3

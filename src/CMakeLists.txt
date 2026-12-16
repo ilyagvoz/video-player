@@ -186,6 +186,7 @@ add_library(vp_ui OBJECT
     ui/MainWindow.h
     ui/ControlBar.cpp
     ui/ControlBar.h
+    ui/ComeForward.h
     ui/DropZone.cpp
     ui/DropZone.h
     ui/EmptyState.cpp
@@ -221,6 +222,16 @@ if(APPLE)
     target_link_libraries(vp_ui PRIVATE "-framework AppKit")
 else()
     target_sources(vp_ui PRIVATE ui/LaunchKind.cpp)
+endif()
+# The window comes to the front with the keyboard after a drop from another
+# app (ui/ComeForward.h): user32 on Windows, AppKit on macOS (linked above).
+if(WIN32)
+    target_sources(vp_ui PRIVATE ui/ComeForwardWindows.cpp)
+elseif(APPLE)
+    target_sources(vp_ui PRIVATE ui/ComeForwardMac.mm)
+    set_source_files_properties(ui/ComeForwardMac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+else()
+    target_sources(vp_ui PRIVATE ui/ComeForwardNone.cpp)
 endif()
 if(WIN32)
     # WindowSizer asks the desktop window manager which part of the window's

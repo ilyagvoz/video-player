@@ -294,6 +294,11 @@ private:
     /// Greys out the Mac's Close Window and Minimize when they can't act.
     void updateWindowItems();
     void layoutOverlays();
+    /// After files from another app (a file manager) are dropped on the
+    /// window or its playlist: the window comes to the front with the
+    /// keyboard, so Space, the arrows and M work at once, with no click on
+    /// it first. Neither moves nor resizes it.
+    void takeKeyboardAfterDrop();
     /// Opens or closes the playlist panel, with its button, menu item and
     /// the picture's part of the window; setPlaylistVisible() also
     /// remembers it, and moves the keyboard and the controls as a person's
