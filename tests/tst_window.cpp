@@ -4973,6 +4973,44 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // Muted or set to a level some other way than by the window, as by an
+    // mpv option at the start (--mpv-option mute=yes): mpv's report of it
+    // counts in full, though the window never asked for it. The bar and the
+    // menu say so, a level above 0 unmutes, and M mutes again (the review
+    // of #478: such a mute was taken for a late report and left unsaid).
+    void muteAndLevelSetAsMpvOptionsCount()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->showControls();
+        ControlBar *bar = m_window->controls();
+        auto *volume = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        QAction *muteAction = nullptr;
+        for (QAction *a : m_window->findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Mute"))
+                muteAction = a;
+        QVERIFY(volume && button && muteAction);
+        const auto loud = qScopeGuard([&] { m_window->setVolumeLevel(100); });
+
+        player->setMpvProperty(QStringLiteral("mute"), QStringLiteral("yes"));
+        QTRY_VERIFY(player->isMuted());
+        QTRY_COMPARE(button->accessibleName(), QStringLiteral("Unmute"));
+        QVERIFY(muteAction->isChecked());
+        m_window->setVolumeLevel(60);
+        QTRY_VERIFY(!player->isMuted());
+        QCOMPARE(button->accessibleName(), QStringLiteral("Mute"));
+
+        player->setMpvProperty(QStringLiteral("volume"), QStringLiteral("40"));
+        QTRY_COMPARE(player->volume(), 40.0);
+        QTRY_COMPARE(volume->value(), 40);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QTRY_VERIFY(player->isMuted());
+        QTest::qWait(50);
+        QVERIFY(player->isMuted());
+        QCOMPARE(button->accessibleName(), QStringLiteral("Unmute"));
+        QVERIFY(muteAction->isChecked());
+    }
+
     void seekBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});

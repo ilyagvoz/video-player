@@ -150,9 +150,11 @@ public:
     /// reports (volume(), isMuted() and their signals) can still tell of an
     /// earlier ask: a press that follows another within a few milliseconds
     /// goes by these (M, then at once the volume slider, unmuted only if it
-    /// knew of the M).
-    double volumeAsked() const { return m_volumeAsked; }
-    bool isMuteAsked() const { return m_muteAsked; }
+    /// knew of the M). Set some other way (setMpvProperty(), as by
+    /// --mpv-option mute=yes), they are mpv's last report until the next
+    /// setVolume() or setMuted().
+    double volumeAsked() const { return m_volumeAskedKnown ? m_volumeAsked : m_volume; }
+    bool isMuteAsked() const { return m_muteAskedKnown ? m_muteAsked : m_muted; }
     /// Display size of the current video: aspect ratio corrected and rotated
     /// the way it is shown. Invalid (QSize()) for audio-only files or before a
     /// video frame is decoded.
@@ -932,8 +934,10 @@ private:
     int m_bitSamples = 0;            // ticks that measured something
     double m_volume = 100.0;
     bool m_muted = false;
-    double m_volumeAsked = 100.0;    // mpv's own until asked otherwise
+    double m_volumeAsked = 100.0;
     bool m_muteAsked = false;
+    bool m_volumeAskedKnown = false;   // false: mpv's report is the last word
+    bool m_muteAskedKnown = false;
     QSize m_videoSize;
     int m_videoSourceHeight = 0;
     QSize m_videoFrameSize;            // videoFrameSize()
