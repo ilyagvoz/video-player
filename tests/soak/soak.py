@@ -149,6 +149,20 @@ WINE_FDS_NOTE = ("open files not judged under Wine: the Wine process's descripto
                  "and about 20 more; its Windows handles are judged instead")
 
 
+def handles_not_judged(rows):
+    """Under Wine, open files are left to the handles: a run whose handle
+    count couldn't be read (the helper's probe failed) must say that
+    neither was judged, not pass quietly."""
+    rows = [r for r in rows if r.get("VmRSS")]
+    if len(rows) < 100:
+        return []
+    have = sum(1 for r in rows if r.get("handles") is not None)
+    if have >= 0.9 * len(rows):
+        return []
+    return ["handles not judged: only %d of %d switches had a handle count (wine_helper.exe probe), "
+            "so neither open files nor handles were judged" % (have, len(rows))]
+
+
 def growth_faults(rows, open_files=True):
     """What keeps growing over a run (rows: one per switch, in order, with
     VmRSS in kB, fds, Threads and switch_ms). The warm-up of the first files
@@ -1044,6 +1058,8 @@ def main():
         for f in growth_faults(rows, open_files=not args.wine):
             fault(f["kind"], f["msg"])
         unjudged = not_judged(rows) + ([WINE_FDS_NOTE] if args.wine and len(rows) >= 100 else [])
+        if args.wine:
+            unjudged += handles_not_judged(rows)
         for said in unjudged:
             note("NOT JUDGED: " + said)
             print("NOT JUDGED:", said, file=sys.stderr)

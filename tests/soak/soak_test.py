@@ -141,6 +141,13 @@ class GrowthVerdict(unittest.TestCase):
             near = [r for r in rows if abs(r["fds"] - 4 * r["Threads"] - 20) <= 1]
             self.assertGreater(len(near), 0.95 * len(rows), name)
 
+    def test_handles_that_couldnt_be_read_are_said_unjudged(self):
+        rows = measured("wine_clean_330")
+        self.assertEqual(soak.handles_not_judged(rows), [])
+        gone = [dict(r, handles=None) if k % 3 else r for k, r in enumerate(rows)]
+        self.assertTrue(soak.handles_not_judged(gone)[0].startswith("handles not judged"))
+        self.assertEqual(soak.handles_not_judged(gone[:90]), [])   # too short for either anyway
+
     def test_wine_paths(self):
         self.assertEqual(soak.win_path("/a/b c.mp4"), "Z:\\a\\b c.mp4")
         self.assertEqual(soak.linux_path("Z:\\a\\b c.mp4"), "/a/b c.mp4")
