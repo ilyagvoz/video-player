@@ -634,6 +634,37 @@ def frame_stats(png):
         return w, h, st.mean[0], st.stddev[0]
 
 
+# A video's picture must keep moving: mpv's decoded frame is taken twice,
+# mid-clip (the frame the checks above judge) and once more at least
+# MOVE_GAP s of the clip later, and the two must differ. A file whose later
+# pictures are lost can still decode to a picture that never changes, and
+# play to its end: a Bink file zeroed after its first 4 KB, as a disk error
+# or an unfinished copy leaves it, shows the same picture from its third
+# frame on (FFmpeg reads a zeroed frame as a picture of its own, the same
+# every time), and passed every check above, which judge one picture alone.
+# MOVE_GAP is longer than the gap between two pictures of any clip that
+# moves (the slowest, the variable frame rate MP4, shows 5 a second for a
+# while; the DVD clip 15).
+MOVE_GAP = 0.3
+# How much the two pictures must differ: the share of a small copy of each
+# (128x128) whose brightness changed by 16 or more of 255. Two JPEG files
+# of one decoded picture differ by 0; every moving sample clip by about 2%
+# or more (the 4K ones, whose moving parts are small in the picture).
+MOVE_SHARE = 0.003
+
+
+def picture_change(png_a, png_b):
+    """The share (0-1) of the picture whose brightness differs by 16 or
+    more of 255 between two pictures, each shrunk to 128x128 first, so
+    JPEG noise and a picture's size don't count."""
+    from PIL import Image, ImageChops
+    with Image.open(png_a) as a, Image.open(png_b) as b:
+        a = a.convert("L").resize((128, 128), Image.BILINEAR)
+        b = b.convert("L").resize((128, 128), Image.BILINEAR)
+        hist = ImageChops.difference(a, b).histogram()
+        return sum(hist[16:]) / (128 * 128)
+
+
 SCREEN_GRAB = False
 
 # A one-frame clip's picture must end by itself within this many seconds of
@@ -1063,6 +1094,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     clip_length(clip)                         # and for a length that is no number
     path = os.path.abspath(os.path.join(clips_dir, clip["file"]))
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
+    later_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".later.jpg"))
+    if os.path.exists(later_frame):
+        os.remove(later_frame)
     window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
     if os.path.exists(window_png):
         os.remove(window_png)
@@ -1121,6 +1155,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         ended_at = None       # when the app closed its player's connection
         gone = None           # when the file had surely ended (see file_gone)
         shot_taken = False
+        later_at = None       # where to take the frame MOVE_GAP after it
         hw_settled = False
         window_asked = None
         picture_at = None     # one-frame clip: when its picture was first seen
@@ -1234,6 +1269,19 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     txt = ipc.get("sub-text")
                     if txt:
                         r["subtitle_seen"] = txt
+                if later_at is not None and isinstance(pos, (int, float)) and pos >= later_at:
+                    # The frame MOVE_GAP after the one judged above, to see
+                    # the picture move. Paused too, so the time it takes
+                    # doesn't count as playing.
+                    later_at = None
+                    ipc.command("set_property", "pause", True)
+                    paused_at = time.monotonic()
+                    r["later_pos"] = ipc.get("time-pos")
+                    reply = ipc.command("screenshot-to-file", later_frame, "video")
+                    if reply.get("error") != "success":
+                        r["problems"].append(f"second screenshot failed: {reply.get('error')}")
+                    paused += time.monotonic() - paused_at
+                    ipc.command("set_property", "pause", False)
                 if want_video and not shot_taken and isinstance(pos, (int, float)) \
                         and (pos >= min(0.3, clip["duration"] * 0.25) or clip.get("one_frame")) \
                         and ipc.get("video-params"):
@@ -1266,8 +1314,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["window_attempts"].append("; ".join(verdict) or "ok")
                         if not verdict:
                             break
+                    r["shot_pos"] = ipc.get("time-pos")
                     reply = ipc.command("screenshot-to-file", frame, "video")
                     shot_taken = True
+                    if not clip.get("one_frame") and isinstance(r["shot_pos"], (int, float)):
+                        # No later than 80% of the clip: mpv shows the last
+                        # picture at 81-98% of every sample clip.
+                        later_at = min(r["shot_pos"] + MOVE_GAP, clip["duration"] * 0.8)
                     if reply.get("error") != "success":
                         r["problems"].append(f"screenshot failed: {reply.get('error')}")
                     if SCREEN_GRAB:
@@ -1586,6 +1639,30 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 r["problems"].append(f"frame unreadable: {e}")
         elif not any(p.startswith("screenshot failed") for p in r["problems"]):
             r["problems"].append("no frame captured")
+        if os.path.exists(frame) and not clip.get("one_frame"):
+            # The picture must move on from the frame judged above (MOVE_GAP).
+            if not os.path.exists(later_frame):
+                # The file ended before the second frame was due: a busy
+                # machine that saw the clip late. Said, not failed.
+                r["move_unchecked"] = "the file ended before a second frame was taken"
+            else:
+                try:
+                    change = picture_change(frame, later_frame)
+                    gap = (r.get("later_pos") or 0) - (r.get("shot_pos") or 0)
+                    r["picture_change"] = round(change, 4)
+                    if change >= MOVE_SHARE:
+                        pass
+                    elif gap < MOVE_GAP - 0.01:
+                        # Taken too close to tell (the clip's first frame
+                        # came late, and the second can't wait past 80% of
+                        # it): said, not failed.
+                        r["move_unchecked"] = f"the two frames came only {gap:.2f} s of the clip apart"
+                    else:
+                        r["problems"].append(
+                            f"the picture stood still: the frames at {r['shot_pos']:.2f} s and "
+                            f"{r['later_pos']:.2f} s are the same ({change:.2%} of it changed)")
+                except Exception as e:  # unreadable image
+                    r["problems"].append(f"second frame unreadable: {e}")
     if clip.get("control"):
         # A control must fail, and for the expected reason.
         r["control"] = clip["control"]
@@ -1593,6 +1670,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         if clip["control"] == "black":
             # Must be caught by the check of what the app's window shows.
             r["passed"] = "app window shows a black" in text
+        elif clip["control"] == "still":
+            # Must be caught by the check that the picture moves.
+            r["passed"] = "the picture stood still" in text
         elif clip["control"] == "silent":
             # Must be caught by the sound's level, measured, not by the
             # lack of a measure: it plays to its end, decoded.
@@ -1676,6 +1756,8 @@ def add_warnings(r):
     if r["passed"] and r.get("plays", 1) > 1:
         r["warnings"].append(f"passed on play {r['plays']}: before, this check was held up across "
                              "the start of its sound, and it fell short without that time")
+    if r.get("move_unchecked"):
+        r["warnings"].append(f"not seen to move: {r['move_unchecked']}")
     if r.get("slowest_answer", 0) > SLOW_ANSWER:
         r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
                              "to answer one request (busy, as when it sets up a decoder)")
