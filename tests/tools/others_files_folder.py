@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""A dropped folder of one song and other programs' files plays the song and ends cleanly.
+
+Some sound types share their names with other programs' files: id
+Software's game music (.imf, which neither engine plays) with Imago
+Orpheus' tracker music, Java's signature files (.sf) with IRCAM sound,
+PlantUML's diagrams (.wsd) with WSD's DSD, Space Engineers' game data
+(.sbc) with Bluetooth SBC, Visual C++ 6's macros (.dsm) with DSIK
+modules, ZeroC's interfaces (.ice) with Ice Tracker songs, and more.
+The player lists such a file from a folder only where its first bytes
+are the media's (media::headProvesMedia(), src/playlist/MediaSniff.cpp):
+else the list would stop on it with "a file failed to play".
+
+The real app, given a folder as Explorer or Finder gives a dropped one,
+with --exit-on-end: it must exit 0, having loaded the song and nothing
+else (mpv's log: one loadfile). With the folder's strangers listed, it
+exits 1. About 2 s.
+
+  others_files_folder.py --app VideoPlayer --song tone.flac
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# Other programs' files, as they start, under names the player offers for
+# sound. Each would fail to play.
+STRANGERS = {
+    # id Software's music (Wolfenstein 3D, Commander Keen): a length, then
+    # AdLib register writes with delays. Binary, so no look for text tells it.
+    "WONDERIN.imf": bytes([0x40, 0x01]) + bytes([0x00, 0x00, 0x00, 0x00, 0x20, 0x01, 0x05, 0x00,
+                                                 0x40, 0x10, 0x00, 0x00, 0xa0, 0x98, 0x10, 0x00]) * 20,
+    # Java's signature file, inside a signed JAR's META-INF.
+    "CERT.SF": b"Signature-Version: 1.0\r\nSHA-256-Digest-Manifest: 2xV1nqv1cU2bQ0eF6K3n+Wq3pQ8s5fZr9b1dXyWcA0k=\r\n"
+               b"Created-By: 17.0.9 (Eclipse Adoptium)\r\n\r\nName: com/example/Main.class\r\n"
+               b"SHA-256-Digest: kq0yP2J3f8X8m9bZ4Gq1r2s3t4u5v6w7x8y9z0A1B2C=\r\n\r\n",
+    # A PlantUML diagram.
+    "sequence.wsd": b"@startuml\nAlice -> Bob: Authentication Request\nBob --> Alice: Authentication Response\n@enduml\n",
+    # Space Engineers' block definitions.
+    "CubeBlocks.sbc": b'<?xml version="1.0"?>\n<Definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+                      b"  <CubeBlocks>\n    <Definition>\n      <Id>\n        <TypeId>CubeBlock</TypeId>\n"
+                      b"      </Id>\n    </Definition>\n  </CubeBlocks>\n</Definitions>\n",
+    # A Visual C++ 6 macro file (VBScript).
+    "Sample.dsm": b"'------------------------------------------------------------------------------\r\n"
+                  b"'FILE DESCRIPTION: Sample macros\r\n"
+                  b"'------------------------------------------------------------------------------\r\n"
+                  b"Sub AddRevisionMarks()\r\n    ActiveDocument.Selection.StartOfLine\r\nEnd Sub\r\n",
+    # A ZeroC Ice interface.
+    "Hello.ice": b"#pragma once\n\nmodule Demo\n{\n    interface Hello\n    {\n        void sayHello(int delay);\n"
+                 b"        void shutdown();\n    }\n}\n",
+    # A Nintendo GameCube or Wii game module: a header of offsets, zeros first.
+    "boot.rso": bytes(16) + bytes([0x00, 0x00, 0x00, 0x14]) + bytes(108),
+    # Bluetooth wideband speech that keeps its radio's H2 framing: plays nothing.
+    "call.msbc": (bytes([0x01, 0x08, 0xad, 0x00, 0x00]) + bytes(55)) * 4,
+    # NeXT sound under IRCAM's name, and IRCAM's 64 a3 04 00, which FFmpeg refuses.
+    "next.sf": b".snd" + bytes([0, 0, 0, 24, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 3, 0, 0, 0x1f, 0x40, 0, 0, 0, 1]) + bytes(800),
+    "vax.sf": bytes([0x64, 0xa3, 0x04, 0x00]) + bytes(1020),
+}
+
+LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--app", required=True)
+    ap.add_argument("--song", required=True)
+    ap.add_argument("--mpv-option", action="append", default=[])
+    args = ap.parse_args()
+
+    root = tempfile.mkdtemp(prefix="vp-others-")
+    try:
+        folder = os.path.join(root, "Music and more")
+        os.mkdir(folder)
+        song = os.path.join(folder, "01 Song" + os.path.splitext(args.song)[1])
+        shutil.copyfile(args.song, song)
+        for name, data in STRANGERS.items():
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+        log = os.path.join(root, "mpv.log")
+        env = dict(os.environ, VP_SETTINGS_DIR=os.path.join(root, "settings"), VP_NO_SYSTEM_MEDIA_KEYS="1")
+        command = [args.app, "--exit-on-end", "--mpv-option", "ao=null", "--mpv-option", "log-file=" + log]
+        for option in args.mpv_option:
+            command += ["--mpv-option", option]
+        try:
+            run = subprocess.run(command + [folder], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, errors="replace", timeout=90)
+        except subprocess.TimeoutExpired as e:
+            print("The app didn't end within 90 s:\n" + (e.output or ""))
+            return 1
+        with open(log, encoding="utf-8", errors="replace") as f:
+            loaded = [m.group(1).replace("\\\\", "\\") for m in LOADFILE.finditer(f.read())]
+        names = [os.path.basename(path) for path in loaded]
+        print(f"exit code {run.returncode}; loaded: {names}")
+        if run.returncode != 0 or names != [os.path.basename(song)]:
+            print("Expected exit code 0 and the song alone. The app said:\n" + run.stdout)
+            return 1
+        return 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

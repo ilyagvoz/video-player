@@ -125,6 +125,10 @@ LEVEL_FILTER = (f"af=@{LEVEL_LABEL}:lavfi=[astats=metadata=1:measure_perchannel=
 # with an output gain, in FLAC, whose peaks nothing moves, is held to 0.3 dB,
 # so a gain that is missing or off fails it; its "output_gain" ({"db",
 # "channels"}) names the channels that take the gain, for the message.
+# A clip whose first moments play at its channels' levels and the rest 6 dB
+# below them names that moment's length, in seconds, as "loud_start" (the
+# xWMA samples, offered_clips.py): a channel that peaks below its level then
+# lost the start of the sound, and the message says so.
 CHANNEL_PEAK_KEY = re.compile(r"^lavfi\.astats\.(\d+)\.Peak_level$")
 CHANNEL_PEAK_SLACK = 1.5
 # Quieter than this at its loudest, and nobody hears the file: -60 dB is a
@@ -188,7 +192,11 @@ def channel_problems(r, clip):
     for (name, level), peak in zip(want, got):
         if abs(peak - level) <= slack:
             continue
-        if name in gain.get("channels", []) and peak > level - gain["db"] - 2 * slack:
+        if clip.get("loud_start") and peak < level:
+            problems.append(f"its {name} channel peaked at {peak:.1f} dB, not {level:g} dB (within {slack:g}): "
+                            f"its first {clip['loud_start']:g} s, louder than the rest, was not played: "
+                            "the sound started late")
+        elif name in gain.get("channels", []) and peak > level - gain["db"] - 2 * slack:
             problems.append(f"its {name} channel peaked at {peak:.1f} dB, not {level:g} dB (within {slack:g}): "
                             f"the file's output gain of {gain['db']:+g} dB was not given to it right")
         else:

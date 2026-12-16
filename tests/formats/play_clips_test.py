@@ -1169,6 +1169,28 @@ def check_channel_peaks():
            play_clips.channel_peaks({"lavfi.astats.2.Peak_level": "-17.8"}) == [])
 
 
+def check_loud_start_peaks():
+    """The xWMA samples' check (offered_clips.py, "loud_start"): each
+    channel at its level passes; a player that lost the loud start (each
+    channel 6 dB below) fails, each channel named as having started late;
+    one that played too loud fails as before."""
+    clips = [c for c in generate_clips.offered_module().offered(generate_clips) if c.get("loud_start")]
+    expect("the three xWMA samples have a loud start", sorted(c["name"] for c in clips)
+           == ["off_xwm", "off_xwma", "off_xwma_plain"], str([c["name"] for c in clips]))
+    for c in clips:
+        clip = generate_clips.manifest_entry(c, 0)
+        levels = [level for _, level in clip["channel_peaks"]]
+        expect(f"{c['name']} at its levels passes", play_clips.channel_problems({"channel_peaks": levels}, clip) == [])
+        late = play_clips.channel_problems({"channel_peaks": [round(v - 5.6, 1) for v in levels]}, clip)
+        expect("... its start lost fails, each channel named as starting late",
+               len(late) == 2 and all("started late" in p and "louder than the rest" in p for p in late), str(late))
+        loud = play_clips.channel_problems({"channel_peaks": [round(v + 3, 1) for v in levels]}, clip)
+        expect("... too loud fails as the wrong level", len(loud) == 2 and all("wrong level" in p for p in loud),
+               str(loud))
+    expect("a clip with no loud start keeps its message", "started late" not in " ".join(
+        play_clips.channel_problems({"channel_peaks": [-30.0]}, {"channel_peaks": [["FC", -14.6]]})))
+
+
 def check_output_gain_peaks():
     """The check of the IAMF sample whose base layer asks for an output gain
     (generate_clips.py, IAMF_GAIN_PEAKS): each channel at its level passes,
@@ -1215,6 +1237,7 @@ def main():
     check_bar()
     check_channel_peaks()
     check_output_gain_peaks()
+    check_loud_start_peaks()
     check_callers()
     check_clip_bars()
     check_made_lengths()

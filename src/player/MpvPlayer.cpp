@@ -501,8 +501,9 @@ void sayIfStopped(const QString &path, quint64 live, quint64 generation)
 
 // Whether mpv opened a file by `url` (its stream-open-filename) through one
 // of the app's streams that read it straight through, never seeked in by
-// FFmpeg: a chained Ogg recording's (RealAudio1.h, linearStreamUrl()) or
-// dictation's (DssEnd.h). mpv seeks only among what it has read of it.
+// FFmpeg: a chained Ogg recording's, PS2 music's or xWMA's (RealAudio1.h,
+// linearStreamUrl()) or dictation's (DssEnd.h). mpv seeks only among what
+// it has read of it.
 bool readStraightUrl(const QString &url)
 {
     return realaudio1::isLinearStreamUrl(url) || dssend::isStreamUrl(url);
@@ -3010,8 +3011,8 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
 bool MpvPlayer::readsStraightThrough()
 {
     // Only a file on this computer named as one read so (localstreams::
-    // routeFor(): an Ogg sound file, PS2 music, dictation) may be: no other
-    // file's seek waits for the read below.
+    // routeFor(): an Ogg sound file, PS2 music, xWMA, dictation) may be: no
+    // other file's seek waits for the read below.
     if (m_currentFile.contains(QLatin1String("://")) || !localstreams::mayBeReadStraight(m_currentFile))
         return false;
     // The name mpv opened it by, as asked when it loaded (checkLength());
