@@ -1532,8 +1532,9 @@ private slots:
     // (.ser) and a Java program's saved objects. Only the media play: the
     // others' first bytes are text, a ZIP, an Office file or Java's
     // serialization. Picked by hand, such a
-    // file is still tried; a big one, an empty one or one only in the cloud
-    // is taken at its name, unread.
+    // file is still tried; a big one (but a .msf: Thunderbird's summary of
+    // a big mail folder passes 16 MB), an empty one or one only in the
+    // cloud is taken at its name, unread.
     void sharedTypeNamesAreLookedInside()
     {
         QTemporaryDir dir;
@@ -1608,9 +1609,25 @@ private slots:
             QVERIFY(big.open(QIODevice::WriteOnly) && big.write(QByteArray(100, 'x') + "\n") > 0);
             QVERIFY(big.resize(16 * 1024 * 1024));
         }
+        // A .msf is looked inside at any size: the summary of a big mail
+        // folder is left out, a game's long music kept.
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        // (Text all through the look: a row of Mork for each mail.)
+        QByteArray mork("// <!-- <mdb:mork:z v=\"1.4\"/> -->\n< <(a=c)> // (f=iso-8859-1)\n"
+                        "  (B8=ns:msg:db:row:scope:dbfolderinfo:all)(80=ns:msg:db:row:scope:msgs:all)>\n");
+        for (int i = 0; mork.size() < 2 * media::kOtherAppsSniffBytes; ++i)
+            mork += "[" + QByteArray::number(i + 1, 16).toUpper() + "(^81^" + QByteArray::number(0x100 + i, 16).toUpper()
+                    + ")(^86=67e4b2" + QByteArray::number(i % 10) + ")]\n";
+        QVERIFY(writeBig("All Mail.msf", mork));
+        QVERIFY(writeBig("BGM02.msf", QByteArray::fromHex("4d5346430000000700000002000010000000ac44ffffffff")
+                                          + QByteArray(40, '\0') + QByteArray::fromHex("fffb9064")
+                                          + QByteArray(1020, '\x55')));
         // Names no other program shares are read as before: by name alone.
         QVERIFY(write("notes.669", "if this were a song it would play: Composer 669 starts with text\n"));
-        const QStringList media = {"a_movie.xvid", "BGM01.msf", "Capture 01.dif", "empty.ts", "Jupiter.ser",
+        const QStringList media = {"a_movie.xvid", "BGM01.msf", "BGM02.msf", "Capture 01.dif", "empty.ts", "Jupiter.ser",
                                    "News 2026-12-14.ts", "notes.669", "phone.skm", "Recording.ts", "song.mpp",
                                    "Summer Evening.mod", "tune.mod", "tune.stm"};
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);

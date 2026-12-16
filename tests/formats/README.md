@@ -492,10 +492,40 @@ video samples fail.
 Two of these names are other programs' too, so a folder's file under them
 is looked inside, as .ts and .dif are: Thunderbird keeps a mail folder's
 summary as .msf (text), and Java programs save objects as .ser (they start
-AC ED 00 05). Tried and left out: Ada sources share .ads, Switch packages
+AC ED 00 05); a .msf at any size, as the summary of a big mail folder
+passes the 16 MB past which other shared names are taken unread. Tried and
+left out: Ada sources share .ads, Switch packages
 .nsp, genealogy files .paf; KuGou's .kux holds its video 15 MB into the
 file, too big a sample; QCELP voice memos (.qcp) have no free encoder;
 LC3 (Bluetooth LE Audio) is still not decoded by the Mac's FFmpeg.
+
+Added after that: the forms most real files of these types take, each
+written byte by byte, as no free tool writes them (the run played for
+124 s with them, against 123 s before, in Ubuntu 26.04 Docker with 10
+lanes on 4 cores). Each stereo one holds a tone at -8.7 dB on the left
+and one at -14.7 dB on the right, and fails if a channel plays at another
+level (a lost, swapped or garbled channel):
+
+- Nintendo's .brstm, .bfstm and .bcstm in stereo and looping, as game
+  music is;
+- PS2's .ss2 in stereo, 1 KB of each channel in turn. Played, it is
+  checked for its length alone: mpv's seek back to the start fails on this
+  demuxer, so both engines lose its first packets and the right channel
+  peaks 2.4 dB high;
+- PS3's .msf with ATRAC3 at 132, 105 and 66 kbit/s (codecs 6, 5 and 4,
+  the last joint stereo), as Sony's tools wrote it;
+- xWMA as Microsoft's encoder writes it: no codec data in the header, a
+  bit reservoir carrying frames across packets, and a block length for
+  each frame;
+- .dss in SP mode (standard play, Olympus' own codec, 11 kHz), which most
+  recorders use.
+
+The .sds sample now ends in silence (its last packet was padded with
+zeros, which this format reads as full scale: a click). Each sample
+written byte by byte lists its channels' levels (`file_peaks`): the
+generator decodes the whole file once made and fails if a channel peaks
+more than 1.5 dB away. The app's own level reading ends before a file's
+last samples, so it caught that click in one run out of three.
 
 Offered, with no sample, as no free encoder makes them: Monkey's Audio
 (.ape), Bink (.bik), TAK (.tak).

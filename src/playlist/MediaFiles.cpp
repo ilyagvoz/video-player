@@ -177,22 +177,35 @@ const QSet<QString> &sharedExtensions()
 // trip each: an AVCHD camcorder writes a minute of video in over 60 MB.
 constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 
+// A shared name looked inside at any size: Thunderbird's summary of a big
+// mail folder (.msf) passes kOtherAppsFileMaxBytes, as it keeps a line or
+// more for each mail, and the media under that name, a game's sound, comes
+// a few files to a folder, not hundreds of recordings: a read each costs
+// little.
+bool lookedInsideAtAnySize(const QString &suffix)
+{
+    return suffix == QLatin1String("msf");
+}
+
 // A file named as media under a shared name (sharedExtensions()) that
 // may be another program's, so is worth a look inside: one under
-// kOtherAppsFileMaxBytes, and not empty (nothing to tell by).
+// kOtherAppsFileMaxBytes (a .msf of any size), and not empty (nothing to
+// tell by).
 bool mayBeOtherAppsFile(const QFileInfo &info)
 {
-    if (!sharedExtensions().contains(lowerSuffix(info.fileName())))
+    const QString suffix = lowerSuffix(info.fileName());
+    if (!sharedExtensions().contains(suffix))
         return false;
     const qint64 size = info.size();
-    return size > 0 && size < kOtherAppsFileMaxBytes;
+    return size > 0 && (size < kOtherAppsFileMaxBytes || lookedInsideAtAnySize(suffix));
 }
 
 // The one file opened, if named as media under a shared name
 // (sharedExtensions()): OtherApps where its first bytes are plainly another
 // program's (looksLikeOtherAppsHead()), a .dif spreadsheet, an .stm web
 // page; NotOtherApps where they were read and aren't. One read of 1084
-// bytes, only for such names under kOtherAppsFileMaxBytes; Unread for any
+// bytes, only for such names under kOtherAppsFileMaxBytes (a .msf of any
+// size); Unread for any
 // other file, an empty one or one only in the cloud, kept as before. A
 // folder's, or an opened video's neighbours, are looked at through
 // SharedNameLooks, which bounds the reads.

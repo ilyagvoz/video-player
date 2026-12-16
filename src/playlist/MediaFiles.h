@@ -138,7 +138,7 @@ constexpr int kMaxFolders = 50000;
 constexpr int kMaxLooksInside = 256;
 
 /// Files under a type name of media that other programs use too (a .ts, .mts,
-/// .dif, .stm, .skm, .mod, .mpp, .msf or .ser under 16 MB) are looked inside,
+/// .dif, .stm, .skm, .mod, .mpp or .ser under 16 MB, a .msf of any size) are looked inside,
 /// so a spreadsheet or web page under such a name is left out of a folder: one
 /// read of 1084 bytes each (media::looksLikeOtherAppsFile()), a round trip on a
 /// network drive. Once this many of one type name and one name shape in a row
@@ -243,10 +243,10 @@ constexpr qint64 kSharedNameFoldersJudgeMaxBytes = 128 * 1024;
 ///  - a file in a folder under a type name that other programs use too
 ///    (a .dif spreadsheet, an .stm web page, a .ts or .mts program source) is left
 ///    out if its first bytes are plainly that program's: text, a ZIP, an
-///    Office file (one read of 1084 bytes, for such files under 16 MB, until
-///    kSharedNameTrustAfter of one type name and name shape in a row in a
-///    folder are media, and kMaxSharedNameLooks in all; past that, each
-///    name shape in each folder gets up to three looks of its own
+///    Office file (one read of 1084 bytes, for such files under 16 MB and any
+///    .msf, until kSharedNameTrustAfter of one type name and name shape in a
+///    row in a folder are media, and kMaxSharedNameLooks in all; past that,
+///    each name shape in each folder gets up to three looks of its own
 ///    (kSharedNameShapeReads) while kMaxSharedNameLooksInAll last, and
 ///    what its reads found to be programs' is left out unread);
 ///  - a file in a folder whose name doesn't say what it is (no extension,
