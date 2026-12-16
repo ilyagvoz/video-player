@@ -809,8 +809,15 @@ if(VP_UI_TESTS)
     foreach(scale ${vp_scales})
         set(test "tst_window_size_at_${scale}x")
         set(extra "")
+        # The controls laid over mpv's own window as Qt draws them, pixel
+        # for pixel (about 4 s): at 125 % and 150 % their places fall
+        # between two physical pixels.
+        if(scale STREQUAL "1.25")
+            set(extra controlsOverThePictureLookAsQtDrawsThem)
+        endif()
         if(scale STREQUAL "1.5")
-            set(extra playlistOfTurnedAndPlainVideo fitAtTheMinimumSizeIsRememberedAcrossRestarts)
+            set(extra playlistOfTurnedAndPlainVideo fitAtTheMinimumSizeIsRememberedAcrossRestarts
+                      controlsOverThePictureLookAsQtDrawsThem)
         endif()
         if(scale STREQUAL "1.75")
             set(extra fitAtTheMinimumSizeIsRememberedAcrossRestarts)
@@ -1301,15 +1308,16 @@ endif()
 # the 90 s that three shares took, they started behind every test of 19 s
 # or more and were the last busy tests to end. tst_window_size_openbox_
 # monitors, beside them on a display of two monitors, took 17-19 s on those
-# runs (counted at 50 before).
+# runs (counted at 50 before). 16 December: tst_window_size_at_1.25x and
+# _1.5x about 4 s more each, for the controls over mpv's own window.
 set(vp_test_seconds
     tst_window 230 tst_window_size 239 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
     play_clips_slow_answer 56 tst_open_files 54 tst_vanished_files 50
-    tst_window_size_at_2x 49 tst_window_size_at_1.5x 42 tst_shipped 34
+    tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34
     mac_finder_open 31 tst_black_bars 36 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
-    tst_window_size_at_1.25x 21 local_build_failure_causes 21
+    tst_window_size_at_1.25x 25 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_window_size_openbox_monitors 18
     tst_access_keys_without_system 17
     tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14

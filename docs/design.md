@@ -340,13 +340,21 @@ and raw AAC (".adt"), countless programs' records and video recorders'
 recordings (".rec"), CRI's game archives and Sega FILM (".cpk"), 3D
 printers' models and DSMI's tracker music (".amf"), SELinux's file
 contexts, Fortran's submodules and Future Composer's songs (".fc",
-".smod"). There a folder's file is listed only where its first bytes are
+".smod"), Valve's game archives and Sony's PlayStation 2 sound (".vpk"),
+Minecraft's region files and Capcom's game sound (".mca"), Aperio's
+microscope slide scans and Square's PlayStation 2 sound (".svs"),
+Finale's scores and Eurocom's game sound (".musx"), other programs' video
+projects and Panic's Playdate video (".pdv"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
-then cost no round trip each; so is one only in the cloud. Picked by
+then cost no round trip each; so is one only in the cloud. Not so
+under ".msf", ".vpk", ".mca", ".svs", ".musx" and ".pdv", whose other
+programs' files (Thunderbird's mail summaries, game archives, Minecraft
+worlds, slide scans, scores with their sounds, video projects) can pass 16 MB, and whose media comes a few files to a folder:
+those are looked inside at any size. Picked by
 hand (opened, dropped, Open with), such a file is still tried.
 
 A file cut off part-way (an unfinished download or copy) plays up to the

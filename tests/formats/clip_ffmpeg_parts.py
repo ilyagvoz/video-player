@@ -15,9 +15,10 @@ All of FFmpeg 9.1 takes about 4 minutes to build on 4 cores, too long for a
 check that must end within the owner's 4-5 minutes. So that check builds
 only what the clips ask for: the encoders and filters that the clips' FFmpeg
 commands name, every muxer and demuxer (making the clips and reading their
-lengths back), and a few decoders for what the clips read in (WAV, raw PCM,
-subtitles). The encoders and filters are the same code as in a whole
-FFmpeg, so the clips come out the same. This script reads them from
+lengths back), a few decoders for what the clips read in (WAV, raw PCM,
+subtitles), and the parser and decoders that reading some clips' lengths
+needs (LENGTH_PARSERS, LENGTH_DECODERS). The encoders and filters are the
+same code as in a whole FFmpeg, so the clips come out the same. This script reads them from
 generate_clips.py's own clip list, so a new clip needs nothing here unless
 it names an encoder by a name that differs from its configure name
 (ENCODER_NAMES).
@@ -67,6 +68,19 @@ DECODERS = ["wrapped_avframe", "pcm_*", "subrip", "srt", "ass", "ssa", "movtext"
 # clip's colour atom, colr, out).
 PARSERS = ["h264", "hevc", "aac"]
 COPIED = ["h264", "hevc", "aac"]
+
+# What ffprobe needs to read each clip's length (clip_lengths.py) as a whole
+# FFmpeg 9.1 reads it. Without these, 4 of the 236 clips read otherwise
+# (16 December 2026): raw DTS said no length at all (3.008 s whole: the
+# DTS decoder counts its channels), the two MPEG-1 program streams said
+# 1.0109 s for 0.9942 (the MPEG video parser tells MPEG-1 from MPEG-2 and
+# times its frames), and the LATM AAC transport stream 2.9013 s for 2.9227
+# (the LATM decoder). With them, every clip's length, and each stream's
+# codec and length, read exactly as a whole FFmpeg 9.1 reads them; all of
+# FFmpeg's parsers added nothing more. A new clip in a format none of the
+# others use: compare its ffprobe length with a whole FFmpeg 9.1's.
+LENGTH_PARSERS = ["mpegvideo"]
+LENGTH_DECODERS = ["dca", "aac_latm"]
 
 OPTION_OF = {  # options whose value is a filter graph
     "-vf", "-af", "-filter_complex", "-lavfi", "-filter:v", "-filter:a",
@@ -154,9 +168,9 @@ def configure_options(gen):
     return [
         "--disable-everything",
         "--enable-encoder=" + ",".join(encoders),
-        "--enable-decoder=" + ",".join(DECODERS + COPIED),
+        "--enable-decoder=" + ",".join(DECODERS + COPIED + LENGTH_DECODERS),
         "--enable-filter=" + ",".join(filters),
-        "--enable-parser=" + ",".join(PARSERS),
+        "--enable-parser=" + ",".join(PARSERS + LENGTH_PARSERS),
         "--enable-muxers",
         "--enable-demuxers",
         "--enable-protocol=file,pipe",

@@ -210,10 +210,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
    - for video, mpv's decoded frame (before drawing) must also be non-black
      with the right shape;
    - for video, **the picture moves, to the end**: mpv's decoded frame is
-     taken twice more, late in the clip, 0.3 s of it apart and the second
+     taken twice more, late in the clip, 0.15 s of it apart and the second
      at 80% of it (`move_pair` in play_clips.py), and at least 0.3% of a
      128x128 copy of the picture must have changed brightness by 16 of 255
-     or more (`MOVE_GAP`, `MOVE_SHARE`); neither of the two may be black or
+     or more (`LATE_GAP`, `MOVE_SHARE`); neither of the two may be black or
      flat. Every moving sample changes by about 2% or more (the 4K ones
      least, their moving parts being small); two pictures of one frame, by
      0. A file whose later pictures are lost can decode to one picture that
@@ -227,7 +227,8 @@ same scripts run on the owner's own computers (see "Run it yourself").
      judged first and 0.3 s later. So does a clip too short for a late pair
      after that frame. A one-frame file is left out. If the file ends before
      the second frame is due (a busy machine that saw the clip late), the
-     clip gets a "not seen to move" warning, not a failure;
+     clip gets a "not seen to move" warning, not a failure, unless the
+     late first frame is black or flat;
    - for the subtitle clip, mpv must be showing its subtitle line.
 
    A **damaged or unplayable file** (cut off before its index, a
@@ -248,10 +249,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Four **controls** must fail every time: an all-black video (it must be
+   Six **controls** must fail every time: an all-black video (it must be
    caught by the window check), a video of colour bars that never change
    (bright, with sound and the right shape: it must be caught by the check
-   that the picture moves), a 3 s WAV of digital silence (it plays to
+   that the picture moves), two videos that move for their first half and
+   then freeze, or go black (they must be caught by the late pair of
+   frames: the one that freezes as standing still there, the black one as
+   a picture lost later, black; every frame taken earlier is good, so if
+   the late pair or its black check stops working, they pass, and the run
+   fails), a 3 s WAV of digital silence (it plays to
    its end, decoded, and must be caught by the sound level check below) and
    a text file named `.mp4` (the app must report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
@@ -678,6 +684,50 @@ file only where its first bytes are the media's (`media::headProvesMedia()`;
 tested by `tst_playlist` and `app_others_files_folder`). FFmpeg ends every
 ACT file with "Invalid data found when processing input", as its reader
 asks for one more frame at the end: the whole file plays before it.
+
+Added for the twelfth group (16 December 2026): 16 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. In Ubuntu 26.04 Docker with 18 lanes on 4 cores, runs
+alternated, the 458 clips and 4 controls played in 89.2 and 85.8 s,
+against 95.8 and 82.6 s for the 442 clips and 4 controls before them, and
+making every clip took 38.8 and 38.4 s against 41.3 and 37.0 s. The PlayStation and Nintendo ADPCM encoders
+here are Python, and the clips' threads take turns at them: they now stop
+trying a frame's shift once it can't beat the best so far, and encode each
+tone once for all the files that hold it (the same bytes, sooner: in one
+run before that change, making every clip took 12.6 s longer). With the app's sound off
+(`aid=no`) every new sample with sound fails, and with its picture off
+(`vid=no`) every new video; each one cut to half its length fails. Each
+new sample also played to its end in the Windows build's pinned libmpv
+under Wine. For the Mac, FFmpeg's n8.0 tag was read, not built: none of
+the readers and decoders these samples use differ from 8.0.1, which plays
+them here.
+
+| Video | |
+|---|---|
+| CRI USM (.usm: games' film scenes, Sofdec2; VP9 and CRI ADX, written byte by byte around FFmpeg's) | LVF (.lvf: video recorders' and IP cameras' recordings; H.264 and A-law, written byte by byte) |
+| Amiga CDXL (.cdxl: CDTV and CD32 films; 64 colours in 6 bit planes, 8-bit sound, written byte by byte) | Playdate video (.pdv: Panic's handheld; 1-bit pictures in zlib, written byte by byte) |
+| Raw H.261 (.h261: video calls) | Raw H.263 (.h263: video calls, old phones; CIF with its 12:11 pixels) |
+
+| Audio-only | |
+|---|---|
+| PlayStation ADPCM game music, written byte by byte: Konami's .svag, Sony's .vpk (PS2) and .xvag (PS3, Vita), Square's .svs, Eurocom's .musx, rippers' .genh | Capcom's .mca (3DS, Switch; Nintendo DSP ADPCM, written byte by byte) |
+| Raw G.729 (.g729: VoIP call recorders; from the ready-made ACT sample) | Raw aptX and aptX HD (.aptx, .aptxhd: Bluetooth sound as captured) |
+
+Five of these names are other programs' too (Valve's game archives
+.vpk, Minecraft's region files .mca, Aperio's microscope slide scans
+.svs, Finale's scores .musx, other programs' video projects .pdv): a
+folder lists such a file only where its first bytes are the media's, as
+FFmpeg's own readers check them (`media::headProvesMedia()`; tested by
+`tst_playlist` and `app_others_files_folder`), and as those files can
+pass 16 MB, it looks inside them at any size, as it does a .msf.
+
+Tried and left out: IFV (.ifv: CCTV recorders' exports). FFmpeg's reader
+marks no frame as a key frame, and the Windows build's libmpv, with
+hardware decoding, drops up to 96 such frames after it starts: the
+sample played its sound there with no picture, and a real recording would
+lose its first seconds of picture. Ubisoft's APM (.apm): Linux plays the
+sample right, but the Windows build's libmpv played it about 13 dB low,
+rising over the clip and 0.3 s short, and the cause wasn't found.
 
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,

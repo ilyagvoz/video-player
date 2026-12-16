@@ -33,7 +33,9 @@ downloaded. The entries have the main list's fields (generate_clips.py), plus
 import math
 import operator
 import os
+import random
 import struct
+import threading
 import zlib
 
 # Offered types no free encoder in Ubuntu's packages makes, and no sample of
@@ -980,6 +982,8 @@ def psx_adpcm(samples):
                 steps.append(n & 15)
                 err += (x - y) ** 2
                 prev = y
+                if best is not None and err >= best[0]:
+                    break   # can't beat the best shift so far: the same choice, sooner
             if best is None or err < best[0]:
                 best = (err, shift, steps, prev)
         _, shift, steps, s1 = best
@@ -1008,6 +1012,8 @@ def dsp_adpcm(samples):
                 steps.append(n & 15)
                 err += (x - y) ** 2
                 a, b = y, a
+                if best is not None and err >= best[0]:
+                    break   # as in psx_adpcm()
             if best is None or err < best[0]:
                 best = (err, scale, steps, a, b)
         _, scale, steps, s1, s2 = best
@@ -2872,6 +2878,315 @@ def wrap_topfield(out, tmp):
         f.write(bytes(head) + ts)
 
 
+# ---- batch 12 (16 December 2026): game sound and film, CCTV recorders, -------
+# Amiga and Playdate video, Bluetooth and VoIP sound, raw H.261 and H.263.
+# Each written byte by byte from FFmpeg's demuxer for it (libavformat), around
+# sound or pictures FFmpeg makes or encoded here (the PlayStation and Nintendo
+# ADPCM encoders above).
+def _interleave(chans, piece):
+    """Channels' bytes in turn, `piece` bytes of each at a time; each channel
+    filled out with zeros (silent ADPCM frames) to whole pieces."""
+    pieces = -(-max(map(len, chans)) // piece)
+    chans = [c.ljust(pieces * piece, b"\0") for c in chans]
+    return b"".join(c[k * piece:(k + 1) * piece] for k in range(pieces) for c in chans)
+
+
+# Each tone encoded once: several of these files hold the same tones at the
+# same rate, and the encoder is Python (the clips' threads take turns at it).
+_psx_tones, _psx_lock = {}, threading.Lock()
+
+
+def _psx_chans(rate, seconds, tones):
+    chans = []
+    for freq, amp in tones:
+        with _psx_lock:
+            key = (rate, seconds, freq, amp)
+            if key not in _psx_tones:
+                _psx_tones[key] = psx_adpcm(_tone(rate, seconds, freq, amp))
+            chans.append(_psx_tones[key])
+    return chans
+
+
+# Konami's PS2 music (.svag: Silent Hill, Metal Gear Solid 2 and 3, Pro
+# Evolution Soccer): "Svag", the data's size, rate, channels and each
+# channel's interleave, little-endian; the PlayStation ADPCM from 0x800.
+def svag_file(seconds, rate=44100, tones=STEREO_TONES, interleave=0x800):
+    data = _interleave(_psx_chans(rate, seconds, tones), interleave)
+    head = b"Svag" + struct.pack("<IIII", len(data), rate, len(tones), interleave)
+    return head.ljust(0x800, b"\0") + data
+
+
+# Sony's VPK (.vpk: PS2 games' music and voices, as in God of War): " KPV",
+# each channel's data size, the data's start (0x800), the interleave of all
+# channels together, rate and channels, little-endian. FFmpeg's demuxer
+# never plays the last block (a part of one it hands on short, which its
+# decoder refuses; a whole one as nothing), so the sound ends with a block
+# of silence, counted in the size. (Valve's game archives, also .vpk,
+# start 34 12 AA 55.)
+def vpk_file(seconds, rate=44100, tones=STEREO_TONES, interleave=0x400):
+    chans = [c + bytes(-len(c) % interleave + interleave) for c in _psx_chans(rate, seconds, tones)]
+    data = _interleave(chans, interleave)
+    head = b" KPV" + struct.pack("<IIIII", len(chans[0]), 0x800, interleave * len(chans), rate, len(chans))
+    return head.ljust(0x800, b"\0") + data
+
+
+# Sony's XVAG (.xvag: PS3 and Vita games' music and voices, as in
+# Uncharted), big-endian as on the PS3: "XVAG", the data's start, then from
+# 0x20 the "fmat" chunk: codec 0x1C (PlayStation ADPCM), channels, the
+# sample count and the rate; the channels interleaved every 16-byte frame.
+def xvag_file(seconds, rate=48000, tones=STEREO_TONES):
+    chans = _psx_chans(rate, seconds, tones)
+    samples = int(rate * seconds)
+    head = bytearray(0x100)
+    head[0:8] = b"XVAG" + struct.pack(">I", len(head))
+    head[0x20:0x24] = b"fmat"
+    struct.pack_into(">IIIIIII", head, 0x24, 0x1C, len(chans), 0, samples, 0, 0, rate)
+    return bytes(head) + _interleave(chans, 16)
+
+
+# GENH (.genh: the "generic header" game-music rippers put before a raw
+# stream so players know it; vgmstream's tool): "GENH", channels, each
+# channel's interleave, rate, loop start, the sample count, codec 0
+# (PlayStation ADPCM), the sound's start, the header's size; then the
+# stream as the game held it.
+def genh_file(seconds, rate=44100, tones=STEREO_TONES, interleave=0x800):
+    data = _interleave(_psx_chans(rate, seconds, tones), interleave)
+    head = b"GENH" + struct.pack("<IIIiIIII", len(tones), interleave, rate, -1, int(rate * seconds), 0, 0x800, 0x40)
+    return head.ljust(0x800, b"\0") + data
+
+
+# Eurocom's MUSX (.musx: their PS2 games' music, as in Sphinx and the
+# Cursed Mummy, Harry Potter): "MUSX", the file's size, version 10, then
+# the platform "PS2_" (32 kHz stereo PlayStation ADPCM, 0x80-byte
+# interleave); the sound from 0x800.
+def musx_file(seconds, rate=32000, tones=STEREO_TONES):
+    data = _interleave(_psx_chans(rate, seconds, tones), 0x80)
+    head = b"MUSX" + struct.pack("<II", 0x800 + len(data), 10) + bytes(4) + b"PS2_"
+    return head.ljust(0x800, b"\0") + data
+
+
+# Capcom's MCA (.mca: their 3DS and Switch games' music and sound, as in
+# Monster Hunter), version 5: "MADP", the version, channels, the block size
+# (0x100 bytes of each channel), the sample count, rate, loop start and
+# end, the header's size, the data's size, no metadata; at the header's
+# end the data's start and each channel's 16 predictor pairs (little-
+# endian, 0x30 bytes each); then the blocks, each channel's 0x100 bytes in
+# turn. Nintendo's DSP ADPCM, little-endian (FFmpeg's adpcm_thp_le).
+# (Minecraft's region files are .mca too: they start with a table of
+# chunk offsets.)
+def mca_file(seconds, rate=32000, tones=STEREO_TONES, block=0x100):
+    per_block = block // 8 * 14
+    count = -(-int(rate * seconds) // per_block) * per_block
+    chans = [dsp_adpcm(_tone(rate, count / rate, freq, amp))[0] for freq, amp in tones]
+    n = len(chans)
+    header = 0x2C + 4 + 0x30 * n
+    data = _interleave(chans, block)
+    head = (b"MADP" + struct.pack("<HHBBHIIIIIIIHH", 5, 0, n, 0, block, count, rate, 0, count, header, len(data),
+                                     0, 0, 0)
+            + struct.pack("<I", header)
+            + b"".join(struct.pack("<16h", *DSP_COEFS) + bytes(16) for _ in chans))
+    return head + data
+
+
+# Square's SVS (.svs: their PS2 games' music, as in Unlimited SaGa): "SVS",
+# a zero, loop points, then the pitch (4096 for 48 kHz), little-endian; the
+# PlayStation ADPCM from 32, the two channels interleaved every 16-byte
+# frame. (Aperio's microscope slide scans are .svs too: TIFF files.)
+def svs_file(seconds, rate=48000, tones=STEREO_TONES):
+    head = b"SVS\0" + struct.pack("<IIIIIII", 0, 0, 0, rate * 4096 // 48000, 0, 0, 0)
+    return head + _interleave(_psx_chans(rate, seconds, tones), 16)
+
+
+# Raw G.729 (.g729: VoIP phones' and call recorders' captures, as Asterisk
+# and Cisco's tools save them): the codec's 10-byte frames, 10 ms each,
+# nothing else. Taken from the ready-made ACT sample (samples/make_act.py,
+# bcg729), whose 512-byte chunks hold 51 frames with their bytes shuffled.
+def g729_from_act(act):
+    frames, body = [], act[512:]
+    for at in range(0, len(body), 512):
+        chunk = body[at:at + 510]
+        for f in range(0, len(chunk) - 9, 10):
+            s = chunk[f:f + 10]
+            frame = bytearray(10)
+            frame[1::2], frame[0::2] = s[:5], s[5:]
+            frames.append(bytes(frame))
+    return b"".join(frames)
+
+
+# CRI's USM (.usm: Sofdec2, film scenes in many Japanese and other games,
+# PS3 to PC), as FFmpeg's demuxer reads it: chunks, each its tag ("CRID",
+# "@SFV" video, "@SFA" audio), size, then a 0x18-byte header (the payload's
+# offset, padding, channel, payload kind: 1 a header table, 0 data, 2 a
+# marker such as "#HEADER END", the time and the frame rate times 100). A
+# stream's header table is CRI's @UTF: columns, each a type byte and its
+# name, and one row of values (big-endian). VP9 video (Sofdec2's codec 9)
+# and CRI's ADX sound, its header first; chunks padded to 32 bytes.
+def _cri_utf(name, columns):
+    """An @UTF table of one row: columns (name, value) of 32-bit values."""
+    strings = bytearray(b"<NULL>\0")
+    def text(s):
+        at = len(strings)
+        strings.extend(s.encode() + b"\0")
+        return at
+    table_name = text(name)
+    cols = b"".join(struct.pack(">BI", 0x54, text(c)) for c, _ in columns)
+    row = b"".join(struct.pack(">I", v & 0xFFFFFFFF) for _, v in columns)
+    rows_at = 24 + len(cols)
+    strings_at = rows_at + len(row)
+    body = (struct.pack(">IIIIHHI", rows_at, strings_at, strings_at + len(strings), table_name, len(columns),
+                        len(row), 1) + cols + row + bytes(strings))
+    body = _pad(body, 8)
+    return b"@UTF" + struct.pack(">I", len(body)) + body
+
+
+def _usm_chunk(tag, kind, payload, channel=0, time=0, rate=2500):
+    pad = -(0x18 + len(payload)) % 32
+    head = struct.pack(">BBHBBBBII8x", 0, 0x18, pad, channel, 0, 0, kind, time, rate)
+    return tag + struct.pack(">I", len(head) + len(payload) + pad) + head + payload + bytes(pad)
+
+
+def wrap_usm(out, tmp, fps=25, w=320, h=180, rate=48000, channels=2):
+    """{tmp}: FFmpeg's VP9 in IVF; {out}: its ADX sound, replaced by the .usm."""
+    with open(tmp, "rb") as f:
+        frames = ivf_frames(f.read())
+    with open(out, "rb") as f:
+        adx = f.read()
+    if not frames or adx[:2] != b"\x80\x00":
+        raise ValueError("FFmpeg wrote no VP9 frames or no ADX file")
+    start = struct.unpack(">H", adx[2:4])[0] + 4
+    total = struct.unpack(">I", adx[12:16])[0]
+    adx_head, adx_frames = adx[:start], adx[start:]
+    unit = 18 * channels                                  # 32 samples of each channel
+    per_frame = -(-rate // fps // 32) * unit
+    video_head = _cri_utf("VIDEO_HDRINFO", [("width", w), ("height", h), ("mat_width", w), ("mat_height", h),
+                                            ("disp_width", w), ("disp_height", h), ("total_frames", len(frames)),
+                                            ("framerate_n", fps * 1000), ("framerate_d", 1000), ("mpeg_codec", 9)])
+    audio_head = _cri_utf("AUDIO_HDRINFO", [("audio_codec", 2), ("sampling_rate", rate),
+                                            ("num_channels", channels), ("total_samples", total)])
+    crid = _cri_utf("CRIUSF_DIR_STREAM", [("fmtver", 0x01000000), ("filesize", 0), ("minchk", 1)])
+    body = [_usm_chunk(b"CRID", 1, crid),
+            _usm_chunk(b"@SFV", 1, video_head), _usm_chunk(b"@SFA", 1, audio_head),
+            _usm_chunk(b"@SFV", 2, b"#HEADER END     ===============\0"),
+            _usm_chunk(b"@SFA", 2, b"#HEADER END     ===============\0"),
+            _usm_chunk(b"@SFA", 0, adx_head)]
+    for i, frame in enumerate(frames):
+        ms = i * 1000 // fps
+        body.append(_usm_chunk(b"@SFV", 0, frame, time=ms, rate=fps * 100))
+        sound = adx_frames[i * per_frame:(i + 1) * per_frame]
+        if i == len(frames) - 1:
+            sound = adx_frames[i * per_frame:]
+        if sound:
+            body.append(_usm_chunk(b"@SFA", 0, sound, time=ms, rate=fps * 100))
+    body += [_usm_chunk(b"@SFV", 2, b"#CONTENTS END   ===============\0"),
+             _usm_chunk(b"@SFA", 2, b"#CONTENTS END   ===============\0")]
+    with open(out, "wb") as f:
+        f.write(b"".join(body))
+
+
+# LVF (.lvf: video recorders' and IP cameras' recordings, as FFmpeg's
+# lvfdec.c reads them): "LVFF", the stream count; from 1032 each stream's
+# format ("00fm": the picture's size and codec tag, "H264"; "01fm": the
+# sound's WAV codec tag, 6 = A-law, channels, rate, bits), a zero; from
+# 2056 the frames, each "00dc" (video) or "01wb" (sound), its size, its
+# milliseconds and flags (bit 12: a key frame), then the frame.
+def wrap_lvf(out, tmp, fps=25, w=320, h=180, rate=8000):
+    """{tmp}: FFmpeg's raw H.264; {out}: its A-law sound, replaced by the .lvf."""
+    with open(tmp, "rb") as f:
+        video = annexb_access_units(f.read())
+    with open(out, "rb") as f:
+        alaw = f.read()
+    if not video:
+        raise ValueError("FFmpeg wrote no H.264 access units")
+    head = bytearray(2048 + 8)
+    head[0:4] = b"LVFF"
+    struct.pack_into("<I", head, 16, 2)
+    fm = (b"00fm" + struct.pack("<IIIII", 20, 0, w, h, 0) + b"H264"
+          + b"01fm" + struct.pack("<IHHH8xB", 15, 6, 1, rate, 8))
+    head[1032:1032 + len(fm)] = fm
+    head[2048:2056] = b"DATA" + struct.pack("<I", 0xFFFFFFFF)
+    per = rate // fps
+    body = bytearray()
+    for i, (au, key) in enumerate(video):
+        ms = i * 1000 // fps
+        body += b"00dc" + struct.pack("<III", len(au) + 8, ms, (1 << 12) if key else 0) + au
+        piece = alaw[i * per:(i + 1) * per]
+        if piece:
+            body += b"01wb" + struct.pack("<III", len(piece) + 8, ms, 1 << 12) + piece
+    with open(out, "wb") as f:
+        f.write(bytes(head) + bytes(body) + struct.pack("<II", 0, 0xFFFFFFFF))
+
+
+# Amiga CDXL (.cdxl: Commodore's CDTV and CD32 film format, demos and
+# discs of the early 1990s): one chunk per frame, each a 32-byte header
+# (type 1: a 12-bit palette; mono sound; the chunk's size, the one before,
+# the frame's number; width, height, 6 bit planes; the palette's and the
+# sound's size, the sound's rate, the frame rate), the palette (64 colours),
+# the picture as 6 bit planes (each a whole picture of one bit of the
+# colour, rows padded to 16 pixels), then the frame's 8-bit signed sound.
+# The picture: bars of colour that move 4 pixels a frame over a dark ground,
+# a lighter band moving down.
+def cdxl_file(seconds=1.0, w=160, h=120, fps=25, rate=11025):
+    frames, planes = round(seconds * fps), 6
+    palette = b"".join(struct.pack(">H", ((i >> 4) * 5) << 8 | ((i >> 2 & 3) * 5) << 4 | (i & 3) * 5) for i in range(64))
+    sound_per = rate // fps
+    tone = [max(-127, min(127, round(v / 256))) for v in _tone(rate, frames * sound_per / rate, 440, 12000)]
+    stride = -(-w // 16) * 16
+    size = 32 + len(palette) + stride * h * planes // 8 + sound_per
+    out = bytearray()
+    for f in range(frames):
+        pixels = [[((x + 4 * f) // 20 % 8) * 8 + (3 if (y - 3 * f) % h < 20 else 0) for x in range(w)]
+                  for y in range(h)]
+        image = bytearray()
+        for p in range(planes):
+            for row in pixels:
+                bits = 0
+                for x in range(stride):
+                    bits = bits << 1 | ((row[x] >> p) & 1 if x < w else 0)
+                image += bits.to_bytes(stride // 8, "big")
+        head = (bytes([1, 0x00]) + struct.pack(">III", size, size if f else 0, f + 1)
+                + struct.pack(">HHBBHHHB", w, h, 0, planes, len(palette), sound_per, rate, fps) + bytes(5))
+        out += head + palette + image + bytes(v & 0xFF for v in tone[f * sound_per:(f + 1) * sound_per])
+    return bytes(out)
+
+
+# Panic's Playdate video (.pdv: the handheld's film format, 1-bit pictures):
+# "Playdate VID" padded to 16 bytes, the frame count, the frame rate as a
+# 32-bit float, width and height; a table of each frame's offset (shifted
+# left 2) and kind (1 a key frame, 2 a change from the one before), with the
+# end's offset last; then each frame: its rows of 1-bit pixels, compressed
+# with zlib, a change frame's bits XORed with the frame before. The picture:
+# a checkerboard whose squares move 4 pixels a frame, a solid band moving
+# down, under a sprinkle of dither that changes every frame.
+def pdv_file(seconds=1.0, w=400, h=240, fps=25.0, key_every=10):
+    frames = round(seconds * fps)
+    pictures = []
+    for f in range(frames):
+        rows = []
+        for y in range(h):
+            band = (y - 6 * f) % h < 24
+            bits = 0
+            for x in range(w):
+                on = band or ((x + 4 * f) // 20 + y // 20) % 2 == 0
+                bits = bits << 1 | on
+            dots = random.Random(f * h + y)                       # dither, as Playdate films are
+            grain = dots.getrandbits(w) & dots.getrandbits(w) & dots.getrandbits(w)
+            rows.append((bits ^ grain).to_bytes(w // 8, "big"))
+        pictures.append(b"".join(rows))
+    packets, kinds = [], []
+    for f, pic in enumerate(pictures):
+        key = f % key_every == 0
+        raw = pic if key else bytes(a ^ b for a, b in zip(pic, pictures[f - 1]))
+        packets.append(zlib.compress(raw, 9))
+        kinds.append(1 if key else 2)
+    table, at = [], 0
+    for packet, kind in zip(packets, kinds):
+        table.append(at << 2 | kind)
+        at += len(packet)
+    table.append(at << 2)
+    head = b"Playdate VID".ljust(16, b"\0") + struct.pack("<HHfHH", frames, 0, fps, w, h)
+    return head + struct.pack(f"<{len(table)}I", *table) + b"".join(packets)
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -3113,6 +3428,31 @@ def offered(g):
              vc="H.266 / VVC 10-bit (vvenc)", ac="(none)", size=(320, 180),
              data=lambda: g.sample("video_vvc.266"))
         for ext in ("266", "vvc", "h266")
+    ] + [
+        # Added 16 December 2026, the twelfth group
+        dict(name="off_usm", file="off_usm.usm", container="CRI USM (.usm: Sofdec2, games' film scenes)",
+             vc="VP9", ac="CRI ADX, 48 kHz stereo", size=(320, 180),
+             steps=[["ffmpeg"] + v() + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
+                                        "-g", "25", "-threads", "1", "-an", "-f", "ivf", "{tmp}"],
+                    ["ffmpeg"] + a(48000) + ["-c:a", "adpcm_adx", "-f", "adx", "{out}"],
+                    wrap_usm]),
+        dict(name="off_lvf", file="off_lvf.lvf", container="LVF (.lvf: video recorders' and IP cameras' recordings)",
+             vc="H.264 (no B-frames)", ac="G.711 A-law 8 kHz mono", size=(320, 180),
+             steps=[["ffmpeg"] + v() + X264 + ["-bf", "0", "-x264-params", "aud=1:keyint=25", "-an", "-f", "h264", "{tmp}"],
+                    ["ffmpeg"] + asrc(rate=8000, dur=1.0, layout="mono") + ["-c:a", "pcm_alaw", "-f", "alaw", "{out}"],
+                    wrap_lvf]),
+        dict(name="off_cdxl", file="off_cdxl.cdxl", container="Amiga CDXL (.cdxl: CDTV and CD32 films)",
+             vc="CDXL, 6 bit planes, 64 colours (written byte by byte)", ac="PCM 8-bit, 11 kHz mono",
+             size=(160, 120), data=cdxl_file),
+        dict(name="off_pdv", file="off_pdv.pdv", container="Playdate video (.pdv: Panic's handheld)",
+             vc="PDV, 1-bit pictures in zlib (written byte by byte)", ac="(none)", size=(400, 240), data=pdv_file),
+        dict(name="off_h261", file="off_h261.h261", container="raw H.261 (video calls, ISDN video phones)",
+             vc="H.261, 30 fps (its picture clock)", ac="(none)", size=(352, 288),
+             args=v(352, 288, rate=30) + ["-c:v", "h261", "-q:v", "8", "-an", "-f", "h261"]),
+        dict(name="off_h263", file="off_h263.h263", container="raw H.263 (video calls, old phones)",
+             # CIF in baseline H.263 has 12:11 pixels, so it shows 384x288 (4:3)
+             vc="H.263, CIF, 30 fps (its picture clock)", ac="(none)", size=(384, 288),
+             args=v(352, 288, rate=30) + ["-vf", "setsar=12/11", "-c:v", "h263", "-q:v", "8", "-an", "-f", "h263"]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -3435,6 +3775,36 @@ def offered(g):
         dict(name=f"off_{ext}", dur=TRACKER_SECONDS, file=f"off_{ext}.{ext}",
              container=f"Future Composer 1.3 module (.{ext}, Amiga)", ac="tracker music (libopenmpt)", data=fc_file)
         for ext in ("fc", "fc13", "smod")
+    ] + [
+        # Added 16 December 2026, the twelfth group
+        dict(name="off_svag", file="off_svag.svag", container="Konami PS2 music (.svag: Silent Hill, Metal Gear Solid)",
+             ac="PlayStation ADPCM, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: svag_file(g.SOUND_SECONDS)),
+        dict(name="off_vpk", file="off_vpk.vpk", container="Sony VPK (.vpk: PS2 games' music and voices)",
+             ac="PlayStation ADPCM, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: vpk_file(g.SOUND_SECONDS)),
+        dict(name="off_xvag", file="off_xvag.xvag", container="Sony XVAG (.xvag: PS3 and Vita games' music)",
+             ac="PlayStation ADPCM, 48 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: xvag_file(g.SOUND_SECONDS)),
+        dict(name="off_genh", file="off_genh.genh", container="GENH (.genh: game music rips with a generic header)",
+             ac="PlayStation ADPCM, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: genh_file(g.SOUND_SECONDS)),
+        dict(name="off_musx", file="off_musx.musx", container="Eurocom MUSX (.musx: their PS2 games' music)",
+             ac="PlayStation ADPCM, 32 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: musx_file(g.SOUND_SECONDS)),
+        dict(name="off_mca", file="off_mca.mca", container="Capcom MCA (.mca: 3DS and Switch games, Monster Hunter)",
+             ac="Nintendo DSP ADPCM, 32 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: mca_file(g.SOUND_SECONDS)),
+        dict(name="off_svs", file="off_svs.svs", container="Square SVS (.svs: their PS2 games' music)",
+             ac="PlayStation ADPCM, 48 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: svs_file(g.SOUND_SECONDS)),
+        dict(name="off_g729", file="off_g729.g729", container="raw G.729 (.g729: VoIP phones' and call recorders')",
+             ac="G.729, 8 kHz mono (from the ready-made ACT sample: samples/make_act.py, bcg729)",
+             data=lambda: g729_from_act(g.sample("audio_act.act"))),
+        dict(name="off_aptx", file="off_aptx.aptx", container="raw aptX (.aptx: Bluetooth sound as captured)",
+             ac="aptX, 48 kHz stereo", args=sound() + ["-c:a", "aptx", "-f", "aptx"]),
+        dict(name="off_aptxhd", file="off_aptxhd.aptxhd", container="raw aptX HD (.aptxhd: Bluetooth sound as captured)",
+             ac="aptX HD, 48 kHz stereo", args=sound() + ["-c:a", "aptx_hd", "-f", "aptx_hd"]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)
