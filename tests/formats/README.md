@@ -207,7 +207,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
      0.5 s tone): it is judged from 0.6 s before it, or not late at all.
      A clip so short that no position past that point is read before it
      ends is not judged late, with a warning, nor is one whose every quiet
-     block read there began where a quiet ending may begin (85% of its
+     block read there began where a quiet ending may begin (87% of its
      sound, below): of a 0.4 s file the decoder can be there already. Measured in Ubuntu 26.04
      Docker on 16 December 2026, against the check before it:
 
@@ -236,13 +236,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      passed. So once a clip is heard late, the check reads the block
      decoded last on every round to the end, and keeps the run of reads
      after the last heard one that were all silent or flat. If that silent
-     end began before 85% of the clip's sound (`SOUND_TO_END`; of a file
+     end began before 87% of the clip's sound (`SOUND_TO_END`; of a file
      cut short, that share of its own bar), with two reads or more, the
      clip fails: its sound "stopped before the end". Where it began is
      told by the samples decoded, not by the position it was read at (see
-     below: until 16 December 2026 by the position, which the decoder runs
-     ahead of). A clip
-     whose sound ends early by design (`sound_ends`) is judged from 0.6 s
+     below; at first it was told by the position, from 85% of the clip).
+     A clip whose sound ends early by design (`sound_ends`) is judged from 0.6 s
      before that end, as above. A file whose sound fades to silence at 70%
      and then holds silence to its end fails like a lost one: nothing in
      the sound tells the two apart, so such a sample would name its
@@ -278,26 +277,29 @@ same scripts run on the owner's own computers (see "Run it yourself").
      pass. So each block read also says where in the sound it ends (the
      samples decoded to it, over the rate), and the silent end is placed
      between the last block heard and the first quiet one after it, read
-     every 10 ms near the line. Measured in Ubuntu 26.04 Docker, 18 lanes,
-     on 4 cores and held to 2, against where each file's sound truly ends
-     (its last sample above -60 dB, decoded by FFmpeg):
+     every 10 ms near the line (not while a video's late frames are due).
+     The line is 87% of the clip's sound: at 85%, an Opus copy silenced
+     from 75%, whose encoder carries its sound to 83%, passed once on 2
+     cores. Measured in Ubuntu 26.04 Docker, 18 lanes, on 4 cores and held
+     to 2, against where each file's sound truly ends (its last sample
+     above -60 dB, decoded by FFmpeg):
 
      | Files (WAV, 8-bit, mu-law WAV, IMA ADPCM, MP3, AAC, Opus, FLAC, Vorbis, AC-3, ALAC, WavPack, MP2, WMA) | 4 cores | 2 cores |
      |---|---|---|
      | 168 lost copies: silenced from 70, 75 and 80%, or turned down 60 dB from 75% (1 and 3 s, and 2 and 10 s in six types), zeros from 75 and 83% of the bytes | all fail | all fail |
-     | Good 1 and 3 s files quiet from 88, 90 and 92% (84) | all pass | all pass |
+     | Good 1 and 3 s files quiet from 90 and 92% (56) | all pass | all pass |
+     | Good 3 s files quiet from 88% (14) | all pass | all pass |
+     | Good 1 s files quiet from 88% (14), at the line | 13 pass | 10 pass |
      | The other good files of the check before (262: pauses, fades, -55 dB, bursts, 0.4 s, 10 s) | all but the 13 1 s bursts | all but the 13 1 s bursts |
      | 16 videos (H.264 with AAC, VP9 with Opus; 2 and 10 s): 8 silenced from 70 and 80%, 8 good | as they should | as they should |
-     | Where the silent end was placed, against where the sound truly ends | within 0.031 s | within 0.047 s |
-     | The clips and controls themselves (two runs each) | all 466 | all 466 |
+     | Where the silent end was placed, against where the sound truly ends (ends that hover at -60 dB aside) | within 0.031 s | within 0.047 s |
+     | The clips and controls themselves | all 466 | all 466, but one run in which a video's picture output failed to start |
 
-     Every verdict was the true one. The 1 s "bursts" files, whose last
-     burst ends at 80%, fail, as their sound is lost from there. An Opus
-     file silenced from 75% decodes sound to 84% of it (its encoder), and
-     is judged by that. Of the samples, none has a silent end before 97%
-     of its length but MIDI (by design). The lanes took 84 and 88 s
-     against 83 and 86 s for the check before it, runs alternated (4
-     cores);
+     The 1 s "bursts" files, whose last burst ends at 80%, fail, as their
+     sound is lost from there. Of the samples, none has a silent end
+     before 97% of its length but MIDI (by design). The lanes took
+     85-88 s against 83-86 s for the check before it, runs alternated
+     (4 cores), and 148-168 s against 149-160 s held to 2 cores;
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround

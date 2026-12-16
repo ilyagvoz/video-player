@@ -1464,10 +1464,11 @@ def check_sound_end():
            "0.1 s": end({"duration": 0.1}, PLAYED_BAR),
            "2 s cut short (bar 30%)": end({"duration": 2.0}, 0.3),
            "MIDI (3 s, its sound ends at 2 s)": end({"duration": 3.0, "sound_ends": 2.0}, PLAYED_BAR)}
-    want = {"3 s": 2.55, "60 s": 51.0, "1 s": 0.85, "0.4 s": 0.25, "0.1 s": None,
+    want = {"3 s": 2.61, "60 s": 52.2, "1 s": 0.85, "0.4 s": 0.25, "0.1 s": None,
             "2 s cut short (bar 30%)": 0.65, "MIDI (3 s, its sound ends at 2 s)": 1.4}
-    expect("a silent end may begin from 85% of the clip on (2.55 s of 3, 51 s of 60, 0.85 s of 1), of a "
-           "short one from 0.15 s before its end (0.25 s of 0.4; none for 0.1 s), of a file cut short that "
+    expect("a silent end may begin from 87% of the clip on (2.61 s of 3, 52.2 s of 60), of a "
+           "short one, by the position, from 0.15 s before its end (0.85 s of 1, 0.25 s of 0.4; none for "
+           "0.1 s), of a file cut short that "
            "share of its own bar, and of one whose sound ends by design from 0.6 s before that end",
            all((got[k] is None) == (want[k] is None) and (want[k] is None or abs(got[k] - want[k]) < 1e-9)
                for k in want), repr(got))
@@ -1483,12 +1484,12 @@ def check_sound_end():
             wrong.append(f"{e['name']}: late from {late}, end from {at}")
     expect("for every clip judged late, its silent end is judged from no earlier than its late sound",
            not wrong, "; ".join(wrong))
-    base = {"late_at": 1.8, "end_at": 2.55, "duration": 3.0, "played": 2.85, "late_heard_at": 1.85,
+    base = {"late_at": 1.8, "end_at": 2.61, "duration": 3.0, "played": 2.85, "late_heard_at": 1.85,
             "late_last_heard": 2.05, "end_loudest": float("-inf")}
     cases = {"silent from 2.1 s, 20 reads": {"end_quiet": 2.1, "end_reads": 20},
              "silent from 2.1 s, one read": {"end_quiet": 2.1, "end_reads": 1},
-             "silent from 2.6 s, 8 reads": {"end_quiet": 2.6, "end_reads": 8},
-             "silent from 2.55 s, 8 reads": {"end_quiet": 2.55, "end_reads": 8},
+             "silent from 2.65 s, 8 reads": {"end_quiet": 2.65, "end_reads": 8},
+             "silent from 2.61 s, 8 reads": {"end_quiet": 2.61, "end_reads": 8},
              "flat from 2.4 s": {"end_quiet": 2.4, "end_reads": 12, "end_loudest": -0.2, "end_flat": 12},
              "-65 dB from 2.4 s": {"end_quiet": 2.4, "end_reads": 12, "end_loudest": -65.0},
              "never heard late": {"late_heard_at": None, "end_quiet": 2.1, "end_reads": 20},
@@ -1497,50 +1498,51 @@ def check_sound_end():
     for name, extra in cases.items():
         problems = play_clips.end_silence_problems(dict(base, **extra))
         verdicts[name] = problems[0].split(";")[1].strip()[:12] if problems else None
-    expect("a silent end from before 2.55 s of a 3 s clip, of two reads or more, fails, saying how "
-           "(zeros, flat, too faint); one read, one from 2.55 s on, a clip never heard late (the rule "
+    expect("a silent end from before 2.61 s of a 3 s clip, of two reads or more, fails, saying how "
+           "(zeros, flat, too faint); one read, one from 2.61 s on, a clip never heard late (the rule "
            "before this one says why) and a clip heard to the end don't",
            verdicts == {"silent from 2.1 s, 20 reads": "20 reads) ev", "silent from 2.1 s, one read": None,
-                        "silent from 2.6 s, 8 reads": None, "silent from 2.55 s, 8 reads": None,
+                        "silent from 2.65 s, 8 reads": None, "silent from 2.61 s, 8 reads": None,
                         "flat from 2.4 s": "12 reads) it", "-65 dB from 2.4 s": "12 reads) it",
                         "never heard late": None, "heard to the end": None}, repr(verdicts))
     # By the time of the sound (decoded_to), where the player says it: the
     # last block heard and the first quiet one after it (each ends there;
     # 512 samples at 44.1 kHz), the decoder seen behind the position by
     # dec_behind. Their position (end_quiet) is then not judged.
-    dec = dict(base, end_line=2.55, dec_block=0.0116, end_reads=8)
+    dec = dict(base, end_line=2.61, dec_block=0.0116, end_reads=8)
     cases = {"heard to 2.42 s, quiet by 2.45 s": {"late_last_heard_dec": 2.42, "end_quiet_dec": 2.45,
                                                   "end_quiet": 2.3},
              "heard to 2.72 s, quiet by 2.75 s, read from 2.5 s on": {"late_last_heard_dec": 2.72,
                                                                       "end_quiet_dec": 2.75, "end_quiet": 2.5},
-             "heard to 2.5 s, quiet by 2.66 s": {"late_last_heard_dec": 2.5, "end_quiet_dec": 2.66, "end_quiet": 2.4},
-             "heard to 2.47 s, quiet by 2.5 s, sound 0.15 s behind": {"late_last_heard_dec": 2.47,
-                                                                     "end_quiet_dec": 2.5, "end_quiet": 2.4,
-                                                                     "dec_behind": 0.15},
+             "heard to 2.56 s, quiet by 2.72 s": {"late_last_heard_dec": 2.56, "end_quiet_dec": 2.72,
+                                                  "end_quiet": 2.4},
+             "heard to 2.47 s, quiet by 2.5 s, sound 0.2 s behind": {"late_last_heard_dec": 2.47,
+                                                                    "end_quiet_dec": 2.5, "end_quiet": 2.4,
+                                                                    "dec_behind": 0.2},
              "heard to 2.42 s, quiet by 2.45 s, one read": {"late_last_heard_dec": 2.42, "end_quiet_dec": 2.45,
                                                             "end_quiet": 2.3, "end_reads": 1}}
     verdicts = {name: bool(play_clips.end_silence_problems(dict(dec, **extra))) for name, extra in cases.items()}
-    expect("judged by the time of the sound, a silent end that began before 2.55 s of a 3 s clip (the middle of "
+    expect("judged by the time of the sound, a silent end that began before 2.61 s of a 3 s clip (the middle of "
            "the last heard block and the first quiet one) fails, wherever it was read; one from after it passes, "
            "also read at a position before it, and so does one the player's sound is seen behind by; one read "
            "doesn't count",
            verdicts == {"heard to 2.42 s, quiet by 2.45 s": True,
                         "heard to 2.72 s, quiet by 2.75 s, read from 2.5 s on": False,
-                        "heard to 2.5 s, quiet by 2.66 s": False,
-                        "heard to 2.47 s, quiet by 2.5 s, sound 0.15 s behind": False,
+                        "heard to 2.56 s, quiet by 2.72 s": False,
+                        "heard to 2.47 s, quiet by 2.5 s, sound 0.2 s behind": False,
                         "heard to 2.42 s, quiet by 2.45 s, one read": False}, repr(verdicts))
     said = play_clips.end_silence_problems(dict(dec, late_last_heard_dec=2.42, end_quiet_dec=2.45, end_quiet=2.3))
     expect("... saying where in the sound it went silent",
            len(said) == 1 and "silent from about 2.42 s of its sound" in said[0], repr(said))
-    late = {"quiet block from 2.6 s": play_clips.past_end_line({"end_line": 2.55, "dec_block": 0.0116}, 2.62),
-            "quiet block from 2.5 s": play_clips.past_end_line({"end_line": 2.55, "dec_block": 0.0116}, 2.51),
-            "quiet block from 2.5 s, sound 0.1 s behind":
-                play_clips.past_end_line({"end_line": 2.55, "dec_block": 0.0116, "dec_behind": 0.1}, 2.51),
-            "no time of the sound": play_clips.past_end_line({"end_line": 2.55}, None)}
-    expect("a quiet block read late that began where a quiet ending may begin (2.55 s of 3) is set apart from "
+    late = {"quiet block from 2.63 s": play_clips.past_end_line({"end_line": 2.61, "dec_block": 0.0116}, 2.64),
+            "quiet block from 2.5 s": play_clips.past_end_line({"end_line": 2.61, "dec_block": 0.0116}, 2.51),
+            "quiet block from 2.5 s, sound 0.15 s behind":
+                play_clips.past_end_line({"end_line": 2.61, "dec_block": 0.0116, "dec_behind": 0.15}, 2.51),
+            "no time of the sound": play_clips.past_end_line({"end_line": 2.61}, None)}
+    expect("a quiet block read late that began where a quiet ending may begin (2.61 s of 3) is set apart from "
            "the late sound's reads; one from before it, or with no time of the sound, isn't",
-           late == {"quiet block from 2.6 s": True, "quiet block from 2.5 s": False,
-                    "quiet block from 2.5 s, sound 0.1 s behind": True, "no time of the sound": False}, repr(late))
+           late == {"quiet block from 2.63 s": True, "quiet block from 2.5 s": False,
+                    "quiet block from 2.5 s, sound 0.15 s behind": True, "no time of the sound": False}, repr(late))
     flat = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-0.2, end_flat=12))
     faint = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-65.0))
     expect("... a flat one as flat, a faint one by its level",
@@ -2215,7 +2217,7 @@ def main():
             expect(f"a 3 s file heard late, then silent from {at:g} s to its end, fails: its sound stopped "
                    "before the end (not: went silent late, as it was heard after 1.8 s)",
                    only_silence(r, "its sound stopped before the end: ") and "every sample was zero" in r["problems"][0]
-                   and r.get("late_heard_at") is not None and r.get("end_at") == 2.55
+                   and r.get("late_heard_at") is not None and r.get("end_at") == 2.61
                    and r.get("end_quiet") is not None and abs(r["end_quiet"] - at) < 0.2, show(r))
         r = res["end-flat-80"]
         expect("... and so does one whose sound turns to one flat level from 2.4 s",
@@ -2228,7 +2230,7 @@ def main():
         expect("... but at -55 dB it passes, heard to its end", r["passed"] and r.get("end_quiet") is None, show(r))
         r = res["end-silent-92"]
         expect("a 3 s file silent only from 2.76 s (a quiet ending) passes",
-               r["passed"] and (r.get("end_quiet") or 0) >= 2.55, show(r))
+               r["passed"] and (r.get("end_quiet") or 0) >= 2.61, show(r))
         r = res["end-pause"]
         expect("a 3 s file silent from 2.2 to 2.6 s, then heard again, passes",
                r["passed"] and (r.get("late_last_heard") or 0) >= 2.6, show(r))
@@ -2240,13 +2242,13 @@ def main():
             expect(f"a 1 s file whose last 10% is quiet, its decoder {lead:g} s ahead of the position, passes: "
                    "its silent end is judged by the time of the sound (from about 0.9 s), not by the position "
                    "it was read at",
-                   r["passed"] and r.get("end_line") == 0.85 and r.get("end_quiet_dec") is not None
+                   r["passed"] and r.get("end_line") == 0.87 and r.get("end_quiet_dec") is not None
                    and 0.87 <= (r.get("silent_by", 0) + r.get("heard_after", 0)) / 2 <= 0.93, show(r))
         r = res["short-lost-80"]
         expect("a 1 s file whose sound is lost from 0.8 s fails: its sound stopped before the end, silent by "
-               "0.85 s of the sound",
+               "0.87 s of the sound",
                only_silence(r, "its sound stopped before the end: ") and r.get("silent_by") is not None
-               and r["silent_by"] < 0.85, show(r))
+               and r["silent_by"] < 0.87, show(r))
         r = res["short-lost-80-lead"]
         expect("... and so does one whose decoder is 0.23 s ahead (lost before its late sound is judged, or after)",
                not r["passed"] and r["played"] > 0.9 and len(r["problems"]) == 1

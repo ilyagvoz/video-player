@@ -42,7 +42,7 @@ A clip passes when all of these hold:
     AUDIBLE_PEAK and is not one flat level (LATE_FILTER), so a copy whose
     sound is lost after its first moments fails,
   * its sound is heard to near its end: once heard late, it may not stand
-    silent or flat from before 85% of the clip, by the samples decoded
+    silent or flat from before 87% of the clip, by the samples decoded
     (SOUND_TO_END), to the end of what played (end_silence_problems), so a
     copy whose sound is lost at 70% or 80% of it fails too,
   * for a surround sample that lists each channel's level (the IAMF 5.1
@@ -206,7 +206,7 @@ LATE_UNMEASURED_FAIL = 3
 # its bytes) passed. So the watch reads the block decoded last on every
 # round to the end, and keeps the run of reads, after the last heard one,
 # that were all silent or flat: the sound's silent end. One that began
-# before sound_end_at() (SOUND_TO_END of the clip), with END_QUIET_READS
+# before SOUND_TO_END of the clip (end_line, below), with END_QUIET_READS
 # reads or more, fails: its sound "stopped before the end".
 #
 # Where in the sound: by the samples decoded (decoded_to), not by the
@@ -219,20 +219,25 @@ LATE_UNMEASURED_FAIL = 3
 # first quiet one after it at the end or later; it is judged at the middle
 # of the two (silent_end_from), so the reads, END_READ_GAP apart while the
 # decoder is within END_DENSE of the line (before or after it), place it
-# to within a few hundredths of a second. A decoder seen behind the position read just
-# before (dec_behind: a sound that starts after the picture) moves it on
-# by that much. The line, end_line, is SOUND_TO_END of the clip (of a file
-# cut short, that share of its own bar). Measured in Ubuntu 26.04 Docker,
-# 16 December 2026, 18 lanes, on 4 cores and held to 2, against where the
-# sound of each planted file truly ends (its last sample above
-# AUDIBLE_PEAK, decoded by FFmpeg): the middle was off by at most 0.031 s
-# on 4 cores and 0.047 s on 2, and every verdict was the true one: 1 and 3
-# s files of 14 sound types quiet from 88, 90 and 92% passed, copies
-# silenced or turned down 60 dB from 70-80% (1, 2, 3 and 10 s) failed. An
-# Opus file silenced from 75% decodes sound to 84% of it, by its encoder:
-# judged by that. Of the 458 samples none has a silent end before 97% of
-# its length but the MIDI ones, whose sound ends by design ("sound_ends",
-# which moves the line to the same time as for the rule above).
+# to within a few hundredths of a second. A decoder seen behind the
+# position read just before (dec_behind: a sound that starts after the
+# picture) moves it on by that much. The line, end_line, is SOUND_TO_END of the clip (of a file
+# cut short, that share of its own bar): 87%, where by the position it was
+# 85% (#500). Measured in Ubuntu 26.04 Docker, 16 December 2026, 18 lanes,
+# on 4 cores and held to 2, against where the sound of each planted file
+# truly ends (its last sample above AUDIBLE_PEAK, decoded by FFmpeg): the
+# middle was off by at most 0.031 s on 4 cores and 0.047 s on 2 (but for
+# endings that hover at AUDIBLE_PEAK, where "truly" is moot). Good 1 s
+# files of 14 sound types quiet from 90% were placed from 0.888 s on, and
+# copies lost from 70-80% at 0.853 s at the latest (an Opus copy silenced
+# from 75%, whose sound its encoder carries to 83%): 87% lies between the
+# two, 85% did not (that Opus copy passed once on 2 cores). Every 1 and 3
+# s file quiet from 90 or 92% passed, every copy silenced or turned down
+# 60 dB from 70-80% (1, 2, 3 and 10 s) failed. A 1 s file quiet from 88%
+# lies at the line: some of the 14 failed. Of the 458 samples none has a
+# silent end before 97% of its length but the MIDI ones, whose sound ends
+# by design ("sound_ends", which moves the line to the same time as for
+# the rule above).
 #
 # A file whose sound ends well before its end by design, a fade to silence
 # at 70% and then nothing, fails as a lost one does: nothing tells the two
@@ -240,7 +245,7 @@ LATE_UNMEASURED_FAIL = 3
 # how many samples it decoded (no LATE_COUNT_KEY) is judged by the
 # position, from sound_end_at() on: SOUND_TO_END of the clip, or END_LEAD
 # before its end if that is earlier.
-SOUND_TO_END = 0.85
+SOUND_TO_END = 0.87
 END_LEAD = 0.15
 # A silent end of fewer reads is not judged (one read can be the file's
 # last block, read as the file ends).
@@ -1803,10 +1808,14 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     paused += time.monotonic() - paused_at   # still paused until now
                     ipc.command("set_property", "pause", False)
                 if end_dec is not None and r.get("end_line") is not None \
-                        and abs(end_dec - r["end_line"]) <= END_DENSE:
+                        and abs(end_dec - r["end_line"]) <= END_DENSE \
+                        and base_at is None and later_at is None and further is None:
                     # Near where a quiet ending may begin: the block decoded
                     # last, read again every END_READ_GAP in place of the
-                    # pause between rounds (see SOUND_TO_END).
+                    # pause between rounds (see SOUND_TO_END). Not while a
+                    # frame of the late pair is due: on 2 busy cores the
+                    # reads held its second frame past the end of 1 s
+                    # videos (2 of 466 clips failed so in each of two runs).
                     until = time.monotonic() + 0.03
                     while time.monotonic() < until:
                         time.sleep(END_READ_GAP)
