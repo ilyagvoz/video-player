@@ -16,7 +16,12 @@ each channel's peak in dB, [[name, dB], ...] in FFmpeg's channel order. Once
 made, the whole file is decoded with this FFmpeg and each channel's peak
 measured (astats); a clip off by more than FILE_PEAK_SLACK dB in any channel
 is skipped, so the script fails. That holds a click in the last samples,
-which the player's own level reading can miss (it ends before them).
+which the player's own level reading can miss (it ends before them). Such a
+clip may also name "file_peaks_decoder": the FFmpeg decoder that measure
+needs. An FFmpeg without it (QOA came in FFmpeg 7.0; Ubuntu 24.04 has 6.1,
+where the Windows check under Wine makes its clips) can't measure the file:
+the clip is still made, with "file_peaks_unchecked" in the manifest saying
+why, and a note. The Linux format check's FFmpeg has every one of them.
 
 display_w/display_h are the size the picture should be shown at (after
 rotation and pixel aspect ratio); play_clips.py checks the player's picture
@@ -1641,6 +1646,29 @@ def file_peak_problem(want, got):
     return "decoded whole: " + "; ".join(off) if off else None
 
 
+DECODERS = {}
+
+
+def has_decoder(ffmpeg, name):
+    """Whether this FFmpeg lists decoder `name` (ffmpeg -decoders). True if
+    the list can't be read: the measure then runs, and fails, as before."""
+    if ffmpeg not in DECODERS:
+        have, listing = set(), False
+        try:
+            p = subprocess.run([ffmpeg, "-hide_banner", "-decoders"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=60)
+            lines = p.stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            lines = []
+        for line in lines:
+            if line.strip().startswith("------"):
+                listing = True
+            elif listing and len(line.split()) >= 2:
+                have.add(line.split()[1])
+        DECODERS[ffmpeg] = have
+    return not DECODERS[ffmpeg] or name in DECODERS[ffmpeg]
+
+
 def check_file_peaks(c, out, args, run):
     """Decodes clip `c`'s file `out` whole and returns why its channels'
     peaks are off (see file_peak_problem), or None. A clip that lists
@@ -1727,13 +1755,19 @@ def make_clip(c, args, run):
         if os.path.exists(out):
             os.remove(out)
         return "skip", {"name": c["name"], "reason": reason}
-    if c.get("file_peaks"):
+    unchecked = None
+    if c.get("file_peaks") and c.get("file_peaks_decoder") and not has_decoder(args.ffmpeg, c["file_peaks_decoder"]):
+        unchecked = f"this FFmpeg has no {c['file_peaks_decoder']} decoder to measure its peaks"
+        print(f"note: {c['name']}: made, peaks not measured: {unchecked}")
+    elif c.get("file_peaks"):
         reason = check_file_peaks(c, out, args, run)
         if reason:
             print(f"SKIP {c['name']}: {reason}")
             os.remove(out)
             return "skip", {"name": c["name"], "reason": reason}
     entry = manifest_entry(c, os.path.getsize(out))
+    if unchecked:
+        entry["file_peaks_unchecked"] = unchecked
     print(f"made {c['file']:28s} {os.path.getsize(out) // 1024:6d} KB")
     if c.get("expect") == "refused":
         # Damaged or unplayable on purpose: a test of how the app
