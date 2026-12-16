@@ -1525,6 +1525,47 @@ private slots:
         QVERIFY2(why.contains(QLatin1String("not a video or audio file")), qPrintable(why));
     }
 
+    // The same, while another file was asked for (Next pressed as the list
+    // stopped): mpv gives out its log after its other reports, so its word
+    // on the loop can come after the next file has started. That file is
+    // not the one it speaks of: stopped later, by the person, it is no file
+    // that can't be played.
+    void aPlaylistThatNamesItselfSaysNothingOfTheNextFile()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString self = dir.filePath(QStringLiteral("self.mp4"));
+        QFile f(self);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QVERIFY(f.write("#EXTM3U\nself.mp4\n") > 0);
+        f.close();
+        const QString next = media("clip_30s.mp4");
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle() && player.getMpvProperty(QStringLiteral("idle-active")).toBool(),
+                                 kTimeoutMs);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        player.load(self);
+        player.play();
+        // mpv stops the list and waits, idle; then the next file plays.
+        // Every word of both waits unread, its log last.
+        QTest::qWait(0);
+        QVERIFY(holdmpv::untilIdle(player));
+        player.load(next);
+        QVERIFY(holdmpv::untilPlaying(player, next));
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == next && !player.isIdle(), kTimeoutMs);
+        QTest::qWait(300);   // the log, read by now
+        // Stopped as any file is (Clear): no file that can't be played.
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QTest::qWait(300);
+        for (const QList<QVariant> &args : failed)
+            QVERIFY2(args.at(0).toString() != next, qPrintable(args.at(1).toString()));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+    }
+
     // MIDI is notes, not sound: the app's synthesizer plays them
     // (MidiStream.h) and mpv gets a WAV. Length, seeking and the end of the
     // file work as for any audio file, and everything reported names the

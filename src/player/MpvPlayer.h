@@ -889,6 +889,8 @@ private:
     // A playlist that names itself, or two that name each other: mpv stops
     // it ("Infinite playlist loading loop detected", MPV_EVENT_END_FILE).
     qint64 m_loopEntry = -1;          // the entry mpv said so of, before its end came
+    quint64 m_loopLoads = 0;          // m_nextLoadToken and m_stops when it said so
+    quint64 m_loopStops = 0;
     struct StoppedEnd {
         qint64 entry = -1;
         QString path;

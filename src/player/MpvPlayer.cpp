@@ -4185,8 +4185,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // says that only in its log, and ends the file as stopped, as when
         // another file is asked for; it then waits, idle. The file can't be
         // played, as above. Its log line comes before this end or, read
-        // later, after it (MPV_EVENT_LOG_MESSAGE).
-        if (reason == EndReason::Stop && m_loopEntry >= 0 && m_loopEntry == ef->playlist_entry_id) {
+        // later, after it (MPV_EVENT_LOG_MESSAGE). A stop that came after
+        // another file or a stop was asked for is that ask's.
+        if (reason == EndReason::Stop && m_loopEntry >= 0 && m_loopEntry == ef->playlist_entry_id
+            && m_loopLoads == m_nextLoadToken && m_loopStops == m_stops) {
             reason = EndReason::Error;
             error = MPV_ERROR_UNKNOWN_FORMAT;
         }
@@ -4304,12 +4306,19 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // (MPV_EVENT_END_FILE). mpv hands out its log after its other
         // events: the file's end may have come already, said as a stop and
         // so passed over. It is a file that can't be played, said now.
+        // Else its end is still to come, and is said so then, unless
+        // another file or a stop is asked for first: the file playing now
+        // may be one asked for after the loop, whose start mpv had
+        // reported ahead of this line, and a stop of it is no loop.
         if (std::strcmp(msg->prefix, "cplayer") == 0
             && std::strstr(msg->text, "Infinite playlist loading loop detected")) {
-            if (m_lastStop.entry >= 0 && m_lastStop.entry == m_playingEntry)
+            if (m_lastStop.entry >= 0 && m_lastStop.entry == m_playingEntry) {
                 failLoad(std::exchange(m_lastStop, StoppedEnd{}).path, MPV_ERROR_UNKNOWN_FORMAT);
-            else
+            } else {
                 m_loopEntry = m_playingEntry;
+                m_loopLoads = m_nextLoadToken;
+                m_loopStops = m_stops;
+            }
         }
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
