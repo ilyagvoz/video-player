@@ -4844,6 +4844,135 @@ private slots:
         QVERIFY2(bar->shownMessage().endsWith(QStringLiteral("%1 %").arg(high)), qPrintable(bar->shownMessage()));
     }
 
+    // The second look at #476, the Windows walk of 16 December: M, then
+    // within about 20 ms a click on the volume slider, Ctrl+Up or a turn of
+    // the wheel, left the player muted, as if the second press had come
+    // first: the window took whether to unmute from mpv's last report, and
+    // mpv had not yet reported the mute. Here every press comes before the
+    // window reads any of mpv's reports, as on a busy computer: the sound,
+    // the slider, the bar's words, the button and the menu's tick end as the
+    // last press left them, and none of them says an older state on the way
+    // (mpv's late reports of the presses before, or of the state before
+    // them).
+    void muteAndVolumeFollowTheLastPress_data()
+    {
+        QTest::addColumn<bool>("startMuted");
+        QTest::addColumn<QStringList>("presses");
+        QTest::addColumn<bool>("muted");   // as the last press leaves it
+        QTest::addColumn<int>("level");    // -1: where the slider's click put it
+        const auto row = [](const char *name, bool startMuted, const QStringList &presses, bool muted, int level) {
+            QTest::newRow(name) << startMuted << presses << muted << level;
+        };
+        row("M, Ctrl+Up", false, {"M", "up"}, false, 75);
+        row("M, wheel", false, {"M", "wheel"}, false, 75);
+        row("M, slider", false, {"M", "low"}, false, -1);
+        row("M, M", false, {"M", "M"}, false, 70);
+        row("M, M, M", false, {"M", "M", "M"}, true, 70);
+        row("M, slider, M", false, {"M", "low", "M"}, true, -1);
+        row("muted: slider, M", true, {"high", "M"}, true, -1);
+        row("muted: Ctrl+Up, M", true, {"up", "M"}, true, 75);
+        row("muted: M, Ctrl+Down", true, {"M", "down"}, false, 65);
+        row("Ctrl+Up six times", false, {"up", "up", "up", "up", "up", "up"}, false, 100);
+        row("wheel six times, M", false, {"wheel", "wheel", "wheel", "wheel", "wheel", "wheel", "M"}, true, 100);
+    }
+
+    void muteAndVolumeFollowTheLastPress()
+    {
+        QFETCH(bool, startMuted);
+        QFETCH(QStringList, presses);
+        QFETCH(bool, muted);
+        QFETCH(int, level);
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->showControls();
+        ControlBar *bar = m_window->controls();
+        auto *volume = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QAction *muteAction = nullptr;
+        for (QAction *a : m_window->findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Mute"))
+                muteAction = a;
+        QVERIFY(volume && button && video && muteAction);
+        QTRY_VERIFY(volume->isVisible());
+        m_window->setVolumeLevel(70);
+        QTRY_COMPARE(player->volume(), 70.0);
+        if (startMuted) {
+            QTest::keyClick(m_window.get(), Qt::Key_M);
+            QTRY_VERIFY(player->isMuted());
+            QTRY_VERIFY(muteAction->isChecked());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), 3000);
+        m_window->showControls();
+
+        // Every press, one after another, with none of mpv's reports read
+        // between them: QTest's keys and clicks and this wheel are handled
+        // at once, without the event loop, where those reports are read.
+        const int y = volume->height() / 2;
+        for (const QString &press : std::as_const(presses)) {
+            if (press == QLatin1String("M"))
+                QTest::keyClick(m_window.get(), Qt::Key_M);
+            else if (press == QLatin1String("up"))
+                QTest::keyClick(m_window.get(), Qt::Key_Up, Qt::ControlModifier);
+            else if (press == QLatin1String("down"))
+                QTest::keyClick(m_window.get(), Qt::Key_Down, Qt::ControlModifier);
+            else if (press == QLatin1String("wheel"))
+                systemWheel(video, 120);
+            else if (press == QLatin1String("low"))
+                QTest::mouseClick(volume, Qt::LeftButton, {}, QPoint(volume->width() / 5, y));
+            else if (press == QLatin1String("high"))
+                QTest::mouseClick(volume, Qt::LeftButton, {}, QPoint(volume->width() * 4 / 5, y));
+        }
+        if (level < 0) {
+            level = volume->value();
+            QVERIFY2(level > 0 && level != 70, qPrintable(QString::number(level)));
+        }
+
+        // From the last press on, and while mpv's reports of all of them
+        // come in: what the window shows is what the last press left.
+        const QString words = muted ? QStringLiteral("Muted") : QStringLiteral("Volume %1 %").arg(level);
+        const QString buttonName = muted ? QStringLiteral("Unmute") : QStringLiteral("Mute");
+        QStringList wrong;
+        QCOMPARE(bar->message(), words);
+        const auto look = [&] {
+            const QString seen = QStringLiteral("bar \"%1\", slider %2, button \"%3\", menu %4")
+                                     .arg(bar->message())
+                                     .arg(volume->value())
+                                     .arg(button->accessibleName())
+                                     .arg(muteAction->isChecked() ? "ticked" : "not ticked");
+            const bool right = (bar->message() == words || bar->message().isEmpty())
+                               && volume->value() == level && button->accessibleName() == buttonName
+                               && muteAction->isChecked() == muted;
+            if (!right && (wrong.isEmpty() || wrong.last() != seen))
+                wrong << seen;
+        };
+        look();
+        // First read after the presses, as on a busy computer: mpv's report
+        // of the state before them, sent before it had them.
+        emit player->volumeChanged(70.0);
+        emit player->mutedChanged(startMuted);
+        look();
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 250) {   // mpv reports within milliseconds
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            look();
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("expected %1 at %2 %, saw: %3")
+                                                 .arg(muted ? "muted" : "unmuted")
+                                                 .arg(level)
+                                                 .arg(wrong.join(QStringLiteral("; ")))));
+        // And the sound itself, once mpv has done all it was asked.
+        QTRY_COMPARE(player->isMuted(), muted);
+        QTRY_COMPARE(player->volume(), double(level));
+        QTest::qWait(50);
+        QCOMPARE(player->isMuted(), muted);
+        QCOMPARE(player->volume(), double(level));
+        player->setMuted(false);
+        m_window->setVolumeLevel(100);
+    }
+
     void seekBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});

@@ -3690,11 +3690,13 @@ void MpvPlayer::forgetTimeAfterEnd()
 
 void MpvPlayer::setVolume(double volume)
 {
+    m_volumeAsked = volume;
     setMpvProperty(QStringLiteral("volume"), volume);
 }
 
 void MpvPlayer::setMuted(bool muted)
 {
+    m_muteAsked = muted;
     setMpvProperty(QStringLiteral("mute"), muted);
 }
 

@@ -140,8 +140,19 @@ public:
     /// a burst: a key held down, a drag), and finishSeek() would land it
     /// exactly.
     bool isKeyframeSeek() const { return m_lastSeekWasKeyframe; }
-    double volume() const { return m_volume; }      ///< 0..100 (mpv allows up to 130)
+    /// The level (0..100; mpv allows up to 130) and mute as mpv last
+    /// reported them: a moment after it was asked, and on a busy computer
+    /// later still.
+    double volume() const { return m_volume; }
     bool isMuted() const { return m_muted; }
+    /// The level and mute last asked of mpv (setVolume(), setMuted()), which
+    /// mpv will be at once it has done all it was asked. Until then its
+    /// reports (volume(), isMuted() and their signals) can still tell of an
+    /// earlier ask: a press that follows another within a few milliseconds
+    /// goes by these (M, then at once the volume slider, unmuted only if it
+    /// knew of the M).
+    double volumeAsked() const { return m_volumeAsked; }
+    bool isMuteAsked() const { return m_muteAsked; }
     /// Display size of the current video: aspect ratio corrected and rotated
     /// the way it is shown. Invalid (QSize()) for audio-only files or before a
     /// video frame is decoded.
@@ -921,6 +932,8 @@ private:
     int m_bitSamples = 0;            // ticks that measured something
     double m_volume = 100.0;
     bool m_muted = false;
+    double m_volumeAsked = 100.0;    // mpv's own until asked otherwise
+    bool m_muteAsked = false;
     QSize m_videoSize;
     int m_videoSourceHeight = 0;
     QSize m_videoFrameSize;            // videoFrameSize()
