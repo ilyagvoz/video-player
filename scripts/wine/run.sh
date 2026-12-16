@@ -9,7 +9,10 @@
 #   scripts/wine/run.sh build-wine/build/bin/tst_playlist.exe
 #
 # Plain `wine` there, without those fonts, made the app grow to many GB in
-# its first starts (fonts.sh says why). DISPLAY is yours to set: the checks'
+# its first starts (fonts.sh says why). After plain `wine` starts, this
+# settles Wine's font list on those fonts again first, in up to 5 short Wine
+# sessions, and fails while another Wine program there keeps a session up
+# with another font list. DISPLAY is yours to set: the checks'
 # X server ends with them (Xvfb :93 -screen 0 1920x1080x24 & export DISPLAY=:93).
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
