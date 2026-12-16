@@ -1,0 +1,150 @@
+name: Clips with FFmpeg 9.1
+
+# The owner's own Mac and PC checks make the format test's sample clips
+# (tests/formats/generate_clips.py, without --offered) with FFmpeg 9.1:
+# Homebrew's ffmpeg-full or the copy scripts/local/build-macos.sh builds on
+# the Mac, winget's Gyan.FFmpeg on the PC. Linux CI's "Format playback" makes
+# them with Ubuntu's older FFmpeg, which never showed what 9.1 does
+# differently: on 16 December 2026 four clips failed only with 9.1 (two
+# asked for -top, which FFmpeg 9 refuses; two raw AAC clips came out
+# estimated 0.3 s past their length), found by hand before the owner's run
+# (#462). This check makes those same clips with FFmpeg 9.1 on every change
+# to them, so such a clip fails here, not on the owner's computer:
+#   1. every clip is made (generate_clips.py fails on one FFmpeg refuses);
+#   2. no clip says it is longer than the clip list does by more than the
+#      format test allows (tests/formats/clip_lengths.py, read back with
+#      9.1's own ffprobe, as the app's player reads it).
+# The clips are not played here: Linux CI's "Format playback" plays them.
+#
+# FFmpeg 9.1 is built here from the same source as the Mac's (its version
+# and SHA-256 are read from build-macos.sh), with the same codec libraries,
+# but only the parts the clips use (scripts/ci/clip-ffmpeg.sh), and kept in
+# the cache: a run with it cached makes the clips in about 30 s; one without
+# builds it first. Each part built is the same code as in a whole FFmpeg 9.1:
+# all 236 clips came out byte for byte as a whole 9.1 made them (bar the 53
+# that differ between two runs of the same FFmpeg: random ids), 16 December
+# 2026.
+#
+# Linux only, one job (GitHub bills each job rounded up to a whole minute),
+# within the owner's rule of "never more than 4-5 minutes total per workflow
+# run across all jobs": timeout-minutes 5, and the last step says how much
+# of that was left ("room").
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/formats/generate_clips.py'
+      - 'tests/formats/samples/**'
+      - 'tests/data/**'
+      - 'tests/formats/clip_ffmpeg_parts.py'
+      - 'tests/formats/clip_lengths.py'
+      - 'tests/formats/play_clips.py'
+      - 'scripts/ci/clip-ffmpeg.sh'
+      - 'scripts/ci/apt-install.sh'
+      # the FFmpeg version, source and codec libraries
+      - 'scripts/local/build-macos.sh'
+      - '.github/workflows/clips-ffmpeg9.yml'
+  pull_request:
+    paths:
+      - 'tests/formats/generate_clips.py'
+      - 'tests/formats/samples/**'
+      - 'tests/data/**'
+      - 'tests/formats/clip_ffmpeg_parts.py'
+      - 'tests/formats/clip_lengths.py'
+      - 'tests/formats/play_clips.py'
+      - 'scripts/ci/clip-ffmpeg.sh'
+      - 'scripts/ci/apt-install.sh'
+      # the FFmpeg version, source and codec libraries
+      - 'scripts/local/build-macos.sh'
+      - '.github/workflows/clips-ffmpeg9.yml'
+  workflow_dispatch:
+    inputs:
+      cold:
+        description: >-
+          Start with no FFmpeg 9.1 in the cache (it is built anew), to
+          measure the slowest start; such a run saves nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clips-ffmpeg9-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clips:
+    name: Make the sample clips with FFmpeg 9.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the job's clock
+        run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+
+      # The cache key names what the build is made of: the FFmpeg version
+      # and source (build-macos.sh's pin and codec libraries), the parts the
+      # clips use, the build script, and the runner's system. A new clip
+      # that uses a part not built yet makes a new key, and the build runs
+      # again.
+      - name: Name the FFmpeg 9.1 build
+        id: ffmpeg
+        run: |
+          ver="$(sed -n 's/^CLIP_FFMPEG_VER=\([0-9.]*\).*/\1/p' scripts/local/build-macos.sh)"
+          made_of="$( { grep -E '^CLIP_FFMPEG_(VER|SHA256)=' scripts/local/build-macos.sh
+                        grep -o -- '--enable-lib[a-z0-9]*' scripts/local/build-macos.sh | sort -u
+                        python3 -I tests/formats/clip_ffmpeg_parts.py
+                        cat scripts/ci/clip-ffmpeg.sh; } | sha256sum | cut -c1-16)"
+          echo "FFmpeg $ver for the clips, on $ImageOS $ImageVersion, $(nproc) cores"
+          echo "key=clip-ffmpeg-$ver-$ImageOS-$made_of" >> "$GITHUB_OUTPUT"
+
+      - name: Restore FFmpeg 9.1
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/clip-ffmpeg
+          key: ${{ steps.ffmpeg.outputs.key }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
+
+      - name: Build FFmpeg 9.1 (only when not cached)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci/clip-ffmpeg.sh "$HOME/clip-ffmpeg"
+
+      # Saved at once, so a run that fails later still leaves it for the next.
+      - name: Save FFmpeg 9.1
+        if: steps.cache.outputs.cache-hit != 'true' && !inputs.cold
+        uses: actions/cache/save@v4
+        with:
+          path: ~/clip-ffmpeg
+          key: ${{ steps.ffmpeg.outputs.key }}
+
+      # As build-macos.sh and build-windows.ps1 make them: the base set, no
+      # --offered (Linux CI's format check adds those, with Ubuntu's FFmpeg).
+      - name: Make the clips with FFmpeg 9.1
+        run: |
+          export LD_LIBRARY_PATH="$HOME/clip-ffmpeg/lib"
+          ff="$HOME/clip-ffmpeg/bin/ffmpeg"
+          "$ff" -hide_banner -version | head -n 1
+          python3 -I tests/formats/generate_clips.py --check-encoders --ffmpeg "$ff"
+          start=$SECONDS
+          python3 -I tests/formats/generate_clips.py clips --ffmpeg "$ff" --jobs "$(nproc)" > generate.log 2>&1 || rc=$?
+          grep -E '^(SKIP|error|warning|note)|clips \(|slowest' generate.log || true
+          echo "Made in $((SECONDS - start)) s"
+          if [ "${rc:-0}" -ne 0 ]; then
+            echo "::error::FFmpeg 9.1 could not make every clip (SKIP lines above): the owner's Mac and PC format test would fail the same way."
+            echo "== the whole log"; cat generate.log
+            exit "$rc"
+          fi
+
+      - name: Read each clip's length back with FFmpeg 9.1
+        run: |
+          export LD_LIBRARY_PATH="$HOME/clip-ffmpeg/lib"
+          python3 -I tests/formats/clip_lengths.py clips --ffprobe "$HOME/clip-ffmpeg/bin/ffprobe"
+
+      - name: Time used
+        if: always()
+        run: |
+          used=$(( $(date +%s) - VP_JOB_START ))
+          echo "This job took $used s of its 300: room $((300 - used)) s."
