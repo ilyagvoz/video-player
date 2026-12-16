@@ -283,12 +283,16 @@ QByteArray reframed(QIODevice &file)
     const qint64 size = file.size();
     if (size > kMaxReframeBytes || size < 1024 || !file.seek(0))
         return {};
+    // SP dictation, by its header, before the whole file is read.
+    const QByteArray head = file.read(kCodecAt + 1);
+    const auto *h = reinterpret_cast<const unsigned char *>(head.constData());
+    if (head.size() != kCodecAt + 1 || (h[0] != 2 && h[0] != 3) || std::memcmp(h + 1, "dss", 3) != 0
+        || h[kCodecAt] != kCodecSp || !file.seek(0))
+        return {};
     const QByteArray data = file.read(size);
     if (data.size() != size)
         return {};
     const auto *u = reinterpret_cast<const unsigned char *>(data.constData());
-    if ((u[0] != 2 && u[0] != 3) || std::memcmp(u + 1, "dss", 3) != 0 || u[kCodecAt] != kCodecSp)
-        return {};
     const SpWalk walk{data, u[0] * kBlock};
     if (walk.headerSize > size)
         return {};
