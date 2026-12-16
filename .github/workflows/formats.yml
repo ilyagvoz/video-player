@@ -164,15 +164,15 @@ jobs:
       # v3 and v4 the same day for file types batch 10's (before and after
       # its lanes went from 10 to 14), and to v5 for the trims to that start
       # (VP8 clips on one thread, ccache's depend mode, the build's order:
-      # see the step that makes the clips and builds the app), and to v6 for
-      # file types batch 11's.
+      # see the step that makes the clips and builds the app), and to v6 and
+      # v7 for file types batch 11's (its first cold run met a slow runner).
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-u2604-release-v6-${{ github.sha }}
-          restore-keys: ccache-formats-u2604-release-v6-
+          key: ccache-formats-u2604-release-v7-${{ github.sha }}
+          restore-keys: ccache-formats-u2604-release-v7-
 
       # The clips as an earlier run made them. They are made only from what
       # the key names: the two scripts that make them, the ready-made
@@ -189,7 +189,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v6-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+          key: format-clips-v7-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),

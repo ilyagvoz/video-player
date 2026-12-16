@@ -53,7 +53,7 @@ a desktop), so each workflow keeps a clock from the job's first step:
   stop to 4 min 40 s, as for `ci.yml`. The step prints how long before the
   stop the lanes ended ("room"), and warns under 40 s. To prove the slowest
   start, raise the version in the compiler cache's and the clips' cache
-  names (`-v6` in `formats.yml`): both then start empty.
+  names (`-v7` in `formats.yml`): both then start empty.
 
 Each job's `timeout-minutes` (5 for both) stays the hard cap behind them.
 

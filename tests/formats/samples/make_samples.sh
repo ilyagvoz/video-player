@@ -35,6 +35,8 @@ if [[ ${AUDIO_ONLY:-} != 1 ]]; then
 # H.266 / VVC: Fraunhofer's vvenc (10-bit internally), in MP4 and in MKV.
 ff "${V[@]}" "${A[@]}" -c:v libvvenc -preset faster -qp 40 "${AAC[@]}" -shortest "$out/mp4_vvc_aac.mp4"
 ff "${V[@]}" "${A[@]}" -c:v libvvenc -preset faster -qp 40 -c:a libopus -b:a 48k -shortest "$out/mkv_vvc_opus.mkv"
+# Its picture alone, raw (Annex B), for the offered .266, .vvc and .h266.
+ff -i "$out/mp4_vvc_aac.mp4" -map 0:v -c:v copy -bsf:v vvc_mp4toannexb -f vvc "$out/video_vvc.266"
 
 # APV: the OpenAPV reference encoder, 4:2:2 10-bit, in MP4.
 ff "${V[@]}" "${A[@]}" -pix_fmt yuv422p10le -c:v liboapv -qp 50 "${AAC[@]}" -shortest "$out/mp4_apv_aac.mp4"

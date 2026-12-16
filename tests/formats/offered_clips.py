@@ -3105,13 +3105,13 @@ def offered(g):
              args=v(160, 120) + a(22050) + ["-c:v", "cinepak", "-max_extra_cb_iterations", "0", "-max_strips", "1",
                                            "-min_strips", "1", "-c:a", "pcm_s16be_planar", "-f", "film_cpk"]),
     ] + [
-        # Raw H.266 / VVC under its three names, taken out of the ready-made
-        # VVC sample (samples/README.md: no FFmpeg making these clips has a
-        # VVC encoder)
+        # Raw H.266 / VVC under its three names: the ready-made VVC sample's
+        # picture, taken out of its MP4 once (samples/README.md: no FFmpeg
+        # making these clips has a VVC encoder, and Ubuntu 24.04's 6.1 can't
+        # take it out)
         dict(name=f"off_{ext}", file=f"off_{ext}.{ext}", container=f"raw H.266 / VVC, named .{ext}",
              vc="H.266 / VVC 10-bit (vvenc)", ac="(none)", size=(320, 180),
-             steps=[["ffmpeg", "-i", os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "mp4_vvc_aac.mp4"),
-                     "-map", "0:v", "-c:v", "copy", "-bsf:v", "vvc_mp4toannexb", "-f", "vvc", "{out}"]])
+             data=lambda: g.sample("video_vvc.266"))
         for ext in ("266", "vvc", "h266")
     ]
     audio = [
