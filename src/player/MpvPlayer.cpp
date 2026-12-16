@@ -199,6 +199,10 @@ struct TestHolds
     // mpvtesthooks::holdQueuedUntilADrop(): stops and keep-open changes,
     // each ready to be sent to mpv, in the order the window sent them.
     std::vector<std::function<void()>> sentAtADrop;
+    // holdStopEndsForTests(): whether ends said as stopped wait until mpv
+    // has nothing more to report, and the one waiting.
+    bool holdStopEnds = false;
+    std::optional<std::pair<mpv_event, mpv_event_end_file>> heldStopEnd;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -905,6 +909,11 @@ void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
         return;
     for (; holds.heldRestarts > 0; --holds.heldRestarts)
         onPlaybackRestart();
+}
+
+void MpvPlayer::holdStopEndsForTests(bool hold)
+{
+    g_testHolds[this].holdStopEnds = hold;
 }
 #endif
 
@@ -3822,6 +3831,24 @@ void MpvPlayer::onWakeup()
 {
     while (m_mpv && !m_eventsHeld) {   // held: a file opened ahead (preload())
         const mpv_event *event = mpv_wait_event(m_mpv, 0);
+#ifdef VP_TEST_HOOKS
+        // holdStopEndsForTests(): an end said as stopped is read once mpv
+        // has nothing more to report now, its log included.
+        if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdStopEnds) {
+            if (event->event_id == MPV_EVENT_END_FILE
+                && static_cast<const mpv_event_end_file *>(event->data)->reason == MPV_END_FILE_REASON_STOP) {
+                held->second.heldStopEnd.emplace(*event, *static_cast<const mpv_event_end_file *>(event->data));
+                continue;
+            }
+            if (event->event_id == MPV_EVENT_NONE && held->second.heldStopEnd) {
+                auto [late, end] = *std::exchange(held->second.heldStopEnd, std::nullopt);
+                late.data = &end;
+                noteQueuedEnds(late);
+                handleEvent(late);
+                continue;
+            }
+        }
+#endif
         if (event->event_id == MPV_EVENT_NONE)
             break;
         noteQueuedEnds(*event);
@@ -4026,6 +4053,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_starting = false;
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_playingEntry = sf->playlist_entry_id;
+        m_loopEntry = -1;   // the last file's (MPV_EVENT_LOG_MESSAGE)
+        m_lastStop = StoppedEnd{};
         resetSeeking();
 #ifdef VP_TEST_HOOKS
         if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
@@ -4150,6 +4179,18 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             reason = EndReason::Error;
             error = MPV_ERROR_UNKNOWN_FORMAT;
         }
+        // A playlist that names itself (a text list under a media name, or
+        // two that name each other): mpv plays the file named in its place,
+        // finds the same list again, and stops it as an endless loop. It
+        // says that only in its log, and ends the file as stopped, as when
+        // another file is asked for; it then waits, idle. The file can't be
+        // played, as above. Its log line comes before this end or, read
+        // later, after it (MPV_EVENT_LOG_MESSAGE).
+        if (reason == EndReason::Stop && m_loopEntry >= 0 && m_loopEntry == ef->playlist_entry_id) {
+            reason = EndReason::Error;
+            error = MPV_ERROR_UNKNOWN_FORMAT;
+        }
+        m_loopEntry = -1;
         // mpv flags a video whose audio device could not be opened as an
         // error when it ends, although the picture played to the end. That
         // is a device problem, not a file that can't be played. (For an
@@ -4209,6 +4250,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             break;
         }
         m_endedAtEof = reason == EndReason::Eof;
+        m_lastStop = reason == EndReason::Stop ? StoppedEnd{ef->playlist_entry_id, path} : StoppedEnd{};
         emit endOfFile(reason, path);   // position(): where it ended
         forgetTimeAfterEnd();
         break;
@@ -4257,6 +4299,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (std::strstr(msg->text, "Attempting next decoding method")) {
             m_fallbackAt = m_position;
             m_fallbackCheck->start();
+        }
+        // mpv stopped the file it plays as a playlist that names itself
+        // (MPV_EVENT_END_FILE). mpv hands out its log after its other
+        // events: the file's end may have come already, said as a stop and
+        // so passed over. It is a file that can't be played, said now.
+        if (std::strcmp(msg->prefix, "cplayer") == 0
+            && std::strstr(msg->text, "Infinite playlist loading loop detected")) {
+            if (m_lastStop.entry >= 0 && m_lastStop.entry == m_playingEntry)
+                failLoad(std::exchange(m_lastStop, StoppedEnd{}).path, MPV_ERROR_UNKNOWN_FORMAT);
+            else
+                m_loopEntry = m_playingEntry;
         }
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),

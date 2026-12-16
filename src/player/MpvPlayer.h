@@ -272,8 +272,13 @@ public:
     /// Tests: mpv reads on from where it plays, as when a file still being
     /// written has grown past where mpv read it to (readOnFromHere()).
     void readOnFromHereForTests();
-    /// Test builds only: the ten functions above (holdReadAnswersForTests()
-    /// to readOnFromHereForTests()) are compiled only into
+    /// Tests: while held, an end of a file that mpv says was stopped waits,
+    /// unread, until mpv has nothing more to report for now, its log
+    /// included, and is read then: as on a busy computer, where the window
+    /// can read mpv's log lines written before that end ahead of it.
+    void holdStopEndsForTests(bool hold);
+    /// Test builds only: the eleven functions above (holdReadAnswersForTests()
+    /// to holdStopEndsForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -881,6 +886,13 @@ private:
     } m_reopen;
     quint64 m_reopenSerial = 0;
     qint64 m_playingEntry = -1;   // mpv's playlist entry of the file it started last
+    // A playlist that names itself, or two that name each other: mpv stops
+    // it ("Infinite playlist loading loop detected", MPV_EVENT_END_FILE).
+    qint64 m_loopEntry = -1;          // the entry mpv said so of, before its end came
+    struct StoppedEnd {
+        qint64 entry = -1;
+        QString path;
+    } m_lastStop;                     // the last end said as a stop, until the next start
     bool m_waitedSeekGoes = false;      // the seek going now has waited (seekTo())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
