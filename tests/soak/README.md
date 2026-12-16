@@ -92,6 +92,57 @@ resize and fault as it happens; `OUT/summary.json` has the numbers.
   since on Ubuntu 26.04's libmpv that try can freeze the player for good:
   docs/sound-output.md.)
 
+## Under Wine (the Windows build)
+
+The same evening runs against the Windows build, installed in a Wine prefix
+by `scripts/wine/build-and-test.sh` (`--phases install` is enough), with
+`--wine`:
+
+```sh
+W=build-wine   # the build script's work folder
+$W/deps/llvm-mingw-*/bin/x86_64-w64-mingw32-clang -O1 -o /tmp/wine_helper.exe \
+    tests/soak/wine_helper.c -lws2_32 -lpsapi
+export WINEPREFIX=$W/wineprefix WINEARCH=win64 WINEDEBUG=-all \
+    WINEDLLOVERRIDES="mscoree,mshtml=" FONTCONFIG_FILE=$W/fontconfig/fonts.conf
+python3 tests/soak/soak.py --wine --wine-helper /tmp/wine_helper.exe \
+    --app "$W/wineprefix/drive_c/vp-test/Video Player/VideoPlayer.exe" --clips $W/clips \
+    --drop-folder /tmp/soak/drop --drag-source /tmp/drag_source --switches 330 --out /tmp/soak/wine
+```
+
+What differs from a Linux run:
+
+- **mpv's IPC** is a Windows named pipe, which Linux programs can't open.
+  `wine_helper.exe bridge` (run under Wine by the soak) relays it to a TCP
+  port on 127.0.0.1.
+- **Handles.** Wine 9.0 answers 0 to `GetProcessHandleCount`, 0 for private
+  bytes, and 0 GDI and USER objects, for any process. `wine_helper.exe
+  probe` counts the player's handles from the system's handle table
+  instead, which Wine's server keeps right (a test program holding 5,000
+  more events read exactly 5,000 more). They are judged as memory is: a
+  fault when they still rise by more than 0.25 a switch over the last half
+  of a run of 100 switches or more (one handle kept from every fourth file),
+  and by half of that in each of its quarters. GDI and USER objects can't
+  be read under Wine.
+- **Memory and threads** are the Wine process's, from `/proc`, as on Linux.
+  Wine's own "pagefile" figure is its anonymous memory (`RssAnon`): a test
+  program holding 50 MB more read 51 MB more.
+- **Open files are not judged under Wine:** the Wine process holds 4
+  descriptors for each thread and about 20 more (Wine's channels to its
+  server), so they follow the threads. A 330-switch run read 4 x threads +
+  20 in 319 of 330 rows, and the Linux rule called that run's late decoder
+  threads a rise in open files.
+- **The list's end.** The player's "Playing N/M" lines reach no file under
+  Wine (not with `QT_FORCE_STDERR_LOGGING` nor Wine's `debugstr` channel),
+  so when playback stops the soak presses Next, which starts nothing at the
+  list's last file. A file that starts counts as a player stuck mid-list.
+- **Sound** goes through Windows' own output, which Wine hands to the
+  stand-in PulseAudio; mpv's log goes to `OUT/mpv.log`.
+
+`--auto-fit` starts with "Fit Every Video Automatically" turned on: then a
+video may size the window, and each Fit pressed on a playing video must
+change nothing. `--plant-auto-fit` turns it on but judges by Keep my size,
+to see the size rule fire (under Wine: 17 size faults in 40 switches).
+
 ## Does it catch faults?
 
 Faults were planted in local builds and the soak run on them: Fit forced

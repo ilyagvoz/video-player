@@ -18,7 +18,7 @@ import soak  # noqa: E402
 
 
 def run(n=330, leak_kb=0, fd_every=0, thread_every=0, slow_ms=0.0, window_growth_kb=0,
-        files=60, slow_keys_ms=0.0, keys_in_3=1):
+        files=60, slow_keys_ms=0.0, keys_in_3=1, handles=False, handle_every=0, handle_step=0):
     rows = []
     for i in range(1, n + 1):
         warm = 250 * 1024 + 270 * 1024 * (1 - math.exp(-i / 25))
@@ -32,6 +32,12 @@ def run(n=330, leak_kb=0, fd_every=0, thread_every=0, slow_ms=0.0, window_growth
             Threads=17 + (i % 7) + (i // thread_every if thread_every else 0),
             switch_ms=int(80 + 30 * math.sin(i) + slow_ms * i + (slow_keys_ms * i if why == "N" else 0)),
         ))
+        if handles:
+            # Windows handles under Wine: a warm-up from 400 to 700 over the
+            # first 60 switches, then they wander with what plays (a
+            # decoder's threads and events), here by up to 60.
+            rows[-1]["handles"] = int(400 + 300 * (1 - math.exp(-i / 25)) + 60 * abs(math.sin(i * 1.7)) + (i // handle_every if handle_every else 0)
+                                      + (handle_step if i > n * 0.7 else 0))
     return rows
 
 
@@ -78,6 +84,41 @@ class GrowthVerdict(unittest.TestCase):
 
     def test_threads_that_keep_rising_fail(self):
         self.assertEqual(kinds(run(thread_every=30)), ["growth:threads"])
+
+    def test_handles_that_wander_pass(self):
+        self.assertEqual(kinds(run(handles=True)), [])
+
+    def test_handles_kept_from_every_second_file_fail(self):
+        self.assertEqual(kinds(run(handles=True, handle_every=2)), ["growth:handles"])
+        self.assertEqual(kinds(run(n=120, handles=True, handle_every=3)), ["growth:handles"])
+
+    def test_handles_kept_from_one_file_in_ten_pass(self):
+        # Under LEAK_HANDLES_A_SWITCH: the rule's limit, said in README.md.
+        self.assertEqual(kinds(run(handles=True, handle_every=10)), [])
+
+    def test_one_step_up_in_handles_passes(self):
+        self.assertEqual(kinds(run(handles=True, handle_step=200)), [])
+
+    def test_handles_in_a_short_run_say_nothing(self):
+        self.assertEqual(kinds(run(n=90, handles=True, handle_every=1)), [])
+
+    def test_under_wine_open_files_are_left_to_the_handles(self):
+        # Wine's descriptors follow its threads: a run with a decoder's
+        # threads up late reads as open files rising, which they aren't.
+        rows = run(fd_every=20, handles=True)
+        self.assertEqual(kinds(rows), ["growth:open"])
+        self.assertEqual(sorted(f["kind"] + ":" + f["msg"].split()[0]
+                                for f in soak.growth_faults(rows, open_files=False)), [])
+        rows = run(fd_every=20, handles=True, handle_every=2)
+        self.assertEqual(sorted(f["kind"] + ":" + f["msg"].split()[0]
+                                for f in soak.growth_faults(rows, open_files=False)), ["growth:handles"])
+
+    def test_wine_paths(self):
+        self.assertEqual(soak.win_path("/a/b c.mp4"), "Z:\\a\\b c.mp4")
+        self.assertEqual(soak.linux_path("Z:\\a\\b c.mp4"), "/a/b c.mp4")
+        self.assertEqual(soak.linux_path("z:/a/b.mp4"), "/a/b.mp4")
+        self.assertEqual(soak.linux_path("/a/b.mp4"), "/a/b.mp4")
+        self.assertEqual(soak.linux_path("C:\\x.mp4"), "C:\\x.mp4")
 
     def test_switches_that_keep_slowing_fail(self):
         self.assertEqual(kinds(run(slow_ms=2.0)), ["slow:a"])
