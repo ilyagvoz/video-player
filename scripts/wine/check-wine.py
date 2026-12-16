@@ -43,8 +43,14 @@ Phases (in this order; --phases picks some):
   play       play every clip of the format test's manifest with the installed
              app, one start per file as a user would open it: it must quit by
              itself with exit code 0, draw the picture through libmpv's
-             OpenGL renderer and decode the sound; mid-clip a picture of the
-             window must not be black; a text file named .mp4 must fail;
+             OpenGL renderer and decode the sound; its sound, written to a
+             WAV file (mpv's ao=pcm), must peak above -60 dB, and 75% of
+             the clip's length must play (a sound file's WAV that long; a
+             video's first play, by mpv's log, that far), as the Linux
+             format check asks, so a copy cut short or a silent one
+             fails; mid-clip a picture of the
+             window must not be black; a text file named .mp4 must fail,
+             and a WAV of digital silence too;
              a file the manifest marks expect=refused (damaged, empty, MIDI)
              must be refused: exit code 1, quickly, with no picture. The
              manifest must also hold the sample of every other file type the
@@ -526,6 +532,137 @@ def mpv_play_time(text):
     return max(0.0, float(end.group(1)) - float(start.group(1)))
 
 
+def format_check():
+    """tests/formats/play_clips.py, loaded by path: the Linux format check's
+    bar for how much of a file must play (clip_bar) and how loud its sound
+    must get (AUDIBLE_PEAK), so both checks judge a file alike."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "play_clips", os.path.join(REPO, "tests", "formats", "play_clips.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def wav_sound(path):
+    """The sound mpv's ao=pcm wrote: (seconds, peak in dB of full scale, or
+    None for digital silence). Read from the data chunk to the end of the
+    file, so a header whose sizes were never filled in (an app that
+    crashed) still counts what was written. Raises ValueError for a file
+    that isn't such a WAV."""
+    import array
+    import math
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise ValueError("not a WAV file")
+    at, fmt, body = 12, None, None
+    while at + 8 <= len(data):
+        cid, size = data[at:at + 4], struct.unpack("<I", data[at + 4:at + 8])[0]
+        if cid == b"fmt ":
+            fmt = data[at + 8:at + 8 + size]
+        elif cid == b"data":
+            body = data[at + 8:]
+            break
+        at += 8 + size + (size & 1)
+    if fmt is None or body is None:
+        raise ValueError("no fmt or data chunk")
+    tag, channels, rate, _, align, bits = struct.unpack("<HHIIHH", fmt[:16])
+    if tag == 0xFFFE and len(fmt) >= 26:
+        tag = struct.unpack("<H", fmt[24:26])[0]   # WAVE_FORMAT_EXTENSIBLE: its sub-format
+    if not rate or not align:
+        raise ValueError("no sample rate or frame size")
+    body = body[:len(body) - len(body) % align]
+    seconds = len(body) / align / rate
+    # mpv writes the sample formats it plays in: unsigned 8-bit (an 8-bit
+    # PCM file's own), signed 16, 32 and 64-bit, float and double.
+    kinds = {(3, 32): ("f", 1.0, 0), (3, 64): ("d", 1.0, 0), (1, 8): ("B", 128.0, 128),
+             (1, 16): ("h", 32768.0, 0), (1, 32): ("i", 2147483648.0, 0), (1, 64): ("q", 2.0 ** 63, 0)}
+    if (tag, bits) not in kinds:
+        raise ValueError(f"sample format {tag}/{bits} bits, not one mpv writes")
+    code, full, zero = kinds[(tag, bits)]
+    samples = array.array(code)
+    samples.frombytes(body)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    loudest = max((abs(max(samples) - zero), abs(min(samples) - zero))) if samples else 0
+    peak = 20 * math.log10(loudest / full) if loudest > 0 else None
+    return seconds, peak
+
+
+def sound_problems(r, clip, wav, judge_length):
+    """What is wrong with the sound the app wrote (empty: fine). It must
+    peak above the Linux format check's AUDIBLE_PEAK (-60 dB) and, with
+    judge_length, last at least that check's share of the clip's length
+    (play_clips.clip_bar: 75%, or a file cut short's own lower share).
+    A video file's sound isn't timed here: it plays twice (loop-file=1),
+    and how far a second play gets after a seek back to the start differs
+    between containers (NSV and THP end at once, a damaged MPEG-TS starts
+    again past its gap), so its length is judged from the picture instead
+    (video_play_problems). Sets r["sound_seconds"], r["sound_peak"]."""
+    fc = format_check()
+    if not os.path.exists(wav):
+        return ["the app wrote no sound (ao=pcm made no file)"]
+    try:
+        seconds, peak = wav_sound(wav)
+    except (OSError, ValueError) as e:
+        return [f"the sound file can't be read: {e}"]
+    r["sound_seconds"] = round(seconds, 2)
+    r["sound_peak"] = None if peak is None else round(peak, 1)
+    problems = []
+    bar = fc.clip_bar(clip, fc.PLAYED_BAR)
+    if judge_length and seconds < bar * float(clip.get("duration") or 0):
+        problems.append(f"only {seconds:.2f} s of sound played, less than {bar:.0%} of "
+                        f"{float(clip.get('duration') or 0):g} s")
+    if peak is None or peak <= fc.AUDIBLE_PEAK:
+        problems.append("its sound is silent: peak " + ("-inf" if peak is None else f"{peak:.1f}")
+                        + f" dB, not above {fc.AUDIBLE_PEAK:g} dB")
+    if not problems:
+        os.remove(wav)   # up to a few MB each: only a failing file's is kept, to listen to
+    return problems
+
+
+def video_play_end(text):
+    """How far into the file the picture got on its first play, in seconds,
+    by mpv's own log: where playback started (its first "playback restart
+    complete @ <position>", above 0 for a file whose first picture comes
+    late, as one cut from the middle of a stream does), plus the time from
+    "Starting playback" to the picture's first end ("video EOF", or the
+    video filters' "filter output EOF", whichever comes first). With a
+    picture to keep time with, mpv plays in real time, so the time it took
+    is how much it showed. None if the log has no start or no end."""
+    start = re.search(r"\[\s*([\d.]+)\]\[\w\]\[cplayer\] Starting playback", text)
+    if not start:
+        return None
+    t0 = float(start.group(1))
+    at = re.search(r"\[cplayer\] playback restart complete @ (-?[\d.]+)", text[start.end():])
+    for m in re.finditer(r"\[\s*([\d.]+)\]\[\w\]\[(?:cplayer\] video EOF|vf\] filter output EOF)", text):
+        if float(m.group(1)) >= t0:
+            return max(0.0, float(at.group(1)) if at else 0.0) + float(m.group(1)) - t0
+    return None
+
+
+def video_play_problems(r, clip, text):
+    """A video file's picture must play on to the Linux format check's
+    share of its length (play_clips.clip_bar), as its sound must for a
+    file with no picture: a copy cut short at half its length reaches its
+    end at half. One-frame files have no length to judge. Sets
+    r["video_played"]."""
+    if clip.get("one_frame"):
+        return []
+    fc = format_check()
+    dur = float(clip.get("duration") or 0)
+    end = video_play_end(text)
+    r["video_played"] = None if end is None else round(end, 2)
+    if end is None:
+        return ["mpv's log shows no end to the picture's first play"]
+    bar = fc.clip_bar(clip, fc.PLAYED_BAR)
+    if end < bar * dur:
+        return [f"only {end:.2f} s of the video played, less than {bar:.0%} of {dur:g} s"]
+    return []
+
+
 def play_one(a, exe, clip, clips_dir, outdir):
     name = clip["name"]
     path = os.path.join(clips_dir, clip["file"])
@@ -540,9 +677,21 @@ def play_one(a, exe, clip, clips_dir, outdir):
     refused = clip.get("expect") == "refused"
     is_video = clip.get("kind") == "video"
     has_audio = (clip.get("audio_codec") or "(none)") not in ("(none)", "\u2014", "-")
+    # The sound goes to a WAV file (ao=pcm), not to a sound card, which
+    # Wine here hasn't: how long it is and how loud tell that the file
+    # played to its end with sound, as the Linux format check's measures
+    # do. With ao=null, an exit code of 0 and mpv's "AO:" line were all
+    # there was to see, and a copy cut short at half its length, or one
+    # whose sound was silent, passed (the batch 11 look, December 2026).
+    # mpv writes it as fast as it decodes when there is no picture to keep
+    # time with, so a sound file takes less than its length here.
+    wav = os.path.join(outdir, "sound", name + ".wav")
+    if os.path.exists(wav):
+        os.remove(wav)
+    sound_opts = (["ao=pcm", "ao-pcm-file=" + winpath(wav)] if has_audio else ["ao=null"])
     # Video files play twice (loop-file=1), so the window can be photographed
     # while it shows the picture: Wine starts slower than Windows.
-    opts = ["ao=null", "log-file=" + winpath(mpvlog)] + (["loop-file=1"] if is_video else []) + a.mpv_option
+    opts = sound_opts + ["log-file=" + winpath(mpvlog)] + (["loop-file=1"] if is_video else []) + a.mpv_option
     args = ["wine", exe, "--exit-on-end"]
     for o in opts:
         args += ["--mpv-option", o]
@@ -606,7 +755,7 @@ def play_one(a, exe, clip, clips_dir, outdir):
          "problems": []}
     m = re.search(r"VO: \[libmpv\] (\d+x\d+ \S+)", text)
     r["vo"] = m.group(1) if m else None
-    m = re.search(r"AO: \[null\] (.+)", text)
+    m = re.search(r"AO: \[(?:null|pcm)\] (.+)", text)
     r["ao"] = m.group(1).strip() if m else None
     if refused:
         return refused_verdict(r, clip, text, secs)
@@ -620,6 +769,10 @@ def play_one(a, exe, clip, clips_dir, outdir):
         r["problems"].append("no picture through libmpv's OpenGL renderer")
     if has_audio and not r["ao"]:
         r["problems"].append("no sound decoded")
+    if has_audio and rc != "timeout":
+        r["problems"] += sound_problems(r, clip, wav, judge_length=not is_video)
+    if is_video and rc != "timeout":
+        r["problems"] += video_play_problems(r, clip, text)
     if is_video:
         if no_grab and (not picture or "error" in picture):
             r["problems"].append(f"no picture of the window taken while it played: {no_grab}")
@@ -640,6 +793,10 @@ def play_one(a, exe, clip, clips_dir, outdir):
     if clip.get("control") == "black":
         # the app must play it normally: only the picture check may object
         r["passed"] = bool(r["problems"]) and all("black or flat" in x for x in r["problems"])
+        return r
+    if clip.get("control") == "silent":
+        # it plays to its end, decoded: only its sound's level may object
+        r["passed"] = bool(r["problems"]) and all("is silent" in x for x in r["problems"])
         return r
     r["passed"] = not r["problems"]
     return r
@@ -698,11 +855,14 @@ def clips_to_play(manifest, offered, only=None, no_offered=False):
     offered type's sample (offered_names()). With `only`, just those names,
     and nothing counts as missing; with no_offered, none of the offered
     samples, and none missing either."""
-    # The silent control (a WAV of digital silence) must fail the format
-    # check's sound level measure (tests/formats/play_clips.py,
-    # LEVEL_FILTER), which this check doesn't take: here it would play and
-    # pass, which for a control would read as "failed as expected".
-    clips = [c for c in manifest["clips"] + manifest.get("controls", []) if c.get("control") != "silent"]
+    # The silent control (a WAV of digital silence) is played too: it must
+    # fail by its sound's level, which play_one measures from what the app
+    # wrote (sound_problems). The still one (colour bars that never change)
+    # must fail the Linux format check's test that the picture moves
+    # (tests/formats/play_clips.py, MOVE_GAP), which this check doesn't
+    # take: here it would play and pass, which for a control would read as
+    # "failed as expected".
+    clips = [c for c in manifest["clips"] + manifest.get("controls", []) if c.get("control") != "still"]
     offered = set(offered)
     if no_offered:
         clips = [c for c in clips if not (c.get("offered") or c["name"] in offered)]
@@ -721,7 +881,7 @@ def phase_play(a):
     exe = prefix_path(INSTALL_DIR_WIN + r"\VideoPlayer.exe")
     manifest = json.load(open(os.path.join(a.clips, "manifest.json")))
     outdir = os.path.join(a.out, "play")
-    for sub in ("logs", "window"):
+    for sub in ("logs", "window", "sound"):
         os.makedirs(os.path.join(outdir, sub), exist_ok=True)
     offered = offered_names()
     clips, missing = clips_to_play(manifest, offered, a.only, a.no_offered)
@@ -751,6 +911,11 @@ def phase_play(a):
         detail = f"exit {r['exit']}, {r['seconds']} s"
         if r["vo"]:
             detail += f", VO {r['vo']}"
+        if r.get("sound_seconds") is not None:
+            detail += f", sound {r['sound_seconds']:g} s" + (
+                f" peaking at {r['sound_peak']:g} dB" if r.get("sound_peak") is not None else ", silent")
+        if r.get("video_played") is not None:
+            detail += f", video to {r['video_played']:g} s"
         if pic and "nonblack" in pic:
             detail += f", window {pic['size'][0]}x{pic['size'][1]} {int(pic['nonblack'] * 100)}% lit"
             if r["picture_tries"] > 1:

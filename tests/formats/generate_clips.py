@@ -8,7 +8,7 @@ the clips describes each one for play_clips.py:
     {"clips": [{"name", "file", "kind": "video"|"audio", "container",
                 "video_codec", "audio_codec", "display_w", "display_h",
                 "duration", "note"}],
-     "controls": [same fields + "control": "black"|"unplayable"|"silent"],
+     "controls": [same fields + "control": "black"|"unplayable"|"silent"|"still"],
      "skipped": [{"name", "reason"}]}
 
 A clip written byte by byte (offered_clips.py) may also list "file_peaks":
@@ -1400,13 +1400,20 @@ CLIPS = [
 
 # Controls: files that MUST fail, so every run also proves its checks can
 # fail on that machine. play_clips.py counts a control as passed only when it
-# fails for the expected reason ("black", "unplayable" or "silent").
+# fails for the expected reason ("black", "unplayable", "silent" or "still").
 CONTROLS = [
     dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
          vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
          args=["-f", "lavfi", "-i", "color=c=black:size=640x360:rate=25:duration=2"] + asrc() + X264 + AAC),
     dict(name="control_not_media", file="control_not_media.mp4", container="(text file named .mp4)",
          vc="—", ac="—", expect="unplayable", text="This is not a video file.\n"),
+    # Plays to its end, with sound, a bright picture full of contrast, and
+    # the right shape, but its picture never changes (colour bars): it must
+    # be caught by the check that the picture moves (play_clips.py,
+    # MOVE_GAP), as a file whose later pictures were lost is.
+    dict(name="control_still_video", file="control_still_video.mp4", container="MP4",
+         vc="H.264, a picture that never changes", ac="AAC", size=(640, 360), expect="still",
+         args=["-f", "lavfi", "-i", "smptebars=size=640x360:rate=25:duration=2"] + asrc() + X264 + AAC),
     # Plays to its end, decoded, but every sample is zero: it must be
     # caught by the check that the sound can be heard (its peak level).
     dict(name="control_silent_sound", dur=SOUND_SECONDS, file="control_silent_sound.wav", container="WAV",
