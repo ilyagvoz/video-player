@@ -147,6 +147,14 @@ class GrowthVerdict(unittest.TestCase):
         gone = [dict(r, handles=None) if k % 3 else r for k, r in enumerate(rows)]
         self.assertTrue(soak.handles_not_judged(gone)[0].startswith("handles not judged"))
         self.assertEqual(soak.handles_not_judged(gone[:90]), [])   # too short for either anyway
+        # A probe that answers 0 read nothing: a live process holds handles.
+        zero = [dict(r, handles=0) for r in rows]
+        self.assertTrue(soak.handles_not_judged(zero)[0].startswith("handles not judged"))
+        # Handles read in too few switches aren't judged for growth either,
+        # however they climb: the summary says "not judged", not both.
+        climbing = [dict(r, handles=150 + k) if r.get("handles") else r for k, r in enumerate(gone)]
+        self.assertFalse([f for f in soak.growth_faults(climbing, open_files=False)
+                          if f["msg"].startswith("handles")])
 
     def test_ns_own_file_change_is_timed_from_the_key(self):
         # On Linux N's own change follows the key by about 40 ms: it ends
@@ -172,6 +180,19 @@ class GrowthVerdict(unittest.TestCase):
         # A file that couldn't play ends with "error": the list moves on too.
         ev = [(key - 0.1, {"event": "end-file", "reason": "error"})]
         self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.1)
+
+    def test_the_newest_of_two_ends_before_n_counts(self):
+        # Two files ended since the last one the soak saw begin to play (it
+        # can be a file behind): the newest end is the one the person saw.
+        key = 100.0
+        # Two files ended since the last one began to play (the soak a file
+        # behind): the newest end is the one the person saw.
+        ev = [(key - 2.0, {"event": "end-file", "reason": "eof"}),
+              (key - 1.8, {"event": "playback-restart"}),
+              (key - 0.30, {"event": "end-file", "reason": "eof"}),
+              (key - 0.29, {"event": "start-file"}),
+              (key + 0.20, {"event": "playback-restart"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.30)
 
     def test_n_pressed_after_the_next_file_plays_is_its_own_switch(self):
         key = 100.0

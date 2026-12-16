@@ -159,7 +159,7 @@ def moved_on_before_key(events, t_key, slack=0.05):
     reach the soak) and the next file wasn't playing yet at the key; else
     None. N's own change ends the file with reason "stop", which never
     counts, however soon after the key it comes (on Linux about 40 ms)."""
-    for t, e in events:
+    for t, e in reversed(events):   # the newest end: several files may have ended since
         if e.get("event") == "end-file" and e.get("reason") in ("eof", "error") and t <= t_key + slack:
             played = [u for u, f in events if f.get("event") == "playback-restart" and t < u < t_key]
             return None if played else t
@@ -173,7 +173,7 @@ def handles_not_judged(rows):
     rows = [r for r in rows if r.get("VmRSS")]
     if len(rows) < 100:
         return []
-    have = sum(1 for r in rows if r.get("handles") is not None)
+    have = sum(1 for r in rows if r.get("handles"))   # 0: no reading (a live process holds some)
     if have >= 0.9 * len(rows):
         return []
     return ["handles not judged: only %d of %d switches had a handle count (wine_helper.exe probe), "
@@ -211,8 +211,8 @@ def growth_faults(rows, open_files=True):
         a, b = max(r[key] for r in first), max(r[key] for r in last)
         if b > a + 4:
             found.append(dict(kind="growth", msg="%s rose from at most %d to %d" % (name, a, b)))
-    hs = [r["handles"] for r in rows if r.get("handles") is not None]
-    if len(hs) >= 100:
+    hs = [r["handles"] for r in rows if r.get("handles")]
+    if len(hs) >= 100 and len(hs) >= 0.9 * len(rows):   # else handles_not_judged() says so
         hq = len(hs) // 4
         half, r3, r4 = rise(hs[len(hs) // 2:]), rise(hs[2 * hq:3 * hq]), rise(hs[-hq:])
         if half > LEAK_HANDLES_A_SWITCH and min(r3, r4) > LEAK_HANDLES_A_SWITCH / 2:
