@@ -110,8 +110,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-linux-debug-g1-coldprobe2-${{ github.sha }}
-          restore-keys: ccache-linux-debug-g1-coldprobe2-
+          key: ccache-linux-debug-g1-${{ github.sha }}
+          restore-keys: ccache-linux-debug-g1-
 
       # One Debug build for everything: Debug keeps the app's own asserts on,
       # so app_quit_clean catches a crash or assert at exit, and the unit,
