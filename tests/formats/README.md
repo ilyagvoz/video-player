@@ -679,12 +679,12 @@ tested by `tst_playlist` and `app_others_files_folder`). FFmpeg ends every
 ACT file with "Invalid data found when processing input", as its reader
 asks for one more frame at the end: the whole file plays before it.
 
-Added for the twelfth group (16 December 2026): 17 more types offered
+Added for the twelfth group (16 December 2026): 16 more types offered
 (Open dialog, folder reading, "Open with" on Windows and Mac), each with a
 sample here. In Ubuntu 26.04 Docker with 18 lanes on 4 cores, runs
-alternated, the 462 clips and controls played in 85.9 and 87.5 s, against
-87.1 and 83.6 s for the 445 before them, and making every clip took 38.6
-and 37.7 s against 34.6 s. The PlayStation and Nintendo ADPCM encoders
+alternated, the 458 clips and 4 controls played in 89.2 and 85.8 s,
+against 95.8 and 82.6 s for the 442 clips and 4 controls before them, and
+making every clip took 38.8 and 38.4 s against 41.3 and 37.0 s. The PlayStation and Nintendo ADPCM encoders
 here are Python, and the clips' threads take turns at them: they now stop
 trying a frame's shift once it can't beat the best so far, and encode each
 tone once for all the files that hold it (the same bytes, sooner: in one
@@ -704,21 +704,24 @@ them here.
 
 | Audio-only | |
 |---|---|
-| PlayStation ADPCM game music, written byte by byte: Konami's .svag, Sony's .vpk (PS2) and .xvag (PS3, Vita), Square's .svs, Eurocom's .musx, rippers' .genh | Capcom's .mca (3DS, Switch; Nintendo DSP ADPCM, written byte by byte) and Ubisoft's .apm (IMA ADPCM) |
+| PlayStation ADPCM game music, written byte by byte: Konami's .svag, Sony's .vpk (PS2) and .xvag (PS3, Vita), Square's .svs, Eurocom's .musx, rippers' .genh | Capcom's .mca (3DS, Switch; Nintendo DSP ADPCM, written byte by byte) |
 | Raw G.729 (.g729: VoIP call recorders; from the ready-made ACT sample) | Raw aptX and aptX HD (.aptx, .aptxhd: Bluetooth sound as captured) |
 
-Three of these names are other programs' too (Valve's game archives
+Five of these names are other programs' too (Valve's game archives
 .vpk, Minecraft's region files .mca, Aperio's microscope slide scans
-.svs): a folder lists such a file only where its first bytes are the
-media's (`media::headProvesMedia()`; tested by `tst_playlist` and
-`app_others_files_folder`), and as those files often pass 16 MB, it looks
-inside them at any size, as it does a .msf.
+.svs, Finale's scores .musx, other programs' video projects .pdv): a
+folder lists such a file only where its first bytes are the media's, as
+FFmpeg's own readers check them (`media::headProvesMedia()`; tested by
+`tst_playlist` and `app_others_files_folder`), and as those files can
+pass 16 MB, it looks inside them at any size, as it does a .msf.
 
 Tried and left out: IFV (.ifv: CCTV recorders' exports). FFmpeg's reader
 marks no frame as a key frame, and the Windows build's libmpv, with
 hardware decoding, drops up to 96 such frames after it starts: the
 sample played its sound there with no picture, and a real recording would
-lose its first seconds of picture.
+lose its first seconds of picture. Ubisoft's APM (.apm): Linux plays the
+sample right, but the Windows build's libmpv played it about 13 dB low,
+rising over the clip and 0.3 s short, and the cause wasn't found.
 
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,

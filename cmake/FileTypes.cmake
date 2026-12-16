@@ -48,7 +48,7 @@ set(VP_AUDIO_EXTENSIONS
     wave weba wma wsd wv xwm xwma
     ads at3 dtsma
     act adt rtm amf fc fc13 fc14 smod symmod
-    svag vpk xvag svs genh musx mca apm g729 aptx aptxhd
+    svag vpk xvag svs genh musx mca g729 aptx aptxhd
     mid midi kar rmi
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
     pt36 st26 ice dsm imf med psm j2b dmf mt2 mdl ams sfx stp dtm plm)

@@ -3805,8 +3805,6 @@ def offered(g):
              ac="aptX, 48 kHz stereo", args=sound() + ["-c:a", "aptx", "-f", "aptx"]),
         dict(name="off_aptxhd", file="off_aptxhd.aptxhd", container="raw aptX HD (.aptxhd: Bluetooth sound as captured)",
              ac="aptX HD, 48 kHz stereo", args=sound() + ["-c:a", "aptx_hd", "-f", "aptx_hd"]),
-        dict(name="off_apm", file="off_apm.apm", container="Ubisoft APM (.apm: Rayman 2 and other Ubisoft games)",
-             ac="IMA ADPCM (Ubisoft's), 22 kHz stereo", args=sound(22050) + ["-c:a", "adpcm_ima_apm", "-f", "apm"]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

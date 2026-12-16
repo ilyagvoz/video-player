@@ -277,7 +277,8 @@ bool isProvedByItsHead(const QString &suffix)
 {
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
-                                        "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs"};
+                                        "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
+                                        "musx", "pdv"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -432,6 +433,17 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     if (suffix == QLatin1String("svs"))
         return at(head, 0, "SVS\0", 4) && head.size() >= 32
                && (byte(head, 16) | byte(head, 17) | byte(head, 18) | byte(head, 19));
+    // Eurocom's MUSX (FFmpeg's musx.c): "MUSX" and a version it reads (4,
+    // 5, 6, 10 or 201, little-endian at 8). Finale's scores are ZIP files.
+    if (suffix == QLatin1String("musx")) {
+        const quint32 version = byte(head, 8) | (byte(head, 9) << 8) | (byte(head, 10) << 16) | (byte(head, 11) << 24);
+        return at(head, 0, "MUSX") && head.size() >= 12
+               && (version == 4 || version == 5 || version == 6 || version == 10 || version == 201);
+    }
+    // Panic's Playdate video (FFmpeg's pdvdec.c): "Playdate VID". Other
+    // programs' .pdv files (most start "BMDT") have heads of their own.
+    if (suffix == QLatin1String("pdv"))
+        return at(head, 0, "Playdate VID");
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

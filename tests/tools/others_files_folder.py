@@ -93,6 +93,11 @@ STRANGERS = {
     "r.0.0.mca": bytes([0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x03, 0x01]) * 16 + bytes(8064),
     # An Aperio microscope slide scan (a TIFF file).
     "slide.svs": b"II*\x00\x08\x00\x00\x00" + bytes(600),
+    # A Finale score (Finale 2014 and later: a ZIP, its mimetype first).
+    "Prelude in C.musx": b"PK\x03\x04\x14\x00\x00\x00\x00\x00" + bytes(16) + b"mimetype"
+                         + b"application/vnd.makemusic.notation" + bytes(400),
+    # Another program's .pdv: most start "BMDT".
+    "Wedding edit.pdv": b"BMDT\x01\x00\x00\x00" + bytes(600),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

@@ -146,7 +146,7 @@ ENGINES_CANT_PLAY = {}
 # below), dictaphones' ACT, raw AAC as .adt and four more trackers.
 # The twelfth group, on 16 December 2026: games' Sofdec2 film scenes
 # (.usm), recorders' LVF, Amiga CDXL, Playdate video, raw H.261 and H.263,
-# game sound (.svag .vpk .xvag .svs .genh .musx .mca .apm), raw G.729,
+# game sound (.svag .vpk .xvag .svs .genh .musx .mca), raw G.729,
 # aptX and aptX HD, played to the end under Wine and by Ubuntu 26.04's
 # libmpv. For the Mac the FFmpeg pin was read, not built: none of the
 # readers and decoders these use differ between its n8.0 tag and 8.0.1.
@@ -166,7 +166,7 @@ PLAYED_ON_BOTH = set("""
     pt36 st26 ice dsm imf wsd dfpwm rso sbc msbc 722 sf nist pvf rsd qoa
     ads at3 dtsma med psm j2b dmf mt2 mdl ams sfx stp dtm plm
     bik smk thp cpk rec 266 vvc h266 tak ape act adt rtm amf fc fc13 fc14 smod symmod
-    usm lvf cdxl pdv h261 h263 svag vpk xvag svs genh musx mca apm g729 aptx aptxhd
+    usm lvf cdxl pdv h261 h263 svag vpk xvag svs genh musx mca g729 aptx aptxhd
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

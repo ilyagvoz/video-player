@@ -143,10 +143,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         "act", "adt", "rtm", "amf", "fc", "fc13", "fc14", "smod", "symmod",
         // game music and sound: Konami's PS2 .svag, Sony's .vpk (PS2) and
         // .xvag (PS3, Vita), Square's PS2 .svs, rippers' generic header
-        // (.genh), Eurocom's .musx, Capcom's .mca (3DS, Switch), Ubisoft's
-        // .apm; raw G.729 (VoIP call recorders); raw aptX and aptX HD
-        // (Bluetooth sound as captured)
-        "svag", "vpk", "xvag", "svs", "genh", "musx", "mca", "apm", "g729", "aptx", "aptxhd",
+        // (.genh), Eurocom's .musx, Capcom's .mca (3DS, Switch); raw G.729
+        // (VoIP call recorders); raw aptX and aptX HD (Bluetooth sound as
+        // captured)
+        "svag", "vpk", "xvag", "svs", "genh", "musx", "mca", "g729", "aptx", "aptxhd",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -217,7 +217,8 @@ QString baseName(const QString &path);
 // records), .cpk (CRI's game archives), .amf (3D printers' Additive
 // Manufacturing Format), .fc (SELinux's file contexts, among others),
 // .smod (Fortran's submodules), .vpk (Valve's game archives), .mca
-// (Minecraft's region files) and .svs (Aperio's microscope slide scans):
+// (Minecraft's region files), .svs (Aperio's microscope slide scans),
+// .musx (Finale's scores) and .pdv (other programs' video projects):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -227,7 +228,7 @@ const QSet<QString> &sharedExtensions()
                                                          "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso",
                                                          "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
                                                          "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
-                                                         "vpk", "mca", "svs"};   // never destroyed, as above
+                                                         "vpk", "mca", "svs", "musx", "pdv"};   // never destroyed, as above
     return set;
 }
 
@@ -245,12 +246,14 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // little. So too Valve's game archives (.vpk: a game's numbered parts are
 // up to 200 MB each, with no head of their own), Minecraft's region files
 // (.mca, past 16 MB in a big world) and Aperio's slide scans (.svs: a
-// microscope slide is hundreds of megabytes): game sound under those names
-// comes a few files to a folder too.
+// microscope slide is hundreds of megabytes), Finale's scores (.musx: a
+// ZIP that can hold its sounds) and other programs' video projects (.pdv):
+// game sound and Playdate video under those names come a few files to a
+// folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
-           || suffix == QLatin1String("svs");
+           || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that
