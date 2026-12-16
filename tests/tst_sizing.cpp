@@ -2843,6 +2843,12 @@ void TestSizing::nativeMatchesLogicalRounds()
     right.geometry.moveTopLeft(QPoint(1920, 0));
     QVERIFY(nativeMatchesLogical(QRect(1970, 70, 880, 500), QRect(1953, 47, 587, 333), right));
     QVERIFY(!nativeMatchesLogical(QRect(1970, 70, 880, 500), QRect(1313, 47, 587, 333), right));
+    // The top edge alike, on a screen placed below: 70 / 1.5 rounds to 47
+    // from its corner at 1080 (1127), not 1150 / 1.5 from the system's (767).
+    Screen below = at150;
+    below.geometry.moveTopLeft(QPoint(0, 1080));
+    QVERIFY(nativeMatchesLogical(QRect(50, 1150, 880, 500), QRect(33, 1127, 587, 333), below));
+    QVERIFY(!nativeMatchesLogical(QRect(50, 1150, 880, 500), QRect(33, 767, 587, 333), below));
     // At 100 % only the same rectangle.
     const Screen at100 = laptopAt(1.0);
     QVERIFY(nativeMatchesLogical(QRect(50, 70, 880, 500), QRect(50, 70, 880, 500), at100));
