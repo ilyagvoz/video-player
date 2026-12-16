@@ -1632,9 +1632,15 @@ def file_peak_problem(want, got):
 
 def check_file_peaks(c, out, args, run):
     """Decodes clip `c`'s file `out` whole and returns why its channels'
-    peaks are off (see file_peak_problem), or None."""
+    peaks are off (see file_peak_problem), or None. A clip that lists
+    "file_peaks_samples" is measured over that many samples from its start:
+    a format whose padding older FFmpeg plays as sound, and the app's player
+    cuts (DSS dictation, src/player/DssEnd.h)."""
+    stats = "astats=measure_perchannel=Peak_level:measure_overall=none"
+    if c.get("file_peaks_samples"):
+        stats = f"atrim=end_sample={int(c['file_peaks_samples'])}," + stats
     cmd = [args.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "info", "-i", out,
-           "-af", "astats=measure_perchannel=Peak_level:measure_overall=none", "-f", "null", "-"]
+           "-af", stats, "-f", "null", "-"]
     p = run(cmd, c["name"] + " (peaks)")
     if getattr(p, "failure", None):
         return p.failure

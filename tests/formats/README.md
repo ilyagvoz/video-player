@@ -520,6 +520,17 @@ level (a lost, swapped or garbled channel):
 - .dss in SP mode (standard play, Olympus' own codec, 11 kHz), which most
   recorders use.
 
+Both .dss samples (SP, and LP above) fill their last 512-byte block with
+zeros past the last frame, as recorders write whole blocks. FFmpeg 8.0
+and older (the Mac's and Linux's engines) read those zeros as more
+frames: in SP a burst at full scale, 0.2 s of it, in LP 0.15 s of near
+silence. The app's player reads such a file only up to its last frame, as
+the block headers state it (src/player/DssEnd.h), and newer FFmpeg (the
+Windows engine's) stops there anyway. So the SP sample's whole-file check
+measures the frames it states and no more (`file_peaks_samples`), and
+`tst_player` (`aDictationEndsAtItsLastFrame`) plays the same files through
+the app's player and measures every sample.
+
 The .sds sample now ends in silence (its last packet was padded with
 zeros, which this format reads as full scale: a click). Each sample
 written byte by byte lists its channels' levels (`file_peaks`): the

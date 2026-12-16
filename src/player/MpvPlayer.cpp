@@ -3,6 +3,7 @@
 
 #include "player/CloudFiles.h"
 #include "player/DiskLooks.h"
+#include "player/DssEnd.h"
 #include "player/EngineClose.h"
 #include "player/EndPlace.h"
 #include "player/GrowingMatroska.h"
@@ -662,11 +663,14 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     const bool ra1 = realaudio1::registerProtocol(m_mpv);
     const bool ts = tsjoin::registerProtocol(m_mpv);
     const bool growing = growingmkv::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the five, and a file
+    // And Olympus dictation padded past its last frame, so that FFmpeg 8.0
+    // and older end it there, not with a burst (DssEnd.h).
+    const bool dss = dssend::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the six, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these five don't.
-    if (wav && rm && ra1 && ts && growing) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these six don't.
+    if (wav && rm && ra1 && ts && growing && dss) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
@@ -674,7 +678,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     if (!m_localStreams)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
                  "some RealVideo files lose their sound on a skip, old RealAudio files may play nothing, "
-                 "and joined MPEG-TS files show the length of their last piece");
+                 "joined MPEG-TS files show the length of their last piece, and dictation (.dss) may end in "
+                 "a burst");
     // Where mpv itself says a file ended (EndPlace.h): without it, the place
     // the window last read counts (MPV_EVENT_END_FILE).
     m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
