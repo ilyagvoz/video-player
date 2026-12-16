@@ -14,8 +14,9 @@ struct mpv_handle;
 
 /// The app's own streams that some local files are read through so that
 /// they play right: ADPCM WAVs whose header misstates their bytes per
-/// second ("vpwav://", WavHeaderFix.h), RealMedia videos whose RealAudio
-/// 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h), and
+/// second ("vpwav://", WavHeaderFix.h), Olympus dictation padded past its
+/// last frame, read up to that frame ("vpdss://", DssEnd.h), RealMedia
+/// videos whose RealAudio 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h), and
 /// RealAudio's old format, read with no seek ("vpra1://", RealAudio1.h), and
 /// Matroska files still being written, read a whole cluster at a time
 /// ("vpgrowmkv://", GrowingMatroska.h). And RealMedia files with no index,

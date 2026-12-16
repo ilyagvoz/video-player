@@ -1,6 +1,7 @@
 #include "LocalStreams.h"
 
 #include "player/DiskLooks.h"
+#include "player/DssEnd.h"
 #include "player/GrowingMatroska.h"
 #include "player/IamfMix.h"
 #include "player/MatroskaStart.h"
@@ -72,7 +73,8 @@ WeakSuffix weakSuffix(const QString &path)
 // opened as it is without a look inside.
 bool mayGoThroughAStream(const QString &path)
 {
-    return wavfix::isWavFileName(path) || ra144fix::isRealMediaFileName(path) || isMotionJpegFileName(path)
+    return wavfix::isWavFileName(path) || dssend::isDssFileName(path) || ra144fix::isRealMediaFileName(path)
+           || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
@@ -120,6 +122,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     Route route;
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
         route.url = wavfix::streamUrl(path);
+    } else if (dssend::isDssFileName(path) && dssend::soundEndOfFile(path) >= 0) {
+        // Dictation padded past its last frame: read up to that frame, so
+        // that FFmpeg 8.0 and older don't play the padding (DssEnd.h).
+        route.url = dssend::streamUrl(path);
     } else if (ra144fix::isRealMediaFileName(path)) {
         // RealAudio's old format (".ra" 0xfd) can't be seeked in, and a
         // newer mpv's first seek in it lost its sound (RealAudio1.h).

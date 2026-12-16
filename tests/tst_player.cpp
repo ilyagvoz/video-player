@@ -6,6 +6,7 @@
 #include "HoldMpv.h"
 #include "Skip.h"
 #include "player/CloudFiles.h"
+#include "player/DssEnd.h"
 #include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
 #include "player/MediaLength.h"
@@ -582,6 +583,67 @@ bool writeImaAdpcmWav(const QString &path, int seconds, quint32 statedBytesPerSe
 
 // The tone of `pcm` (16-bit mono at 8 kHz) from `from` for `length`
 // seconds, in Hz, by counting rises through zero.
+// A DSS file (Olympus dictation) laid out as recorders write it, for
+// dssend::soundEnd(): the 1024-byte header ("\x02dss", the codec at 0x2A4),
+// then 512-byte blocks of a 6-byte header (byte 0 bit 7: the first frame
+// is swapped; byte 1: where it starts, in 16-bit words; byte 2: how many
+// frames start in the block) and 506 bytes of frames that run on from block
+// to block. SP: `frames` frames (an even number) of 41 bytes, a pair 82
+// bytes, the second one swapped, starting 42 bytes into its pair. LP:
+// `frames` G.723.1 frames, 24 bytes each but every 4th of 20. The rest of
+// the last block is `fill`, unless `wholeBlock` is false (the file ends at
+// the last frame); `emptyBlocks` blocks stating no frame follow. The
+// frames' own bytes are 0x55, whose low bits make a 24-byte LP frame
+// (0x54: 20 bytes). `end`, if given, gets where the last frame ends.
+QByteArray dssFile(int codec, int frames, char fill = 0, bool wholeBlock = true, int emptyBlocks = 0,
+                   qint64 *end = nullptr)
+{
+    QByteArray head(1024, '\0');
+    head[0] = 2;
+    head.replace(1, 3, "dss");
+    head[0x2A4] = char(codec);
+    QByteArray stream;
+    QList<int> starts;
+    for (int k = 0; k < frames; ++k) {
+        if (codec == dssend::kCodecSp) {
+            starts.append(82 * (k / 2) + (k % 2 ? 42 : 0));
+            stream.append(QByteArray(41, '\x55'));
+        } else {
+            // A G.723.1 frame's size is in its first byte's low bits: 00,
+            // 24 bytes (0x54); 01, 20 bytes (0x55).
+            const bool short20 = k % 4 == 3;
+            starts.append(int(stream.size()));
+            stream.append(short20 ? '\x55' : '\x54');
+            stream.append(QByteArray(short20 ? 19 : 23, '\x55'));
+        }
+    }
+    QByteArray body;
+    for (int at = 0; at < stream.size(); at += 506) {
+        const QByteArray piece = stream.mid(at, 506);
+        int first = int(stream.size()) - at, odd = 0, count = 0;
+        for (int k = 0; k < frames; ++k) {
+            if (starts[k] >= at && starts[k] < at + 506 && count++ == 0) {
+                first = starts[k] - at;
+                odd = codec == dssend::kCodecSp ? k % 2 : 0;
+            }
+        }
+        body.append(char(0x80 * odd));
+        body.append(char((6 + first) / 2 - odd));
+        body.append(char(count));
+        body.append(3, '\0');
+        body.append(piece);
+        if (piece.size() < 506 && wholeBlock)
+            body.append(QByteArray(506 - piece.size(), fill));
+    }
+    if (end) {
+        const qint64 last = stream.size() - 1;
+        *end = 1024 + (last / 506) * 512 + 6 + last % 506 + 1;
+    }
+    for (int i = 0; i < emptyBlocks; ++i)
+        body.append(QByteArray(512, '\0'));
+    return head + body;
+}
+
 double toneAt(const std::vector<qint16> &pcm, double from, double length)
 {
     const auto begin = size_t(from * 8000);
@@ -2035,6 +2097,136 @@ private slots:
         QVERIFY(wavfix::isWavFileName(QStringLiteral("/a/MEMO0001.WAV")));
         QVERIFY(wavfix::isWavFileName(QStringLiteral("b.wave")));
         QVERIFY(!wavfix::isWavFileName(QStringLiteral("c.mp3")));
+    }
+
+    // Where a DSS file's sound ends, as its block headers state its last
+    // frame (DssEnd.h): the end of that frame, wherever the file goes on
+    // past it, in zeros as Olympus' software pads it or in 0xFF, or in
+    // blocks that state no frame; no cut where the file ends there, is cut
+    // short, or is not SP or LP dictation.
+    void dssSoundEndIsItsLastStatedFrame()
+    {
+        const auto endOf = [](QByteArray bytes) {
+            QBuffer buffer(&bytes);
+            buffer.open(QIODevice::ReadOnly);
+            const qint64 at = std::min<qint64>(7, bytes.size());
+            buffer.seek(at);
+            const qint64 end = dssend::soundEnd(buffer);
+            return buffer.pos() == at ? end : -2;   // the position is left where it was
+        };
+        qint64 end = 0;
+        // SP, 126 frames, the last block filled with zeros: 5166 bytes of
+        // frames, so it ends 106 bytes into its 11th block, as the format
+        // sample did before it was padded.
+        const QByteArray sp = dssFile(dssend::kCodecSp, 126, 0, true, 0, &end);
+        QCOMPARE(sp.size(), 1024 + 11 * 512);
+        QCOMPARE(end, qint64(1024 + 10 * 512 + 6 + 106));
+        QCOMPARE(endOf(sp), end);
+        QCOMPARE(endOf(dssFile(dssend::kCodecSp, 126, 0, false)), qint64(-1));   // it ends there
+        QCOMPARE(endOf(sp.left(int(end) - 1)), qint64(-1));                     // cut short
+        // 124 frames end 488 bytes into the 10th block (5084 = 10 x 506 +
+        // 24); the last frame is the second of a pair, swapped: 40 bytes.
+        // Two blocks stating no frame after it.
+        const QByteArray trailing = dssFile(dssend::kCodecSp, 124, 0, true, 2, &end);
+        QCOMPARE(endOf(trailing), end);
+        // A frame that ends right at a block's end ends before the next
+        // block's header: 506 x 41 bytes, 22 blocks of frames, 506 frames.
+        const QByteArray atBlockEnd = dssFile(dssend::kCodecSp, 506, 0, true, 1, &end);
+        QCOMPARE(end, qint64(1024 + 41 * 512));
+        QCOMPARE(endOf(atBlockEnd), end);
+        // The last block in the pause form: 0 in byte 2, its count in byte 5.
+        QByteArray paused = sp;
+        paused[1024 + 10 * 512 + 5] = paused[1024 + 10 * 512 + 2];
+        paused[1024 + 10 * 512 + 2] = 0;
+        QCOMPARE(endOf(paused), qint64(1024 + 10 * 512 + 6 + 106));
+        // LP: zeros, as Olympus pads it, and 0xFF, as other files do.
+        const QByteArray lp = dssFile(dssend::kCodecLp, 150, 0, true, 0, &end);
+        QCOMPARE(endOf(lp), end);
+        QCOMPARE(endOf(dssFile(dssend::kCodecLp, 150, '\xff', true, 3)), end);
+        QCOMPARE(endOf(dssFile(dssend::kCodecLp, 150, 0, false)), qint64(-1));
+        // Not dictation it can follow: another codec (1, variable rate SP,
+        // which FFmpeg 8.0 doesn't play), another version, another format.
+        QByteArray other = sp;
+        other[0x2A4] = 1;
+        QCOMPARE(endOf(other), qint64(-1));
+        other = sp;
+        other[0] = 4;
+        QCOMPARE(endOf(other), qint64(-1));
+        QCOMPARE(endOf(QByteArray("RIFF\0\0\0\0WAVE", 12)), qint64(-1));
+        QCOMPARE(endOf(QByteArray()), qint64(-1));
+        QCOMPARE(endOf(sp.left(1024)), qint64(-1));          // a header alone
+        QCOMPARE(endOf(QByteArray(sp.left(1024)) + QByteArray(2048, '\0')), qint64(-1));   // no frame stated
+        QVERIFY(dssend::isDssFileName(QStringLiteral("/rec/DS400012.DSS")));
+        QVERIFY(dssend::isDssFileName(QStringLiteral("memo.dss")));
+        QVERIFY(!dssend::isDssFileName(QStringLiteral("memo.ds2")));
+    }
+
+    // Olympus dictation as recorders write it, its last block filled with
+    // zeros past the last frame (tests/data: dictation_sp.dss in SP mode,
+    // 126 frames; dictation_lp.dss in LP mode). FFmpeg 8.0 and older read
+    // those zeros as more frames: in SP a burst at full scale at the end of
+    // every file (3.20 s of sound peaking at 0.0 dB, for 3.02 s at -12.7 dB,
+    // on FFmpeg 6.1 and 8.0.1), in LP 0.15 s of near silence. Through the
+    // app's player each ends at its last frame, on every FFmpeg
+    // (DssEnd.h). The sound goes to a file (mpv's ao=pcm), as fast as mpv
+    // decodes, and all of it is measured.
+    void aDictationEndsAtItsLastFrame()
+    {
+        struct Case {
+            const char *file;
+            size_t samples;    // its frames': 126 x 264 in SP, 100 x 240 in LP
+            int frame;         // samples a frame
+            double peakDb;     // as the frames decode
+        };
+        for (const Case &c : {Case{"dictation_sp.dss", 126 * 264, 264, -12.7},
+                              Case{"dictation_lp.dss", 100 * 240, 240, -16.7}}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString out = dir.filePath(QStringLiteral("heard.raw"));
+            const QString path = media(c.file);
+            QVERIFY2(dssend::soundEndOfFile(path) > 0, c.file);   // padded, as recorders write it
+
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            // At its own rate (FFmpeg 8.0 says 11025 Hz for SP, newer 11000),
+            // unresampled: each sample heard is one the decoder gave.
+            for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                              {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                              {"audio-channels", "mono"}, {"gapless-audio", "no"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            player.load(path);
+            QVERIFY2(ended.wait(kTimeoutMs), c.file);
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            QCOMPARE(ended.first().at(1).toString(), path);
+
+            // mpv's sound output may still be writing the last of it when
+            // the file has ended. Within a frame of the frames' samples: the
+            // padding came to 9 more in SP, 5 in LP.
+            std::vector<qint16> heard;
+            const auto samples = [&] {
+                QFile file(out);
+                if (!file.open(QIODevice::ReadOnly))
+                    return size_t(0);
+                const QByteArray bytes = file.readAll();
+                heard.resize(size_t(bytes.size() / 2));
+                std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+                return heard.size();
+            };
+            QTRY_VERIFY2_WITH_TIMEOUT(samples() + c.frame > c.samples && samples() < c.samples + c.frame,
+                                      qPrintable(QStringLiteral("%1: heard %2 samples, its frames hold %3")
+                                                     .arg(QLatin1String(c.file)).arg(heard.size()).arg(c.samples)),
+                                      3000);
+            int peak = 0;
+            for (qint16 v : heard)
+                peak = std::max(peak, std::abs(int(v)));
+            const double peakDb = 20 * std::log10(std::max(peak, 1) / 32768.0);
+            QVERIFY2(std::abs(peakDb - c.peakDb) < 1.0,
+                     qPrintable(QStringLiteral("%1: peaks at %2 dB, its frames at %3 dB")
+                                    .arg(QLatin1String(c.file)).arg(peakDb, 0, 'f', 1).arg(c.peakDb)));
+        }
     }
 
     // Whether a WAV needs its header put right, or a RealMedia file its
