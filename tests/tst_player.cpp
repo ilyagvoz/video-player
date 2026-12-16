@@ -2327,6 +2327,12 @@ private slots:
             file.write(expected);
         }
         QVERIFY(!dssend::needsStream(path));   // unbroken, and no padding: opened as it is
+        // Headers that state far more frames than the file holds (255 in
+        // every block): no recording; left as it is, not held in memory.
+        QByteArray overstated = head + dssSpBlocks(before) + dssSpBlocks(after);
+        for (qsizetype at = 1024; at < overstated.size(); at += 512)
+            overstated[at + 2] = char(255);
+        QVERIFY(reframe(overstated).isEmpty());
         // A paused recording whose last frame runs past the file's end: the
         // sound ends with the frame before.
         const QByteArray short_ = head + dssSpBlocks(before) + dssSpBlocks(after, false, false);

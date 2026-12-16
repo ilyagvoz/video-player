@@ -231,10 +231,17 @@ struct SpWalk {
     }
 
     // Where each frame starts, as above; empty if the file can't be read so.
+    // Headers may state more frames than their blocks hold (the reader then
+    // reads on into the next blocks, and the next block's header starts
+    // afresh, so frames can be read twice); more frames than the payload
+    // holds at 41 bytes each is no recording, and is left as it is rather
+    // than held in memory (a file stating 255 frames a block would make
+    // twenty times its size).
     std::vector<qint64> frames() const
     {
         std::vector<qint64> starts;
         const qint64 have = payload();
+        const size_t most = size_t(have / 41 + 1);
         const qint64 blocks = (data.size() - headerSize) / kBlock + ((data.size() - headerSize) % kBlock >= kBlockHeader);
         for (qint64 b = 0; b < blocks; ++b) {
             const auto *header = reinterpret_cast<const unsigned char *>(data.constData() + headerSize + b * kBlock);
@@ -259,6 +266,8 @@ struct SpWalk {
                 if ((t ^ 1) < 0)
                     continue;
                 starts.push_back(t);
+                if (starts.size() > most)
+                    return {};
             }
         }
         return starts;
