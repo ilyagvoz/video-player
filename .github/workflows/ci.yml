@@ -258,7 +258,7 @@ jobs:
           echo "Tests stop at $stop, 4 min 40 s after the job began."
           rc=0
           ctest --test-dir build --output-on-failure -j 28 \
-            --resource-spec-file tests/ci-resources.json --stop-time "$stop" || rc=$?
+            --resource-spec-file "$PWD/tests/ci-resources.json" --stop-time "$stop" || rc=$?
           # ctest stops the tests up to a second before the stop it was
           # given (seen on GitHub), so "at the stop" is within 5 s of it.
           now=$(date +%s)
