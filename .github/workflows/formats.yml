@@ -18,14 +18,13 @@ name: Format playback
 # repository: no macOS or Windows runners (those runs are done on the owner's
 # own computers), and "never more than 4-5 minutes total per workflow run
 # across all jobs" (the owner's words). One job, because GitHub bills each
-# job rounded up to a whole minute. The clips play in fourteen lanes at once,
-# each on a virtual display of its own (playback is real-time, so the 4 cores
-# are partly idle): about 141 s for all 426 of them in ten lanes on GitHub,
-# and less in fourteen, as the step's comment shows (the audio-only ones
-# last 3 s each, see tests/formats/generate_clips.py, SOUND_SECONDS), instead of
-# several minutes one after another. The job's timeout, 5 minutes, is the
-# hard cap (4 minutes until 16 December 2026: see the step that plays the
-# clips).
+# job rounded up to a whole minute. The clips play in eighteen lanes at once,
+# each on a virtual display of its own, the app's window 480x300 (see the
+# step that plays them: drawing in software is most of their cost), instead
+# of several minutes one after another (the audio-only ones last 3 s each,
+# see tests/formats/generate_clips.py, SOUND_SECONDS). The job's timeout, 5
+# minutes, is the hard cap (4 minutes until 16 December 2026: see the step
+# that plays the clips).
 
 on:
   push:
@@ -57,6 +56,14 @@ on:
       - '.github/workflows/formats.yml'
       - 'scripts/ci/apt-install.sh'
   workflow_dispatch:
+    inputs:
+      cold:
+        description: >-
+          Start with the compiler cache and the clips both empty (every file
+          compiled, every clip made), to measure the slowest start; such a
+          run saves neither
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,10 +118,12 @@ jobs:
           echo "id=$ImageOS-$ImageVersion-$(echo "$APT_PACKAGES" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       #
-      # Each cache is saved as soon as what it keeps is made (actions/cache/
+      # The packages are saved as soon as they are installed (actions/cache/
       # save), not at the end of the job: a first run on a new image, with
-      # nothing cached, may reach the job's time limit, and its packages and
-      # compiled code then still speed up the next run.
+      # nothing cached, may reach the job's time limit, and its packages
+      # then still speed up the next run. The compiled code and the clips
+      # are saved at the end, after the lanes' stop, still inside that
+      # limit (see there).
       - name: Restore the installed packages' snapshot
         id: snapshot
         uses: actions/cache/restore@v4
@@ -167,14 +176,18 @@ jobs:
       # see the step that makes the clips and builds the app), and to v6 and
       # v7 for file types batch 11's (its first cold run met a slow runner
       # and left 45 s of room, its second 79 s; the next, on a new runner
-      # image, had only the compiler cache and left 89 s).
+      # image, had only the compiler cache and left 89 s), and v8 for the
+      # smaller window and eighteen lanes (the step that plays the clips).
+      # Since then a run started by hand with "cold" ticked starts with both
+      # empty too, with no change to the names: the keys then name that run
+      # alone, no older cache is taken in their place, and neither is saved.
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-u2604-release-v7-${{ github.sha }}
-          restore-keys: ccache-formats-u2604-release-v7-
+          key: ccache-formats-u2604-release-v8-${{ github.sha }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
+          restore-keys: ${{ inputs.cold && 'no-older-cache-on-a-cold-run' || 'ccache-formats-u2604-release-v8-' }}
 
       # The clips as an earlier run made them. They are made only from what
       # the key names: the two scripts that make them, the ready-made
@@ -191,7 +204,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v7-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+          key: format-clips-v8-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
@@ -209,6 +222,7 @@ jobs:
       # (four runs), against 58.5-64.1 s before (four runs), 16 December
       # 2026. GitHub's runner takes about twice as long for it.
       - name: Generate clips and build the app
+        id: make
         env:
           CLIPS_CACHED: ${{ steps.clips.outputs.cache-hit }}
         run: |
@@ -229,25 +243,33 @@ jobs:
           python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(len(m["clips"]), "clips,", len(m.get("controls", [])), "controls in the manifest")' clips/manifest.json || rc=1
           exit "$rc"
 
-      - name: Save the clips
-        if: steps.clips.outputs.cache-hit != 'true' && success()
-        uses: actions/cache/save@v4
-        with:
-          path: clips
-          key: ${{ steps.clips.outputs.cache-primary-key }}
-
-      - name: Save compiler cache
-        if: always() && steps.ccache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .ccache
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
-
       # Software OpenGL (Mesa llvmpipe) on virtual displays: mpv needs
-      # gpu-dumb-mode there or frames come out black. Fourteen lanes play a
-      # fourteenth of the clips each, every lane on a display of its own; their
+      # gpu-dumb-mode there or frames come out black. Eighteen lanes play an
+      # eighteenth of the clips each (as long as one another: play_lanes.py,
+      # split_lanes), every lane on a display of its own; their
       # results are joined into one results.json (one Linux column below),
       # and the step fails unless every clip has exactly one result.
+      #
+      # Since 16 December 2026 (after file types batch 11, 445 clips), the
+      # app starts in a 480x300 window (play_clips.py --window, as if the
+      # person had left it so; it opened at 960x600), Mesa draws on the
+      # app's own thread (LP_NUM_THREADS=0, as in ci.yml's tests), and each
+      # lane's screen is 1024x768 (1920x1080 before; its picture of the
+      # whole screen is evidence only). The cores were full while the lanes
+      # played (96-100% busy), and drawing in software was most of it: a 2 s
+      # video cost 1.5 CPU-s at 960x600 and 0.6 at 480x300 on one thread, a
+      # 3 s sound file 0.54 and 0.31. What is checked is the same: the
+      # picture fills the window in the clip's shape, the decoded frame is
+      # saved at the clip's own size, and the sound plays to its end.
+      # In Ubuntu 26.04 Docker, every clip passing each time, on 4 cores:
+      # 14 lanes as before 118-123 s; the window, the thread and 14 lanes
+      # 93 s; with 18 lanes 79-85 s (77 s in 20, 72 s in 22). Held to 3
+      # cores: 137 s as before; 14 lanes 103 s; 18 lanes 90-101 s (86 s in
+      # 22). Lanes split by length rather than in turn end within a second
+      # of one another (in turn, 22 lanes ended up to 12 s apart); with the
+      # cores full that leaves the total about the same.
+      #
+      # Earlier measurements, before these changes:
       # Lanes, for the 288 clips of 14 December 2026, in Ubuntu 26.04 Docker
       # on 4 cores (6 lanes there took 126 s, CI's 128 s), every clip
       # passing: 6 lanes 126 s, 7 112 s, 8 108 s, 10 93 s, the cores about
@@ -302,6 +324,8 @@ jobs:
       # The step says how long before the stop the lanes ended ("room"),
       # and warns under 40 s.
       - name: Play every clip in the app
+        env:
+          LP_NUM_THREADS: '0'
         run: |
           stop_at=$((VP_JOB_START + 280))
           if [ "$(date +%s)" -ge "$stop_at" ]; then
@@ -310,9 +334,9 @@ jobs:
           fi
           echo "Lanes stop at $(date -d "@$stop_at" +%H:%M:%S), 4 min 40 s after the job began; they start $(( $(date +%s) - VP_JOB_START )) s after it."
           rc=0
-          python3 tests/formats/play_lanes.py --lanes 14 --clips clips \
-            --out results --lanes-dir lanes --stop-at "$stop_at" -- \
-            --app build/bin/VideoPlayer --label Linux --screen-grab \
+          python3 tests/formats/play_lanes.py --lanes 18 --screen 1024x768x24 \
+            --clips clips --out results --lanes-dir lanes --stop-at "$stop_at" -- \
+            --app build/bin/VideoPlayer --label Linux --screen-grab --window 480x300 \
             --mpv-option gpu-dumb-mode=yes || rc=$?
           now=$(date +%s)
           room=$((stop_at - now))
@@ -334,3 +358,23 @@ jobs:
             results/
             lanes/
           retention-days: 14
+
+      # The caches are saved last, once the clips have played: saving them
+      # took 4 s of a run that made the clips and compiled the app anew
+      # (main's first run after file types batch 11), and the lanes then
+      # started 4 s sooner. The lanes stop 4 min 40 s into the job (the
+      # step that plays the clips), so a run whose lanes are stopped still
+      # has about 15 s, after its results are kept, to save what it made.
+      - name: Save the clips
+        if: always() && steps.make.outcome == 'success' && steps.clips.outputs.cache-hit != 'true' && !inputs.cold
+        uses: actions/cache/save@v4
+        with:
+          path: clips
+          key: ${{ steps.clips.outputs.cache-primary-key }}
+
+      - name: Save compiler cache
+        if: always() && steps.ccache.outputs.cache-hit != 'true' && !inputs.cold
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}

@@ -1752,7 +1752,46 @@ def make_parser():
     ap.add_argument("--only", default="", help="comma-separated clip names")
     ap.add_argument("--screen-grab", action="store_true",
                     help="also save a picture of the whole screen per video clip (evidence only)")
+    ap.add_argument("--window", default="", metavar="WxH",
+                    help="the window size the app starts with, as if the person had left it "
+                         "so (see seed_window); unset, the app's own default (960x600)")
     return ap
+
+
+def parse_window(text):
+    """--window's "WxH" as (w, h), or None for ""; raises ValueError."""
+    if not text:
+        return None
+    m = re.fullmatch(r"(\d+)x(\d+)", text)
+    if not m or int(m.group(1)) < 1 or int(m.group(2)) < 1:
+        raise ValueError(f"--window wants WIDTHxHEIGHT, like 480x300, not {text!r}")
+    return int(m.group(1)), int(m.group(2))
+
+
+def seed_window(settings_dir, size):
+    """Start the app at `size`, as if the person had left its window so:
+    the window size it remembers (src/sizing/WindowMemory.cpp, its INI
+    file under VP_SETTINGS_DIR), written only where it remembers none yet.
+    Each clip then opens into that window and keeps it ("Keep my size"),
+    the picture scaled to fit, as for a person.
+
+    Why the format check uses it: on CI the app draws in software (Mesa's
+    llvmpipe), and drawing is most of what playing a clip costs the
+    machine there: a 2 s 640x360 clip cost 1.5 CPU-s in the 960x600 window
+    the app opens with, and 0.7 CPU-s at 480x300; a 3 s sound file 0.54
+    against 0.31 (Ubuntu 26.04 in Docker, 16 December 2026). With fourteen
+    lanes on 4 cores the cores are full, so that time is the check's.
+    What is checked stays the same: the picture still fills the window in
+    the clip's shape (window_problems), the frame mpv decoded is still
+    saved at the clip's own size (screenshot-to-file), and the sound and
+    the playing to the end are untouched by the window."""
+    ini = os.path.join(settings_dir, "VideoPlayer", "Video Player.ini")
+    if os.path.exists(ini):
+        return
+    os.makedirs(os.path.dirname(ini), exist_ok=True)
+    w, h = size
+    with open(ini, "w", encoding="utf-8") as f:
+        f.write(f"[window]\nversion=1\nx=100\ny=100\nwidth={w}\nheight={h}\n")
 
 
 def main(argv=None):
@@ -1780,6 +1819,12 @@ def main(argv=None):
     os.makedirs(os.path.join(args.out, "frames"), exist_ok=True)
     os.makedirs(os.path.join(args.out, "window"), exist_ok=True)
     APP_ENV["VP_SETTINGS_DIR"] = os.path.abspath(os.path.join(args.out, "app-settings"))
+    try:
+        window = parse_window(args.window)
+    except ValueError as e:
+        ap.error(str(e))
+    if window:
+        seed_window(APP_ENV["VP_SETTINGS_DIR"], window)
     if args.screen_grab:
         os.makedirs(os.path.join(args.out, "screens"), exist_ok=True)
     only = {n for n in args.only.split(",") if n}
