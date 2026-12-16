@@ -618,12 +618,20 @@ Added for the eleventh group (16 December 2026): 19 more types offered
 (Open dialog, folder reading, "Open with" on Windows and Mac), each with a
 sample here, and the three that were offered with none before (Bink, TAK,
 Monkey's Audio) now have one: every offered type has a sample. In Ubuntu
-26.04 Docker with 14 lanes on 4 cores, @TIMING@ With the app's sound off
+26.04 Docker with 14 lanes on 4 cores, runs alternated, the 445 clips and
+controls played in 128.8 and 116.7 s, against 123.2 and 111.4 s for the 426
+before them, and making every clip took 33.3 s against 33.2 s. On GitHub, with both of the check's caches empty,
+the first run left 45 s of room before its stop on a slow runner (its 4K
+HEVC clip took 17.8 s to make, against 10.9 s in the cold run before this
+group), and the second 79 s. With the app's sound off
 (`aid=no`) every new sample with sound fails (all but Bink's and the raw
 H.266), and with its picture off (`vid=no`) every new video. Each new
 sample also played to its end in the Windows build's pinned libmpv under
-Wine, @MAC@ All 19 in one folder were listed and played to
-their end.
+Wine, and the 12 that FFmpeg reads decoded to their end with the Mac's
+FFmpeg pin (8.0, its n8.0 tag, built on Linux); the Mac's libopenmpt
+0.8.10 was read, not built: its loaders for the four new trackers are
+the same as in Ubuntu 26.04's 0.8.4, which plays them. All 19 in one
+folder were listed and played to their end.
 
 | Video | |
 |---|---|

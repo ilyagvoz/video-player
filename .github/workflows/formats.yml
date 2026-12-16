@@ -165,7 +165,8 @@ jobs:
       # its lanes went from 10 to 14), and to v5 for the trims to that start
       # (VP8 clips on one thread, ccache's depend mode, the build's order:
       # see the step that makes the clips and builds the app), and to v6 and
-      # v7 for file types batch 11's (its first cold run met a slow runner).
+      # v7 for file types batch 11's (its first cold run met a slow runner
+      # and left 45 s of room, its second 79 s).
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
