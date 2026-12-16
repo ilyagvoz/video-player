@@ -27,7 +27,8 @@ name: Clips with FFmpeg 9.1
 #
 # On GitHub, 16 December 2026, the first run of pull request 490 (nothing
 # cached: packages 15 s, ffmpeg.org's source 3 s, configure 16 s, build 78 s,
-# 236 clips 8 s, lengths 1 s): 126 s of the job, room 174 s.
+# 236 clips 8 s, lengths 1 s): 126 s of the job, room 174 s. Its second run,
+# with FFmpeg 9.1 from the cache (restored in 3 s): 16 s, room 284 s.
 #
 # Linux only, one job (GitHub bills each job rounded up to a whole minute),
 # within the owner's rule of "never more than 4-5 minutes total per workflow
