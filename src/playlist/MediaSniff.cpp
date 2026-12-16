@@ -273,6 +273,64 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
     return at(head, 0, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8);
 }
 
+bool isProvedByItsHead(const QString &suffix)
+{
+    static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso"};
+    for (const char *name : names) {
+        if (suffix == QLatin1String(name))
+            return true;
+    }
+    return false;
+}
+
+bool headProvesMedia(const QString &suffix, const QByteArray &head)
+{
+    if (!isProvedByItsHead(suffix))
+        return true;
+    // Imago Orpheus (libopenmpt's Load_imf.cpp): "IM10" after the title,
+    // counts and tempo. id Software's music, far more common under the
+    // name, is AdLib events from its first byte, and neither engine plays it.
+    if (suffix == QLatin1String("imf"))
+        return at(head, 60, "IM10");
+    // Ice Tracker and SoundTracker 2.6 (Load_ice.cpp): a tag after the
+    // 31 samples and the order list. ZeroC's and Icestudio's are text.
+    if (suffix == QLatin1String("ice"))
+        return at(head, 1464, "IT10") || at(head, 1464, "MTN\0", 4);
+    // DSIK (Load_dsm.cpp): RIFF "DSMF", or "DSMF" first; Dynamic Studio's
+    // "DSm\x1a". Visual C++ 6's macros are text.
+    if (suffix == QLatin1String("dsm"))
+        return (at(head, 0, "RIFF") && at(head, 8, "DSMF")) || at(head, 0, "DSMF") || at(head, 0, "DSm\x1a");
+    // WSD (FFmpeg's wsddec.c). PlantUML's diagrams are text.
+    if (suffix == QLatin1String("wsd"))
+        return at(head, 0, "1bit");
+    // IRCAM: the magics of FFmpeg's ircamdec.c table, either way round
+    // (64 a3 04 00 is none of them, and FFmpeg refuses it). Java's
+    // signature files (META-INF/CERT.SF) are text, NeXT's sound ".snd".
+    if (suffix == QLatin1String("sf")) {
+        for (const char *magic : {"\x00\x01\xa3\x64", "\x00\x02\xa3\x64", "\x00\x03\xa3\x64", "\x00\x04\xa3\x64",
+                                  "\x64\xa3\x01\x00", "\x64\xa3\x02\x00", "\x64\xa3\x03\x00"}) {
+            if (at(head, 0, magic, 4))
+                return true;
+        }
+        return false;
+    }
+    // Raw SBC and mSBC, as FFmpeg's parser (sbc_parser.c) finds a frame:
+    // SBC's sync byte, or mSBC's and two zero bytes. A capture that keeps
+    // its radio's H2 framing (01 08, 01 38...) plays nothing. Space
+    // Engineers' .sbc are XML.
+    if (suffix == QLatin1String("sbc") || suffix == QLatin1String("msbc"))
+        return byte(head, 0) == 0x9c || (byte(head, 0) == 0xad && head.size() >= 3 && byte(head, 1) == 0 && byte(head, 2) == 0);
+    // Radical's RSD (FFmpeg's rsd.c): "RSD" and a version from 2 to 6.
+    if (suffix == QLatin1String("rsd"))
+        return at(head, 0, "RSD") && byte(head, 3) >= '2' && byte(head, 3) <= '6';
+    // PVF (FFmpeg's pvfdec.c): "PVF1" and a line end.
+    if (suffix == QLatin1String("pvf"))
+        return at(head, 0, "PVF1\n");
+    // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
+    // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
+    return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
+}
+
 OtherAppsLook lookForOtherApps(const QString &path)
 {
     if (cloudfiles::isCloudOnly(path))   // a read would download all of it first
@@ -280,9 +338,15 @@ OtherAppsLook lookForOtherApps(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return OtherAppsLook::Unread;
-    const QByteArray head = file.read(kOtherAppsSniffBytes);
+    const qsizetype slash = path.lastIndexOf(QLatin1Char('/'));
+    const qsizetype dot = path.lastIndexOf(QLatin1Char('.'));
+    const QString suffix = dot > slash + 1 ? path.mid(dot + 1).toLower() : QString();
+    const bool proved = isProvedByItsHead(suffix);
+    const QByteArray head = file.read(proved ? kProvedNameSniffBytes : kOtherAppsSniffBytes);
     if (head.isEmpty())
         return OtherAppsLook::Unread;   // nothing to tell by (or a read that failed)
+    if (proved)
+        return headProvesMedia(suffix, head) ? OtherAppsLook::NotOtherApps : OtherAppsLook::OtherApps;
     return looksLikeOtherAppsHead(head) ? OtherAppsLook::OtherApps : OtherAppsLook::NotOtherApps;
 }
 

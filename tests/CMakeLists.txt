@@ -458,6 +458,19 @@ if(VP_APP_QUIT_TEST)
         ENVIRONMENT "VP_SETTINGS_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-quit-settings;VP_NO_SYSTEM_MEDIA_KEYS=1"
         FAIL_REGULAR_EXPRESSION "Quitting without waiting")
 
+    # The whole app on a dropped folder of one song and other programs'
+    # files under the names of sound types (id's .imf music, Java's .SF,
+    # PlantUML's .wsd...): it plays the song alone and exits 0
+    # (tools/others_files_folder.py). About 2 s.
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME app_others_files_folder
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/others_files_folder.py"
+                         --app $<TARGET_FILE:VideoPlayer> --song "${VP_TEST_DATA_DIR}/tone.flac"
+                         --mpv-option gpu-dumb-mode=yes)
+        set_tests_properties(app_others_files_folder PROPERTIES TIMEOUT 120)
+    endif()
+
     # The whole app on a session bus of its own (Linux): unset, as shipped,
     # it takes the media panel's MPRIS name; with VP_NO_SYSTEM_MEDIA_KEYS=1
     # (src/main.cpp) it takes none. About 2 s.

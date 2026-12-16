@@ -46,8 +46,41 @@ constexpr int kOtherAppsSniffBytes = 1084;
 /// at no disk.
 bool looksLikeOtherAppsHead(const QByteArray &head);
 
+/// How much of a file is read under a name its media proves by its first
+/// bytes (isProvedByItsHead()): through an Ice Tracker song's tag (bytes
+/// 1464 to 1467).
+constexpr int kProvedNameSniffBytes = 1468;
+
+/// True for a type name that other programs' files share, whose media
+/// always starts with marks of its own that the player's engines look
+/// for: Imago Orpheus music and id Software's game music (.imf), Ice
+/// Tracker and ZeroC or Icestudio sources (.ice), DSIK modules and old
+/// Visual C++ macros (.dsm), WSD's DSD and PlantUML diagrams (.wsd), IRCAM
+/// sound and Java's signature files (.sf), Bluetooth SBC and Space
+/// Engineers' game data (.sbc), Radical's game sound and Rosetta Stone's
+/// (.rsd), voice modems' PVF and PC Stitch patterns (.pvf), Lego
+/// Mindstorms' sound and Nintendo's game modules (.rso); and Bluetooth
+/// mSBC (.msbc), as captures that keep their radio framing play nothing.
+/// Such a file is media only if its first bytes say so
+/// (headProvesMedia()): another program's file under the name may be
+/// binary, as id's music is, so no look for text or archives tells it.
+/// `suffix` is in lower case, without the dot.
+bool isProvedByItsHead(const QString &suffix);
+
+/// True if `head`, the start of a file named `suffix`
+/// (isProvedByItsHead()), carries the marks of the media under that name
+/// that the engines play: "IM10" at byte 60 (.imf), "IT10" or "MTN" at
+/// 1464 (.ice), a DSIK "DSMF" or Dynamic Studio's "DSm" (.dsm), "1bit"
+/// (.wsd), one of the seven IRCAM magics FFmpeg reads (.sf), an SBC or mSBC
+/// frame's sync (.sbc, .msbc), "RSD2" to "RSD6" (.rsd), "PVF1" (.pvf),
+/// and 8-bit PCM's tag (.rso: FFmpeg plays no ADPCM one). True for any
+/// head under another name. Looks at no disk.
+bool headProvesMedia(const QString &suffix, const QByteArray &head);
+
 /// looksLikeOtherAppsHead() of the first kOtherAppsSniffBytes of the file at
-/// `path`: one read. False if it can't be read, or is only in the cloud
+/// `path`: one read. Under a name its media proves by its first bytes
+/// (isProvedByItsHead()), the first kProvedNameSniffBytes, and another
+/// program's where they don't prove it (headProvesMedia()). False if it can't be read, or is only in the cloud
 /// (cloudfiles::isCloudOnly()): such a file is judged by its name. Not on
 /// the window's thread (a network drive's round trip).
 bool looksLikeOtherAppsFile(const QString &path);
@@ -55,7 +88,7 @@ bool looksLikeOtherAppsFile(const QString &path);
 /// What one look inside a file (lookForOtherApps()) found.
 enum class OtherAppsLook {
     Unread,         ///< not read: only in the cloud, can't be opened, or empty
-    OtherApps,      ///< read, and plainly another program's (looksLikeOtherAppsHead())
+    OtherApps,      ///< read, and plainly another program's (looksLikeOtherAppsHead()), or not the media its name proves by its first bytes (headProvesMedia())
     NotOtherApps,   ///< read, and not another program's: media, as far as its name and first bytes tell
 };
 
