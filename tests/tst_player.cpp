@@ -2651,6 +2651,213 @@ private slots:
               clock.elapsed() - startedMs, readAtSeek);
     }
 
+    // A dictation longer than what mpv holds of it (DssEnd.h: an 8-hour SP
+    // recording held 6.2 hours) is played anywhere in it all the same. mpv
+    // reads it straight through, never seeked in by FFmpeg, and holds only
+    // so much: a seek past what it has read went as far as it held, and
+    // once it had let go of the start (after a seek near the end), a seek
+    // back to the start did nothing at all, the sound stuck where it was
+    // (mpv 0.37). Here what mpv holds is cut to about 3.5 minutes of a
+    // 20-minute recording. Each seek lands where it asks and plays on, paused
+    // and playing; the place shown never drops to 0:00 on the way (the file
+    // is opened again from its start, out of sight), the list's file is not
+    // said to end or load again, and pause and volume stay as they were.
+    void aDictationLongerThanWhatIsHeldSeeksAnywhere()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("long.dss"));
+        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
+        QVERIFY(writeLongDss(path, dssend::kCodecSp, 506, 100));
+        // About 170 s ahead and 40 s behind (mpv keeps about 24 KB a second
+        // of SP).
+        localstreams::setDictationHoldForTests("4MiB", "1MiB");
+        const auto holdBack = qScopeGuard([] { localstreams::setDictationHoldForTests({}, {}); });
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setVolume(37);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy pausedSaid(&player, &MpvPlayer::pausedChanged);
+        QSignalSpy volumeSaid(&player, &MpvPlayer::volumeChanged);
+        QSignalSpy lengths(&player, &MpvPlayer::durationChanged);
+        QList<double> shown;
+        connect(&player, &MpvPlayer::positionChanged, &player, [&](double seconds) { shown.append(seconds); });
+        const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        const auto at = [&](double target) {
+            return sound().isValid() && std::abs(sound().toDouble() - target) < 0.15;
+        };
+        const auto where = [&](const char *when, double target) {
+            return QStringLiteral("%1: sound at '%2', not %3 s; shown %4 s, %5")
+                .arg(QLatin1String(when), sound().toString())
+                .arg(target)
+                .arg(player.position())
+                .arg(player.isSeeking() ? QStringLiteral("seeking") : QStringLiteral("not seeking"));
+        };
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1200, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.volume(), 37.0, kTimeoutMs);
+        QVERIFY(player.isPaused());
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                         .toMap()
+                                         .value(QStringLiteral("cache-end"))
+                                         .toDouble()
+                                     > 150,
+                                 kTimeoutMs);
+        QCOMPARE(loaded.count(), 1);
+        const double length = player.duration();
+        const auto seekTo = [&](double target, const char *when) {
+            restarted.clear();
+            shown.clear();
+            pausedSaid.clear();
+            volumeSaid.clear();
+            lengths.clear();
+            player.seekTo(target, /*exact=*/true);
+            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs))
+                return false;
+            // The place shown on the way: the target, never 0:00 or where
+            // mpv stood as it read up to it.
+            for (const double s : std::as_const(shown)) {
+                if (std::abs(s - target) > 1) {
+                    qWarning("%s: shown %.3f s on the way to %.3f s", when, s, target);
+                    return false;
+                }
+            }
+            return true;
+        };
+        for (const double target : {1150.0, 30.0, 1190.0, 5.0}) {
+            QVERIFY2(seekTo(target, "paused"), qPrintable(where("paused", target)));
+            QTRY_VERIFY2_WITH_TIMEOUT(at(target), qPrintable(where("paused", target)), kTimeoutMs);
+            QVERIFY2(player.isPaused() && pausedSaid.isEmpty(), qPrintable(where("paused", target)));
+            QTest::qWait(100);   // still there: it doesn't play
+            QVERIFY2(at(target) && player.isPaused(), qPrintable(where("paused", target)));
+            QVERIFY(volumeSaid.isEmpty() && lengths.isEmpty());
+            QCOMPARE(player.duration(), length);
+        }
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused(), kTimeoutMs);
+        for (const double target : {1100.0, 10.0}) {
+            QVERIFY2(seekTo(target, "playing"), qPrintable(where("playing", target)));
+            // It plays on from there: its time runs.
+            QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && sound().toDouble() > target + 0.2,
+                                      qPrintable(where("playing", target)), kTimeoutMs);
+            QVERIFY2(sound().toDouble() < target + 3, qPrintable(where("playing", target)));
+            QVERIFY(std::abs(player.position() - sound().toDouble()) < 1);
+            QVERIFY2(!player.isPaused() && pausedSaid.isEmpty(), qPrintable(where("playing", target)));
+            QVERIFY(volumeSaid.isEmpty() && lengths.isEmpty());
+        }
+        // Paused right after a seek back is asked: it stays paused there.
+        // (Paused once it has played, mpv's time reads short of the place by
+        // the sound output's buffer, 0.2 s here: the place shown is the
+        // target, as after any seek paused on sound, MpvPlayer::m_seekHeld.)
+        const auto heldAt = [&](double target) {
+            return player.position() == target && sound().isValid() && sound().toDouble() > target - 0.3
+                   && sound().toDouble() < target + 0.15;
+        };
+        restarted.clear();
+        player.seekTo(1180, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kTimeoutMs);
+        restarted.clear();
+        player.seekTo(20, /*exact=*/true);
+        player.pause();
+        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking() && heldAt(20),
+                                  qPrintable(where("paused as it went", 20)), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QTest::qWait(150);
+        QVERIFY2(heldAt(20) && player.isPaused(), qPrintable(where("paused as it went", 20)));
+        // Still the one file, never said to end or load again.
+        QCOMPARE(loaded.count(), 1);
+        QVERIFY(ended.isEmpty());
+        QCOMPARE(player.currentFile(), path);
+        QCOMPARE(player.volume(), 37.0);
+    }
+
+    // A seek in such a dictation given up for another file, or a stop, as
+    // mpv steps on through it or opens it again from its start (out of
+    // sight, MpvPlayer::startReach()): nothing of it shows. The next file
+    // plays as asked, paused here; the dictation is said to end once, and
+    // never to load again; after a stop mpv is idle, still paused.
+    void aSeekInALongDictationGivenUpLeavesNoTrace()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("long.dss"));
+        const QString next = dir.filePath(QStringLiteral("next.dss"));
+        QVERIFY(writeLongDss(path, dssend::kCodecSp, 506, 100));   // 20 minutes
+        QVERIFY(writeLongDss(next, dssend::kCodecSp, 506, 2));     // 24 s
+        localstreams::setDictationHoldForTests("4MiB", "1MiB");
+        const auto holdBack = qScopeGuard([] { localstreams::setDictationHoldForTests({}, {}); });
+        struct Case {
+            const char *name;
+            double from;      // where the seek before goes, and lands
+            double target;    // the seek given up
+            int afterMs;      // when it is given up
+            bool stop;        // a stop, not the next file
+        };
+        const Case cases[] = {
+            {"opening again, at once, next file", 1150, 5, 0, false},
+            {"opening again, next file", 1150, 5, 60, false},
+            {"opening again, later, next file", 1150, 5, 120, false},
+            {"opening again, stop", 1150, 5, 60, true},
+            {"stepping on, next file", 5, 1150, 70, false},
+            {"stepping on, stop", 5, 1150, 70, true},
+        };
+        for (const Case &c : cases) {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            player.pause();
+            player.load(path);
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1200, kTimeoutMs);
+            QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                             .toMap()
+                                             .value(QStringLiteral("cache-end"))
+                                             .toDouble()
+                                         > 150,
+                                     kTimeoutMs);
+            restarted.clear();
+            player.seekTo(c.from, /*exact=*/true);
+            QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), c.name, kTimeoutMs);
+            player.seekTo(c.target, /*exact=*/true);
+            QTest::qWait(c.afterMs);
+            if (c.stop)
+                player.stop();
+            else
+                player.load(next);
+            QTest::qWait(500);   // all of it has come by now
+            const QString state = QStringLiteral("%1: loaded %2, ended %3, current '%4', paused %5 (mpv %6)")
+                                      .arg(QLatin1String(c.name))
+                                      .arg(loaded.count())
+                                      .arg(ended.count())
+                                      .arg(QFileInfo(player.currentFile()).fileName())
+                                      .arg(player.isPaused())
+                                      .arg(player.getMpvProperty(QStringLiteral("pause")).toBool());
+            // The dictation ends once, stopped, and the next file loads
+            // once; nothing else loads or ends.
+            QVERIFY2(loaded.count() == (c.stop ? 1 : 2), qPrintable(state));
+            QVERIFY2(ended.count() == 1, qPrintable(state));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+            QCOMPARE(ended.first().at(1).toString(), path);
+            QVERIFY2(player.isPaused() && player.getMpvProperty(QStringLiteral("pause")).toBool(), qPrintable(state));
+            QVERIFY(!player.isSeeking());
+            if (c.stop) {
+                QVERIFY2(player.isIdle(), qPrintable(state));
+            } else {
+                QCOMPARE(loaded.last().at(0).toString(), next);
+                QCOMPARE(player.currentFile(), next);
+                QVERIFY2(player.duration() > 20 && player.duration() < 30, qPrintable(state));
+                QVERIFY2(player.position() < 1, qPrintable(state));
+            }
+        }
+    }
+
     // Whether a WAV needs its header put right, or a RealMedia file its
     // sound's times, is read off the window's thread: on a network drive
     // that stalls, opening it can wait, and the window would wait with it.

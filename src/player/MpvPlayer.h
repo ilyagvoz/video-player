@@ -14,6 +14,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QTimer;
@@ -474,6 +475,44 @@ private:
     /// While a seek waits for mpv's reading: it goes once mpv has read to
     /// its target, or the whole file, or after kReadingWaitMaxMs.
     void checkReading();
+    /// A seek in a file read straight through, to a place mpv doesn't hold:
+    /// before what it still holds of the file's start, or past what it
+    /// has read, where it reads no further because it holds all it may
+    /// (LocalStreams.h, Route::holdAll). mpv can't seek there: FFmpeg never
+    /// seeks in such a file. So mpv is held paused out of sight (the window
+    /// goes by the pause it asks for, askPause()), the file is opened again
+    /// from its start if the place is before what mpv holds
+    /// (reopenFromStart()), and mpv steps on through it, a seek to the end
+    /// of what it has read at a time, letting go of what lies behind, until
+    /// it has read past the place (hopOn()); then the seek goes as any
+    /// does, and once it has landed, pause is put back (endReach()).
+    /// Nothing of it shows: the place shown is the seek's target all along,
+    /// and the reopened file's start, load and end of the one it replaces
+    /// are not reported (swallowForReach()).
+    void startReach();
+    /// The file opened again from its start, through the same stream, as
+    /// mpv reads it from there (startReach()); false if mpv can't be asked.
+    bool reopenFromStart();
+    /// The end of the file a reopen replaced (Reopen::oldEnd), said after
+    /// all: mpv never started the reopened one.
+    void sayHeldEnd();
+    /// A step on (startReach()): mpv, which has read to `readTo` and holds
+    /// all it may ahead, goes to the end of that, and reads on.
+    void hopOn(double readTo);
+    /// The reach is over: the seek has landed, or something else took its
+    /// place (another file, a stop). Pause goes back to what the window
+    /// asked for.
+    void endReach();
+    /// mpv's events that belong to a reach and say nothing to the window
+    /// (startReach()): true if `event` is one, and is dropped.
+    bool swallowForReach(const mpv_event &event);
+    /// Whether a seek to `seconds` lies before what mpv still holds of a
+    /// file read straight through (`cache`: its demuxer-cache-state), and
+    /// needs it opened again from its start.
+    static bool seekNeedsReopen(double seconds, const QVariantMap &cache);
+    /// Whether mpv reads no further as it holds all it may ahead
+    /// (demuxer-max-bytes), short of the file's end.
+    bool readsNoFurther(const QVariantMap &cache) const;
     void countFramesIfNeeded(const QString &format);
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
@@ -787,6 +826,45 @@ private:
     QElapsedTimer m_readingGrewClock;   // since mpv's reading last grew, while a seek waits
     double m_readingLastEnd = 0.0;      // how far mpv had read then
     bool m_noReadingWait = false;       // the seek going now has waited its limit
+    // startReach(): mpv held paused out of sight while a place in a file
+    // read straight through is brought into what it holds.
+    struct Reach {
+        bool active = false;      // mpv is held paused for it
+        bool paused = false;      // the pause the window goes by meanwhile (askPause())
+        bool landing = false;     // the seek asked for has been sent: its restart is its own
+        bool hopSent = false;     // a step on was sent, its restart still to come
+        double lastHop = -1;      // how far mpv had read at the last step on
+        int hops = 0;
+        QElapsedTimer clock;      // since it started
+        QElapsedTimer hopClock;   // since the last step on was sent
+    } m_reach;
+    // mpv's reports of pause are left unread from a reach's start until mpv
+    // has taken the pause put back at its end (endReach()), each of them if
+    // more than one is on its way.
+    bool m_reachPausesUnread = false;
+    int m_reachPauseBacksQueued = 0;
+    // The file opened again from its start (reopenFromStart()), as mpv's
+    // events about it come (swallowForReach()).
+    struct Reopen {
+        quint64 token = 0;        // its loadfile's number (0: none)
+        qint64 entry = -1;        // its playlist entry (-1: mpv hasn't said yet)
+        qint64 oldEntry = -1;     // the file it replaces, whose end is not said
+        bool inside = false;      // mpv has started it, and not ended it
+        bool loaded = false;      // ... and it has loaded
+        bool hidesLength = false; // mpv's reports of the length are left unread
+        bool ghost = false;       // the reach was given up first (another file, a stop): its file is no one's
+        bool endSaid = false;     // the end of the file it replaces was said: its own isn't
+        // The end of the file it replaces, held back until mpv starts this
+        // one; said after all if it never does (swallowForReach()).
+        struct End {
+            qint64 entry = -1;
+            int reason = 0;
+            int error = 0;
+        };
+        std::optional<End> oldEnd;
+    } m_reopen;
+    quint64 m_reopenSerial = 0;
+    qint64 m_playingEntry = -1;   // mpv's playlist entry of the file it started last
     bool m_waitedSeekGoes = false;      // the seek going now has waited (seekTo())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file

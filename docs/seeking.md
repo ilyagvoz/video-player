@@ -99,6 +99,27 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   let go. The same holds after a raw Motion JPEG file's wait for its first
   picture (tst_player `aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack`,
   `aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack`).
+- **A place mpv doesn't hold** of a file read straight through, longer
+  than mpv holds of it (512 MiB ahead and 128 behind, or for dictation 96
+  and 32: `LocalStreams.h`): mpv reads no further once it holds all it may
+  ahead, so a seek past that went as far as it held, and once it had let
+  go of the start, a seek back to it did nothing at all, the sound stuck
+  where it was and the time standing still (an 8-hour dictation, mpv
+  0.37). FFmpeg never seeks in such a file. Now mpv is held paused out of
+  sight for it (`MpvPlayer::startReach()`), the window going by the pause
+  asked for: for a place past what it reads, it steps on to the end of
+  what it has read, a keyframe seek there, which lets go of what lies
+  behind as it reads on (`hopOn()`), until it has read past the place;
+  for one before what it still holds (`seekNeedsReopen()`: mpv's
+  `bof-cached` and `seekable-ranges`), the file is opened again from its
+  start (`loadfile` with `replace`, `reopenFromStart()`). Then the seek
+  goes as any, and once it has landed, pause goes back
+  (`endReach()`). None of it shows: the place shown is the target all
+  along, and the file opened again isn't said to start, load or end, nor
+  the one it replaces to end, nor its length to go (`swallowForReach()`).
+  Another file or a stop meanwhile ends the reach. An 8-hour SP dictation:
+  every seek landed in 0.8 s at most, one back to its start in 0.26 s (tst_player
+  `aDictationLongerThanWhatIsHeldSeeksAnywhere`).
 - **Only a little short:** the target counts only while mpv reads at most
   1 s short of it (0.2 s with `ao=null`, 0.32 s at double speed; every jump
   is 5 s or more). Further short, the seek didn't move the sound, and the

@@ -74,10 +74,15 @@ struct mpv_handle;
 /// does a chained Ogg recording (LocalStreams.h, Route::holdAll), and
 /// seeks among what it holds, every frame with its time. A seek as the file
 /// loads, past what mpv has read, waits until it has
-/// (MpvPlayer::readsStraightThrough()). All of a recording of about 6 hours
-/// is held (an hour of SP, a 6 MB file, took 82 MB in mpv 0.37's cache:
-/// mpv keeps about 500 bytes with each frame of 24 ms); in a longer one a
-/// seek back to before what mpv still holds does nothing.
+/// (MpvPlayer::readsStraightThrough()). mpv holds up to an hour and a half
+/// of it at a time (LocalStreams.h, kDictationHoldBytes: an hour of SP, a
+/// 6 MB file, took 82 MB in mpv 0.37's cache, as mpv keeps about 500 bytes
+/// with each frame of 24 ms). In a longer recording, a seek past what it
+/// holds has mpv step on through the file to it, and one back to before
+/// what it still holds opens the file again from its start, both out of
+/// sight (MpvPlayer::startReach()): with all of a recording of up to 6
+/// hours held, a seek back to the start of an 8-hour one after a seek near
+/// its end did nothing at all, the sound stuck where it was.
 ///
 /// Which files need it is decided as mpv opens them, on a thread of its own,
 /// never on the window's (LocalStreams.h). On Windows the stream opens the
