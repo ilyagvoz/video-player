@@ -8787,6 +8787,125 @@ private slots:
         QVERIFY(!localstreams::routeFor(other).holdAll);
     }
 
+    // Xbox and PC games' xWMA sound, as Microsoft's encoder writes it (WMA 2
+    // frames running on from one 2230-byte packet into the next), plays
+    // from its very first sample, and a seek lands where it is asked to.
+    // FFmpeg's xWMA reader keeps no index entry for the start of the first
+    // packet: a newer mpv than Ubuntu's 0.37 seeks to the start as it turns
+    // the sound on, that seek landed on the second packet, and the sound
+    // lost its first 0.42 s (mpv 0.41, and the Windows build's libmpv
+    // under Wine). Read straight through and held whole (LocalStreams.h,
+    // isXwma()), mpv makes no such seek. The file's first frame (2048
+    // samples) is 6 dB louder than the rest (tests/data/README.md), so
+    // that a sound that starts late can't pass for its start. The sound
+    // goes to a file as fast as mpv decodes it.
+    void xwmaPlaysFromItsFirstSampleAndSeeksWhereAsked()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("music.xwma"));
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        QVERIFY(QFile::copy(media("xwma_loud_start.xwma"), path));
+
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            for (const auto &[name, value] :
+                 {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr}, {"ao-pcm-waveheader", "no"},
+                  {"audio-format", "s16"}, {"audio-channels", "stereo"}, {"audio-samplerate", "44100"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+            QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+            // All of it: 23 frames of 2048 samples, as FFmpeg decodes the
+            // whole file (mpv's sound output may still be writing the last
+            // of it as the file ends).
+            constexpr qint64 kAll = 23 * 2048;
+            QTRY_VERIFY2_WITH_TIMEOUT(QFileInfo(out).size() / 4 >= kAll,
+                                      qPrintable(QStringLiteral("heard %1 of %2 samples")
+                                                     .arg(QFileInfo(out).size() / 4)
+                                                     .arg(kAll)),
+                                      3000);
+        }
+        QFile heardFile(out);
+        QVERIFY(heardFile.open(QIODevice::ReadOnly));
+        const QByteArray heard = heardFile.readAll();
+        // Each channel's loudest sample from `from` to `to`.
+        const auto peak = [&](qint64 from, qint64 to, int c) {
+            int most = 0;
+            for (qint64 i = from; i < to; ++i) {
+                const qint64 at = (i * 2 + c) * 2;
+                most = std::max(most, std::abs(int(qint16(quint8(heard[at]) | quint8(heard[at + 1]) << 8))));
+            }
+            return most;
+        };
+        // The tones peak at 12000 (left) and 6000 (right) in the first
+        // frame, 6 dB lower after the next: FFmpeg's whole decode gives
+        // 12551 and 6202, then 6513 and 3326.
+        const qint64 samples = heard.size() / 4;
+        for (int c = 0; c < 2; ++c) {
+            const int first = peak(0, 2048, c);
+            const int rest = peak(4096, samples, c);
+            QVERIFY2(first > (c ? 5000 : 10000) && rest < (c ? 4000 : 8000),
+                     qPrintable(QStringLiteral("the %1 channel peaked at %2 in its first frame and %3 after: "
+                                               "the start was lost")
+                                    .arg(c ? QStringLiteral("right") : QStringLiteral("left"))
+                                    .arg(first)
+                                    .arg(rest)));
+        }
+
+        // A seek lands where it is asked to. In the first packet (0.37 s)
+        // FFmpeg's own seek landed on the second: at 0.51 s for 0.1 and
+        // 0.3, the sound from 0.42 (mpv 0.37, the file not held). Into a
+        // later packet a seek lands up to a frame (2048 samples, 0.05 s)
+        // late, held or not: WMA's frame begun in the packet before is
+        // lost there (0.55 for 0.5).
+        {
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.pause();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+            QVERIFY(player.canSeek());
+            for (const double target : {0.5, 0.1, 0.9, 0.3}) {
+                restarted.clear();
+                player.seekTo(target, /*exact=*/true);
+                QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0, qPrintable(QString::number(target)), kTimeoutMs);
+                const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+                QVERIFY2(at > target - 0.01 && at < target + 0.06,
+                         qPrintable(QStringLiteral("%1: at %2").arg(target).arg(at)));
+            }
+        }
+
+        // It went so by the stream that can't seek, held whole, under
+        // either name.
+        QVERIFY(localstreams::isXwma(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(path));
+        QVERIFY(route.readWhole);
+        QVERIFY(route.holdAll);
+        const QString xwm = dir.filePath(QStringLiteral("voice.XWM"));
+        QVERIFY(QFile::copy(path, xwm));
+        QCOMPARE(localstreams::routeFor(xwm).url, realaudio1::linearStreamUrl(xwm));
+
+        // A file of another kind under that name is played as it is.
+        const QString other = dir.filePath(QStringLiteral("other.xwma"));
+        QVERIFY(QFile::copy(media("tone.mp3"), other));
+        QVERIFY(!localstreams::isXwma(other));
+        QVERIFY(localstreams::routeFor(other).url.isEmpty());
+        QVERIFY(!localstreams::routeFor(other).holdAll);
+    }
+
     // A long chained Ogg file (a 2.5-hour internet radio recording: five
     // songs of 30 minutes, each an Opus stream of its own) has its whole
     // length within moments, and a seek from late in it back to near its

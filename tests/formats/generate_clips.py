@@ -1595,7 +1595,7 @@ def manifest_entry(c, nbytes):
         "duration": c.get("dur", 2.0), "bytes": nbytes,
     }
     for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
-                "audio_decoder", "whole_length", "channel_peaks", "channel_peak_slack", "output_gain"):
+                "audio_decoder", "whole_length", "channel_peaks", "channel_peak_slack", "output_gain", "loud_start"):
         if key in c:
             entry[key] = c[key]
     return entry

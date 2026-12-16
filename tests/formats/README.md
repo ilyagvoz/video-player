@@ -515,7 +515,11 @@ level (a lost, swapped or garbled channel):
   the last joint stereo), as Sony's tools wrote it;
 - xWMA as Microsoft's encoder writes it: no codec data in the header, a
   bit reservoir carrying frames across packets, and a block length for
-  each frame;
+  each frame; it and the two xWMA samples FFmpeg's encoder makes play
+  their first frame (0.05 s) at these levels and the rest 6 dB below, so
+  a player that loses the start of the sound fails them, said so
+  ("loud_start": mpv's seek to the start landed on the second packet, and
+  the app reads xWMA straight through: LocalStreams.h, isXwma());
 - .dss in SP mode (standard play, Olympus' own codec, 11 kHz), which most
   recorders use.
 

@@ -1228,6 +1228,28 @@ def wrap_xwma(out, tmp):
         f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
+# The xWMA samples' sound: a tone in each channel at its level in
+# TONE_PEAKS_STEREO for the first frame that the decoder gives (2048
+# samples, XWMA_LOUD_START seconds), 6 dB below it after, so that each
+# channel's level holds only if the sound played from its start
+# (play_clips.py, "loud_start"): mpv seeked to the start as it turned the
+# sound on, FFmpeg's xWMA reader has no place for the first packet, and the
+# seek landed on the second (LocalStreams.h, isXwma()). FFmpeg's WMA 2
+# encoder writes a frame a packet, and the decoded sound leaves out the
+# start of its input: its input stays loud for XWMA_ENCODER_LOUD seconds, and
+# the decoded file's first frame, its first packet, is loud (each channel's
+# peak at its level, then 6 dB below from sample 2048 on: FFmpeg 6.1, 16
+# December 2026).
+XWMA_LOUD_START = 0.05
+XWMA_ENCODER_LOUD = 0.06
+
+
+def xwma_sound(seconds):
+    left, right = (10 ** (level / 20) for _, level in TONE_PEAKS_STEREO)
+    loud = f"if(lt(t,{XWMA_ENCODER_LOUD}),1,0.5)*sin(2*PI*440*t)"
+    return ["-f", "lavfi", "-i", f"aevalsrc='{left:.4f}*{loud}|{right:.4f}*{loud}':s=44100:d={seconds}"]
+
+
 def _dss_head(codec):
     """A DSS file's header: 2 blocks of 512 bytes ("\\x02dss", author,
     recording times as YYMMDDhhmmss, the codec at 0x2A4, a comment)."""
@@ -1465,6 +1487,14 @@ def msf_atrac3_file(codec, seconds, rate=44100, tones=((440, 12000), (440, 6000)
 # packets hold as many frames as their time. 44.1 kHz stereo at 48 kbit/s
 # in packets of 2230 bytes; "dpds" gives the samples decoded after each
 # packet, as the encoder writes it.
+#
+# With loud_start, the tones play at their levels in the first frame alone
+# (the first 2048 samples, 0.05 s: the decoder gives a frame of what it was
+# fed a frame before) and 6 dB below them after it, so that the levels of
+# each channel hold only if the sound played from its first sample: the
+# app's player once seeked to the start as it turned the sound on, and that
+# seek landed on the second packet, losing the first 0.42 s (LocalStreams.h,
+# isXwma()).
 XWMA_RATE, XWMA_BITRATE, XWMA_ALIGN = 44100, 48000, 2230
 XWMA_GAIN = 32       # the decoder's output level for the MDCT here: found by decoding it
 XWMA_TOTAL_GAIN = 90  # the frames' gain: their values then take 9 bits
@@ -1486,7 +1516,7 @@ def _xwma_bands(frame_len, rate):
     return bands
 
 
-def xwma_file(seconds, tones=((440, 12000), (440, 6000))):
+def xwma_file(seconds, tones=((440, 12000), (440, 6000)), loud_start=False):
     rate, flb, half = XWMA_RATE, 11, 2048
     channels = len(tones)
     bps = XWMA_BITRATE / (channels * rate)
@@ -1500,8 +1530,9 @@ def xwma_file(seconds, tones=((440, 12000), (440, 6000))):
     kernels = _mdct_kernels(half, window, range(25, 58))             # the lines around 440 Hz
     frames = -(-n // half) + 2                                         # and the decoder's two frames of delay
     scale = XWMA_GAIN * 1024 / 10 ** (XWMA_TOTAL_GAIN / 20)
-    spectra = [_mdct_frames([amp / 32768 * math.sin(2 * math.pi * freq * i / rate) for i in range(n)],
-                            half, kernels, frames) for freq, amp in tones]
+    loud = 2 * half if loud_start else n                           # the input that comes out first
+    spectra = [_mdct_frames([amp / 32768 * (1 if i < loud else 0.5) * math.sin(2 * math.pi * freq * i / rate)
+                             for i in range(n)], half, kernels, frames) for freq, amp in tones]
     head = 4 + 4 + offset_bits + 3
     room = XWMA_ALIGN * 8 - head
     per_packet = XWMA_ALIGN * 8 / XWMA_BITRATE * rate / half          # frames a packet's time holds
@@ -2034,9 +2065,13 @@ def offered(g):
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0",
                                                  "-id3v2_version", "0", "-f", "mp3", "{tmp}"], wrap_msf]),
         dict(name="off_xwm", file="off_xwm.xwm", container="xWMA (.xwm: Xbox 360 and PC games' music and voices)",
-             ac="WMA 2", steps=[["ffmpeg"] + sound(44100) + ["-c:a", "wmav2", "-b:a", "96k", "-f", "wav", "{tmp}"], wrap_xwma]),
+             ac="WMA 2", channel_peaks=TONE_PEAKS_STEREO, file_peaks=TONE_PEAKS_STEREO, loud_start=XWMA_LOUD_START,
+             steps=[["ffmpeg"] + xwma_sound(g.SOUND_SECONDS) + ["-c:a", "wmav2", "-b:a", "96k", "-f", "wav", "{tmp}"],
+                    wrap_xwma]),
         dict(name="off_xwma", file="off_xwma.xwma", container="xWMA, named .xwma", ac="WMA 2",
-             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "wmav2", "-b:a", "96k", "-f", "wav", "{tmp}"], wrap_xwma]),
+             channel_peaks=TONE_PEAKS_STEREO, file_peaks=TONE_PEAKS_STEREO, loud_start=XWMA_LOUD_START,
+             steps=[["ffmpeg"] + xwma_sound(g.SOUND_SECONDS) + ["-c:a", "wmav2", "-b:a", "96k", "-f", "wav", "{tmp}"],
+                    wrap_xwma]),
         dict(name="off_aud", file="off_aud.aud", container="Westwood Studios audio (.aud: Command & Conquer)",
              ac="IMA ADPCM (Westwood), 22 kHz mono", args=sound(22050, "mono") + ["-c:a", "adpcm_ima_ws", "-f", "wsaud"]),
         dict(name="off_dss", file="off_dss.dss", container="Olympus DSS dictation (.dss, LP mode)", ac="G.723.1, 8 kHz mono",
@@ -2079,8 +2114,8 @@ def offered(g):
         dict(name="off_xwma_plain", file="off_xwma_plain.xwma",
              container="xWMA as Microsoft's encoder writes it: no codec data, bit reservoir, block lengths per frame",
              ac="WMA 2, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
-             file_peaks=TONE_PEAKS_STEREO,
-             data=lambda: xwma_file(g.SOUND_SECONDS)),
+             file_peaks=TONE_PEAKS_STEREO, loud_start=XWMA_LOUD_START,
+             data=lambda: xwma_file(g.SOUND_SECONDS, loud_start=True)),
         dict(name="off_dss_sp", dur=DSS_SP_SECONDS, file="off_dss_sp.dss", container="Olympus DSS dictation (.dss, SP mode)",
              ac="DSS SP, 11 kHz mono (written byte by byte)",
              file_peaks=DSS_SP_PEAKS, data=dss_sp_file),
