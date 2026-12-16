@@ -964,9 +964,14 @@ void WindowSizer::undoFit()
         m_window->showMaximized();
     } else if (back == before.normal && before.native.isValid() && isNormal()) {
         // At a fractional scaling, the person's own pixels, not Qt's
-        // rounding of the logical geometry (as showRestored()).
+        // rounding of the logical geometry (as showRestored()). Only while
+        // they are still that geometry's, on the screen the window is on
+        // now: after a change of scaling or a move of the screens since the
+        // Fit, they are another size or place, and Qt's stands.
+        const QScreen *screen = m_window->screen();
         QRect now;
-        if (sizing::native::windowClientPixels(m_window->winId(), &now) && now != before.native)
+        if (screen && sizing::nativeMatchesLogical(before.native, back, sizing::screenFromQt(*screen))
+            && sizing::native::windowClientPixels(m_window->winId(), &now) && now != before.native)
             sizing::native::setWindowClientPixels(m_window->winId(), before.native);
     }
     // Rule 3: that is the remembered placement again (the move and resize
