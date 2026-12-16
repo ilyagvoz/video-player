@@ -9,6 +9,9 @@
 #
 #   scripts/wine/build-and-test.sh            # everything
 #   scripts/wine/build-and-test.sh --no-apt   # don't install Ubuntu packages
+#   scripts/wine/build-and-test.sh --dpi 144   # at 150 % display scaling
+#       # (Windows' LogPixels: 120 is 125 %, 144 is 150 %, 168 is 175 %;
+#       # 96, 100 %, is the default, and a run without --dpi sets it back)
 #   scripts/wine/build-and-test.sh --no-offered
 #       # play only the main list's clips, not the samples of the other offered
 #       # types (tests/formats/offered_clips.py): 173 of 411 clips on
@@ -56,11 +59,13 @@ XDISPLAY="${VP_WINE_DISPLAY:-:93}"
 SCREEN="${VP_WINE_SCREEN:-1920x1080}"
 DO_APT=1
 OFFERED=1
+DPI=96
 CHECK_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-apt) DO_APT=0 ;;
         --no-offered) OFFERED=0; CHECK_ARGS+=(--no-offered) ;;
+        --dpi) DPI="$2"; shift ;;
         --phases) CHECK_ARGS+=(--phases "$2"); shift ;;
         --only) CHECK_ARGS+=(--only "$2"); shift ;;
         --mpv-option) CHECK_ARGS+=(--mpv-option "$2"); shift ;;
@@ -462,6 +467,12 @@ wine_prefix() {
     fi
     [ -f "$iscc" ] || { echo "Inno Setup did not install under Wine" >&2; exit 1; }
     wine "$iscc" /? 2>&1 | head -1 || true   # it exits 1 after printing its usage
+    # The display scaling the app sees (--dpi): Wine reads it as a program
+    # starts, once the Wine server has been restarted.
+    wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d "$DPI" /f >/dev/null
+    wineserver -k || true
+    wineserver -w
+    echo "display scaling: $DPI dpi ($((DPI * 100 / 96)) %)"
 }
 winpath() { echo "Z:$(realpath "$1" | sed 's|/|\\|g')"; }
 installer() {

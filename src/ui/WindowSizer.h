@@ -454,6 +454,9 @@ private:
     {
         QRect normal;
         bool maximized = false;
+        // `normal` in the window system's physical pixels, where known
+        // (nativeClientFor()): Undo brings those back exactly.
+        QRect native;
         bool valid() const { return normal.isValid(); }
     };
     BeforeFit m_beforeButtonFit;   // taken at the press

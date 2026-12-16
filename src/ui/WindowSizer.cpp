@@ -885,6 +885,9 @@ void WindowSizer::fit()
         m_beforeButtonFit.normal = m_window->normalGeometry();
         m_beforeButtonFit.maximized =
             m_window->isFullScreen() ? m_maximizedBeforeFullScreen : m_window->isMaximized();
+        sizing::WindowPlacement here;
+        here.geometry = m_beforeButtonFit.normal;
+        m_beforeButtonFit.native = withNativePixels(here).nativeGeometry;
     }
     m_buttonFitOnItsWay = true;
     fitVideo(true);
@@ -957,8 +960,15 @@ void WindowSizer::undoFit()
           before.maximized ? ", maximised" : "", back != before.normal ? " (placed on a screen)" : "");
     alignSizeSteps(back.size());
     m_window->setGeometry(back);
-    if (before.maximized)
+    if (before.maximized) {
         m_window->showMaximized();
+    } else if (back == before.normal && before.native.isValid() && isNormal()) {
+        // At a fractional scaling, the person's own pixels, not Qt's
+        // rounding of the logical geometry (as showRestored()).
+        QRect now;
+        if (sizing::native::windowClientPixels(m_window->winId(), &now) && now != before.native)
+            sizing::native::setWindowClientPixels(m_window->winId(), before.native);
+    }
     // Rule 3: that is the remembered placement again (the move and resize
     // save it too, once the window keeps still).
     m_keepSaved = false;
