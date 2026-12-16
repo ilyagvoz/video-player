@@ -209,6 +209,25 @@ same scripts run on the owner's own computers (see "Run it yourself").
      (so a lost rotation or pixel aspect ratio fails);
    - for video, mpv's decoded frame (before drawing) must also be non-black
      with the right shape;
+   - for video, **the picture moves, to the end**: mpv's decoded frame is
+     taken twice more, late in the clip, 0.3 s of it apart and the second
+     at 80% of it (`move_pair` in play_clips.py), and at least 0.3% of a
+     128x128 copy of the picture must have changed brightness by 16 of 255
+     or more (`MOVE_GAP`, `MOVE_SHARE`); neither of the two may be black or
+     flat. Every moving sample changes by about 2% or more (the 4K ones
+     least, their moving parts being small); two pictures of one frame, by
+     0. A file whose later pictures are lost can decode to one picture that
+     never changes, or to black, and still play to its end: the Bink
+     sample zeroed after its first 4 KB (a disk error, an unfinished copy)
+     did, and so did copies of the Bink, Sega FILM and SER samples zeroed
+     from half their bytes on, while the pair was taken early in the clip
+     (0.3 s and 0.6 s), in their good first half. A file cut short (the
+     `truncated_*` samples) holds less than its length says, so its pair
+     ends that much sooner, by its own share to play: it stays at the frame
+     judged first and 0.3 s later. So does a clip too short for a late pair
+     after that frame. A one-frame file is left out. If the file ends before
+     the second frame is due (a busy machine that saw the clip late), the
+     clip gets a "not seen to move" warning, not a failure;
    - for the subtitle clip, mpv must be showing its subtitle line.
 
    A **damaged or unplayable file** (cut off before its index, a
@@ -229,8 +248,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Three **controls** must fail every time: an all-black video (it must be
-   caught by the window check), a 3 s WAV of digital silence (it plays to
+   Four **controls** must fail every time: an all-black video (it must be
+   caught by the window check), a video of colour bars that never change
+   (bright, with sound and the right shape: it must be caught by the check
+   that the picture moves), a 3 s WAV of digital silence (it plays to
    its end, decoded, and must be caught by the sound level check below) and
    a text file named `.mp4` (the app must report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
