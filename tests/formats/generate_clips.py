@@ -1425,12 +1425,13 @@ CONTROLS = [
     # half, then freeze, or go black, from LATE_LOSS_AT on. Only the late
     # pair of frames (play_clips.py, move_pair) can catch them: the frame
     # the other checks judge (0.3 s), and an early pair (0.3 s and 0.6 s),
-    # all fall before the loss, and the late pair (1.25 s and 1.55 s of
-    # these 2 s clips) after it. So if the late pair, or its check for a
-    # black or flat picture, stops working, these pass, and the run fails;
-    # the four controls above fail for other reasons, whatever the late
-    # check does. play_clips_test.py (check_late_controls) holds the loss
-    # between the two pairs.
+    # all fall before the loss, and the late pair (1.4 s and 1.55 s of
+    # these 2 s clips, then each frame to 1.7 s, as those two are the
+    # same) after it. So if the late pair, or its check for a black or
+    # flat picture, stops working, these pass, and the run fails; the four
+    # controls above fail for other reasons, whatever the late check does.
+    # play_clips_test.py (check_late_controls) holds the loss between the
+    # two pairs.
     dict(name="control_freezes_late", file="control_freezes_late.mp4", container="MP4",
          vc="H.264, moves, then one picture from halfway", ac="AAC", size=(640, 360), expect="still_late",
          args=vsrc(640, 360) + asrc() + X264 + AAC

@@ -255,8 +255,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
      at 80% of it (`move_pair` in play_clips.py), and at least 0.3% of a
      128x128 copy of the picture must have changed brightness by 16 of 255
      or more (`LATE_GAP`, `MOVE_SHARE`); neither of the two may be black or
-     flat. Every moving sample changes by about 2% or more (the 4K ones
-     least, their moving parts being small); two pictures of one frame, by
+     flat. If the two are the same, frames are taken on, each new one the
+     clip shows, until one has moved on, and one must have by 0.3 s after
+     the first (`further_after`): a file stored at 25 frames a second
+     whose picture changes only 5 times a second (each picture repeated
+     for 0.2 s) can show one picture in both frames of the pair, though it
+     plays fine, while a picture that froze stays the same. Every moving
+     sample changes by about 2% or more (the 4K ones least, their moving
+     parts being small); two pictures of one frame, by
      0. A file whose later pictures are lost can decode to one picture that
      never changes, or to black, and still play to its end: the Bink
      sample zeroed after its first 4 KB (a disk error, an unfinished copy)

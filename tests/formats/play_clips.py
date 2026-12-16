@@ -730,11 +730,20 @@ MOVE_END = 0.8
 # 1 s clip (most samples) at 0.6 s, not 0.45 s, and a copy whose picture
 # freezes from 0.6 s on is still caught (with MOVE_GAP, 4 of 5 copies that
 # froze from 0.6 s passed). The later frame is taken once mpv's position,
-# the time of the picture it shows, has passed the first by LATE_GAP, so
-# it is always a newer picture, however slow the clip's frame rate (the
-# VFR clips' 5 and 7.5 a second too). Every moving sample changed by
-# 1.5% or more in 0.15 s (Ubuntu 26.04 Docker, 16 December 2026, the 448
-# clips and controls), against 1.7% in 0.3 s.
+# the time of the frame it shows, has passed the first by LATE_GAP, so it
+# is always a newer frame, however slow the clip's frame rate (the VFR
+# clips' 5 and 7.5 a second too). Every moving sample changed by 1.5% or
+# more in 0.15 s (Ubuntu 26.04 Docker, 16 December 2026, the 448 clips and
+# controls), against 1.7% in 0.3 s.
+# A newer frame need not be a newer picture: a file stored at 25 frames a
+# second whose picture changes 5 times a second (an animation or slide show
+# made at a low rate, then saved at a fixed one) repeats each picture for
+# 0.2 s, and both frames of the pair can show the same one: copies of the
+# 119 1 s and 2 s video samples made so (FFmpeg -vf fps=5,fps=<the file's
+# own rate>) failed as "stood still" in 61 of 119 (Ubuntu 26.04 Docker,
+# 16 December 2026). So when the two late frames are the same, frames are
+# taken on, each new one the clip shows, until one has moved on from the
+# pair's first, or until MOVE_GAP after it (see further_after).
 LATE_GAP = 0.15
 
 
@@ -766,6 +775,30 @@ def move_pair(duration, bar, shot_pos):
     return None, min(shot_pos + MOVE_GAP, end)
 
 
+def further_after(base_pos, last_pos, change):
+    """After a late pair whose two frames are the same: the position (s of
+    the clip) after which the next frame is taken, or None to take no more.
+    `last_pos` is where the last frame taken was (the pair's second, then
+    each further one), `change` how much of it differs from the pair's
+    first (base_pos), as picture_change says (None: couldn't be measured).
+    Frames are taken on, each new one the clip shows, until one has moved
+    on (MOVE_SHARE), or one is MOVE_GAP or more after the pair's first:
+    by then every clip that moves shows a new picture, however long each is
+    repeated (at least every 0.3 s in every sample, the VFR clips' 5 a
+    second too: see MOVE_GAP), and a picture that froze is still the same.
+    Each new frame, not one MOVE_GAP on: that one was the last frame of a
+    1 s clip (0.92 s) in most of those copies at 5 pictures a second, and
+    one copy ended before it was taken. Taken frame by frame, every copy
+    had moved on within 0.22 s of the pair's first, in one or two frames,
+    also with two CPU hogs running. A clip that ends first keeps the
+    verdict of the last frame taken."""
+    if change is not None and change >= MOVE_SHARE:
+        return None
+    if last_pos is None or last_pos >= base_pos + MOVE_GAP - 1e-6:
+        return None
+    return last_pos
+
+
 def is_blank(mean, sd):
     """A picture of this brightness and contrast (0-255, of its grey copy:
     frame_stats) is black or blank, too dark or too flat, as a decoded
@@ -779,6 +812,14 @@ def blank_problem(png, what):
     if is_blank(mean, sd):
         return f"{what} is black or blank (brightness {mean:.0f}, contrast {sd:.0f})"
     return None
+
+
+def frame_change(png_a, png_b):
+    """picture_change, or None if either picture can't be read."""
+    try:
+        return picture_change(png_a, png_b)
+    except Exception:
+        return None
 
 
 def picture_change(png_a, png_b):
@@ -1255,7 +1296,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
     frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".jpg"))
     later_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".later.jpg"))
     base_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".base.jpg"))
-    for old in (later_frame, base_frame):
+    further_frame = os.path.abspath(os.path.join(out_dir, "frames", name + ".further.jpg"))
+    for old in (later_frame, base_frame, further_frame):
         if os.path.exists(old):
             os.remove(old)
     window_png = os.path.abspath(os.path.join(out_dir, "window", name + ".png"))
@@ -1321,6 +1363,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         shot_taken = False
         base_at = None        # where to take the first frame of a late pair (move_pair)
         later_at = None       # where to take the frame MOVE_GAP after the pair's first
+        further = None        # after which position to take another frame of a late pair (further_after)
         hw_settled = False
         window_asked = None
         picture_at = None     # one-frame clip: when its picture was first seen
@@ -1480,6 +1523,30 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     reply = ipc.command("screenshot-to-file", later_frame, "video")
                     if reply.get("error") != "success":
                         r["problems"].append(f"second screenshot failed: {reply.get('error')}")
+                    elif r.get("base_pos") is not None and os.path.exists(base_frame):
+                        # A late pair whose two frames are the same may show
+                        # one picture repeated (see LATE_GAP): then frames
+                        # further on (further_after). Measured here, still
+                        # paused, so the time it takes doesn't count as playing.
+                        later_pos = r["later_pos"] if isinstance(r["later_pos"], (int, float)) else float(pos)
+                        further = further_after(r["base_pos"], later_pos, frame_change(base_frame, later_frame))
+                    paused += time.monotonic() - paused_at
+                    ipc.command("set_property", "pause", False)
+                if further is not None and isinstance(pos, (int, float)) and pos > further:
+                    # The next frame after a late pair that was the same
+                    # (further_after). Paused too, and compared here.
+                    ipc.command("set_property", "pause", True)
+                    paused_at = time.monotonic()
+                    further_pos = ipc.get("time-pos")
+                    r["further_pos"] = further_pos if isinstance(further_pos, (int, float)) else float(pos)
+                    reply = ipc.command("screenshot-to-file", further_frame, "video")
+                    r["further_frames"] = r.get("further_frames", 0) + 1
+                    if reply.get("error") != "success":
+                        r["problems"].append(f"further screenshot failed: {reply.get('error')}")
+                        further = None
+                    else:
+                        further = further_after(r["base_pos"], r["further_pos"],
+                                                frame_change(base_frame, further_frame))
                     paused += time.monotonic() - paused_at
                     ipc.command("set_property", "pause", False)
                 if want_video and not shot_taken and isinstance(pos, (int, float)) \
@@ -1879,6 +1946,23 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         r["problems"] += [f"the picture was lost later: {p}" for p in late_blank]
                     elif change >= MOVE_SHARE:
                         pass
+                    elif first == base_frame and os.path.exists(further_frame):
+                        # The late pair's frames are the same: has the
+                        # picture moved on by the last frame taken further
+                        # on (further_after)? A picture repeated for longer
+                        # than LATE_GAP has; a frozen one has not.
+                        further_pos = r.get("further_pos") or 0
+                        moved_on = picture_change(first, further_frame)
+                        r["further_change"] = round(moved_on, 4)
+                        lost = blank_problem(further_frame, f"the frame at {further_pos:.2f} s")
+                        if lost:
+                            r["problems"].append(f"the picture was lost later: {lost}")
+                        elif moved_on < MOVE_SHARE:
+                            r["problems"].append(
+                                f"the picture stood still: the frames at {first_pos:.2f} s and "
+                                f"{r['later_pos']:.2f} s are the same ({change:.2%} of it changed), "
+                                f"and so is the last of {r.get('further_frames', 0)} taken on, "
+                                f"at {further_pos:.2f} s ({moved_on:.2%})")
                     elif gap < want_gap - 0.01:
                         # Taken too close to tell (the clip's first frame
                         # came late, and the second can't wait past 80% of
