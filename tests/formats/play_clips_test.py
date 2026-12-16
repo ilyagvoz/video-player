@@ -388,12 +388,15 @@ LEVEL = "af-metadata/vplevel"
 # play_clips.LATE_BLOCK), and the block it measures is the one that ends
 # there: by default where the file has played to, with
 # stand-in-lead=SECONDS that far ahead of it (a decoder that runs ahead, as
-# mpv's does by 0.1-0.23 s), and with stand-in-no-count as a player that
+# mpv's does by 0.1-0.23 s), with stand-in-track-ends=SECONDS no further
+# than there (a sound track that ends before the picture: the count stands
+# while the position runs on), and with stand-in-no-count as a player that
 # doesn't say it (the position alone is then judged, play_clips.END_LEAD).
 LATE = "af-metadata/vplate"
 LATE_BLOCK = @LATE_BLOCK@
 LATE_COUNT_KEY = "@LATE_COUNT_KEY@"
 LEAD = float(opts.get("stand-in-lead", 0))
+TRACK_ENDS = float(opts.get("stand-in-track-ends", DURATION))
 LATE_QUIET = [float(t) for t in opts["stand-in-late-quiet"].split(",")] if "stand-in-late-quiet" in opts else None
 LATE_PEAK = opts.get("stand-in-late-peak", "-inf")
 LATE_FLAT = float(opts["stand-in-late-flat"]) if "stand-in-late-flat" in opts else None
@@ -478,7 +481,7 @@ def late_level():
     played = position() if started is not None else 0.0
     # The block decoded last: it ends at `count` samples, and starts one
     # block before (`now`, which decides what it holds).
-    count = int(min(played + LEAD, DURATION) * 44100) // LATE_BLOCK * LATE_BLOCK
+    count = int(min(played + LEAD, DURATION, TRACK_ENDS) * 44100) // LATE_BLOCK * LATE_BLOCK
     now = max(0.0, (count - LATE_BLOCK) / 44100)
     said = {} if "stand-in-no-count" in opts else {LATE_COUNT_KEY: f"{count:.6f}"}
     if LATE_FLAT is not None and now >= LATE_FLAT:
@@ -1888,7 +1891,9 @@ def main():
                       "end-silent-80-no-count": (["stand-in-late-quiet=2.4", "stand-in-no-count"], 30.0, "audio",
                                                  SOUND_SECONDS),
                       "tiny-quiet-tail-lead": (["stand-in-late-quiet=0.37", "stand-in-lead=0.15"], 30.0, "audio",
-                                               0.4)})
+                                               0.4),
+                      "track-ends-85-silent-75": (["stand-in-late-quiet=2.25", "stand-in-track-ends=2.55",
+                                                   "stand-in-lead=0.1"], 30.0, "audio", SOUND_SECONDS)})
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2268,6 +2273,12 @@ def main():
                "begin says nothing of the late sound",
                r["passed"] and r.get("late_past_line", 0) >= 1
                and any(w.startswith("sound not judged late: each block read") for w in r["warnings"]), show(r))
+        r = res["track-ends-85-silent-75"]
+        expect("a 3 s file silent from 2.25 s whose sound track ends at 2.55 s, the position running on to 3 s, "
+               "fails: the gap between position and sound is taken only while new sound comes, so the track's "
+               "end doesn't push the silent end past the line",
+               only_silence(r, "its sound stopped before the end: ") and r.get("silent_from") is not None
+               and r["silent_from"] < 2.45 and (r.get("dec_behind") or 0) < 0.1, show(r))
         r = res["control-silent-end"]
         expect("the silent-end control passes as a control (fails as expected) when its sound stops before the end",
                r["passed"] and r.get("control") == "silent_end", show(r))

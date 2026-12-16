@@ -278,6 +278,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      samples decoded to it, over the rate), and the silent end is placed
      between the last block heard and the first quiet one after it, read
      every 10 ms near the line (not while a video's late frames are due).
+     Where the sound starts after the picture, the most the decoded sound
+     was seen behind the position moves that placing on, taken only on
+     reads that found new sound decoded: once a video's sound track ends
+     before its picture, the position runs on while the samples stand, and
+     counting that gap let a video silent from 75%, whose track ended at
+     85%, pass.
      The line is 87% of the clip's sound: at 85%, an Opus copy silenced
      from 75%, whose encoder carries its sound to 83%, passed once on 2
      cores. Measured in Ubuntu 26.04 Docker, 18 lanes, on 4 cores and held
@@ -290,8 +296,10 @@ same scripts run on the owner's own computers (see "Run it yourself").
      | Good 1 and 3 s files quiet from 90 and 92% (56) | all pass | all pass |
      | Good 3 s files quiet from 88% (14) | all pass | all pass |
      | Good 1 s files quiet from 88% (14), at the line | 13 pass | 10 pass |
-     | The other good files of the check before (262: pauses, fades, -55 dB, bursts, 0.4 s, 10 s) | all but the 13 1 s bursts | all but the 13 1 s bursts |
+     | The other good files of the check before (262: pauses, fades, -55 dB, bursts, 0.4 s, 10 s) | all but the 1 s bursts | all but the 1 s bursts, and in one run a 1 s WMA file at -55 dB, which dips under -60 dB |
      | 16 videos (H.264 with AAC, VP9 with Opus; 2 and 10 s): 8 silenced from 70 and 80%, 8 good | as they should | as they should |
+     | 12 videos (H.264 with AAC, VP9 with Opus; 2, 3 and 10 s) silenced from 75% whose sound track then ends at 85 or 90% | all fail | all fail |
+     | 2 videos whose sound starts 0.3 s after the picture, silenced from 75%, and 2 good ones so | as they should | as they should |
      | Where the silent end was placed, against where the sound truly ends (ends that hover at -60 dB aside) | within 0.031 s | within 0.047 s |
      | The clips and controls themselves | all 466 | all 466, but one run in which a video's picture output failed to start |
 
