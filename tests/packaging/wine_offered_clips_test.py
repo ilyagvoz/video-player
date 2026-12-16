@@ -138,6 +138,15 @@ def main():
                "one FAIL names the missing offered samples and how to make them: "
                + (bad[0]["what"] + " -- " + bad[0]["detail"][:160] if bad else "none"))
 
+        # A folder whose maker skipped an offered sample (it failed): missing too.
+        part = {"clips": main_clips + off[1:], "controls": controls,
+                "skipped": [{"name": names[0], "reason": "stand-in"}]}
+        played, results, text = run_play(cw, part, tmp)
+        bad = [r for r in results if not r["ok"]]
+        expect(len(bad) == 1 and f"{len(names) - 1} of {len(names)}; missing: {names[0]} " in bad[0]["detail"] + " ",
+               "an offered sample the clip maker skipped counts as missing: "
+               + (bad[0]["detail"][:120] if bad else "no FAIL"))
+
         played, results, text = run_play(cw, full, tmp, no_offered=True)
         expect(not set(played) & set(names) and all(r["ok"] for r in results)
                and "left out (--no-offered)" in text,

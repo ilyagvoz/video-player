@@ -711,8 +711,9 @@ def clips_to_play(manifest, offered, only=None, no_offered=False):
         return [c for c in clips if c["name"] in keep], []
     if no_offered:
         return clips, []
+    # Only a sample that was made counts: one the clip maker skipped (listed
+    # under "skipped") is as missing as one never tried.
     have = {c["name"] for c in manifest["clips"] + manifest.get("controls", [])}
-    have |= {s["name"] for s in manifest.get("skipped", [])}
     return clips, [n for n in sorted(offered) if n not in have]
 
 
