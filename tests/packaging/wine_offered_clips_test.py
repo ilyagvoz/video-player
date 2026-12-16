@@ -10,9 +10,10 @@ FAIL rather than a quiet pass on the main list alone. This test runs the
 play phase with a stand-in for the app (play_one) on manifests as
 generate_clips.py writes them, and checks:
 
-  - with the offered samples: every main clip, control (bar the silent one,
-    which this check can't judge) and offered sample is played, once, in the
-    manifest's order; each offered one, and only those, is marked; no FAIL;
+  - with the offered samples: every main clip, control (the silent one too,
+    which the check fails by its recorded sound's level; bar the still one,
+    whose picture this check doesn't follow) and offered sample is played,
+    once, in the manifest's order; each offered one, and only those, is marked; no FAIL;
     the counts line splits main and offered;
   - without them (a folder made without --offered): the main clips play, and
     one FAIL names the missing samples;
@@ -112,7 +113,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="wine-offered-test-") as tmp:
         # As generate_clips.py --offered writes it: main list, then offered, then controls.
         full = {"clips": main_clips + off, "controls": controls, "skipped": []}
-        want = [c["name"] for c in main_clips + off + controls if c.get("control") != "silent"]
+        want = [c["name"] for c in main_clips + off + controls if c.get("control") != "still"]
         played, results, text = run_play(cw, full, tmp)
         expect(played == want, f"with the offered samples, all {len(want)} clips play once, in order ({len(played)})")
         expect(all(r["ok"] for r in results), "no FAIL when every offered sample is there: "

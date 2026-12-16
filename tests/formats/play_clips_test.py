@@ -1233,8 +1233,40 @@ def check_output_gain_peaks():
     expect("... and its channels are 3.1.2's, in FFmpeg's order", names == ["FL", "FR", "FC", "LFE", "TFL", "TFR"])
 
 
+def check_window():
+    """--window (the format check's 480x300): read as WIDTHxHEIGHT, refused
+    otherwise, and written as the size the app remembers only where it
+    remembers none, so a lane's own later size (the app saves it as it
+    quits) and a person's settings are never overwritten."""
+    expect("--window 480x300 is read as 480 by 300", play_clips.parse_window("480x300") == (480, 300))
+    expect("... and no --window as none", play_clips.parse_window("") is None)
+    for bad in ("480", "480x", "x300", "0x300", "480x0", "480X300", "-480x300", "480x300x24"):
+        try:
+            play_clips.parse_window(bad)
+            refused = False
+        except ValueError:
+            refused = True
+        expect(f"--window {bad!r} is refused", refused)
+    work = tempfile.mkdtemp(prefix="vp-play-clips-window-")
+    try:
+        play_clips.seed_window(work, (480, 300))
+        ini = os.path.join(work, "VideoPlayer", "Video Player.ini")
+        text = open(ini, encoding="utf-8").read() if os.path.exists(ini) else ""
+        expect("--window writes the app's remembered window size (src/sizing/WindowMemory.cpp)",
+               text.startswith("[window]\n") and "\nwidth=480\n" in text and "\nheight=300\n" in text
+               and "\nversion=1\n" in text, text)
+        with open(ini, "w", encoding="utf-8") as f:
+            f.write("[window]\nwidth=700\n")
+        play_clips.seed_window(work, (480, 300))
+        expect("... and leaves a size the app already remembers as it is",
+               open(ini, encoding="utf-8").read() == "[window]\nwidth=700\n")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main():
     check_bar()
+    check_window()
     check_channel_peaks()
     check_output_gain_peaks()
     check_loud_start_peaks()

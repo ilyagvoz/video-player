@@ -795,7 +795,23 @@ private slots:
             VP_SKIP("measuring");
         if (!m_active)
             VP_SKIP(kNotActive);
-        const Result r = keyHeld(QStringLiteral("Right held 1 s, paused"), Qt::Key_Right, 5, 5, 1000, true);
+        // Held 1.5 s, repeating 20 times a second once it starts to
+        // repeat (500 ms in). Held 1 s at 30 a second, the repeats lasted
+        // only 0.5 s, and a busy machine fits two pictures in that: the
+        // first press's exact seek (5.7 s to 10.7 s, from the keyframe at
+        // 0) took up to 0.46 s, each keyframe seek after it 0.15-0.4 s, and
+        // the repeats' target ran past the next keyframe faster than mpv
+        // showed one. With 16 copies at once and six CPU hogs on 4 cores,
+        // 13 runs in 48 failed so (2 new pictures; the app's seek log shows
+        // the third keyframe seek's picture landing just after the key was
+        // let go), and 0 in 48 held so, each with 4 new pictures or more.
+        // An app whose held key shows no keyframe picture still fails every
+        // time (2 pictures: the first press's and the first repeat's, both
+        // exact). The repeats still go 5 s each, 21 of them to 110.7 s,
+        // inside the 120 s file, so the landing is still exact and not the
+        // file's end; one every 50 ms is still a burst to the app
+        // (kSeekBurstMs, 200 ms).
+        const Result r = keyHeld(QStringLiteral("Right held 1.5 s, paused"), Qt::Key_Right, 5, 5, 1500, true, 50);
         report(r);
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
         QVERIFY2(r.distinct >= 3, "the picture must follow a held key");

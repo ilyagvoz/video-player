@@ -222,7 +222,7 @@ tst_seek tapsBothWaysLandExactly 4.92
 tst_seek tapsBackLandExactly 4.84
 tst_seek singlePressIsExact 4.52
 tst_seek nextRightAfterQuickTapsStartsAtTheStart 4.28
-tst_seek heldKeyShowsPicturesThenLandsExactly 3.89
+tst_seek heldKeyShowsPicturesThenLandsExactly 4.39
 tst_seek tapDuringASlowSeekShowsAPicture 3.14
 tst_seek clickSeeksOnce 2.79
 tst_seek timeShowsTheTargetAtOnce 1.47
