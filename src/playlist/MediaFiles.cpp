@@ -67,6 +67,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // recorders' recordings (.rec: MPEG-TS); raw H.266 / VVC under its
         // names
         "smk", "thp", "cpk", "rec", "266", "vvc", "h266",
+        // games' film scenes in CRI's Sofdec2 (.usm); video recorders' and IP
+        // cameras' recordings (.lvf); Amiga CDXL films (CDTV, CD32); Panic's
+        // Playdate video (.pdv); raw H.261 and H.263 (video calls)
+        "usm", "lvf", "cdxl", "pdv", "h261", "h263",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -137,6 +141,12 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Tracker 2 (.rtm), DSMI's AMF (.amf: DOS games), Future Composer
         // (.fc, .fc13, .fc14, .smod: Amiga), Symphonie (.symmod: Amiga)
         "act", "adt", "rtm", "amf", "fc", "fc13", "fc14", "smod", "symmod",
+        // game music and sound: Konami's PS2 .svag, Sony's .vpk (PS2) and
+        // .xvag (PS3, Vita), Square's PS2 .svs, rippers' generic header
+        // (.genh), Eurocom's .musx, Capcom's .mca (3DS, Switch), Ubisoft's
+        // .apm; raw G.729 (VoIP call recorders); raw aptX and aptX HD
+        // (Bluetooth sound as captured)
+        "svag", "vpk", "xvag", "svs", "genh", "musx", "mca", "apm", "g729", "aptx", "aptxhd",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -205,8 +215,10 @@ QString baseName(const QString &path);
 // with its radio framing), .act (Photoshop's colour tables), .adt
 // (Advantage Database tables), .rec (countless programs' recordings and
 // records), .cpk (CRI's game archives), .amf (3D printers' Additive
-// Manufacturing Format), .fc (SELinux's file contexts, among others) and
-// .smod (Fortran's submodules): there a file is media only
+// Manufacturing Format), .fc (SELinux's file contexts, among others),
+// .smod (Fortran's submodules), .vpk (Valve's game archives), .mca
+// (Minecraft's region files) and .svs (Aperio's microscope slide scans):
+// there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
@@ -214,7 +226,8 @@ const QSet<QString> &sharedExtensions()
     static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts",  "mts", "mod", "mpp", "msf", "ser", "imf",
                                                          "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso",
                                                          "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
-                                                         "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod"};   // never destroyed, as above
+                                                         "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
+                                                         "vpk", "mca", "svs"};   // never destroyed, as above
     return set;
 }
 
@@ -229,10 +242,15 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // mail folder (.msf) passes kOtherAppsFileMaxBytes, as it keeps a line or
 // more for each mail, and the media under that name, a game's sound, comes
 // a few files to a folder, not hundreds of recordings: a read each costs
-// little.
+// little. So too Valve's game archives (.vpk: a game's numbered parts are
+// up to 200 MB each, with no head of their own), Minecraft's region files
+// (.mca, past 16 MB in a big world) and Aperio's slide scans (.svs: a
+// microscope slide is hundreds of megabytes): game sound under those names
+// comes a few files to a folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
-    return suffix == QLatin1String("msf");
+    return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
+           || suffix == QLatin1String("svs");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

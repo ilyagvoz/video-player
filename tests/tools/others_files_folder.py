@@ -87,6 +87,12 @@ STRANGERS = {
                         b"/var/www(/.*)?\t\tgen_context(system_u:object_r:httpd_sys_content_t,s0)\n",
     # A Fortran submodule's interface, as gfortran writes it: gzip.
     "geometry@impl.smod": bytes([0x1f, 0x8b, 0x08, 0x00]) + bytes(200),
+    # A Source game's archive directory (Valve's VPK, version 2).
+    "pak01_dir.vpk": bytes([0x34, 0x12, 0xaa, 0x55, 0x02, 0x00, 0x00, 0x00]) + bytes(400),
+    # A Minecraft region file: a table of its chunks' offsets, then their times.
+    "r.0.0.mca": bytes([0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x03, 0x01]) * 16 + bytes(8064),
+    # An Aperio microscope slide scan (a TIFF file).
+    "slide.svs": b"II*\x00\x08\x00\x00\x00" + bytes(600),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

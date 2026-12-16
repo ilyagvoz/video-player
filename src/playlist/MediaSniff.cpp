@@ -277,7 +277,7 @@ bool isProvedByItsHead(const QString &suffix)
 {
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
-                                        "act", "adt", "rec", "cpk", "amf", "fc", "smod"};
+                                        "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -419,6 +419,19 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // are text.
     if (suffix == QLatin1String("fc") || suffix == QLatin1String("smod"))
         return at(head, 0, "SMOD") || at(head, 0, "FC14");
+    // Sony's VPK (FFmpeg's vpk.c): " KPV". Valve's game archives start
+    // 34 12 AA 55, their numbered parts with whatever they hold.
+    if (suffix == QLatin1String("vpk"))
+        return at(head, 0, " KPV");
+    // Capcom's MCA (FFmpeg's mca.c): "MADP" and a version up to 5. Minecraft's
+    // region files start with a table of their chunks' offsets.
+    if (suffix == QLatin1String("mca"))
+        return at(head, 0, "MADP") && byte(head, 4) <= 5 && byte(head, 5) == 0;
+    // Square's SVS (FFmpeg's svs.c): "SVS", a zero and a pitch. Aperio's
+    // microscope slide scans are TIFF files.
+    if (suffix == QLatin1String("svs"))
+        return at(head, 0, "SVS\0", 4) && head.size() >= 32
+               && (byte(head, 16) | byte(head, 17) | byte(head, 18) | byte(head, 19));
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

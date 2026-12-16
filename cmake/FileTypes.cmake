@@ -37,7 +37,8 @@ set(VP_VIDEO_EXTENSIONS
     m2t m2ts m2v m4v mj2 mjpeg mjpg mk3d mkv moov mov mp2v mp4 mp4v mpe mpeg mpg
     mpv mqv mts mxf nsv nut nuv obu ogm ogv ogx qt rm rmvb roq ser skm ssif svi
     tod tp trp ts tts vdr vob vp8 vp9 vro webm wm wmv wtv xvid y4m
-    smk thp cpk rec 266 vvc h266)
+    smk thp cpk rec 266 vvc h266
+    usm lvf cdxl pdv h261 h263)
 set(VP_AUDIO_EXTENSIONS
     3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
     awb bcstm bfstm brstm bwf caf dff dfpwm dsf dss dts dtshd eac3 ec3 f4a f4b
@@ -47,6 +48,7 @@ set(VP_AUDIO_EXTENSIONS
     wave weba wma wsd wv xwm xwma
     ads at3 dtsma
     act adt rtm amf fc fc13 fc14 smod symmod
+    svag vpk xvag svs genh musx mca apm g729 aptx aptxhd
     mid midi kar rmi
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
     pt36 st26 ice dsm imf med psm j2b dmf mt2 mdl ams sfx stp dtm plm)

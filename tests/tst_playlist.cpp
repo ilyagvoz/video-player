@@ -1385,7 +1385,12 @@ private slots:
                                  // Sega's FILM), Topfield's and other
                                  // recorders' .rec, raw H.266 (16 December 2026)
                                  "INTRO.SMK", "attract.thp", "LOGO.CPK", "Recording.rec", "clip.266",
-                                 "clip.vvc", "clip.h266"}) {
+                                 "clip.vvc", "clip.h266",
+                                 // games' Sofdec2 film scenes, recorders' and IP
+                                 // cameras' LVF, Amiga CDXL, Playdate video, raw
+                                 // H.261 and H.263 (16 December 2026)
+                                 "OPENING.USM", "cam1.lvf", "INTRO.CDXL", "video.pdv",
+                                 "call.h261", "call.H263"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1419,7 +1424,13 @@ private slots:
                                  // dictaphones' ACT, raw AAC as Windows names
                                  // it, more trackers' (16 December 2026)
                                  "VOICE001.ACT", "song.adt", "tune.rtm", "ZONE66.AMF", "tune.fc", "tune.fc13",
-                                 "tune.fc14", "tune.smod", "tune.symmod"}) {
+                                 "tune.fc14", "tune.smod", "tune.symmod",
+                                 // more game sound (PS2, PS3, Vita, 3DS,
+                                 // Switch, rippers' GENH), raw G.729, aptX
+                                 // (16 December 2026)
+                                 "BGM_TITLE.SVAG", "BGM01.VPK", "voice.xvag", "BGM01.SVS", "rip.genh",
+                                 "music.musx", "BGM_MAP.mca", "BGM.APM", "call.g729", "capture.aptx",
+                                 "capture.aptxhd"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -1689,7 +1700,8 @@ private slots:
     // they do, so the strangers that other programs name so (id's game
     // music, Java's signatures, PlantUML's diagrams, Space Engineers' data,
     // Visual C++ 6's macros, ZeroC's interfaces, Nintendo's modules, Ada's
-    // specs, game and Simulink models, CAD parts, terrain, installers), and
+    // specs, game and Simulink models, CAD parts, terrain, installers, Valve's
+    // game archives, Minecraft's worlds, microscope slide scans), and
     // forms the engines can't play, are left out, not tried and failed;
     // picked by hand, each is still tried. The real app on such a folder:
     // app_others_files_folder (tools/others_files_folder.py).
@@ -1758,6 +1770,9 @@ private slots:
         QVERIFY(write("asylum.amf", padded(QByteArray("ASYLUM Music Format V1.0\0", 25))));
         QVERIFY(write("tune.fc", padded(QByteArray("SMOD\0\0\0\x0d", 8))));
         QVERIFY(write("tune.smod", padded(QByteArray("FC14\0\0\0\x0d", 8))));
+        QVERIFY(write("BGM01.vpk", padded(QByteArray(" KPV\0\x10\0\0\0\x08\0\0", 12))));
+        QVERIFY(write("BGM_MAP.mca", padded(QByteArray("MADP\x05\0\x02\0", 8))));
+        QVERIFY(write("BGM01.svs", padded(QByteArray("SVS\0", 4) + QByteArray(12, '\0') + QByteArray("\0\x10\0\0", 4))));
         // Other programs' files, and forms neither engine plays.
         QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
         QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
@@ -1795,7 +1810,21 @@ private slots:
         QVERIFY(write("AMF2.amf", padded(QByteArray("AMF\x02", 4))));          // a version none reads
         QVERIFY(write("file_contexts.fc", "/usr/sbin/httpd\t--\tgen_context(system_u:object_r:httpd_exec_t,s0)\n"));
         QVERIFY(write("geometry@impl.smod", padded(QByteArray::fromHex("1f8b0800"))));   // gfortran's
-        const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM01.ads", "call.msbc", "capture.sbc",
+        QVERIFY(write("pak01_dir.vpk", padded(QByteArray::fromHex("3412aa5502000000"))));   // Valve's
+        QVERIFY(write("pak01_000.vpk", padded(QByteArray::fromHex("89504e470d0a1a0a"))));   // a part: whatever it holds
+        QVERIFY(write("r.0.0.mca", padded(QByteArray::fromHex("0000020100000301"), 8192)));   // Minecraft's
+        QVERIFY(write("slide.svs", padded(QByteArray::fromHex("49492a0008000000"))));   // Aperio's (TIFF)
+        QVERIFY(write("Square2.svs", padded(QByteArray("SVS\0", 4) + QByteArray(28, '\0'))));   // no pitch: FFmpeg refuses it
+        // A big region file, a big slide: looked inside at any size, and
+        // left out.
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        QVERIFY(writeBig("r.-1.0.mca", padded(QByteArray::fromHex("0000020100000301"), 8192)));
+        QVERIFY(writeBig("scan.svs", padded(QByteArray::fromHex("4d4d002a00000008"))));
+        const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM_MAP.mca", "BGM01.ads", "BGM01.svs",
+                                   "BGM01.vpk", "call.msbc", "capture.sbc",
                                    "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "LOGO.cpk",
                                    "message.pvf", "mnemotron.ice", "old.amf", "old.dsm", "old.psm", "orpheus.imf",
                                    "Recording.rec", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med", "stamped.rec",
@@ -1811,7 +1840,7 @@ private slots:
         // Picked by hand, each is still tried.
         for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso", "Spec.ads", "player.mdl",
                                  "bracket.stp", "Swatches.act", "books.rec", "data.cpk", "cube.amf",
-                                 "file_contexts.fc"}) {
+                                 "file_contexts.fc", "pak01_dir.vpk", "r.0.0.mca", "slide.svs"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -1819,12 +1848,14 @@ private slots:
         // The names, and others' heads left alone.
         for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
                                  "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm", "act", "adt",
-                                 "rec", "cpk", "amf", "fc", "smod"}) {
+                                 "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
         for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "at3", "dtsma", "mod", "mp3", "smk",
-                                 "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod", ""})
+                                 "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod",
+                                 "usm", "lvf", "cdxl", "pdv", "h261", "h263", "svag", "xvag", "genh", "musx",
+                                 "g729", "aptx", "aptxhd", "apm", ""})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
     }
