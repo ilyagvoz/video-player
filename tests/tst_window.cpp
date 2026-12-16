@@ -4801,6 +4801,49 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // The walk of 16 December, on Windows: M, then a click on the volume
+    // slider at about 20 %. The sound came back at 20 %, but "Muted" stayed
+    // on the bar for the rest of its second; after Ctrl+Up, a click left
+    // "Volume 75 %" there likewise. A volume message still showing says the
+    // level as the slider set it (the slider alone says no new one).
+    void volumeMessageFollowsTheSlider()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
+        m_window->showControls();
+        ControlBar *bar = m_window->controls();
+        auto *volume = bar->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
+        QVERIFY(volume);
+        QTRY_VERIFY(volume->isVisible());
+        m_window->setVolumeLevel(70);
+        QTRY_COMPARE(player->volume(), 70.0);
+        const auto unmuted = qScopeGuard([&] { player->setMuted(false); m_window->setVolumeLevel(100); });
+        const int y = volume->height() / 2;
+
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QCOMPARE(bar->message(), QStringLiteral("Muted"));
+        QTRY_VERIFY(player->isMuted());
+        QTest::mouseClick(volume, Qt::LeftButton, {}, QPoint(volume->width() / 5, y));
+        const int low = volume->value();
+        QVERIFY2(low > 0 && low < 50, qPrintable(QString::number(low)));
+        QTRY_VERIFY(!player->isMuted());
+        // Within the second the message lasts (it may have just ended).
+        const QString afterMute = bar->message();
+        QVERIFY2(afterMute == QStringLiteral("Volume %1 %").arg(low) || afterMute.isEmpty(),
+                 qPrintable(afterMute));
+        QTRY_VERIFY(bar->message().isEmpty());
+
+        QTest::keyClick(m_window.get(), Qt::Key_Up, Qt::ControlModifier);
+        const QString up = QStringLiteral("Volume %1 %").arg(low + 5);
+        QCOMPARE(bar->message(), up);
+        QTest::mouseClick(volume, Qt::LeftButton, {}, QPoint(volume->width() * 4 / 5, y));
+        const int high = volume->value();
+        QVERIFY2(high > 50, qPrintable(QString::number(high)));
+        QCOMPARE(bar->message(), QStringLiteral("Volume %1 %").arg(high));
+        QVERIFY2(bar->shownMessage().endsWith(QStringLiteral("%1 %").arg(high)), qPrintable(bar->shownMessage()));
+    }
+
     void seekBarClickJumps()
     {
         m_window->openFiles({data("clip_30s.mp4")});
