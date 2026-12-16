@@ -4137,11 +4137,24 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (path.isEmpty())
             path = m_startedFile;
         EndReason reason = toEndReason(mpv_end_file_reason(ef->reason));
+        int error = ef->error;
+        // A file that mpv reads as a list of other files (a playlist, or an
+        // archive: a ZIP under a media name, as some programs' own files
+        // are) ends as a "redirect", and mpv plays what it found in its
+        // place. A damaged one, in which it found nothing ("libarchive could
+        // not read archive entry", "Empty playlist!"), leaves mpv idle with
+        // nothing more to say: the file can't be played, and is said to
+        // have failed, as any other that can't, so a list goes on past it
+        // and --exit-on-end ends. (mpv 0.37's loadfile.c, transfer_playlist().)
+        if (reason == EndReason::Redirect && ef->playlist_insert_num_entries <= 0) {
+            reason = EndReason::Error;
+            error = MPV_ERROR_UNKNOWN_FORMAT;
+        }
         // mpv flags a video whose audio device could not be opened as an
         // error when it ends, although the picture played to the end. That
         // is a device problem, not a file that can't be played. (For an
         // audio-only file it stays an error: nothing played.)
-        if (reason == EndReason::Error && ef->error == MPV_ERROR_AO_INIT_FAILED
+        if (reason == EndReason::Error && error == MPV_ERROR_AO_INIT_FAILED
             && m_fileWasLoaded && m_fileHadVideo) {
             emit audioDeviceFailed();
             reason = EndReason::Eof;
@@ -4191,7 +4204,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (cutShort)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {
-            failLoad(path, ef->error);   // loadFailed(), endOfFile() once the disk has said why
+            failLoad(path, error);   // loadFailed(), endOfFile() once the disk has said why
             forgetTimeAfterEnd();
             break;
         }
