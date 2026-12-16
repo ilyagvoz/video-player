@@ -50,7 +50,8 @@ QString streamUrl(const QString &path);
 /// but that mpv, holding all of it as it plays (LocalStreams.h,
 /// Route::readWhole), seeks in among what it has read. Unlike streamUrl(),
 /// it leaves the seek bar working (isStreamUrl() is false for it): chained
-/// Ogg files (LocalStreams.h, isChainedOgg()).
+/// Ogg files (LocalStreams.h, isChainedOgg()), and PlayStation 2 music
+/// (isPs2Stream()).
 QString linearStreamUrl(const QString &path);
 
 /// True if mpv opened `url` (its stream-open-filename) through this stream:

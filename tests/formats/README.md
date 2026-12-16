@@ -508,10 +508,9 @@ level (a lost, swapped or garbled channel):
 
 - Nintendo's .brstm, .bfstm and .bcstm in stereo and looping, as game
   music is;
-- PS2's .ss2 in stereo, 1 KB of each channel in turn. Played, it is
-  checked for its length alone: mpv's seek back to the start fails on this
-  demuxer, so both engines lose its first packets and the right channel
-  peaks 2.4 dB high;
+- PS2's .ss2 in stereo, 1 KB of each channel in turn (FFmpeg can't seek
+  in it, so the app reads it straight through: LocalStreams.h,
+  isPs2Stream());
 - PS3's .msf with ATRAC3 at 132, 105 and 66 kbit/s (codecs 6, 5 and 4,
   the last joint stereo), as Sony's tools wrote it;
 - xWMA as Microsoft's encoder writes it: no codec data in the header, a

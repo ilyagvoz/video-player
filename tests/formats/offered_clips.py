@@ -2271,11 +2271,7 @@ def offered(g):
              file_peaks=TONE_PEAKS_STEREO,
              data=lambda: cstm_file(b"CSTM", g.SOUND_SECONDS, tones=STEREO_TONES, loop_at=DSP_LOOP_AT)),
         dict(name="off_ss2_stereo", file="off_ss2_stereo.ss2", container="Sony PS2 stream, stereo, 1 KB interleave (as PS2 music)",
-             ac="PlayStation ADPCM, 22 kHz stereo (written byte by byte)",
-             # No channel_peaks: mpv loses this stream's first packets (its
-             # seek back to the start fails on this demuxer), and the right
-             # channel then peaks 2.4 dB high on both engines. Whole, the
-             # file decodes right, which file_peaks holds.
+             ac="PlayStation ADPCM, 22 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
              file_peaks=TONE_PEAKS_STEREO, data=lambda: ss2_file(g.SOUND_SECONDS, tones=STEREO_TONES, interleave=0x400)),
         dict(name="off_msf_atrac3", file="off_msf_atrac3.msf", container="Sony MSF, ATRAC3 at 132 kbit/s (codec 6: PS3 games)",
              ac="ATRAC3, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
