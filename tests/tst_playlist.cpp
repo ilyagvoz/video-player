@@ -1400,7 +1400,12 @@ private slots:
                                  // OpenMG and more trackers' (16 December 2026)
                                  "STRM_BGM_TITLE.brstm", "Field.bfstm", "BGM_MAP.BCSTM", "se_00.VAG",
                                  "voice.ss2", "BGM01.MSF", "music.xwm", "music.xwma", "SPEECH.AUD",
-                                 "DS700001.DSS", "kick.sds", "song.omg", "tune.digi", "tune.dbm", "tune.gdm"}) {
+                                 "DS700001.DSS", "kick.sds", "song.omg", "tune.digi", "tune.dbm", "tune.gdm",
+                                 // more trackers', DSD, game, voice and
+                                 // Bluetooth sound (16 December 2026)
+                                 "song.pt36", "tune.st26", "tune.ICE", "JAZZ.DSM", "tune.imf", "Track01.wsd",
+                                 "music.dfpwm", "! Startup.rso", "capture.sbc", "call.msbc", "call.722",
+                                 "piece.sf", "SA1.NIST", "message.pvf", "SKIN_TITLE.RSD", "theme.qoa"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -1660,6 +1665,83 @@ private slots:
         cloudfiles::setForTest([](const QString &path) { return QFileInfo(path).fileName() == "budget.dif"; });
         const auto back = qScopeGuard([] { cloudfiles::setForTest(nullptr); });
         QVERIFY(relative(dir.path(), media::expandPaths({dir.path()})).contains("budget.dif"));
+    }
+
+    // Names whose media proves itself by its first bytes
+    // (media::isProvedByItsHead()): a folder lists such a file only where
+    // they do, so the strangers that other programs name so (id's game
+    // music, Java's signatures, PlantUML's diagrams, Space Engineers' data,
+    // Visual C++ 6's macros, ZeroC's interfaces, Nintendo's modules), and
+    // forms the engines can't play, are left out, not tried and failed;
+    // picked by hand, each is still tried. The real app on such a folder:
+    // app_others_files_folder (tools/others_files_folder.py).
+    void provedNamesAreListedByTheirFirstBytes()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto padded = [](QByteArray head, qsizetype size = 2048) {
+            head += QByteArray(size - head.size(), '\x11');
+            return head;
+        };
+        QVERIFY(QFile::copy(QStringLiteral(VP_TEST_DATA_DIR "/tone.flac"), dir.filePath(QStringLiteral("01 Song.flac"))));
+        // Media under each name, as the engines find it.
+        QVERIFY(write("orpheus.imf", padded(QByteArray("Title", 5) + QByteArray(55, '\0') + "IM10")));
+        QVERIFY(write("tune.ice", padded(QByteArray(1464, '\x01') + "IT10")));
+        QVERIFY(write("mnemotron.ice", padded(QByteArray(1464, '\x01') + QByteArray("MTN\0", 4))));
+        QVERIFY(write("song.dsm", padded(QByteArray("RIFF\x10\x20\0\0DSMF", 12))));
+        QVERIFY(write("old.dsm", padded(QByteArray("DSMF\0\0\0\0", 8))));
+        QVERIFY(write("studio.dsm", padded(QByteArray("DSm\x1a\x20", 5))));
+        QVERIFY(write("Track01.wsd", padded(QByteArray("1bit\0\0\0\0", 8))));
+        QVERIFY(write("csound.sf", padded(QByteArray::fromHex("64a30100"))));
+        QVERIFY(write("carl.sf", padded(QByteArray::fromHex("0004a364"))));
+        QVERIFY(write("capture.sbc", padded(QByteArray::fromHex("9c75"))));
+        QVERIFY(write("wide.sbc", padded(QByteArray::fromHex("ad000077"))));
+        QVERIFY(write("call.msbc", padded(QByteArray::fromHex("ad000077"))));
+        QVERIFY(write("SKIN.rsd", padded(QByteArray("RSD4PCM ", 8))));
+        QVERIFY(write("message.pvf", padded(QByteArray("PVF1\n1 8000 16\n"))));
+        QVERIFY(write("! Startup.rso", padded(QByteArray::fromHex("010000401f400000"))));
+        // Other programs' files, and forms neither engine plays.
+        QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
+        QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
+        QVERIFY(write("short.ice", padded(QByteArray(10, '\x01'), 1400)));   // a tag would be past its end
+        QVERIFY(write("Sample.dsm", "'FILE DESCRIPTION: Sample macros\r\nSub Main()\r\nEnd Sub\r\n"));
+        QVERIFY(write("sequence.wsd", "@startuml\nAlice -> Bob: Hello\n@enduml\n"));
+        QVERIFY(write("CERT.SF", "Signature-Version: 1.0\r\nCreated-By: 17 (Oracle Corporation)\r\n\r\n"));
+        QVERIFY(write("vax.sf", padded(QByteArray::fromHex("64a30400"))));   // FFmpeg reads no such IRCAM
+        QVERIFY(write("next.sf", padded(QByteArray(".snd\0\0\0\x18", 8))));
+        QVERIFY(write("CubeBlocks.sbc", "<?xml version=\"1.0\"?>\n<Definitions>\n  <CubeBlocks/>\n</Definitions>\n"));
+        QVERIFY(write("framed.msbc", padded(QByteArray::fromHex("0108ad0000"))));   // H2 framing: plays nothing
+        QVERIFY(write("lesson.rsd", padded(QByteArray::fromHex("00000001"))));
+        QVERIFY(write("RSD1.rsd", padded(QByteArray("RSD1", 4))));
+        QVERIFY(write("flowers.pvf", padded(QByteArray::fromHex("0300000050435374"))));
+        QVERIFY(write("boot.rso", padded(QByteArray(20, '\0'))));
+        QVERIFY(write("adpcm.rso", padded(QByteArray::fromHex("010100401f400000"))));
+        const QStringList media = {"! Startup.rso", "01 Song.flac", "call.msbc", "capture.sbc", "carl.sf", "csound.sf",
+                                   "message.pvf", "mnemotron.ice", "old.dsm", "orpheus.imf", "SKIN.rsd", "song.dsm",
+                                   "studio.dsm", "Track01.wsd", "tune.ice", "wide.sbc"};
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        QCOMPARE(relative(dir.path(), scanned), media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and others' heads left alone.
+        for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso"}) {
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
+        }
+        for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "mod", "mp3", ""})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+        QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
     }
 
     // The start of other programs' files, against the media that share

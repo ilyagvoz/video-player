@@ -231,6 +231,9 @@ jobs:
       # With the 382 clips of later that day (18 more offered types), the
       # same Docker, 10 lanes, two runs each: 106 and 109 s, against 105 and
       # 104 s for the 364 before them.
+      # With the 411 clips of later still (16 more offered types), the same
+      # Docker, 10 lanes on 4 cores, two runs each: 117 and 115 s, against
+      # 112 and 112 s for the 394 before them.
       # A lane still playing 3 min 40 s after the job began is stopped
       # (--stop-at), and the step fails naming it and the clip it was
       # playing, with its log, inside the
