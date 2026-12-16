@@ -37,6 +37,10 @@ A clip passes when all of these hold:
     the app's sound output peaks above AUDIBLE_PEAK (-60 dB), measured on
     the way to that output (LEVEL_FILTER), and the app's player is not
     muted or at volume 0,
+  * its sound is still heard late in the clip: from late_sound_at() on
+    (60% of it), a block of what the decoder gives peaks above
+    AUDIBLE_PEAK and is not one flat level (LATE_FILTER), so a copy whose
+    sound is lost after its first moments fails,
   * for a surround sample that lists each channel's level (the IAMF 5.1
     ones, and the IAMF one whose base layer asks for an output gain): every
     channel reaches the output, each at its own level (channel_problems;
@@ -136,9 +140,55 @@ CHANNEL_PEAK_SLACK = 1.5
 # peaks between -23 and -5 dB (all 310 with sound, on Ubuntu 24.04 and
 # 26.04, 15 December 2026); a file of digital silence peaks at -inf.
 AUDIBLE_PEAK = -60.0
+# The sound must still be heard late in the clip, not only at its start.
+# The peak above is the loudest moment since the file opened, so a copy
+# whose sound is lost after its first moments (zeros from some byte on, as
+# a disk error or an unfinished copy leaves a file) peaked loud before the
+# loss, and passed. Zeros decode to silence, or, for 8-bit, mu-law and
+# A-law PCM, DSD and most ADPCM (game sound: THP, ADX, Yamaha), to one flat
+# level that nobody hears, held at up to full scale, which the peak counts
+# as loud.
+#
+# So a second measure follows the first in the same chain (LATE_FILTER):
+# astats again, its numbers started anew with each block the decoder gives
+# (reset=1), so af-metadata/vplate is the block decoded last: its peak, and
+# the largest step between two of its samples (Max_difference, 0 for a
+# flat level). From late_sound_at() on, the watch reads it every round
+# until a block is heard (peak above AUDIBLE_PEAK, not flat); a clip whose
+# every block read from there was silent or flat fails: its sound "went
+# silent late". The decoder runs ahead of what plays, never behind, so a
+# block read at position p is from p or later, and once the decoder has
+# reached the end it stays the file's last block. Measured on Ubuntu 26.04
+# with all 405 sound clips, 16 December 2026 (tests/formats/README.md):
+# copies zeroed from half their bytes on, 62 passed before and 5 now;
+# zeroed after their first 4 KB, 57 and 6. Those left decode zeros to a
+# loud buzz, not to silence (G.722, GSM), or keep their sound past 80% of
+# the clip (4 KB of low-rate GSM or RealAudio 14.4). Every good clip is
+# heard there.
+LATE_LABEL = "vplate"
+LATE_PROPERTY = "af-metadata/" + LATE_LABEL
+LATE_FILTER = (f"@{LATE_LABEL}:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none"
+               ":measure_overall=Peak_level+Max_difference]")
+LATE_STEP_KEY = "lavfi.astats.Overall.Max_difference"
+# Where the late sound is judged from: this share of the clip (of a file
+# cut short, that share of what its own bar asks, as for the late picture
+# pair: move_pair). Copies zeroed from half their bytes on go silent near
+# half their length. A clip whose sound ends early by design names that
+# time, in seconds, as "sound_ends" (MIDI: its notes end at 2 s of 3, and
+# the synthesizer's release dies away by about 2.3 s; the IAMF sample with
+# an output gain: a 0.5 s tone, then silence): its sound is judged from
+# SOUND_END_SLACK before that, or not late at all if that is no later than
+# the clip's start.
+LATE_SOUND = 0.6
+SOUND_END_SLACK = 0.6
+# A read that finds no level (af-metadata/vplate unavailable) is no block:
+# one can come as the file ends, between a round's position and its read.
+# This many, with no level read at all, and the late level was never
+# measured, which fails, as for the level since the start.
+LATE_UNMEASURED_FAIL = 3
 BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
                 "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no",
-                LEVEL_FILTER]
+                LEVEL_FILTER + "," + LATE_FILTER]
 
 
 def sound_peak(level):
@@ -151,6 +201,28 @@ def sound_peak(level):
     except (TypeError, ValueError):
         return None
     return None if peak != peak else peak   # NaN: none
+
+
+def late_sound_at(clip, bar):
+    """Where, in seconds of the clip, its sound must still be heard from
+    (LATE_SOUND, and the clip's "sound_ends"), for a clip played to `bar`
+    of its length; None if it isn't judged late."""
+    at = clip["duration"] * LATE_SOUND * min(1.0, bar / PLAYED_BAR)
+    if clip.get("sound_ends") is not None:
+        at = min(at, float(clip["sound_ends"]) - SOUND_END_SLACK)
+    return at if at > 0 else None
+
+
+def late_level(level):
+    """(peak, flat) of the block that af-metadata/vplate measured last (a
+    value of mpv's, see LATE_FILTER): its peak in dB, or None if it holds
+    none, and whether it is one flat level (no step between two samples)."""
+    peak = sound_peak(level)
+    try:
+        flat = float(level.get(LATE_STEP_KEY)) == 0.0
+    except (AttributeError, TypeError, ValueError):
+        flat = False
+    return peak, flat
 
 
 def channel_peaks(level):
@@ -1108,6 +1180,37 @@ def heard(r, ipc):
     return bool(peaks) and max(peaks) > AUDIBLE_PEAK
 
 
+def late_silence_problems(r):
+    """Why a clip heard at its start can't be heard late (see LATE_FILTER):
+    every block read from r["late_at"] on was silent or flat. Each starts
+    "its sound went silent late" or "its sound level late". A clip whose
+    sound was never read there (the file ended first, as a busy machine can
+    see it) is said, not failed (r["late_unchecked"], a warning)."""
+    if r.get("late_at") is None or r.get("late_heard_at") is not None:
+        return []
+    reads = r.get("late_reads", 0)
+    unmeasured = r.get("late_unmeasured", 0)
+    if not reads and unmeasured >= LATE_UNMEASURED_FAIL:
+        return [f"its sound level late in the clip was never measured (its player showed no "
+                f"{LATE_PROPERTY} in {unmeasured} reads from {r['late_at']:.2f} s on), so it can't be told "
+                "that it was still heard"]
+    if not reads:
+        r["late_unchecked"] = (f"no position at or after {r['late_at']:.2f} s was read while its sound "
+                               "played" + (f" ({unmeasured} read with no level: the file had ended)"
+                                           if unmeasured else ""))
+        return []
+    loudest = r.get("late_loudest")
+    if loudest == float("-inf"):
+        what = "every sample was zero"
+    elif r.get("late_flat"):
+        what = f"its level stood flat, which can't be heard (no step between two samples; at {loudest:.1f} dB)"
+    else:
+        what = f"its loudest block was {loudest:.1f} dB, below the {AUDIBLE_PEAK:g} dB that can be heard"
+    return [f"its sound went silent late: heard at its start, but from {r['late_quiet']:.2f} s of the "
+            f"{r['duration']:g} s clip on (it must still be heard after {r['late_at']:.2f} s; "
+            f"{reads} reads) {what}"]
+
+
 def silence_problems(r):
     """Why a clip whose sound was decoded can't be heard: its peak (see
     LEVEL_FILTER) never rose above AUDIBLE_PEAK, or was never measured, or
@@ -1184,7 +1287,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
          "container": clip["container"], "video_codec": clip["video_codec"],
          "audio_codec": clip["audio_codec"], "duration": clip["duration"],
          "exit_code": None, "played": 0.0, "decoder_video": None,
-         "decoder_audio": None, "frame": None, "problems": []}
+         "decoder_audio": None, "frame": None, "problems": [],
+         "late_at": late_sound_at(clip, min_played)}
+    if r["late_at"] is not None:
+        r["late_at"] = round(r["late_at"], 2)
     refused = clip.get("expect") == "refused"
     want_video = clip["kind"] == "video" and not refused
     want_audio = clip["audio_codec"] not in ("", "(none)", "—") and not refused
@@ -1324,6 +1430,27 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     peak = sound_peak(ipc.get(LEVEL_PROPERTY))
                     if peak is not None:
                         r["sound_peak"] = max(peak, r.get("sound_peak", peak))
+                if want_audio and r["decoder_audio"] and r["late_at"] is not None \
+                        and r.get("late_heard_at") is None and isinstance(pos, (int, float)) \
+                        and pos >= r["late_at"]:
+                    # The block of sound decoded last, from late_sound_at()
+                    # on, until one is heard (see LATE_FILTER).
+                    peak, flat = late_level(ipc.get(LATE_PROPERTY))
+                    if peak is None:
+                        # Unavailable: as when the file ended between this
+                        # round's position and this read. Counted apart.
+                        r["late_unmeasured"] = r.get("late_unmeasured", 0) + 1
+                    else:
+                        r["late_reads"] = r.get("late_reads", 0) + 1
+                    if peak is not None and peak > AUDIBLE_PEAK and not flat:
+                        r["late_heard_at"] = round(float(pos), 2)
+                    elif peak is not None:
+                        if r.get("late_quiet") is None:
+                            r["late_quiet"] = round(float(pos), 2)
+                        if r.get("late_loudest") is None or peak > r["late_loudest"]:
+                            r["late_loudest"] = round(peak, 1)
+                        if flat and peak > AUDIBLE_PEAK:
+                            r["late_flat"] = r.get("late_flat", 0) + 1
                 if clip.get("subtitle") and not r.get("subtitle_seen"):
                     txt = ipc.get("sub-text")
                     if txt:
@@ -1655,7 +1782,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         # looks like plain CD audio) and plays as noise if taken for it.
         r["problems"].append(f"its sound was decoded as {r['decoder_audio']}, not {clip['audio_decoder']}")
     if want_audio and r["decoder_audio"]:
-        r["problems"] += silence_problems(r)
+        silent = silence_problems(r)
+        r["problems"] += silent
+        if not silent:
+            r["problems"] += late_silence_problems(r)
         r["problems"] += channel_problems(r, clip)
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(
@@ -1770,6 +1900,10 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         elif clip["control"] == "still":
             # Must be caught by the check that the picture moves.
             r["passed"] = "the picture stood still" in text
+        elif clip["control"] == "silent_late":
+            # Heard at its start, then silence: must be caught by the check
+            # that the sound is still heard late (LATE_FILTER).
+            r["passed"] = "its sound went silent late: " in text
         elif clip["control"] == "still_late":
             # Must be caught by the late pair of frames (move_pair): its
             # first half moves, so an early pair sees it move.
@@ -1863,6 +1997,8 @@ def add_warnings(r):
                              "the start of its sound, and it fell short without that time")
     if r.get("move_unchecked"):
         r["warnings"].append(f"not seen to move: {r['move_unchecked']}")
+    if r.get("late_unchecked"):
+        r["warnings"].append(f"sound not judged late: {r['late_unchecked']}")
     if r.get("slowest_answer", 0) > SLOW_ANSWER:
         r["warnings"].append(f"slow to answer: the app's player took {r['slowest_answer']:.0f} s "
                              "to answer one request (busy, as when it sets up a decoder)")

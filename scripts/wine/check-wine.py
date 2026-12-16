@@ -852,6 +852,8 @@ def offered_names():
 # Controls only the Linux format check's moving-picture test can fail
 # (generate_clips.py, CONTROLS).
 MOVING_PICTURE_CONTROLS = ("still", "still_late", "lost_late")
+# ... and those only its test that the sound is still heard late can fail.
+LINUX_ONLY_CONTROLS = MOVING_PICTURE_CONTROLS + ("silent_late",)
 
 
 def clips_to_play(manifest, offered, only=None, no_offered=False):
@@ -868,8 +870,11 @@ def clips_to_play(manifest, offered, only=None, no_offered=False):
     # MOVE_GAP, move_pair), which this check doesn't take: here they would
     # play and pass, which for a control would read as "failed as expected"
     # (or, the black one, fail if its window picture fell in its black half).
+    # So would the silent-late one (a tone for 1 s, then silence), made for
+    # the Linux check's test that the sound is still heard late in the clip
+    # (play_clips.py, LATE_SOUND).
     clips = [c for c in manifest["clips"] + manifest.get("controls", [])
-             if c.get("control") not in MOVING_PICTURE_CONTROLS]
+             if c.get("control") not in LINUX_ONLY_CONTROLS]
     offered = set(offered)
     if no_offered:
         clips = [c for c in clips if not (c.get("offered") or c["name"] in offered)]

@@ -3191,7 +3191,8 @@ def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
     vsrc, asrc, X264, X265, AAC = g.vsrc, g.asrc, g.X264, g.X265, g.AAC
-    midi, midi_seconds = next((c["data"], c["dur"]) for c in g.CLIPS if c["name"] == "audio_midi")
+    midi, midi_seconds, midi_ends = next((c["data"], c["dur"], c["sound_ends"]) for c in g.CLIPS
+                                         if c["name"] == "audio_midi")
 
     def v(w=320, h=180, rate=25):
         return vsrc(w, h, rate=rate, dur=1.0)
@@ -3501,11 +3502,11 @@ def offered(g):
         mpc("off_mp_plus", "mp+", "SV8 under SV7's old name: Ubuntu's Musepack tools no longer write SV7"),
         # MIDI under its other names: the app plays the notes with its own synthesizer
         dict(name="off_midi", dur=midi_seconds, file="off_midi.midi", container="Standard MIDI file, named .midi",
-             ac="MIDI (the app's synthesizer)", data=midi),
+             ac="MIDI (the app's synthesizer)", sound_ends=midi_ends, data=midi),
         dict(name="off_kar", dur=midi_seconds, file="off_kar.kar", container="Standard MIDI file, karaoke's .kar",
-             ac="MIDI (the app's synthesizer)", data=midi),
+             ac="MIDI (the app's synthesizer)", sound_ends=midi_ends, data=midi),
         dict(name="off_rmi", dur=midi_seconds, file="off_rmi.rmi", container="RIFF MIDI (RMID)",
-             ac="MIDI (the app's synthesizer)", data=rmi_file(midi)),
+             ac="MIDI (the app's synthesizer)", sound_ends=midi_ends, data=rmi_file(midi)),
         # Tracker music through libopenmpt
         dict(name="off_xm", dur=TRACKER_SECONDS, file="off_xm.xm", container="FastTracker 2 module (.xm)",
              ac="tracker music (libopenmpt)", data=xm_file),

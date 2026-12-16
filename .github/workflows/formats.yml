@@ -3,7 +3,7 @@ name: Format playback
 # Proves the player plays the formats people actually have: FFmpeg makes
 # about 120 short sample files, and a few ready-made ones are copied
 # (tests/formats/samples: video in many containers and codecs, audio-only
-# files, and six controls that must fail), plus a 1-2 s sample of every other
+# files, and seven controls that must fail), plus a 1-2 s sample of every other
 # file type the app offers (--offered, tests/formats/offered_clips.py: about
 # 70 more, some made with sox or mpcenc), then the real app plays each one.
 # A type the app offers with no sample fails the run, unless offered_clips.py
