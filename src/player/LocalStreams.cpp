@@ -93,6 +93,7 @@ struct StraightRead {
 constexpr StraightRead kStraightReads[] = {
     {isOggSoundFileName, isChainedOgg},    // FFmpeg's seek loses every stream after the first
     {isPs2StreamFileName, isPs2Stream},    // FFmpeg's seek reads on past the place, the start lost
+    {isXwmaFileName, isXwma},              // FFmpeg's seek to the start lands on the second packet
 };
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -415,6 +416,22 @@ bool isPs2Stream(const QString &path)
     // As FFmpeg's reader tells it (libavformat/ads.c, ads_probe()).
     const QByteArray head = file.read(36);
     return head.size() == 36 && head.startsWith("SShd") && head.mid(32, 4) == "SSbd";
+}
+
+bool isXwmaFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("xwm") || suffix == QLatin1String("xwma");
+}
+
+bool isXwma(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/xwma.c, xwma_probe()).
+    const QByteArray head = file.read(12);
+    return head.size() == 12 && head.startsWith("RIFF") && head.mid(8, 4) == "XWMA";
 }
 
 bool isMotionJpegFileName(const QString &path)

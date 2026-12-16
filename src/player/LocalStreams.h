@@ -31,8 +31,10 @@ struct mpv_handle;
 /// files are read straight through, held whole (isChainedOgg(),
 /// Route::holdAll). And MPEG-TS files joined from pieces whose clocks start
 /// again part-way have their times moved to run on ("vpts://", TsJoins.h).
-/// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, is read
-/// straight through, held whole (isPs2Stream(), Route::holdAll).
+/// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, and Xbox
+/// and PC games' xWMA sound, whose start FFmpeg's seek to it misses, are
+/// read straight through, held whole (isPs2Stream(), isXwma(),
+/// Route::holdAll).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -67,7 +69,7 @@ struct Route {
     /// usual 150 MB ahead and 50 MB behind (with readWhole): a file read
     /// through a stream that can't seek, whose every part must stay in
     /// mpv's cache for a seek back to land there (isChainedOgg(),
-    /// isPs2Stream()).
+    /// isPs2Stream(), isXwma()).
     bool holdAll = false;
     /// IAMF surround sound: its sub-streams' channels, joined back into
     /// one sound as the file's tracks are chosen (IamfMix.h; OnLoad, mpv's
@@ -218,8 +220,31 @@ bool isPs2StreamFileName(const QString &path);
 /// what it holds, where it is asked to. Reads the file's first 36 bytes.
 bool isPs2Stream(const QString &path);
 
+/// Whether `path` is named as xWMA, Xbox 360 and PC games' music and
+/// voices (WMA 2 in RIFF "XWMA"): .xwm or .xwma.
+bool isXwmaFileName(const QString &path);
+
+/// Whether the file at `path` is xWMA as FFmpeg's reader tells it: "RIFF"
+/// at its start and "XWMA" at byte 8. That reader keeps an index entry for
+/// the end of each packet (from the file's "dpds" chunk), none for the
+/// start of the first: mpv newer than 0.37 (Ubuntu 26.04's 0.41, and the
+/// Windows and Mac builds' libmpv) seeks to the start as it turns the sound
+/// on (RealAudio1.h), and that seek landed on the second packet. The sound
+/// lost its first packet and, as WMA's frames run on from one packet into
+/// the next (Microsoft's encoder writes them so), the frame begun in it:
+/// 0.42 s with Microsoft's usual 2230-byte packets at 48 kbit/s, 0.05 s
+/// with FFmpeg's encoder (a frame a packet), on mpv 0.41 with FFmpeg 8.0.1
+/// and the Windows build's libmpv under Wine (15 December 2026). So such a
+/// file is read straight through, by the stream that can't seek, and held
+/// whole by mpv (Route::readWhole, Route::holdAll), which plays it from its
+/// first sample and seeks among what it holds. xWMA is game sound of 48 to
+/// 192 kbit/s: what mpv holds of it stays small (an hour at 192 kbit/s is
+/// 86 MB, and more than kHoldAllBytes is never held). Reads the file's
+/// first 12 bytes.
+bool isXwma(const QString &path);
+
 /// Whether `path` is named as a file that may be read straight through
-/// and held whole (isChainedOgg(), isPs2Stream()): by its name alone,
+/// and held whole (isChainedOgg(), isPs2Stream(), isXwma()): by its name alone,
 /// without a look inside.
 bool mayBeReadStraight(const QString &path);
 

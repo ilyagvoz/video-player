@@ -2988,7 +2988,7 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
 bool MpvPlayer::readsStraightThrough()
 {
     // Only a file on this computer named as one read so (localstreams::
-    // routeFor(): an Ogg sound file, PS2 music) may be: no other file's
+    // routeFor(): an Ogg sound file, PS2 music, xWMA) may be: no other file's
     // seek waits for the read below.
     if (m_currentFile.contains(QLatin1String("://")) || !localstreams::mayBeReadStraight(m_currentFile))
         return false;

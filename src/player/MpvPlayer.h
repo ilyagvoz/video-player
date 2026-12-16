@@ -468,7 +468,7 @@ private:
     /// length is then how far mpv has read.
     bool seekWaitsForReading(double seconds);
     /// The file playing is read straight through, never seeked in by
-    /// FFmpeg (a chained Ogg recording, or PS2 music, LocalStreams.h): mpv
+    /// FFmpeg (a chained Ogg recording, PS2 music or xWMA, LocalStreams.h): mpv
     /// seeks only among what it has read of it.
     bool readsStraightThrough();
     /// While a seek waits for mpv's reading: it goes once mpv has read to
