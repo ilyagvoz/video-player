@@ -19,11 +19,15 @@ name: Clips with FFmpeg 9.1
 # FFmpeg 9.1 is built here from the same source as the Mac's (its version
 # and SHA-256 are read from build-macos.sh), with the same codec libraries,
 # but only the parts the clips use (scripts/ci/clip-ffmpeg.sh), and kept in
-# the cache: a run with it cached makes the clips in about 30 s; one without
-# builds it first. Each part built is the same code as in a whole FFmpeg 9.1:
-# all 236 clips came out byte for byte as a whole 9.1 made them (bar the 53
-# that differ between two runs of the same FFmpeg: random ids), 16 December
-# 2026.
+# the cache; a run without it builds it first. Each part built is the same
+# code as in a whole FFmpeg 9.1: all 236 clips came out byte for byte as a
+# whole 9.1 made them (bar the 53 that differ between two runs of the same
+# FFmpeg: random ids), 16 December 2026. All of FFmpeg 9.1 took about 4 min
+# to build on 4 cores; these parts take under 2.
+#
+# On GitHub, 16 December 2026, the first run of pull request 490 (nothing
+# cached: packages 15 s, ffmpeg.org's source 3 s, configure 16 s, build 78 s,
+# 236 clips 8 s, lengths 1 s): 126 s of the job, room 174 s.
 #
 # Linux only, one job (GitHub bills each job rounded up to a whole minute),
 # within the owner's rule of "never more than 4-5 minutes total per workflow
