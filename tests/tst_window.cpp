@@ -1883,9 +1883,12 @@ private slots:
 
     void dropFromAnotherAppTakesTheKeyboard_data()
     {
-        QTest::addColumn<bool>("onList");
-        QTest::newRow("on the picture") << false;
-        QTest::newRow("on the open playlist") << true;
+        QTest::addColumn<QString>("on");
+        QTest::newRow("on the picture") << QStringLiteral("picture");
+        QTest::newRow("on the open playlist") << QStringLiteral("list");
+        // The panel's own drop (PlaylistPanel::dropEvent), around the list:
+        // on its hint, "Drop files or folders here".
+        QTest::newRow("on the open playlist's hint") << QStringLiteral("hint");
     }
 
     void dropFromAnotherAppTakesTheKeyboard()
@@ -1913,7 +1916,8 @@ private slots:
 #else
         if (QGuiApplication::platformName() != QLatin1String("xcb"))
             QSKIP("Needs X11: the other app's drop comes through the X server");
-        QFETCH(bool, onList);
+        QFETCH(QString, on);
+        const bool onList = on != QLatin1String("picture");
         MainWindow *window = m_window.get();
         MpvPlayer *player = window->player();
         QVERIFY(window->playlist()->isEmpty());
@@ -1963,10 +1967,22 @@ private slots:
         // The drop, on the part of the player that shows: the clip plays.
         // It lands where it is meant to: the open playlist takes its own
         // drops (pathsDropped), the picture leaves them to the window.
-        QWidget *target = onList ? static_cast<QWidget *>(window->playlistPanel()) : window;
-        const QPoint at = target->mapToGlobal(QPoint(target->width() * 3 / 4, target->height() / 2));
+        QWidget *hint = window->playlistPanel()->findChild<QWidget *>(QStringLiteral("PlaylistDropHint"));
+        QVERIFY(hint);
+        QPoint at;
+        if (on == QLatin1String("hint")) {
+            QTRY_VERIFY(hint->isVisible());
+            at = hint->mapToGlobal(hint->rect().center());
+        } else {
+            QWidget *target = onList ? static_cast<QWidget *>(window->playlistPanel()) : window;
+            at = target->mapToGlobal(QPoint(target->width() * 3 / 4, target->height() / 2));
+        }
         QVERIFY2(at.x() > over.right(), "the drop point is under the other program's window");
-        QVERIFY(onList == (QApplication::widgetAt(at) && window->playlistPanel()->isAncestorOf(QApplication::widgetAt(at))));
+        QWidget *under = QApplication::widgetAt(at);
+        QVERIFY(onList == (under && window->playlistPanel()->isAncestorOf(under)));
+        // The list's rows (PlaylistView) or the panel around them.
+        QCOMPARE(under && window->playlistPanel()->view()->isAncestorOf(under), on == QLatin1String("list"));
+        QCOMPARE(under == hint, on == QLatin1String("hint"));
         QSignalSpy onTheList(window->playlistPanel(), &PlaylistPanel::pathsDropped);
         const QRect geometry = window->geometry();
         source.write(QStringLiteral("drop %1 %2\n").arg(at.x()).arg(at.y()).toUtf8());
@@ -1990,6 +2006,30 @@ private slots:
         // Neither moved nor resized (the size the person gave it stays).
         QCOMPARE(window->geometry(), geometry);
 #endif
+    }
+
+    // The keyboard on one of the empty window's Open buttons (a person
+    // tabbed there), and a file dropped from another app: the keyboard goes
+    // to the video at the drop (MainWindow::takeKeyboardAfterDrop), not
+    // only once the picture shows (updatePictureState()). Until then Space
+    // would click Open and bring up the file dialog.
+    void dropFromAnotherAppTakesTheKeyboardOffTheOpenButton()
+    {
+        MainWindow *window = m_window.get();
+        const QList<QAbstractButton *> open = window->findChildren<QAbstractButton *>(QStringLiteral("EmptyOpenButton"));
+        QVERIFY(!open.isEmpty() && open.first()->isVisible());
+        open.first()->setFocus(Qt::TabFocusReason);
+        QCOMPARE(window->focusWidget(), open.first());
+        QWidget *video = window->findChild<QWidget *>(QStringLiteral("centralWidget"));
+        QVERIFY(video);
+
+        // A drop event with no drag of this app's: from another app. The
+        // file plays only after the drop returns (MainWindow::dropEvent).
+        drop(window, {data("clip_30s.mp4")});
+        QVERIFY(open.first()->isVisible());
+        QCOMPARE(window->focusWidget(), video);
+        QTRY_VERIFY_WITH_TIMEOUT(!window->player()->isIdle(), 10000);
+        QCOMPARE(window->focusWidget(), video);
     }
 
     void droppedFilesPlayInNameOrder()
@@ -5018,8 +5058,10 @@ private slots:
         QTest::addColumn<QStringList>("presses");
         QTest::addColumn<bool>("muted");   // as the last press leaves it
         QTest::addColumn<int>("level");    // -1: where the slider's click put it
-        const auto row = [](const char *name, bool startMuted, const QStringList &presses, bool muted, int level) {
-            QTest::newRow(name) << startMuted << presses << muted << level;
+        QTest::addColumn<int>("startLevel");
+        const auto row = [](const char *name, bool startMuted, const QStringList &presses, bool muted, int level,
+                            int startLevel = 70) {
+            QTest::newRow(name) << startMuted << presses << muted << level << startLevel;
         };
         row("M, Ctrl+Up", false, {"M", "up"}, false, 75);
         row("M, wheel", false, {"M", "wheel"}, false, 75);
@@ -5032,6 +5074,9 @@ private slots:
         row("muted: M, Ctrl+Down", true, {"M", "down"}, false, 65);
         row("Ctrl+Up six times", false, {"up", "up", "up", "up", "up", "up"}, false, 100);
         row("wheel six times, M", false, {"wheel", "wheel", "wheel", "wheel", "wheel", "wheel", "M"}, true, 100);
+        // From 100, the level a player starts at: mpv's late report of 100
+        // is not the level last asked (95), and the slider stays at 95.
+        row("at 100: Ctrl+Down", false, {"down"}, false, 95, 100);
     }
 
     void muteAndVolumeFollowTheLastPress()
@@ -5040,6 +5085,7 @@ private slots:
         QFETCH(QStringList, presses);
         QFETCH(bool, muted);
         QFETCH(int, level);
+        QFETCH(int, startLevel);
         MpvPlayer *player = m_window->player();
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
@@ -5054,8 +5100,8 @@ private slots:
                 muteAction = a;
         QVERIFY(volume && button && video && muteAction);
         QTRY_VERIFY(volume->isVisible());
-        m_window->setVolumeLevel(70);
-        QTRY_COMPARE(player->volume(), 70.0);
+        m_window->setVolumeLevel(startLevel);
+        QTRY_COMPARE(player->volume(), double(startLevel));
         if (startMuted) {
             QTest::keyClick(m_window.get(), Qt::Key_M);
             QTRY_VERIFY(player->isMuted());
@@ -5084,7 +5130,7 @@ private slots:
         }
         if (level < 0) {
             level = volume->value();
-            QVERIFY2(level > 0 && level != 70, qPrintable(QString::number(level)));
+            QVERIFY2(level > 0 && level != startLevel, qPrintable(QString::number(level)));
         }
 
         // From the last press on, and while mpv's reports of all of them
@@ -5108,7 +5154,7 @@ private slots:
         look();
         // First read after the presses, as on a busy computer: mpv's report
         // of the state before them, sent before it had them.
-        emit player->volumeChanged(70.0);
+        emit player->volumeChanged(double(startLevel));
         emit player->mutedChanged(startMuted);
         look();
         QElapsedTimer clock;
@@ -5161,6 +5207,39 @@ private slots:
         player->setMpvProperty(QStringLiteral("volume"), QStringLiteral("40"));
         QTRY_COMPARE(player->volume(), 40.0);
         QTRY_COMPARE(volume->value(), 40);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QTRY_VERIFY(player->isMuted());
+        QTest::qWait(50);
+        QVERIFY(player->isMuted());
+        QCOMPARE(button->accessibleName(), QStringLiteral("Unmute"));
+        QVERIFY(muteAction->isChecked());
+    }
+
+    // The same once the window has asked for a mute itself: M, then an
+    // option of mute=no. The option takes the place of the window's ask, so
+    // mpv's report of it counts: the bar and the menu say unmuted, and M
+    // mutes again (with the ask kept, the button and tick stayed muted).
+    void muteSetAsAnMpvOptionAfterMCounts()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->showControls();
+        ControlBar *bar = m_window->controls();
+        auto *button = bar->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        QAction *muteAction = nullptr;
+        for (QAction *a : m_window->findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Mute"))
+                muteAction = a;
+        QVERIFY(button && muteAction);
+
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QTRY_VERIFY(player->isMuted());
+        QCOMPARE(button->accessibleName(), QStringLiteral("Unmute"));
+        QVERIFY(muteAction->isChecked());
+
+        player->setMpvProperty(QStringLiteral("mute"), QStringLiteral("no"));
+        QTRY_VERIFY(!player->isMuted());
+        QTRY_COMPARE(button->accessibleName(), QStringLiteral("Mute"));
+        QVERIFY(!muteAction->isChecked());
         QTest::keyClick(m_window.get(), Qt::Key_M);
         QTRY_VERIFY(player->isMuted());
         QTest::qWait(50);
