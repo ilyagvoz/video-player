@@ -14,7 +14,8 @@
 # below; a new version needs its tag's commit here).
 #
 # Only the parts that the clips use are built (tests/formats/clip_ffmpeg_parts.py:
-# their encoders and filters, every muxer and demuxer): about a quarter of
+# their encoders and filters, every muxer and demuxer, and what reading
+# each clip's length back as a whole FFmpeg 9.1 reads it needs): about half of
 # the time of all of FFmpeg. ffprobe is built too (build-macos.sh leaves it
 # out), to read back each clip's length.
 #
