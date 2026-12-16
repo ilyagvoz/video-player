@@ -360,7 +360,7 @@ if(Python3_Interpreter_FOUND)
         # app has grown to many GB, drawn empty boxes or crashed there
         # (scripts/wine/fonts.sh). The scripts read, and run.sh run with
         # stand-ins for wine and wineserver that keep Wine's sessions and
-        # font list as Wine 9.0 does. About 8 seconds.
+        # font list as Wine 9.0 does. About 3 seconds.
         add_test(NAME wine_runs_keep_fonts
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_fonts_test.py")
         set_tests_properties(wine_runs_keep_fonts PROPERTIES TIMEOUT 60)

@@ -114,8 +114,9 @@ if args[:2] == ["reg", "query"]:
     sys.stdout.write("\r\n".join(out) + "\r\n")
 '''
 
-# -k0: is a session up (exit 0), and its last program gone, so it ends now
-# (unless "busy": a program keeps it up); -w waits for it to end; -k ends it.
+# -k0: is a session up (exit 0)? One whose last program has gone has ended
+# by then (Wine's waits 3 s; this one doesn't keep the test waiting), unless
+# "busy": a program keeps it up. -w waits for it to end; -k ends it.
 STAND_IN_WINESERVER = r'''#!/usr/bin/env python3
 import json, os, sys, time
 state = os.environ["FONTS_TEST_STATE"]
@@ -124,11 +125,9 @@ with open(os.path.join(state, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"tool": "wineserver", "args": args}) + "\n")
 session, busy = os.path.join(state, "session"), os.path.join(state, "busy")
 if args == ["-k0"]:
-    if not os.path.exists(session):
-        sys.exit(1)
-    if not os.path.exists(busy):
+    if os.path.exists(session) and not os.path.exists(busy):
         os.remove(session)
-    sys.exit(0)
+    sys.exit(0 if os.path.exists(session) else 1)
 if args == ["-w"] and os.path.exists(busy):
     time.sleep(30)
 if args in (["-w"], ["-k"]) and os.path.exists(session) and (args == ["-k"] or not os.path.exists(busy)):
