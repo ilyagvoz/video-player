@@ -34,6 +34,7 @@ import math
 import operator
 import os
 import struct
+import zlib
 
 # Offered types no free encoder in Ubuntu's packages makes, and no sample of
 # which is downloaded: both engines carry their decoders by name, untested.
@@ -1915,6 +1916,452 @@ def qoa_file(seconds, rate=44100, tones=STEREO_TONES):
     return bytes(out)
 
 
+# ---- Added 16 December 2026, the tenth group ------------------------------------
+# OctaMED and MED (.med, Amiga, 1989-95: Teijo Kinnunen's trackers) saved
+# songs as "MMD" modules; MMD0 is MED 3's and OctaMED 4's form: 4 channels,
+# 3-byte cells. Big-endian, every pointer an absolute file offset: a
+# 52-byte header ("MMD0", the file's size, where the song, the block
+# pointers, the sample pointers and the expansion data are), the song (63
+# 8-byte sample headers: loop start and length in words, MIDI channel and
+# preset, volume, transpose; then the block and sequence counts, the
+# 256-entry play sequence, tempo, transpose, flags, flags2, ticks a line,
+# 16 track volumes, master volume, sample count), the block pointers, each
+# block (tracks, lines less one, then 3-byte cells: note, instrument and
+# command, parameter), the sample pointers, each sample's header (length,
+# type 0: 8-bit) and data, and the expansion data, which holds the song's
+# name. Not in BPM mode, a tempo of 33 is 33 / 0.264 = 125 BPM and 6 ticks
+# a line the speed; the one block is 25 lines long and the only entry in
+# the sequence, so the song ends after it: TRACKER_SECONDS.
+MED_TEMPO = 33
+MED_SECONDS = ROWS * 6 * 2.5 / (MED_TEMPO / 0.264)
+
+
+def med_file():
+    def align(buf):
+        while len(buf) % 4:
+            buf.append(0)
+        return len(buf)
+    f = bytearray(52)                                    # the header, filled in last
+    song_at = len(f)
+    f += struct.pack(">HHBBBb", 0, len(SINE8) // 2, 0, 0, 64, 0)
+    f += bytes(8) * 62
+    f += struct.pack(">HH", 1, 1) + bytes(256)
+    f += struct.pack(">HbBBB", MED_TEMPO, 0, 0, 0, 6)
+    f += bytes([64] * 16) + bytes([64, 1])
+    block_arr_at = len(f)
+    f += bytes(4)
+    block_at = len(f)
+    f += bytes([4, ROWS - 1])
+    for row in range(ROWS):
+        for ch in range(4):
+            if ch == 0 and row % 8 == 0:
+                f += bytes([13 + NOTES[row // 8], 0x10, 0])
+            else:
+                f += bytes(3)
+    smp_arr_at = align(f)
+    f += bytes(4)
+    instr_at = align(f)
+    f += struct.pack(">Ih", len(SINE8), 0) + SINE8
+    exp_at = align(f)
+    f += bytes(80)
+    name = b"offered type test\0"
+    name_at = len(f)
+    f += name
+    struct.pack_into(">II", f, exp_at + 44, name_at, len(name))
+    struct.pack_into(">I", f, block_arr_at, block_at)
+    struct.pack_into(">I", f, smp_arr_at, instr_at)
+    struct.pack_into(">4sIIHHIB3xIIII11xB", f, 0, b"MMD0", len(f), song_at, 0, 0, block_arr_at, 0, smp_arr_at, 0, exp_at, 0, 0)
+    return bytes(f)
+
+
+# Epic MegaGames' MASI (.psm, DOS, 1993-96): the newer PSM of Epic Pinball,
+# Jazz Jackrabbit, One Must Fall 2097 and Extreme Pinball: "PSM ", a size,
+# "FILE", then chunks (an ID, a little-endian length): SDFT ("MAINSONG"),
+# TITL, SONG (its name, compression 1, the channel count, then OPLH, a
+# small play list: 01 and a pattern's ID plays it, 07 sets the speed, 08
+# the tempo, 00 ends it), a DSMP per sample (a 96-byte header, then 8-bit
+# sound coded as differences) and a PBOD per pattern (its length again,
+# its ID, the row count, then each row's size and events: flags, channel,
+# note as octave and semitone, instrument). A pattern can be any length
+# and the play list holds the one, so 25 rows at speed 6 and 125 BPM last
+# TRACKER_SECONDS and the song ends.
+PSM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def psm_file(channels=4):
+    def chunk(cid, data):
+        return cid + struct.pack("<I", len(data)) + data
+    rows = bytearray()
+    for row in range(ROWS):
+        event = b""
+        if row % 8 == 0:
+            event = bytes([0x80 | 0x40, 0, 0x40 | NOTES[row // 8], 0])
+        rows += struct.pack("<H", 2 + len(event)) + event
+    body = b"P0  " + struct.pack("<H", ROWS) + bytes(rows)
+    pattern = struct.pack("<I", 4 + len(body)) + body
+    playlist = struct.pack("<H", 3) + b"\x01P0  " + bytes([0x07, 6, 0x08, 125, 0x00])
+    song = b"MAINSONG " + bytes([1, channels]) + chunk(b"OPLH", playlist)
+    smp = struct.pack("<B8s4s33s6sHIIIBBBII19s", 0x80, b"SINE", b"INS0", b"sine", b"\0\0\0\0\0\xff",
+                      0, len(SINE8), 0, len(SINE8) - 1, 0, 0, 127, 0, 8363, b"")
+    body = (chunk(b"SDFT", b"MAINSONG") + chunk(b"TITL", b"offered type test")
+            + chunk(b"SONG", song) + chunk(b"DSMP", smp + _delta(SINE8)) + chunk(b"PBOD", pattern))
+    return b"PSM " + struct.pack("<I", len(body)) + b"FILE" + body
+
+
+# Jazz Jackrabbit 2's music (.j2b, 1998): a Galaxy Sound System module
+# (RIFF "AMFF", the older kind) compressed with zlib behind a 24-byte
+# "MUSE" header: a magic number (DE AD BA BE for AMFF), the file's size,
+# the CRC-32 of the compressed bytes, their length and the module's;
+# libopenmpt checks them all. The module: "RIFF", "AMFF", then chunks with
+# no padding: MAIN (title, flags, channels, speed, tempo, two period limits,
+# global volume, each channel's panning), ORDR (the order count less one,
+# the orders), PATT (the pattern's number, its length, rows less one, then
+# events: channel | 0x40, instrument, note; 0 ends a row) and INST (a
+# 225-byte instrument header, then the sample's 64-byte "SAMP" header and
+# its signed 8-bit sound). The one pattern is 25 rows and the only order:
+# at speed 6 and 125 BPM, TRACKER_SECONDS, then the song ends.
+J2B_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def j2b_file(channels=4):
+    def chunk(cid, data):
+        return cid + struct.pack("<I", len(data)) + data
+    main = (b"offered type test".ljust(64, b"\0")
+            + struct.pack("<BBBBHHB", 0, channels, 6, 125, 113 * 16, 856 * 16, 128)
+            + bytes([32] * channels))
+    pat = bytearray([ROWS - 1])
+    for row in range(ROWS):
+        if row % 8 == 0:
+            pat += bytes([0x40 | 0, 1, 61 + NOTES[row // 8]])
+        pat += b"\0"
+    ins = struct.pack("<BB28sB120sBHHH65sH", 0, 0, b"sine", 1, bytes(120), 0, 0, 0, 0, bytes(65), 0)
+    smp = struct.pack("<4sI28sBBHIIIIII", b"SAMP", 64 + len(SINE8), b"sine", 32, 64, 0x80 | 0x08,
+                      len(SINE8), 0, len(SINE8), 8363, 0, 0)
+    riff = (b"AMFF" + chunk(b"MAIN", main) + chunk(b"ORDR", bytes([0, 0]))
+            + chunk(b"PATT", bytes([0]) + struct.pack("<I", len(pat)) + bytes(pat))
+            + chunk(b"INST", ins + smp + SINE8))
+    module = b"RIFF" + struct.pack("<I", len(riff)) + riff
+    packed = zlib.compress(module, 9)
+    return (b"MUSE" + struct.pack("<IIIII", 0xBEBAADDE, 24 + len(packed),
+                                  zlib.crc32(packed) & 0xFFFFFFFF, len(packed), len(module)) + packed)
+
+
+# X-Tracker (.dmf, DOS, 1995-96: D-Lusion's "Delusion Digital Music
+# Format"): a 66-byte header ("DDMF", format version 8, "XTRACKER", title,
+# composer, the day made), then chunks of a name and a 32-bit length: SEQU
+# (the loop's first and last order, then 16-bit orders), PATT (the pattern
+# and track counts, then each pattern's tracks, rows a beat in the high
+# nibble, rows, data size and packed rows: a global track's byte, effect
+# and data, then a byte per track saying what follows: 0x40 an instrument,
+# 0x20 a note, 37 = C-3), SMPI (each sample's name, length, loop, C-3 rate,
+# volume, flags, library name), SMPD (each sample's length and its signed
+# 8-bit sound, here not compressed) and "ENDE". The global effect 2 on the
+# first row sets 125 beats a minute at 4 rows a beat: 0.12 s a row, so the
+# one 25-row pattern, the only order, lasts 3 s and the song ends.
+DMF_SECONDS = ROWS * 60 / (125 * 4)
+
+
+def dmf_file():
+    pat = bytearray()
+    for row in range(ROWS):
+        pat += bytes([0x02, 125]) if row == 0 else b"\0"
+        if row % 8 == 0:
+            pat += bytes([0x40 | 0x20, 1, 37 + NOTES[row // 8]])
+        else:
+            pat += b"\0"
+    def chunk(cid, data):
+        return cid + struct.pack("<I", len(data)) + data
+    head = (b"DDMF" + bytes([8]) + b"XTRACKER" + b"offered type test".ljust(30, b" ")
+            + b"video player check".ljust(20, b" ") + bytes([16, 12, 126]))
+    smp = (bytes([1, 4]) + b"sine"
+           + struct.pack("<IIIHBB", len(SINE8), 0, len(SINE8), 8363, 255, 0x01)
+           + b" " * 8 + bytes(6))
+    return (head
+            + chunk(b"SEQU", struct.pack("<HHH", 0, 0, 0))
+            + chunk(b"PATT", struct.pack("<HB", 1, 1)
+                    + struct.pack("<BBHI", 1, 0x40, ROWS, len(pat)) + bytes(pat))
+            + chunk(b"SMPI", smp)
+            + chunk(b"SMPD", struct.pack("<I", len(SINE8)) + SINE8)
+            + b"ENDE")
+
+
+# MadTracker 2 (.mt2, Windows, 1998-2002): a 126-byte header ("MT20", a
+# user ID, version 2.03, the tracker's name, the title, the order count,
+# restart, pattern and channel counts, samples a tick, ticks a line, lines a
+# beat, flags, instrument and sample counts), 256 orders, the drums' and
+# extra data's sizes (none), each pattern (rows, size, then 7-byte cells:
+# note, 49 = C-4, instrument, volume, panning, effect and its two bytes),
+# always 255 instrument and 256 sample slots (a 32-byte name and a size;
+# empty slots are only that), each instrument's sample groups, then the
+# samples, 8-bit sound coded as differences. 882 samples a tick at 44.1 kHz
+# and 6 ticks a line is 0.12 s a line, so 25 rows are 3 s; D00 on channel 2
+# ends the song.
+MT2_SECONDS = ROWS * 6 * 882 / 44100
+
+
+def mt2_file():
+    channels = 2
+    pat = bytearray()
+    for row in range(ROWS):
+        for ch in range(channels):
+            if ch == 0 and row % 8 == 0:
+                pat += bytes([49 + NOTES[row // 8], 1, 0, 0, 0, 0, 0])
+            elif ch == 1 and row == ROWS - 1:
+                pat += bytes([0, 0, 0, 0, 0x00, 0x00, 0x0D])
+            else:
+                pat += bytes(7)
+    head = (b"MT20" + struct.pack("<IH", 0, 0x0203) + b"MadTracker 2.0".ljust(32, b"\0")
+            + b"offered type test".ljust(64, b"\0")
+            + struct.pack("<HHHHHBBIHH", 1, 0, 1, channels, 882, 6, 4, 0, 1, 1))
+    assert len(head) == 126, len(head)
+    body = bytes(256)
+    body += struct.pack("<HI", 0, 0)
+    body += struct.pack("<HI", ROWS, len(pat)) + bytes(pat)
+    ins = (struct.pack("<H", 1) + bytes(96) + bytes(4) + struct.pack("<HH", 0, 0)
+           + struct.pack("<HI", 0, 0))
+    body += b"sine".ljust(32, b"\0") + struct.pack("<I", len(ins) - 4) + ins
+    body += (bytes(32) + struct.pack("<I", 0)) * 254
+    smp = struct.pack("<IIBBBBIIHbbh", len(SINE8), 8363, 1, 1, 0, 1, 0, len(SINE8), 0x8000, 0, 49, 0)
+    body += b"sine".ljust(32, b"\0") + struct.pack("<I", len(smp)) + smp
+    body += (bytes(32) + struct.pack("<I", 0)) * 255
+    body += bytes([0, 128, 0]) + bytes(5)
+    return head + body + _delta(SINE8)
+
+
+# DigiTrakker (.mdl, DOS, 1994-95): "DMDL", a version byte (0x11:
+# Digitrakker 3), then chunks of a 2-byte ID and a 32-bit length: IN (title,
+# composer, order count, restart, global volume, speed, tempo, 32 channel
+# settings, 0x80 off, the order list, the channels' names), PA (each
+# pattern's channel count, last row and name, then a track per channel), TR
+# (the tracks: a length, then packed rows: low bits 3 a cell follows, the
+# bits above saying what; low bits 0 that many empty rows less one), IS (the
+# sample headers: number, name, file name, C-4 rate, length, loop start and
+# length, volume, flags: pack type 0, plain signed sound) and SA (the sound).
+# With no instrument chunk a cell's instrument is the sample. The one
+# pattern is 25 rows: speed 6, 125 BPM, TRACKER_SECONDS.
+MDL_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def mdl_file():
+    def chunk(cid, data):
+        return cid + struct.pack("<I", len(data)) + data
+    track = bytearray()
+    for i, note in enumerate(NOTES):
+        if i:
+            track += bytes([(7 - 1) << 2])
+        track += bytes([(0x01 | 0x02) << 2 | 3, 49 + note, 1])
+    info = (b"offered type test".ljust(32, b" ") + b"video player check".ljust(20, b" ")
+            + struct.pack("<HHBBB", 1, 0, 255, 6, 125)
+            + bytes([64] + [0x80] * 31)
+            + bytes([0])
+            + b"sine".ljust(8, b" "))
+    pats = bytes([1, 1, ROWS - 1]) + bytes(b" " * 16) + struct.pack("<H", 1)
+    smp = (bytes([1, 1]) + b"sine".ljust(32, b" ") + b"sine.smp"
+           + struct.pack("<IIIIBB", 8363, len(SINE8), 0, len(SINE8), 255, 0))
+    return (b"DMDL" + bytes([0x11])
+            + chunk(b"IN", info)
+            + chunk(b"PA", pats)
+            + chunk(b"TR", struct.pack("<HH", 1, len(track)) + bytes(track))
+            + chunk(b"IS", smp)
+            + chunk(b"SA", SINE8))
+
+
+# Velvet Studio (.ams, DOS, 1996-98: Velvet Development's AMS, the one most
+# .ams files are; Extreme's Tracker wrote an older AMS that libopenmpt also
+# reads): "AMShdr" 0x1A, the song's name led by its length, version 2.02,
+# instrument, pattern and order counts, tempo (8.8 fixed point), speed, three
+# editor bytes, flags; then each instrument (name, sample count, a sample
+# for each of 120 notes, volume, pan and vibrato envelopes, flags, and each
+# sample's name and 20-byte header: length, loop start and end, rate, pan
+# and finetune, C-4 rate, transpose, volume 0-127, flags: 0x08 looped, plain
+# signed 8-bit), the composer, 32 channel names, the description (none),
+# the order list, and patterns of any length (rows less one, a byte
+# libopenmpt skips, a name, then events: a byte of channel and flags, 0x80
+# the row's last, the note, 50 = C-4, and the instrument; 0xFF an empty
+# row). The one pattern is 25 rows: speed 6, 125 BPM, TRACKER_SECONDS.
+AMS_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def ams_file():
+    def name(s):
+        return bytes([len(s)]) + s
+    pat = bytearray([ROWS - 1, 31]) + name(b"")
+    for row in range(ROWS):
+        if row % 8 == 0:
+            pat += bytes([0x80 | 0, 50 + NOTES[row // 8], 1])
+        else:
+            pat += b"\xff"
+    head = (b"AMShdr\x1a" + name(b"offered type test")
+            + struct.pack("<BBBHH", 2, 2, 1, 1, 1)
+            + struct.pack("<HB", 125 << 8, 6) + bytes(3) + struct.pack("<H", 0))
+    ins = (name(b"sine") + bytes([1]) + bytes(120)
+           + bytes(5) * 3
+           + struct.pack("<BHH", 0, 0, 0)
+           + name(b"sine")
+           + struct.pack("<IIIHBHbBB", len(SINE8), 0, len(SINE8), 8363, 0, 8363, 0, 127, 0x08))
+    return (head + ins + name(b"") + name(b"") * 32
+            + struct.pack("<IIBBB", 11, 0, 1, 0, 1)
+            + struct.pack("<H", 0)
+            + struct.pack("<I", len(pat)) + bytes(pat) + SINE8)
+
+
+# SoundFX (.sfx, Amiga, 1988-89): a Soundtracker relative with its sample
+# table up front: 15 sample lengths in bytes, "SONG" at byte 60, the tempo
+# as a CIA timer count and 14 spare bytes, 15 sample headers (name, length
+# in words, finetune, volume, loop start in bytes, loop length in words),
+# the song length, a restart byte and 128 orders, then 64-row patterns of
+# MOD cells (FF FC in a cell: a pattern break) and the samples. The speed
+# is always 6; libopenmpt plays the count as 14565 * 122 / count BPM, so
+# 14216 is 124.995 BPM, and counting each tick in whole samples (960 at
+# 48 kHz) it plays 25 rows in exactly 3 s. FF FC on channel 2 after row 24
+# breaks to no further order: the song ends.
+SFX_TEMPO = 14216
+SFX_SECONDS = TRACKER_SECONDS
+
+
+def sfx_file():
+    words = len(SINE8) // 2
+    lengths = struct.pack(">15I", len(SINE8), *([0] * 14))
+    head = b"SONG" + struct.pack(">H", SFX_TEMPO) + bytes(14)
+    smp = struct.pack(">22sHBBHH", b"sine".ljust(22, b"\0"), words, 0, 64, 0, words)
+    empty = struct.pack(">22sHBBHH", b"", 0, 0, 0, 0, 0)
+    orders = bytes([1, 0]) + bytes(128)
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                period = PERIODS[row // 8]
+                pattern += bytes([period >> 8, period & 0xFF, 1 << 4, 0])
+            elif ch == 1 and row == ROWS - 1:
+                pattern += b"\xff\xfc\x00\x00"
+            else:
+                pattern += bytes(4)
+    return lengths + head + smp + empty * 14 + orders + bytes(pattern) + SINE8
+
+
+# Soundtracker Pro II (.stp, Amiga, 1990): "STP3" and a 204-byte header (the
+# format version, 0 here, the song length, the patterns' length, 25 rows,
+# 128 orders, speed, a speed fraction, the tempo as a CIA timer count, 50
+# MIDI bytes, the sample count and the size of each sample's record), then
+# each sample (its number, then path, flags, name, length, volume, loop
+# start and length in bytes), the pattern count, the patterns (4 channels of
+# 4-byte cells: sample, note, effect, parameter) and the signed 8-bit
+# samples. libopenmpt plays a count of 3546 as 125 BPM, speed 6: the one
+# 25-row pattern lasts TRACKER_SECONDS, then the song ends.
+STP_TIMER = 3546
+STP_SECONDS = ROWS * 6 * 2.5 / (125 * 3546 / STP_TIMER)
+
+
+def stp_file():
+    head = (b"STP3" + struct.pack(">HBB", 0, 1, ROWS) + bytes(128)
+            + struct.pack(">HHHHIH", 6, 0, STP_TIMER, 0, 0, 50) + bytes(50)
+            + struct.pack(">HH", 1, 82))
+    assert len(head) == 204, len(head)
+    smp = (struct.pack(">H", 1) + b"sine.smp".ljust(31, b"\0") + bytes([0]) + b"sine".ljust(30, b"\0")
+           + struct.pack(">IBBIIHHBB", len(SINE8), 64, 0, 0, len(SINE8), 0, 0, 0, 0))
+    pattern = bytearray()
+    for row in range(ROWS):
+        for ch in range(4):
+            if ch == 0 and row % 8 == 0:
+                pattern += bytes([1, 24 + NOTES[row // 8], 0, 0])
+            else:
+                pattern += bytes(4)
+    return head + smp + struct.pack(">H", 1) + bytes(pattern) + SINE8
+
+
+# Digital Tracker (.dtm, Atari Falcon, 1993-95): "D.T.", the header's size,
+# type 0 (a module), stereo mode, bit depth, speed, tempo, a sample rate and
+# the title, then IFF chunks: S.Q. (song length, restart, the order list),
+# PATT (channels, patterns stored, pattern format 0: ProTracker's cells),
+# INST (50-byte sample headers: length, finetune, volume, loop, name, bit
+# depth, rate), a DAPT per pattern (FF FF FF FF, its number and row count,
+# then MOD cells row by row) and a DAIT per sample (its number, then signed
+# samples). A pattern can be any length, so the one pattern is 25 rows:
+# speed 6, 125 BPM, TRACKER_SECONDS.
+DTM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def dtm_file(channels=4):
+    def chunk(cid, data):
+        return cid + struct.pack(">I", len(data)) + data
+    title = b"offered type test".ljust(18, b"\0")
+    head = b"D.T." + struct.pack(">IHBBHHHI", 14 + len(title), 0, 0, 8, 0, 6, 125, 8363) + title
+    pattern = bytearray()
+    for row in range(ROWS):
+        for ch in range(channels):
+            if ch == 0 and row % 8 == 0:
+                period = PERIODS[row // 8]
+                pattern += bytes([period >> 8, period & 0xFF, 1 << 4, 0])
+            else:
+                pattern += bytes(4)
+    smp = struct.pack(">IIBBII22sBBHHI", 0x204, len(SINE8), 0, 64, 0, len(SINE8),
+                      b"sine".ljust(22, b"\0"), 0, 8, 0, 0, 8363)
+    return (head
+            + chunk(b"S.Q.", struct.pack(">HH", 1, 0) + bytes(4) + bytes(128))
+            + chunk(b"PATT", struct.pack(">HHI", channels, 1, 0))
+            + chunk(b"INST", struct.pack(">H", 1) + smp)
+            + chunk(b"DAPT", b"\xff\xff\xff\xff" + struct.pack(">HH", 0, ROWS) + bytes(pattern))
+            + chunk(b"DAIT", struct.pack(">H", 0) + SINE8))
+
+
+# Disorder Tracker 2 (.plm, DOS, 1995-96): "PLM" 0x1A and a 96-byte header
+# (its size, version 0x10, title, channels, maximum volume, amplification,
+# tempo, speed, 32 pannings, sample, pattern and order counts), then the
+# order items (start row, first channel, pattern), the patterns' and
+# samples' offsets in the file. A PLM song is one long track on which order
+# items place patterns; each pattern has a 32-byte header (size, rows,
+# channels, colour, name) and rows of 5-byte cells (note as octave and
+# semitone, sample, volume, FF none, effect, parameter); a sample is "PLS"
+# 0x1A, a 71-byte header and unsigned 8-bit sound. libopenmpt ends the song
+# after the last row of the last order item, row 24, and channel 2's jump
+# to an order that isn't there ends it too: speed 6, 125 BPM, TRACKER_SECONDS.
+PLM_SECONDS = ROWS * 6 * 2.5 / 125
+
+
+def plm_file(channels=4):
+    cells = bytearray()
+    for row in range(ROWS):
+        for ch in range(channels):
+            if ch == 0 and row % 8 == 0:
+                cells += bytes([0x40 | NOTES[row // 8], 1, 0xFF, 0, 0])
+            elif ch == 1 and row == ROWS - 1:
+                cells += bytes([0, 0, 0xFF, 0x0B, 1])
+            else:
+                cells += bytes([0, 0, 0xFF, 0, 0])
+    pattern = struct.pack("<IBBB", 32 + len(cells), ROWS, channels, 0) + bytes(25) + bytes(cells)
+    pattern_at = 96 + 4 * 3
+    sample_at = pattern_at + len(pattern)
+    head = (b"PLM\x1a" + bytes([96, 0x10]) + b"offered type test".ljust(48, b"\0")
+            + bytes([channels, 0, 0x40, 0x40, 125, 6])
+            + bytes([3, 12, 12, 3][:channels] + [0] * (32 - channels))
+            + bytes([1, 1]) + struct.pack("<H", 1))
+    assert len(head) == 96, len(head)
+    index = struct.pack("<HBB", 0, 0, 0) + struct.pack("<II", pattern_at, sample_at)
+    smp = (b"PLS\x1a" + bytes([71, 0x10]) + b"sine".ljust(32, b"\0") + b"SINE.SMP".ljust(12, b"\0")
+           + bytes([0xFF, 64, 0]) + struct.pack("<H", 8363) + bytes(4)
+           + struct.pack("<III", 0, len(SINE8), len(SINE8)))
+    return head + index + pattern + smp + bytes((b + 128) & 0xFF for b in SINE8)
+
+
+# PSP and PS3 games' ATRAC3 in a WAV (.at3, as Sony's at3tool wrote it):
+# RIFF WAVE, "fmt " with format 0x0270 and its 14 extra bytes (1, the
+# samples per channel, the coding mode twice: 0 for two channels each
+# coded alone, 1 for joint stereo, then 1 and 0), a "fact" chunk with the
+# sample count, then "data": the same frames as the .msf above, a
+# channel's block after the other's. FFmpeg checks the block size against
+# the three rates (96, 152 or 192 bytes a channel).
+def at3_file(codec, seconds, rate=44100):
+    frames = msf_atrac3_file(codec, seconds, rate)[0x40:]
+    block = 2 * AT3_FRAME_BYTES[codec]
+    samples = 1024 * (len(frames) // block)
+    joint = 1 if codec == 4 else 0
+    extra = struct.pack("<HIHHHH", 1, samples, joint, joint, 1, 0)
+    fmt = struct.pack("<HHIIHHH", 0x0270, 2, rate, block * rate // 1024, block, 0, len(extra)) + extra
+    body = (b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"fact" + struct.pack("<III", 8, samples, 0)
+            + b"data" + struct.pack("<I", len(frames)) + frames)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -2391,6 +2838,38 @@ def offered(g):
         dict(name="off_rsd_pcm", file="off_rsd_pcm.rsd", container="Radical Entertainment RSD4 (.rsd: PC games), PCM",
              ac="PCM 16-bit, 22 kHz mono (written byte by byte)", channel_peaks=TONE_PEAKS_MONO,
              file_peaks=TONE_PEAKS_MONO, data=lambda: rsd_file(b"PCM ", g.SOUND_SECONDS, tones=((440, 12000),))),
+        # Added 16 December 2026, the tenth group
+        dict(name="off_ads", file="off_ads.ads", container="Sony PS2 stream named .ads (SShd/SSbd: most PS2 games' music)",
+             ac="PlayStation ADPCM, 22 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: ss2_file(g.SOUND_SECONDS, tones=STEREO_TONES, interleave=0x400)),
+        dict(name="off_at3", file="off_at3.at3", container="ATRAC3 in a WAV (.at3: PSP and PS3 games, Sony's at3tool)",
+             ac="ATRAC3, 132 kbit/s, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: at3_file(6, g.SOUND_SECONDS)),
+        dict(name="off_dtsma", file="off_dtsma.dtsma", container="DTS-HD file named .dtsma (DTS-HD Master Audio, as tools save it)",
+             ac="DTS core", steps=[["ffmpeg"] + sound() + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k", "-f", "dts", "{tmp}"],
+                                   wrap_dtshd]),
+        dict(name="off_med", dur=MED_SECONDS, file="off_med.med", container="OctaMED module (.med: MMD0, Amiga)",
+             ac="tracker music (libopenmpt)", data=med_file),
+        dict(name="off_psm", dur=PSM_SECONDS, file="off_psm.psm", container="Epic MegaGames MASI module (.psm: Epic Pinball, Jazz Jackrabbit)",
+             ac="tracker music (libopenmpt)", data=psm_file),
+        dict(name="off_j2b", dur=J2B_SECONDS, file="off_j2b.j2b", container="Jazz Jackrabbit 2 music (.j2b: zlib-packed AMFF module)",
+             ac="tracker music (libopenmpt)", data=j2b_file),
+        dict(name="off_dmf", dur=DMF_SECONDS, file="off_dmf.dmf", container="X-Tracker module (.dmf: DDMF, DOS)",
+             ac="tracker music (libopenmpt)", data=dmf_file),
+        dict(name="off_mt2", dur=MT2_SECONDS, file="off_mt2.mt2", container="MadTracker 2 module (.mt2, Windows)",
+             ac="tracker music (libopenmpt)", data=mt2_file),
+        dict(name="off_mdl", dur=MDL_SECONDS, file="off_mdl.mdl", container="DigiTrakker module (.mdl, DOS)",
+             ac="tracker music (libopenmpt)", data=mdl_file),
+        dict(name="off_ams", dur=AMS_SECONDS, file="off_ams.ams", container="Velvet Studio module (.ams, DOS)",
+             ac="tracker music (libopenmpt)", data=ams_file),
+        dict(name="off_sfx", dur=SFX_SECONDS, file="off_sfx.sfx", container="SoundFX module (.sfx, Amiga)",
+             ac="tracker music (libopenmpt)", data=sfx_file),
+        dict(name="off_stp", dur=STP_SECONDS, file="off_stp.stp", container="Soundtracker Pro II module (.stp, Amiga)",
+             ac="tracker music (libopenmpt)", data=stp_file),
+        dict(name="off_dtm", dur=DTM_SECONDS, file="off_dtm.dtm", container="Digital Tracker module (.dtm, Atari Falcon)",
+             ac="tracker music (libopenmpt)", data=dtm_file),
+        dict(name="off_plm", dur=PLM_SECONDS, file="off_plm.plm", container="Disorder Tracker 2 module (.plm, DOS)",
+             ac="tracker music (libopenmpt)", data=plm_file),
         dict(name="off_qoa", file="off_qoa.qoa", container="Quite OK Audio (.qoa: games, raylib)",
              ac="QOA, 44.1 kHz stereo (encoded here)", channel_peaks=TONE_PEAKS_STEREO,
              file_peaks=TONE_PEAKS_STEREO, file_peaks_decoder="qoa", data=lambda: qoa_file(g.SOUND_SECONDS)),

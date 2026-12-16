@@ -275,7 +275,8 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
 
 bool isProvedByItsHead(const QString &suffix)
 {
-    static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso"};
+    static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
+                                        "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -326,6 +327,53 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // PVF (FFmpeg's pvfdec.c): "PVF1" and a line end.
     if (suffix == QLatin1String("pvf"))
         return at(head, 0, "PVF1\n");
+    // PlayStation 2 sound (FFmpeg's ads.c): "SShd", and "SSbd" where its
+    // header ends. Ada's package specs are text.
+    if (suffix == QLatin1String("ads"))
+        return at(head, 0, "SShd") && at(head, 32, "SSbd");
+    // Trackers, by the marks libopenmpt's loaders check first. Under these
+    // names come Quake's and Half-Life's models and Simulink's (.mdl), STEP
+    // CAD parts (.stp), terrain models (.dtm), DefleMask's songs (.dmf),
+    // self-extracting archives' modules and games' sound banks (.sfx).
+    // OctaMED (Load_med.cpp): "MMD0" to "MMD3".
+    if (suffix == QLatin1String("med"))
+        return at(head, 0, "MMD") && byte(head, 3) >= '0' && byte(head, 3) <= '3';
+    // Epic MegaGames MASI (Load_psm.cpp): "PSM " and "FILE", or PSM16's
+    // "PSM\xfe".
+    if (suffix == QLatin1String("psm"))
+        return (at(head, 0, "PSM ") && at(head, 8, "FILE")) || at(head, 0, "PSM\xfe");
+    // Jazz Jackrabbit 2 (load_j2b.cpp): "MUSE" and DE AD BE AF or DE AD BA BE,
+    // or the RIFF AM and AMFF songs it packs.
+    if (suffix == QLatin1String("j2b"))
+        return (at(head, 0, "MUSE") && (at(head, 4, "\xde\xad\xbe\xaf", 4) || at(head, 4, "\xde\xad\xba\xbe", 4)))
+               || (at(head, 0, "RIFF") && (at(head, 8, "AM  ") || at(head, 8, "AMFF")));
+    // X-Tracker (Load_dmf.cpp): "DDMF". DefleMask's songs are zlib streams.
+    if (suffix == QLatin1String("dmf"))
+        return at(head, 0, "DDMF");
+    // MadTracker 2 (Load_mt2.cpp): "MT20".
+    if (suffix == QLatin1String("mt2"))
+        return at(head, 0, "MT20");
+    // Digitrakker (Load_mdl.cpp): "DMDL". Quake's models start "IDPO",
+    // Half-Life's "IDST", Simulink's are text.
+    if (suffix == QLatin1String("mdl"))
+        return at(head, 0, "DMDL");
+    // Extreme's Tracker (Load_ams.cpp): "Extreme" and version 1.x; Velvet
+    // Studio: "AMShdr\x1a".
+    if (suffix == QLatin1String("ams"))
+        return (at(head, 0, "Extreme") && byte(head, 8) == 1) || at(head, 0, "AMShdr\x1a");
+    // SoundFX (Load_sfx.cpp): "SONG" after 15 sample sizes, or "SO31"
+    // after 31.
+    if (suffix == QLatin1String("sfx"))
+        return at(head, 60, "SONG") || at(head, 124, "SO31");
+    // SoundTracker Pro II (Load_stp.cpp): "STP3". STEP parts are text.
+    if (suffix == QLatin1String("stp"))
+        return at(head, 0, "STP3");
+    // Digital Tracker (Load_dtm.cpp): "D.T.".
+    if (suffix == QLatin1String("dtm"))
+        return at(head, 0, "D.T.");
+    // Disorder Tracker 2 (Load_plm.cpp): "PLM\x1a".
+    if (suffix == QLatin1String("plm"))
+        return at(head, 0, "PLM\x1a");
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
