@@ -3,6 +3,7 @@
 #include "player/ContainerCrop.h"
 #include "player/IamfMix.h"
 
+#include <QByteArray>
 #include <QString>
 
 #include <functional>
@@ -72,6 +73,11 @@ struct Route {
     /// mpv's cache for a seek back to land there (isChainedOgg(),
     /// isPs2Stream(), isXwma(), and Olympus dictation, DssEnd.h).
     bool holdAll = false;
+    /// With holdAll: how much mpv holds ahead and behind, in mpv's words
+    /// ("96MiB"), in place of kHoldAllBytes and kHoldAllBackBytes; empty:
+    /// those. Olympus dictation holds less (kDictationHoldBytes).
+    QByteArray holdBytes;
+    QByteArray holdBackBytes;
     /// IAMF surround sound: its sub-streams' channels, joined back into
     /// one sound as the file's tracks are chosen (IamfMix.h; OnLoad, mpv's
     /// "on_preloaded" hook). Looked for only where mpv shows the sound split
@@ -89,8 +95,29 @@ struct Route {
 /// 128 kbit/s (a 74 MB file) took 240 MB in mpv's cache, the player 322 MB
 /// in all; of Opus at 96 kbit/s (58 MB), 249 MB (Ubuntu's mpv 0.37, 14
 /// December 2026). So all of a recording of up to about 4 hours is held.
+/// In a longer one, a seek to a place mpv doesn't hold goes all the same:
+/// mpv steps on to it, or opens the file again from its start out of
+/// sight (MpvPlayer::startReach()).
 constexpr char kHoldAllBytes[] = "512MiB";
 constexpr char kHoldAllBackBytes[] = "128MiB";
+
+/// What Olympus dictation is held with (DssEnd.h): 96 MiB ahead and 32
+/// behind, 128 MiB at most in all. mpv keeps about 24 KB a second of SP
+/// (500 bytes beside each frame of 24 ms), so all of an hour of SP is held,
+/// as with kHoldAllBytes (an hour's 6 MB file took 102 MB in all, mpv
+/// 0.37), and of a longer one about an hour and a half at a time. A seek
+/// elsewhere goes all the same (MpvPlayer::startReach()). Held whole up to
+/// kHoldAllBytes, an 8-hour SP recording took 580 to 720 MB; held so, 116
+/// to 152 MB, and a seek anywhere in it landed in 0.8 s at most, one back
+/// to its start in 0.26 s (mpv 0.37, 4 cores). Its 8-hour LP, 540 MB, and
+/// 110 to 190 MB.
+constexpr char kDictationHoldBytes[] = "96MiB";
+constexpr char kDictationHoldBackBytes[] = "32MiB";
+
+/// For tests: what Olympus dictation is held with, in place of
+/// kDictationHoldBytes and kDictationHoldBackBytes, so that a short
+/// recording is longer than what mpv holds of it; empty puts those back.
+void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back);
 
 /// Whether `path` is named as a raw IAMF file (.iamf: Immersive Audio Model
 /// and Formats, the sound of AV1 streaming, outside an MP4). FFmpeg reads
@@ -120,7 +147,8 @@ bool isOggSoundFileName(const QString &path);
 /// cache, 150 MB ahead and 50 MB behind, it held about an hour and a half:
 /// the length stopped there at first, and a seek back to the start of a
 /// longer one did nothing. In a longer file than kHoldAllBytes holds, a seek
-/// back to before what mpv still holds does nothing either.
+/// back to before what mpv still holds opens it again from its start, out
+/// of sight (MpvPlayer::startReach()).
 /// Told by its last page: a stream other than the one the file starts with.
 /// A file that starts with more than one stream (a film: picture and sound)
 /// is no such file: FFmpeg plays no stream after the first of a film's

@@ -86,6 +86,11 @@ tst_player aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain 5.20
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 5.00
 tst_player playAfterPausedJumpsNeverGoesBack 4.80
 tst_player aDictationSeekAsItLoadsWaitsForASlowDrive 4.00
+tst_player aLongDictationShowsItsWholeLengthAtOnce 0.20
+tst_player aDictationLongerThanWhatIsHeldSeeksAnywhere 3.00
+tst_player aSeekInALongDictationGivenUpLeavesNoTrace 5.40
+tst_player aSeekBackWhileSteppingOnLandsThere 4.10
+tst_player aPausedLpDictationNeverPlaysPastItsLength 2.20
 tst_player cutShortFileSeeksWithinWhatIsThere 6.88
 tst_player playFromHeldJumpFollowsMpv 3.59
 tst_player longChainedOggSeeksBackToItsStart 3.44
