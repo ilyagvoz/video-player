@@ -10,7 +10,10 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 namespace realaudio1 {
 
@@ -21,21 +24,41 @@ constexpr char kProtocol[] = "vpra1";
 // among what it has read (linearStreamUrl()).
 constexpr char kLinearProtocol[] = "vpline";
 
+// setReadRateForTests(): bytes a second, 0 for no limit.
+std::atomic<qint64> g_readRate{0};
+
+struct Stream {
+    QFile file;
+    // setReadRateForTests(): bytes served since the first read, and when.
+    qint64 paced = 0;
+    std::chrono::steady_clock::time_point pacedFrom;
+};
+
 int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
 {
-    auto *file = static_cast<QFile *>(cookie);
-    const qint64 n = file->read(buf, qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30)));
+    auto *s = static_cast<Stream *>(cookie);
+    qint64 want = qint64(std::min<uint64_t>(nbytes, uint64_t(1) << 30));
+    if (const qint64 rate = g_readRate.load(std::memory_order_relaxed)) {
+        // Due when the drive would have given it, counted from the first
+        // read: a sleep that runs long (Windows' 15.6 ms ticks) is made up.
+        if (!s->paced)
+            s->pacedFrom = std::chrono::steady_clock::now();
+        want = std::min<qint64>(want, 4096);
+        s->paced += want;
+        std::this_thread::sleep_until(s->pacedFrom + std::chrono::microseconds(s->paced * 1000000 / rate));
+    }
+    const qint64 n = s->file.read(buf, want);
     return n < 0 ? -1 : n;
 }
 
 int64_t streamSize(void *cookie)
 {
-    return static_cast<QFile *>(cookie)->size();
+    return static_cast<Stream *>(cookie)->file.size();
 }
 
 void streamClose(void *cookie)
 {
-    delete static_cast<QFile *>(cookie);
+    delete static_cast<Stream *>(cookie);
 }
 
 int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
@@ -46,12 +69,12 @@ int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
         prefix = QByteArray(kLinearProtocol) + "://";
     if (!url.startsWith(prefix))
         return MPV_ERROR_LOADING_FAILED;
-    auto *file = new QFile;
-    if (!localstreams::openToRead(*file, QUrl::fromPercentEncoding(url.mid(prefix.size())))) {
-        delete file;
+    auto *stream = new Stream;
+    if (!localstreams::openToRead(stream->file, QUrl::fromPercentEncoding(url.mid(prefix.size())))) {
+        delete stream;
         return MPV_ERROR_LOADING_FAILED;
     }
-    info->cookie = file;
+    info->cookie = stream;
     info->read_fn = streamRead;
     // No seek_fn: the stream can't seek, so mpv makes no seek in it (the
     // point of this stream, RealAudio1.h). mpv still peeks at its start to
@@ -104,6 +127,11 @@ bool isStreamUrl(const QString &url)
 bool isLinearStreamUrl(const QString &url)
 {
     return url.startsWith(QLatin1String(kLinearProtocol) + QLatin1String("://"));
+}
+
+void setReadRateForTests(qint64 bytesPerSecond)
+{
+    g_readRate = std::max<qint64>(0, bytesPerSecond);
 }
 
 } // namespace realaudio1
