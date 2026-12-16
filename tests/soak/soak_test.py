@@ -18,7 +18,7 @@ import soak  # noqa: E402
 
 
 def run(n=330, leak_kb=0, fd_every=0, thread_every=0, slow_ms=0.0, window_growth_kb=0,
-        files=60, slow_keys_ms=0.0, keys_in_3=1):
+        files=60, slow_keys_ms=0.0, keys_in_3=1, handles=False, handle_every=0, handle_step=0):
     rows = []
     for i in range(1, n + 1):
         warm = 250 * 1024 + 270 * 1024 * (1 - math.exp(-i / 25))
@@ -32,6 +32,12 @@ def run(n=330, leak_kb=0, fd_every=0, thread_every=0, slow_ms=0.0, window_growth
             Threads=17 + (i % 7) + (i // thread_every if thread_every else 0),
             switch_ms=int(80 + 30 * math.sin(i) + slow_ms * i + (slow_keys_ms * i if why == "N" else 0)),
         ))
+        if handles:
+            # Windows handles under Wine: a warm-up from 400 to 700 over the
+            # first 60 switches, then they wander with what plays (a
+            # decoder's threads and events), here by up to 60.
+            rows[-1]["handles"] = int(400 + 300 * (1 - math.exp(-i / 25)) + 60 * abs(math.sin(i * 1.7)) + (i // handle_every if handle_every else 0)
+                                      + (handle_step if i > n * 0.7 else 0))
     return rows
 
 
@@ -43,10 +49,15 @@ def measured(name):
 
 
 CLEAN = ("clean_1000", "clean_330", "clean_301", "clean_151")
+WINE_CLEAN = ("wine_clean_330", "wine_clean_1000")
 
 
 def kinds(rows):
     return sorted(f["kind"] + ":" + f["msg"].split()[0] for f in soak.growth_faults(rows))
+
+
+def wine_kinds(rows):
+    return sorted(f["kind"] + ":" + f["msg"].split()[0] for f in soak.growth_faults(rows, open_files=False))
 
 
 def plus(rows, mb_a_switch=0.0, step_mb=0, step_at=1.0):
@@ -78,6 +89,128 @@ class GrowthVerdict(unittest.TestCase):
 
     def test_threads_that_keep_rising_fail(self):
         self.assertEqual(kinds(run(thread_every=30)), ["growth:threads"])
+
+    def test_handles_that_wander_pass(self):
+        self.assertEqual(kinds(run(handles=True)), [])
+
+    def test_handles_kept_from_every_second_file_fail(self):
+        self.assertEqual(kinds(run(handles=True, handle_every=2)), ["growth:handles"])
+        self.assertEqual(kinds(run(n=120, handles=True, handle_every=3)), ["growth:handles"])
+
+    def test_handles_kept_from_one_file_in_ten_pass(self):
+        # Under LEAK_HANDLES_A_SWITCH: the rule's limit, said in README.md.
+        self.assertEqual(kinds(run(handles=True, handle_every=10)), [])
+
+    def test_one_step_up_in_handles_passes(self):
+        self.assertEqual(kinds(run(handles=True, handle_step=200)), [])
+
+    def test_handles_in_a_short_run_say_nothing(self):
+        self.assertEqual(kinds(run(n=90, handles=True, handle_every=1)), [])
+
+    def test_under_wine_open_files_are_left_to_the_handles(self):
+        # Wine's descriptors follow its threads: a run with a decoder's
+        # threads up late reads as open files rising, which they aren't.
+        rows = run(fd_every=20, handles=True)
+        self.assertEqual(kinds(rows), ["growth:open"])
+        self.assertEqual(sorted(f["kind"] + ":" + f["msg"].split()[0]
+                                for f in soak.growth_faults(rows, open_files=False)), [])
+        rows = run(fd_every=20, handles=True, handle_every=2)
+        self.assertEqual(sorted(f["kind"] + ":" + f["msg"].split()[0]
+                                for f in soak.growth_faults(rows, open_files=False)), ["growth:handles"])
+
+    def test_the_windows_builds_clean_runs_under_wine_pass_at_every_length(self):
+        # The Windows build under Wine, 330 and 1,000 switches: handles
+        # wander between about 137 and 158, memory levels off. Judged as
+        # under Wine (open files left to the handles), nothing grows.
+        for name in WINE_CLEAN:
+            rows = measured(name)
+            for n in range(100, len(rows) + 1, 7):
+                self.assertEqual(wine_kinds(rows[:n]), [], "%s cut at %d switches" % (name, n))
+
+    def test_a_handle_kept_from_every_other_file_under_wine_fails(self):
+        for name in WINE_CLEAN:
+            rows = [dict(r, handles=r["handles"] + k // 2) for k, r in enumerate(measured(name))]
+            for n in (100, 300, len(rows)):
+                self.assertEqual(wine_kinds(rows[:n]), ["growth:handles"], "%s cut at %d" % (name, n))
+
+    def test_the_wine_processs_descriptors_follow_its_threads(self):
+        # Why open files aren't judged under Wine: 4 for each thread, and
+        # about 20 more, in nearly every row.
+        for name in WINE_CLEAN:
+            rows = measured(name)
+            near = [r for r in rows if abs(r["fds"] - 4 * r["Threads"] - 20) <= 1]
+            self.assertGreater(len(near), 0.95 * len(rows), name)
+
+    def test_handles_that_couldnt_be_read_are_said_unjudged(self):
+        rows = measured("wine_clean_330")
+        self.assertEqual(soak.handles_not_judged(rows), [])
+        gone = [dict(r, handles=None) if k % 3 else r for k, r in enumerate(rows)]
+        self.assertTrue(soak.handles_not_judged(gone)[0].startswith("handles not judged"))
+        self.assertEqual(soak.handles_not_judged(gone[:90]), [])   # too short for either anyway
+        # A probe that answers 0 read nothing: a live process holds handles.
+        zero = [dict(r, handles=0) for r in rows]
+        self.assertTrue(soak.handles_not_judged(zero)[0].startswith("handles not judged"))
+        # Handles read in too few switches aren't judged for growth either,
+        # however they climb: the summary says "not judged", not both.
+        climbing = [dict(r, handles=150 + k) if r.get("handles") else r for k, r in enumerate(gone)]
+        self.assertFalse([f for f in soak.growth_faults(climbing, open_files=False)
+                          if f["msg"].startswith("handles")])
+
+    def test_ns_own_file_change_is_timed_from_the_key(self):
+        # On Linux N's own change follows the key by about 40 ms: it ends
+        # the file with reason "stop", and is N's switch, not a move-on.
+        key = 100.0
+        ev = [(key + 0.040, {"event": "end-file", "reason": "stop"}),
+              (key + 0.042, {"event": "start-file"}),
+              (key + 0.120, {"event": "playback-restart"})]
+        self.assertIsNone(soak.moved_on_before_key(ev, key))
+        self.assertIsNone(soak.moved_on_before_key([], key))
+
+    def test_n_pressed_as_the_list_moved_on_is_timed_from_the_files_end(self):
+        key = 100.0
+        # The file ended before the key and the next one wasn't playing yet
+        # (under Wine a file opens in 0.2-0.5 s): the press is that move.
+        ev = [(key - 0.30, {"event": "end-file", "reason": "eof"}),
+              (key - 0.29, {"event": "start-file"}),
+              (key + 0.20, {"event": "playback-restart"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.30)
+        # An end that reached the soak just after the key still counts.
+        ev = [(key + 0.02, {"event": "end-file", "reason": "eof"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key + 0.02)
+        # A file that couldn't play ends with "error": the list moves on too.
+        ev = [(key - 0.1, {"event": "end-file", "reason": "error"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.1)
+
+    def test_the_newest_of_two_ends_before_n_counts(self):
+        # Two files ended since the last one the soak saw begin to play (it
+        # can be a file behind): the newest end is the one the person saw.
+        key = 100.0
+        # Two files ended since the last one began to play (the soak a file
+        # behind): the newest end is the one the person saw.
+        ev = [(key - 2.0, {"event": "end-file", "reason": "eof"}),
+              (key - 1.8, {"event": "playback-restart"}),
+              (key - 0.30, {"event": "end-file", "reason": "eof"}),
+              (key - 0.29, {"event": "start-file"}),
+              (key + 0.20, {"event": "playback-restart"})]
+        self.assertEqual(soak.moved_on_before_key(ev, key), key - 0.30)
+
+    def test_n_pressed_after_the_next_file_plays_is_its_own_switch(self):
+        key = 100.0
+        ev = [(key - 1.0, {"event": "end-file", "reason": "eof"}),
+              (key - 0.9, {"event": "start-file"}),
+              (key - 0.6, {"event": "playback-restart"}),
+              (key + 0.04, {"event": "end-file", "reason": "stop"})]
+        self.assertIsNone(soak.moved_on_before_key(ev, key))
+        # An end long after the key isn't the file the person saw end.
+        ev = [(key + 0.5, {"event": "end-file", "reason": "eof"})]
+        self.assertIsNone(soak.moved_on_before_key(ev, key))
+
+    def test_wine_paths(self):
+        self.assertEqual(soak.win_path("/a/b c.mp4"), "Z:\\a\\b c.mp4")
+        self.assertEqual(soak.linux_path("Z:\\a\\b c.mp4"), "/a/b c.mp4")
+        self.assertEqual(soak.linux_path("z:/a/b.mp4"), "/a/b.mp4")
+        self.assertEqual(soak.linux_path("/a/b.mp4"), "/a/b.mp4")
+        self.assertEqual(soak.linux_path("C:\\x.mp4"), "C:\\x.mp4")
 
     def test_switches_that_keep_slowing_fail(self):
         self.assertEqual(kinds(run(slow_ms=2.0)), ["slow:a"])

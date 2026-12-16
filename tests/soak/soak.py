@@ -36,6 +36,14 @@ checks, and lists in OUT/faults.json:
             comes back at the last size.
 
 Prints a summary and writes OUT/summary.json. Exit 1 if a fault was found.
+
+With --wine, --app is the Windows build's VideoPlayer.exe (installed in
+WINEPREFIX), run under Wine: the same evening, with mpv's IPC reached through
+tests/soak/wine_helper.c (a Windows named pipe, relayed to a local TCP port),
+and the player's Windows handles counted by the same helper; memory, threads
+and open files are those of the Wine process, from /proc (Wine 9.0 reports no
+private bytes or handle count of its own: wine_helper.c says how they are
+read). See README.md, "Under Wine".
 """
 
 import argparse
@@ -102,6 +110,11 @@ MEMORY_MIN_SWITCHES = 300
 # 0.54 (median slope over the last half); planted leaks of 1 MB a file read
 # 1.23 or more.
 LEAK_MB_A_SWITCH = 0.75
+# Windows handles (under --wine): a steady climb of more than this a switch
+# over the last half, and half of it in each of its quarters: one handle kept
+# from every fourth file or more. A count that wanders with what plays (a
+# decoder's threads and events come and go) moves the median slope little.
+LEAK_HANDLES_A_SWITCH = 0.25
 
 
 def rise(ys):
@@ -127,13 +140,56 @@ def not_judged(rows):
     return said
 
 
-def growth_faults(rows):
+# Under Wine, the player's process holds 4 descriptors for each of its
+# threads (Wine's own channels to its server) and about 20 more: they follow
+# the threads, not the files it opens (a 330-switch run: 4 x threads + 20 in
+# 319 of 330 rows). Its Windows handles, which wine_helper.c counts, are
+# what a Windows program keeps open; under Wine those are judged instead.
+WINE_FDS_NOTE = ("open files not judged under Wine: the Wine process's descriptors are 4 for each thread "
+                 "and about 20 more; its Windows handles are judged instead")
+
+
+def moved_on_before_key(events, t_key, slack=0.05):
+    """When N is pressed as a file ends by itself, the list moves on by
+    itself, and a press that lands before the next file plays is that same
+    move, by the player's design (MainWindow::playNext(),
+    movingOnByItself()). events: mpv's events since the file began to play,
+    as (t, event). The time of that file's own end (end-file, reason eof or
+    error) if it came before the key (slack: the time an event takes to
+    reach the soak) and the next file wasn't playing yet at the key; else
+    None. N's own change ends the file with reason "stop", which never
+    counts, however soon after the key it comes (on Linux about 40 ms)."""
+    for t, e in reversed(events):   # the newest end: several files may have ended since
+        if e.get("event") == "end-file" and e.get("reason") in ("eof", "error") and t <= t_key + slack:
+            played = [u for u, f in events if f.get("event") == "playback-restart" and t < u < t_key]
+            return None if played else t
+    return None
+
+
+def handles_not_judged(rows):
+    """Under Wine, open files are left to the handles: a run whose handle
+    count couldn't be read (the helper's probe failed) must say that
+    neither was judged, not pass quietly."""
+    rows = [r for r in rows if r.get("VmRSS")]
+    if len(rows) < 100:
+        return []
+    have = sum(1 for r in rows if r.get("handles"))   # 0: no reading (a live process holds some)
+    if have >= 0.9 * len(rows):
+        return []
+    return ["handles not judged: only %d of %d switches had a handle count (wine_helper.exe probe), "
+            "so neither open files nor handles were judged" % (have, len(rows))]
+
+
+def growth_faults(rows, open_files=True):
     """What keeps growing over a run (rows: one per switch, in order, with
     VmRSS in kB, fds, Threads and switch_ms). The warm-up of the first files
     doesn't count:
 
       * open files or threads (100 switches or more): the last quarter's
         highest is more than 4 above the first quarter's highest;
+      * Windows handles, under Wine (100 switches or more): they still rise
+        by more than LEAK_HANDLES_A_SWITCH over the last half, and by more
+        than half of that in each of its two quarters;
       * memory (MEMORY_MIN_SWITCHES or more): it still rises by more than
         LEAK_MB_A_SWITCH over the last half, and by more than half of that
         in each of the last two quarters, so a steady climb and not one step
@@ -151,10 +207,18 @@ def growth_faults(rows):
     q = len(rows) // 4
     first, last = rows[:q], rows[-q:]
     found = []
-    for key, name in (("fds", "open files"), ("Threads", "threads")):
+    for key, name in (("fds", "open files"), ("Threads", "threads"))[0 if open_files else 1:]:
         a, b = max(r[key] for r in first), max(r[key] for r in last)
         if b > a + 4:
             found.append(dict(kind="growth", msg="%s rose from at most %d to %d" % (name, a, b)))
+    hs = [r["handles"] for r in rows if r.get("handles")]
+    if len(hs) >= 100 and len(hs) >= 0.9 * len(rows):   # else handles_not_judged() says so
+        hq = len(hs) // 4
+        half, r3, r4 = rise(hs[len(hs) // 2:]), rise(hs[2 * hq:3 * hq]), rise(hs[-hq:])
+        if half > LEAK_HANDLES_A_SWITCH and min(r3, r4) > LEAK_HANDLES_A_SWITCH / 2:
+            found.append(dict(kind="growth", msg="handles still rising %.2f a switch over the last half "
+                              "(%.2f and %.2f in its two quarters), from at most %d to %d"
+                              % (half, r3, r4, max(hs[:hq]), max(hs[-hq:]))))
     if len(rows) >= MEMORY_MIN_SWITCHES:
         mb = [r["VmRSS"] / 1024 for r in rows]
         half, r3, r4 = rise(mb[len(mb) // 2:]), rise(mb[2 * q:3 * q]), rise(mb[-q:])
@@ -239,11 +303,15 @@ class Ipc:
     """mpv's JSON IPC inside the app: read-only watching (events and a few
     properties), plus the app's own test hook for a picture grab."""
 
-    def __init__(self, path, timeout=20):
+    def __init__(self, path, timeout=20, linux_path=lambda p: p):
+        """path: a Unix socket's path, or ("127.0.0.1", port) for the Wine
+        helper's bridge. linux_path turns the player's file paths (Windows
+        ones under Wine) into this machine's."""
+        self.linux_path = linux_path
         end = now() + timeout
         while True:
             try:
-                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock = socket.socket(socket.AF_INET if isinstance(path, tuple) else socket.AF_UNIX)
                 self.sock.connect(path)
                 break
             except OSError:
@@ -283,6 +351,8 @@ class Ipc:
                     if "request_id" in msg and "event" not in msg:
                         self.replies[msg["request_id"]] = msg
                     elif msg.get("event") == "property-change":
+                        if msg.get("name") == "path" and msg.get("data"):
+                            msg["data"] = self.linux_path(msg["data"])
                         self.props[msg.get("name")] = (t, msg.get("data"))
                         self.events.append((t, msg))
                     elif "event" in msg:
@@ -304,7 +374,9 @@ class Ipc:
             with self.lock:
                 if rid in self.replies:
                     r = self.replies.pop(rid)
-                    return r.get("data") if r.get("error") == "success" else None
+                    if r.get("error") != "success":
+                        return None
+                    return self.linux_path(r["data"]) if name == "path" and r.get("data") else r.get("data")
             time.sleep(0.01)
         raise TimeoutError(name)
 
@@ -327,6 +399,73 @@ def picture_ok(path):
     img = Image.open(path).convert("L")
     st = ImageStat.Stat(img)
     return st.mean[0] > 20 and st.stddev[0] > 8, round(st.mean[0], 1)
+
+
+# ------------------------------------------------------------------ Wine
+
+def win_path(p):
+    """Wine maps this machine's root to drive Z:."""
+    return "Z:" + os.path.abspath(p).replace("/", "\\")
+
+
+def linux_path(p):
+    """A path as the Windows player names it (Z:\\x\\y or Z:/x/y), as this
+    machine's; any other path as it is."""
+    m = re.match(r"^[Zz]:[\\/](.*)$", p or "")
+    return "/" + m.group(1).replace("\\", "/") if m else p
+
+
+class WineSide:
+    """tests/soak/wine_helper.c, run under Wine: the bridge to mpv's named
+    pipe, and a probe of the player's Windows handles."""
+
+    def __init__(self, helper, env, spawn):
+        self.helper, self.env, self.spawn = helper, env, spawn
+        self.probe = None
+
+    def bridge(self, pipe):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        p = self.spawn(["wine", self.helper, "bridge", pipe, str(port)], env=self.env,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if not line_within(p.stdout, 60).startswith("listening"):
+            raise SystemExit("the Wine helper's bridge didn't start")
+        return ("127.0.0.1", port)
+
+    def numbers(self, image="VideoPlayer.exe"):
+        """The player's Windows-side numbers (handles, threads, and memory as
+        Wine reports it); {} if they can't be read. With two players running
+        (a second start handing its files over), the bigger one's."""
+        try:
+            if self.probe is None or self.probe.poll() is not None:
+                self.probe = self.spawn(["wine", self.helper, "probe"], env=self.env, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            self.probe.stdin.write(image + "\n")
+            self.probe.stdin.flush()
+            line = line_within(self.probe.stdout, 30)
+            found = json.loads(line) if line else []
+        except (OSError, ValueError):
+            return {}
+        if not found:
+            return {}
+        p = max(found, key=lambda d: d.get("working_set_kb") or 0)
+        return dict(handles=p.get("handles_in_table"), win_threads=p.get("threads"),
+                    win_private_kb=p.get("pagefile_kb"), win_procs=len(found))
+
+
+def linux_pid_of(image, after, timeout=60):
+    """The Linux process Wine runs a Windows program as (by its name, which
+    Wine gives the process), started after `after` (a set of pids)."""
+    end = now() + timeout
+    while now() < end:
+        r = subprocess.run(["pgrep", "-x", image[:15]], stdout=subprocess.PIPE, text=True)
+        pids = [int(p) for p in r.stdout.split() if int(p) not in after]
+        if pids:
+            return max(pids)
+        time.sleep(0.2)
+    return None
 
 
 # ------------------------------------------------------------ drop folder
@@ -377,12 +516,22 @@ def main():
     ap.add_argument("--app-env", action="append", default=[], metavar="NAME=VALUE",
                     help="an environment variable for the player (e.g. VP_MPV_LOG=v)")
     ap.add_argument("--quick", action="store_true", help="a short run: fewer pauses between steps")
+    ap.add_argument("--wine", action="store_true",
+                    help="--app is the Windows build's VideoPlayer.exe, run under Wine (WINEPREFIX)")
+    ap.add_argument("--wine-helper", help="tests/soak/wine_helper.c, built for Windows (with --wine)")
+    ap.add_argument("--auto-fit", action="store_true",
+                    help="start with Fit Every Video Automatically turned on (the person's choice): a video may "
+                         "change the window's size, and at each Fit press on a playing video, Fit must change "
+                         "nothing (auto-fit already made it that size)")
+    ap.add_argument("--plant-auto-fit", action="store_true",
+                    help="turn Fit Every Video Automatically on but judge by Keep my size: a check that the "
+                         "size rule catches a player that fits every video (it must report size faults)")
     args = ap.parse_args()
 
     if args.make_drop_folder:
         print("made %d clips in %s" % (make_drop_folder(args.make_drop_folder), args.make_drop_folder))
         return 0
-    for need in ("app", "clips", "drop_folder", "drag_source"):
+    for need in ("app", "clips", "drop_folder", "drag_source") + (("wine_helper",) if args.wine else ()):
         if not getattr(args, need):
             ap.error("--%s is needed" % need.replace("_", "-"))
 
@@ -455,23 +604,49 @@ def main():
 
         sock = os.path.join(work, "mpv.sock")
         settings = os.path.join(work, "settings")
-        app_env = dict(env, VP_SETTINGS_DIR=settings, VP_INSTANCE_KEY="vp-soak-" + uuid.uuid4().hex[:10],
-                       VP_STARTUP_LOG=os.path.join(out, "startup.log"))
+        as_app = win_path if args.wine else (lambda p: p)   # a path as the player takes it
+        app_env = dict(env, VP_SETTINGS_DIR=as_app(settings), VP_INSTANCE_KEY="vp-soak-" + uuid.uuid4().hex[:10],
+                       VP_STARTUP_LOG=as_app(os.path.join(out, "startup.log")))
         app_env.update(kv.split("=", 1) for kv in args.app_env)
-        # ao=pulse: the stand-in sound card is PulseAudio. Left to choose,
-        # the engine tries PipeWire first, finds none, and on Ubuntu 26.04's
-        # libmpv (mpv 0.41, PipeWire 1.6) can freeze for good while it gives
-        # up (docs/sound-output.md). The app itself names no output.
-        app_cmd = [os.path.abspath(args.app), "--test-hooks", "--mpv-option", "ao=pulse",
-                   "--mpv-option", "input-ipc-server=" + sock]
+        if args.auto_fit or args.plant_auto_fit:
+            # As the menu item saves it (MainWindow.cpp, kAutoFitKey), in
+            # the INI file that VP_SETTINGS_DIR gives the player.
+            os.makedirs(os.path.join(settings, "VideoPlayer"), exist_ok=True)
+            with open(os.path.join(settings, "VideoPlayer", "Video Player.ini"), "w") as f:
+                f.write("[view]\nautoFit=true\n")
+        if args.wine:
+            # The Windows player plays through Windows' own sound output,
+            # which Wine sends to the stand-in PulseAudio. Its console
+            # lines ("Playing N/M") reach no pipe or file under Wine, not
+            # even with QT_FORCE_STDERR_LOGGING or Wine's debugstr channel:
+            # at_list_end() asks the player instead. mpv's own log goes to a
+            # file.
+            pipe = "vp-soak-" + uuid.uuid4().hex[:10]
+            wine_side = WineSide(os.path.abspath(args.wine_helper), env, spawn)
+            app_cmd = ["wine", os.path.abspath(args.app), "--test-hooks",
+                       "--mpv-option", "input-ipc-server=\\\\.\\pipe\\" + pipe,
+                       "--mpv-option", "log-file=" + win_path(os.path.join(out, "mpv.log"))]
+            starter = app_cmd[:2]
+            before = set(int(p) for p in subprocess.run(["pgrep", "-x", "VideoPlayer.exe"], stdout=subprocess.PIPE,
+                                                        text=True).stdout.split())
+        else:
+            # ao=pulse: the stand-in sound card is PulseAudio. Left to choose,
+            # the engine tries PipeWire first, finds none, and on Ubuntu 26.04's
+            # libmpv (mpv 0.41, PipeWire 1.6) can freeze for good while it gives
+            # up (docs/sound-output.md). The app itself names no output.
+            app_cmd = [os.path.abspath(args.app), "--test-hooks", "--mpv-option", "ao=pulse",
+                       "--mpv-option", "input-ipc-server=" + sock]
+            starter = app_cmd[:1]
         err = open(os.path.join(out, "player-stderr.log"), "wb")
-        app = spawn(app_cmd + [clips], env=app_env, stdout=subprocess.DEVNULL, stderr=err)
-        pid = app.pid
-        wid = x.window_of(pid)
+        app = spawn(app_cmd + [as_app(clips)], env=app_env, stdout=subprocess.DEVNULL, stderr=err)
+        pid = linux_pid_of("VideoPlayer.exe", before) if args.wine else app.pid
+        if not pid:
+            raise SystemExit("the player didn't start")
+        wid = x.window_of(pid, 60 if args.wine else 20)
         if not wid:
             raise SystemExit("the player's window didn't show")
-        ipc = Ipc(sock)
-        t_first, _ = ipc.wait("playback-restart", t_start, 20)
+        ipc = Ipc(wine_side.bridge(pipe), 60, linux_path) if args.wine else Ipc(sock)
+        t_first, _ = ipc.wait("playback-restart", t_start, 60 if args.wine else 20)
         if not t_first:
             raise SystemExit("the first file never played")
         time.sleep(1.0)
@@ -479,6 +654,8 @@ def main():
         first_size = expected
         note("window %s, first size %s" % (wid, expected))
         base = proc_numbers(pid)
+        if args.wine:
+            base.update(wine_side.numbers())
 
         # --- the evening -------------------------------------------------
         t_trigger, trigger = t_first, "start"
@@ -489,15 +666,32 @@ def main():
         stop_reason = None
         current = ipc.props.get("path", (0, None))[1]
         err_path = os.path.join(out, "player-stderr.log")
+        next_probe = None   # under Wine: when at_list_end() pressed Next and a file started
 
         def at_list_end():
             """Whether the file that ended was the list's last, by the
             player's own "Playing N/M" line: a player that stops anywhere
-            else is stuck, not done."""
+            else is stuck, not done.
+
+            Under Wine the player's console lines reach no file, so the
+            player is asked as a person would find out: Next, which at the
+            list's last file starts nothing. A file that starts means the
+            player had stopped mid-list (next_probe is then when Next was
+            pressed); a player that ignores Next too is caught when the folder
+            is opened again and nothing plays."""
+            nonlocal next_probe
+            if args.wine:
+                t_n = now()
+                x.key(wid, "n")
+                ts, _ = ipc.wait("start-file", t_n - 0.05, args.limit)
+                if ts:
+                    next_probe = t_n
+                    return False, "Next started a file"
+                return True, "Next starts nothing"
             last = None
             with open(err_path, "rb") as f:
                 for line in f.read().decode("utf-8", "replace").splitlines():
-                    m = re.match(r"Playing (\d+)/(\d+): ", line)
+                    m = re.search(r"Playing (\d+)/(\d+): ", line)
                     if m:
                         last = (int(m.group(1)), int(m.group(2)))
             return last is not None and last[0] == last[1], last
@@ -519,12 +713,16 @@ def main():
             nonlocal expected
             size = x.size(wid)
             nums = proc_numbers(pid) or {}
+            if args.wine:
+                nums.update(wine_side.numbers())
             row = dict(i=i, why=why, t=round(now() - t_start, 2), path=os.path.relpath(path, "/") if path else None,
                        kind=kind_of.get(path, "?"), switch_ms=round((t_play - t0) * 1000) if t_play else None,
                        size=size, expected=expected, **nums)
             if extra:
                 row.update(extra)
-            if size and expected and (abs(size[0] - expected[0]) > 1 or abs(size[1] - expected[1]) > 1):
+            if args.auto_fit:
+                expected = size   # a video may fit the window to itself: judged at the Fit presses
+            elif size and expected and (abs(size[0] - expected[0]) > 1 or abs(size[1] - expected[1]) > 1):
                 fault("size", "window %dx%d, the person's size %dx%d" % (size + expected), path=row["path"])
                 row["drift"] = True
                 expected = size   # count each drift once
@@ -572,6 +770,16 @@ def main():
                 t0 = now()
                 extra["focus"] = x.key(wid, "n")
                 trigger = "N"
+                # A short file may end while the person reaches for N, and
+                # the press is then that same move (moved_on_before_key()).
+                # Timed from the key, the switch would run on to the end of
+                # the next file (seconds, past --limit for a long one): time
+                # it from the file's own end, as a file that ends by itself.
+                time.sleep(0.1)   # an end just before the key reaches the soak
+                ended = moved_on_before_key(ipc.since(last_restart), t0)
+                if ended is not None:
+                    t0 = ended
+                    trigger = "end, N pressed as the list moved on"
             elif act == "previous":
                 time.sleep(rng.uniform(0.2, 0.6))
                 t0 = now()
@@ -585,6 +793,16 @@ def main():
                 expected = x.size(wid)
                 note("Fit: %s -> %s" % (before, expected))
                 extra["fit"] = [before, expected]
+                try:
+                    still = ipc.get("path")   # the same file, so no new video fitted meanwhile
+                except TimeoutError:
+                    still = None
+                playing_video = (kind == "video" and not ipc.props.get("idle-active", (0, None))[1]
+                                 and still == path and not ipc.since(t0, "start-file"))
+                if args.auto_fit and playing_video and before and expected and (
+                        abs(before[0] - expected[0]) > 1 or abs(before[1] - expected[1]) > 1):
+                    fault("size", "Fit Every Video Automatically is on, yet Fit changed the window %dx%d -> %dx%d"
+                          % (before + expected), path=path)
                 trigger = "end after Fit"
             elif act == "resize":
                 time.sleep(0.3)
@@ -681,14 +899,17 @@ def main():
                     paused = ipc.props.get("pause", (0, None))[1]
                     at_end = ipc.props.get("eof-reached", (0, None))[1]
                     stopped = at_end or ipc.props.get("idle-active", (0, None))[1]
-                    last_one, pos = at_list_end()
+                    last_one, pos = at_list_end() if stopped or not args.wine else (False, None)
                     if stopped and last_one:
                         stop_reason = "list end"
                     elif stopped:
-                        fault("stuck", "playback stopped after file %s of %s; no next file"
-                              % (pos or ("?", "?")), path=path)
-                        x.key(wid, "n")
-                        t0 = now()
+                        fault("stuck", "playback stopped after file %s; no next file"
+                              % (pos if isinstance(pos, str) else "%s of %s" % (pos or ("?", "?"))), path=path)
+                        if next_probe:
+                            t0, next_probe = next_probe, None
+                        else:
+                            x.key(wid, "n")
+                            t0 = now()
                         trigger = "N after stuck"
                     else:
                         fault("stuck", "no end of the file after %.1f s (clock %s -> %s, paused %s)"
@@ -709,8 +930,8 @@ def main():
                 reopened += 1
                 note("list ended; the folder is opened again from outside (%d)" % reopened)
                 t0 = now()
-                subprocess.run(app_cmd[:1] + [clips], env=app_env, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=30)
+                subprocess.run(starter + [as_app(clips)], env=dict(app_env, WINEDEBUG="-all"),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
                 trigger = "opened again"
                 stop_reason = None
 
@@ -725,8 +946,12 @@ def main():
                     continue
                 fault("stuck", "no next file within %.1f s of %s" % (args.limit, trigger), path=path)
                 # Do the controls still answer?
-                x.key(wid, "n")
-                ts, tr, _ = wait_switch(now() - 0.05, args.limit)
+                if next_probe:
+                    ts, tr, _ = wait_switch(next_probe - 0.05, args.limit)
+                    next_probe = None
+                else:
+                    x.key(wid, "n")
+                    ts, tr, _ = wait_switch(now() - 0.05, args.limit)
                 if not ts:
                     fault("stuck", "N doesn't start a file either; giving up")
                     break
@@ -755,10 +980,10 @@ def main():
                         break
                     grab = os.path.join(work, "grab%d-%d.png" % (i, attempt))
                     t_send = now()
-                    ipc.send({"command": ["script-message", "vp-test-grab", grab]})
+                    ipc.send({"command": ["script-message", "vp-test-grab", as_app(grab)]})
                     tg, eg = ipc.wait("client-message", t_send, 5,
                                       lambda e: "vp-test-grab-done" in e.get("args", [])
-                                      and grab in e.get("args", []))
+                                      and as_app(grab) in e.get("args", []))
                     if not (tg and "ok" in eg.get("args", []) and os.path.exists(grab)):
                         fault("picture", "the app's picture grab didn't answer", path=new_path)
                         break
@@ -811,13 +1036,18 @@ def main():
         quit_s = now() - t_q
         if quit_s > 5:
             fault("stuck", "quitting took %.1f s" % quit_s)
-        app2 = spawn(app_cmd[:1], env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        wid2 = x.window_of(app2.pid)
+        if args.wine:
+            before = set(int(p) for p in subprocess.run(["pgrep", "-x", "VideoPlayer.exe"], stdout=subprocess.PIPE,
+                                                        text=True).stdout.split())
+        app2 = spawn(starter, env=app_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pid2 = linux_pid_of("VideoPlayer.exe", before) if args.wine else app2.pid
+        wid2 = x.window_of(pid2, 60 if args.wine else 20) if pid2 else None
         time.sleep(1.5)
         size_after = x.size(wid2) if wid2 else None
         if size_after != sized_before_quit:
             fault("size", "after a restart the window is %s, it was %s" % (size_after, sized_before_quit))
-        x.key(wid2, "ctrl+q")
+        if wid2:
+            x.key(wid2, "ctrl+q")
         try:
             app2.wait(10)
         except subprocess.TimeoutExpired:
@@ -840,9 +1070,11 @@ def main():
                 by_why.setdefault(r["why"], []).append(r["switch_ms"])
         first_q = [r["switch_ms"] for r in rows[:len(rows) // 4] if r["why"] == "end" and r["switch_ms"]]
         last_q = [r["switch_ms"] for r in rows[-len(rows) // 4:] if r["why"] == "end" and r["switch_ms"]]
-        for f in growth_faults(rows):
+        for f in growth_faults(rows, open_files=not args.wine):
             fault(f["kind"], f["msg"])
-        unjudged = not_judged(rows)
+        unjudged = not_judged(rows) + ([WINE_FDS_NOTE] if args.wine and len(rows) >= 100 else [])
+        if args.wine:
+            unjudged += handles_not_judged(rows)
         for said in unjudged:
             note("NOT JUDGED: " + said)
             print("NOT JUDGED:", said, file=sys.stderr)
@@ -857,6 +1089,9 @@ def main():
                      slope_per_100_second_half=trend("fds")),
             threads=dict(start=base["Threads"], min=min(series("Threads")), max=max(series("Threads")),
                          end=rows[-1]["Threads"], slope_per_100_second_half=trend("Threads")),
+            handles=dict(start=base.get("handles"), min=min(series("handles")), max=max(series("handles")),
+                         end=rows[-1].get("handles"), slope_per_100_second_half=trend("handles"))
+            if series("handles") else None,
             switch_ms={k: dict(n=len(v), median=round(statistics.median(v)), max=max(v)) for k, v in by_why.items()},
             end_switch_ms_first_quarter=round(statistics.median(first_q)) if first_q else None,
             end_switch_ms_last_quarter=round(statistics.median(last_q)) if last_q else None,
