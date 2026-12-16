@@ -518,6 +518,8 @@ void PlaylistView::dropEvent(QDropEvent *event)
             emit pathsDropped(paths, row);
             event->setDropAction(Qt::CopyAction);
             event->accept();
+            if (!event->source())   // Qt's word for a drag from another app
+                emit droppedFromAnotherApp();
         } else {
             event->ignore();
         }
@@ -610,6 +612,7 @@ PlaylistPanel::PlaylistPanel(Playlist *playlist, QWidget *parent)
     connect(m_view, &PlaylistView::playRequested, this, &PlaylistPanel::playRequested);
     connect(m_view, &PlaylistView::removeRequested, this, &PlaylistPanel::removeRequested);
     connect(m_view, &PlaylistView::pathsDropped, this, &PlaylistPanel::pathsDropped);
+    connect(m_view, &PlaylistView::droppedFromAnotherApp, this, &PlaylistPanel::droppedFromAnotherApp);
     connect(playlist, &Playlist::filesChanged, this, &PlaylistPanel::updateCount);
     connect(playlist, &Playlist::currentIndexChanged, this, &PlaylistPanel::revealCurrent);
 
@@ -667,6 +670,8 @@ void PlaylistPanel::dropEvent(QDropEvent *event)
     event->setDropAction(Qt::CopyAction);
     event->accept();
     emit pathsDropped(paths, -1);
+    if (!event->source())
+        emit droppedFromAnotherApp();
 }
 
 void PlaylistPanel::mousePressEvent(QMouseEvent *event)

@@ -48,6 +48,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QPointer>
+#include <QProcess>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QProxyStyle>
@@ -571,6 +572,49 @@ std::optional<bool> stackedInFront(QWidget *upper, QWidget *lower, QString *seen
     return std::nullopt;
 }
 
+#ifdef VP_HAVE_XCB
+/// Whether `window` stands in front of another program's X window `other`,
+/// by the X server's stacking order (each window, or the frame a window
+/// manager put around it, among the root window's children). Says in `seen`
+/// what it found.
+bool xStackedInFront(QWidget *window, xcb_window_t other, QString *seen)
+{
+    xcb_connection_t *c = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()->connection();
+    const auto topLevel = [c](xcb_window_t w) {
+        for (;;) {
+            xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, w), nullptr);
+            if (!tree)
+                return xcb_window_t(XCB_NONE);
+            const xcb_window_t parent = tree->parent;
+            const xcb_window_t root = tree->root;
+            free(tree);
+            if (parent == root || parent == XCB_NONE)
+                return w;
+            w = parent;
+        }
+    };
+    const xcb_window_t up = topLevel(xcb_window_t(window->winId()));
+    const xcb_window_t low = topLevel(other);
+    const xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+    xcb_query_tree_reply_t *tree = xcb_query_tree_reply(c, xcb_query_tree(c, root), nullptr);
+    int upAt = -1;
+    int lowAt = -1;
+    if (tree) {
+        const xcb_window_t *kids = xcb_query_tree_children(tree);
+        const int count = xcb_query_tree_children_length(tree);
+        for (int i = 0; i < count; ++i) {
+            if (kids[i] == up)
+                upAt = i;
+            if (kids[i] == low)
+                lowAt = i;
+        }
+        free(tree);
+    }
+    *seen = QStringLiteral("X stacking, bottom to top: the player at %1, the other program at %2").arg(upAt).arg(lowAt);
+    return upAt >= 0 && lowAt >= 0 && upAt > lowAt;
+}
+#endif
+
 /// Whether a window manager runs on this X display (it names its own
 /// window in _NET_SUPPORTING_WM_CHECK on the root). False off X11.
 bool windowManagerRuns()
@@ -653,6 +697,9 @@ bool pressAsTheKeyboardDoes(Qt::Key key, QString *where)
         case Qt::Key_Enter: keysym = 0xff8d; break;    // XK_KP_Enter
         case Qt::Key_Escape: keysym = 0xff1b; break;   // XK_Escape
         case Qt::Key_F1: keysym = 0xffbe; break;       // XK_F1
+        case Qt::Key_Space: keysym = 0x0020; break;    // XK_space
+        case Qt::Key_M: keysym = 0x006d; break;        // XK_m
+        case Qt::Key_Right: keysym = 0xff53; break;    // XK_Right
         default: *where = QStringLiteral("a key this helper doesn't know"); return false;
         }
         const xcb_setup_t *setup = xcb_get_setup(c);
@@ -1832,6 +1879,109 @@ private slots:
         QTRY_COMPARE(m_window->playlist()->count(), 4);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), QStringLiteral("Ep 1.mp4"), 10000);
+    }
+
+    void dropFromAnotherAppTakesTheKeyboard_data()
+    {
+        QTest::addColumn<bool>("onList");
+        QTest::newRow("on the picture") << false;
+        QTest::newRow("on the open playlist") << true;
+    }
+
+    void dropFromAnotherAppTakesTheKeyboard()
+    {
+        // Files dragged from a file manager onto the player: Space, the
+        // arrows and M work at once, with no click on the window first. The
+        // file manager is the app in front with the keyboard while the
+        // person drags, and a system doesn't hand the keyboard to the window
+        // that takes a drop (Windows doesn't; macOS doesn't when the drag
+        // came from another app), so the player takes it itself and comes
+        // to the front (MainWindow::takeKeyboardAfterDrop).
+        //
+        // Here the other app is a program of its own (tests/tools/
+        // drop_source.cpp), over the left part of the player and holding
+        // the X input focus; it drops a clip on the right part through the
+        // X server's drag protocol, as a file manager does. The keys are
+        // then pressed as a keyboard's are, at the window that the X server
+        // gives the keyboard (pressAsTheKeyboardDoes). The open playlist
+        // takes its own drops (PlaylistPanel), and the same holds there.
+        // Run with no window
+        // manager (tst_window's shares) and under openbox
+        // (tst_window_keys_1920x1080_1x).
+#if !defined(VP_HAVE_XCB) || !defined(VP_DROP_SOURCE)
+        QSKIP("Needs X11 and tests/tools/drop_source (Linux)");
+#else
+        if (QGuiApplication::platformName() != QLatin1String("xcb"))
+            QSKIP("Needs X11: the other app's drop comes through the X server");
+        QFETCH(bool, onList);
+        MainWindow *window = m_window.get();
+        MpvPlayer *player = window->player();
+        QVERIFY(window->playlist()->isEmpty());
+        if (onList) {
+            window->setPlaylistVisible(true);
+            QTRY_VERIFY(window->playlistPanel()->isVisible());
+        }
+
+        const QRect frame = window->frameGeometry();
+        const QRect over(frame.x(), frame.y(), std::max(120, frame.width() / 3), frame.height());
+        QProcess source;
+        source.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        source.start(QStringLiteral(VP_DROP_SOURCE),
+                     {QString::number(over.x()), QString::number(over.y()), QString::number(over.width()),
+                      QString::number(over.height()), data("clip_30s.mp4")});
+        QVERIFY2(source.waitForStarted(5000), qPrintable(source.errorString()));
+        const auto stop = qScopeGuard([&source] {
+            source.closeWriteChannel();
+            if (!source.waitForFinished(5000)) {
+                source.kill();
+                source.waitForFinished(2000);
+            }
+        });
+        QString out;
+        const auto readLine = [&source, &out](const QString &start) {
+            (void)QTest::qWaitFor([&] {
+                while (source.canReadLine()) {
+                    const QString line = QString::fromUtf8(source.readLine()).trimmed();
+                    if (line.startsWith(start)) {
+                        out = line;
+                        return true;
+                    }
+                }
+                return source.state() != QProcess::Running;
+            }, 10000);
+            return out.startsWith(start);
+        };
+
+        // The other app is in front, with the keyboard.
+        QVERIFY2(readLine(QStringLiteral("ready ")), "the other program never had the keyboard");
+        const xcb_window_t other = xcb_window_t(out.section(QLatin1Char(' '), 1).toULongLong());
+        QString where;
+        QTRY_VERIFY_WITH_TIMEOUT(!systemKeyboardWindow(&where), 3000);
+        QTRY_VERIFY(!window->isActiveWindow());
+        QVERIFY2(!xStackedInFront(window, other, &where), qPrintable(where));
+
+        // The drop, on the part of the player that shows: the clip plays.
+        QWidget *target = onList ? static_cast<QWidget *>(window->playlistPanel()) : window;
+        const QPoint at = target->mapToGlobal(QPoint(target->width() * 3 / 4, target->height() / 2));
+        QVERIFY2(at.x() > over.right(), "the drop point is under the other program's window");
+        source.write(QStringLiteral("drop %1 %2\n").arg(at.x()).arg(at.y()).toUtf8());
+        QVERIFY2(readLine(QStringLiteral("dropped ")), "the drag never ended");
+        QCOMPARE(out, QStringLiteral("dropped %1").arg(int(Qt::CopyAction)));
+        QTRY_COMPARE(window->playlist()->count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused() && player->position() > 0, 10000);
+
+        // The keyboard is the player's, by the system: Space pauses and M
+        // mutes, pressed as a keyboard's keys, with no click first.
+        QVERIFY2(QTest::qWaitFor([&] { return systemKeyboardWindow(&where) == window->windowHandle(); }, 2000),
+                 qPrintable(where));
+        QTRY_VERIFY(window->isActiveWindow());
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_Space, &where), qPrintable(where));
+        QTRY_VERIFY(player->isPaused());
+        QVERIFY2(pressAsTheKeyboardDoes(Qt::Key_M, &where), qPrintable(where));
+        QTRY_VERIFY(player->isMuted());
+        // And it came to the front.
+        QVERIFY2(QTest::qWaitFor([&] { return xStackedInFront(window, other, &where); }, 2000), qPrintable(where));
+#endif
     }
 
     void droppedFilesPlayInNameOrder()

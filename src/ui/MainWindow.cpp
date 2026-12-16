@@ -10,6 +10,7 @@
 #include "power/KeepAwake.h"
 #include "sizing/WindowSizing.h"
 #include "ui/Accessibility.h"
+#include "ui/ComeForward.h"
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
@@ -363,6 +364,7 @@ MainWindow::MainWindow(QWidget *parent)
     // the drag waits for the drop to return, so read the folders afterwards.
     // The row is kept as the entry it was dropped before, taken now: files
     // of a folder still being read can be added above it in that moment.
+    connect(m_panel, &PlaylistPanel::droppedFromAnotherApp, this, &MainWindow::takeKeyboardAfterDrop);
     connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
         const bool atEnd = row < 0 || row >= m_playlist->count();
         const QPersistentModelIndex before = atEnd ? QPersistentModelIndex() : QPersistentModelIndex(m_playlist->index(row));
@@ -3313,6 +3315,32 @@ void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
     QMainWindow::dragLeaveEvent(event);
 }
 
+void MainWindow::takeKeyboardAfterDrop()
+{
+    // The keyboard on its resting place, the video, unless the person put
+    // it on the bar or in the list: an Open button of the empty window
+    // would take Space as its own click.
+    QWidget *focus = focusWidget();
+    if (!focus || !focus->isVisible() || m_empty->isAncestorOf(focus))
+        m_area->setFocus(Qt::OtherFocusReason);
+    // The app that started the drag is the one in front, with the keyboard:
+    // the system hands neither to the window that takes a drop (Windows
+    // doesn't; macOS doesn't when the drag came from another app). So the
+    // window takes them, once the drop has returned to that app (Explorer
+    // waits in its drag until then). raise(): the top of the stack (on a
+    // Mac, in front of the other app's windows; on Linux without a window
+    // manager nothing else restacks it). activateWindow(): the keyboard.
+    // takeFront(): what the system asks more of an app in the background
+    // (ui/ComeForward.h). Not while minimized: no drop lands there.
+    QTimer::singleShot(0, this, [this] {
+        if (!isVisible() || isMinimized())
+            return;
+        comeforward::takeFront(this);
+        raise();
+        activateWindow();
+    });
+}
+
 void MainWindow::dropEvent(QDropEvent *event)
 {
     const bool zone = m_dropZone->isVisible();
@@ -3331,7 +3359,9 @@ void MainWindow::dropEvent(QDropEvent *event)
     // playlist, as before.
     const bool replace = event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier);
     const bool playNow = zone && choice == DropZone::Choice::PlayNow;
-    activateWindow();
+    // A drag from within the window (a row of the list) leaves it in front.
+    if (!event->source())
+        takeKeyboardAfterDrop();
     // The file manager that started the drag waits for the drop to return
     // (Windows): read the folders afterwards. The drop plays in a fixed order
     // (loose files, then folders, each by name), whichever item the drag

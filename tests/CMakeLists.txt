@@ -1038,6 +1038,13 @@ if(VP_UI_TESTS)
             # to its input focus window (keyboardShortcutsListTakesTheKeys).
             target_link_libraries(tst_window PRIVATE PkgConfig::VP_XCB)
             target_compile_definitions(tst_window PRIVATE VP_HAVE_XCB=1)
+            # Another app that drops files on the player through the X
+            # server, holding the keyboard until then
+            # (dropFromAnotherAppTakesTheKeyboard): a program of its own.
+            add_executable(vp_drop_source tools/drop_source.cpp)
+            target_link_libraries(vp_drop_source PRIVATE Qt6::Widgets)
+            add_dependencies(tst_window vp_drop_source)
+            target_compile_definitions(tst_window PRIVATE VP_DROP_SOURCE="$<TARGET_FILE:vp_drop_source>")
             # tst_window_size plays a window manager slow to give a window
             # its normal frame back after maximised, by holding back the X
             # events that bring it (automaticFitWaitsForTheNormalFrame).
