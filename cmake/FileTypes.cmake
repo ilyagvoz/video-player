@@ -26,8 +26,9 @@
 # MIDI music (.mid .midi .kar .rmi) holds notes, not sound: the app plays
 # it with its own synthesizer (src/player/MidiStream.h). Tracker music
 # (.mod .xm .it .s3m .mptm .stm .669 .mtm .nst .wow .stk .m15 .umx .okt .ult
-# .far .ptm .digi .dbm .gdm .pt36 .st26 .ice .dsm .imf) plays through
-# libopenmpt on both systems.
+# .far .ptm .digi .dbm .gdm .pt36 .st26 .ice .dsm .imf .med .psm .j2b .dmf
+# .mt2 .mdl .ams .sfx .stp .dtm .plm) plays through libopenmpt on both
+# systems.
 # Playlists (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they
 # name.
 set(VP_VIDEO_EXTENSIONS
@@ -43,9 +44,10 @@ set(VP_AUDIO_EXTENSIONS
     mp1 mp2 mp3 mpa mpc mpga mpp msbc msf nist oga ogg oma omg opus pvf qoa ra
     rf64 rsd rso sbc sds sf shn snd sox sph spx ss2 tak thd tta vag voc w64 wav
     wave weba wma wsd wv xwm xwma
+    ads at3 dtsma
     mid midi kar rmi
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
-    pt36 st26 ice dsm imf)
+    pt36 st26 ice dsm imf med psm j2b dmf mt2 mdl ams sfx stp dtm plm)
 set(VP_PLAYLIST_EXTENSIONS
     m3u m3u8 pls cue)
 

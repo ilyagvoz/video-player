@@ -1405,7 +1405,12 @@ private slots:
                                  // Bluetooth sound (16 December 2026)
                                  "song.pt36", "tune.st26", "tune.ICE", "JAZZ.DSM", "tune.imf", "Track01.wsd",
                                  "music.dfpwm", "! Startup.rso", "capture.sbc", "call.msbc", "call.722",
-                                 "piece.sf", "SA1.NIST", "message.pvf", "SKIN_TITLE.RSD", "theme.qoa"}) {
+                                 "piece.sf", "SA1.NIST", "message.pvf", "SKIN_TITLE.RSD", "theme.qoa",
+                                 // PlayStation 2's, ATRAC3, DTS-HD and more
+                                 // trackers' (16 December 2026)
+                                 "BGM01.ADS", "track.at3", "film.dtsma", "SONG01.MED", "tune.psm",
+                                 "CASTLE1.J2B", "tune.dmf", "tune.mt2", "tune.mdl", "tune.ams", "tune.sfx",
+                                 "tune.stp", "tune.dtm", "tune.plm"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -1459,6 +1464,9 @@ private slots:
         QVERIFY(media::looksLikeMediaHead(box("ftyp", "M4V \0\0\0\0isom") + box("free", {})));
         QVERIFY(media::looksLikeMediaHead(box("ftyp", "qt  \0\0\0\0qt  ") + box("free", {})));
         QVERIFY(media::looksLikeMediaHead(box("wide", {}) + box("mdat", QByteArray(40, '\0'))));   // QuickTime before ftyp
+        // A Video CD track as copied from the disc (MPEGAV/AVSEQ01.DAT): RIFF
+        // "CDXA", raw 2352-byte sectors (the format check's vcd_dat_pal).
+        QVERIFY(media::looksLikeMediaHead(QByteArray("RIFF\x5c\xf9\x02\0CDXAfmt \x10\0\0\0", 20) + QByteArray(40, '\0')));
         const QList<QByteArray> notMedia = {
             box("ftyp", QByteArray("heic\0\0\0\0mif1heic", 16)),   // an iPhone photo
             box("ftyp", QByteArray("avif\0\0\0\0avifmif1", 16)),
@@ -1671,7 +1679,8 @@ private slots:
     // (media::isProvedByItsHead()): a folder lists such a file only where
     // they do, so the strangers that other programs name so (id's game
     // music, Java's signatures, PlantUML's diagrams, Space Engineers' data,
-    // Visual C++ 6's macros, ZeroC's interfaces, Nintendo's modules), and
+    // Visual C++ 6's macros, ZeroC's interfaces, Nintendo's modules, Ada's
+    // specs, game and Simulink models, CAD parts, terrain, installers), and
     // forms the engines can't play, are left out, not tried and failed;
     // picked by hand, each is still tried. The real app on such a folder:
     // app_others_files_folder (tools/others_files_folder.py).
@@ -1704,6 +1713,21 @@ private slots:
         QVERIFY(write("SKIN.rsd", padded(QByteArray("RSD4PCM ", 8))));
         QVERIFY(write("message.pvf", padded(QByteArray("PVF1\n1 8000 16\n"))));
         QVERIFY(write("! Startup.rso", padded(QByteArray::fromHex("010000401f400000"))));
+        QVERIFY(write("BGM01.ads", padded(QByteArray("SShd", 4) + QByteArray(28, '\0') + "SSbd")));
+        QVERIFY(write("SONG01.med", padded(QByteArray("MMD0", 4))));
+        QVERIFY(write("tune.psm", padded(QByteArray("PSM \x10\x02\0\0FILE", 12))));
+        QVERIFY(write("old.psm", padded(QByteArray("PSM\xfe", 4))));
+        QVERIFY(write("CASTLE1.j2b", padded(QByteArray::fromHex("4d555345deadbeaf"))));
+        QVERIFY(write("tune.dmf", padded(QByteArray("DDMF\x08", 5))));
+        QVERIFY(write("tune.mt2", padded(QByteArray("MT20", 4))));
+        QVERIFY(write("tune.mdl", padded(QByteArray("DMDL\x11", 5))));
+        QVERIFY(write("tune.ams", padded(QByteArray("Extreme\x30\x01", 9))));
+        QVERIFY(write("velvet.ams", padded(QByteArray("AMShdr\x1a", 7))));
+        QVERIFY(write("tune.sfx", padded(QByteArray(60, '\0') + "SONG")));
+        QVERIFY(write("tune31.sfx", padded(QByteArray(124, '\0') + "SO31")));
+        QVERIFY(write("tune.stp", padded(QByteArray("STP3", 4))));
+        QVERIFY(write("tune.dtm", padded(QByteArray("D.T.", 4))));
+        QVERIFY(write("tune.plm", padded(QByteArray("PLM\x1a", 4))));
         // Other programs' files, and forms neither engine plays.
         QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
         QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
@@ -1720,26 +1744,39 @@ private slots:
         QVERIFY(write("flowers.pvf", padded(QByteArray::fromHex("0300000050435374"))));
         QVERIFY(write("boot.rso", padded(QByteArray(20, '\0'))));
         QVERIFY(write("adpcm.rso", padded(QByteArray::fromHex("010100401f400000"))));
-        const QStringList media = {"! Startup.rso", "01 Song.flac", "call.msbc", "capture.sbc", "carl.sf", "csound.sf",
-                                   "message.pvf", "mnemotron.ice", "old.dsm", "orpheus.imf", "SKIN.rsd", "song.dsm",
-                                   "studio.dsm", "Track01.wsd", "tune.ice", "wide.sbc"};
+        QVERIFY(write("Spec.ads", "package Spec is\n   procedure Run;\nend Spec;\n"));
+        QVERIFY(write("player.mdl", padded(QByteArray("IDPO\x06\0\0\0", 8))));       // Quake
+        QVERIFY(write("scientist.mdl", padded(QByteArray("IDST\x0a\0\0\0", 8))));    // Half-Life
+        QVERIFY(write("plant.mdl", "Model {\n  Name \"plant\"\n  Version 9.1\n}\n"));   // Simulink
+        QVERIFY(write("bracket.stp", "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nENDSEC;\n"));
+        QVERIFY(write("hill.dtm", padded(QByteArray::fromHex("0000c84200004843"))));
+        QVERIFY(write("deflemask.dmf", padded(QByteArray::fromHex("789c"))));
+        QVERIFY(write("setup.sfx", padded(QByteArray("MZ\x90\0", 4))));
+        QVERIFY(write("Extreme2.ams", padded(QByteArray("Extreme\x00\x02", 9))));   // no 1.x
+        const QStringList media = {"! Startup.rso", "01 Song.flac", "BGM01.ads", "call.msbc", "capture.sbc", "carl.sf",
+                                   "CASTLE1.j2b", "csound.sf", "message.pvf", "mnemotron.ice", "old.dsm", "old.psm",
+                                   "orpheus.imf", "SKIN.rsd", "song.dsm", "SONG01.med", "studio.dsm", "Track01.wsd",
+                                   "tune.ams", "tune.dmf", "tune.dtm", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm",
+                                   "tune.psm", "tune.sfx", "tune.stp", "tune31.sfx", "velvet.ams", "wide.sbc"};
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
         QStringList scanned;
         media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
         QCOMPARE(relative(dir.path(), scanned), media);
 
         // Picked by hand, each is still tried.
-        for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso"}) {
+        for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso", "Spec.ads", "player.mdl",
+                                 "bracket.stp"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
 
         // The names, and others' heads left alone.
-        for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso"}) {
+        for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
+                                 "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
-        for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "mod", "mp3", ""})
+        for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "at3", "dtsma", "mod", "mp3", ""})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
     }

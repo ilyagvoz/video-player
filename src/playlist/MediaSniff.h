@@ -59,8 +59,11 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// sound and Java's signature files (.sf), Bluetooth SBC and Space
 /// Engineers' game data (.sbc), Radical's game sound and Rosetta Stone's
 /// (.rsd), voice modems' PVF and PC Stitch patterns (.pvf), Lego
-/// Mindstorms' sound and Nintendo's game modules (.rso); and Bluetooth
-/// mSBC (.msbc), as captures that keep their radio framing play nothing.
+/// Mindstorms' sound and Nintendo's game modules (.rso), PlayStation 2
+/// sound and Ada's package specs (.ads), eleven trackers' songs and 3D
+/// models, CAD parts, terrain models and game data (.med, .psm, .j2b,
+/// .dmf, .mt2, .mdl, .ams, .sfx, .stp, .dtm, .plm); and Bluetooth mSBC
+/// (.msbc), as captures that keep their radio framing play nothing.
 /// Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
@@ -73,8 +76,10 @@ bool isProvedByItsHead(const QString &suffix);
 /// 1464 (.ice), a DSIK "DSMF" or Dynamic Studio's "DSm" (.dsm), "1bit"
 /// (.wsd), one of the seven IRCAM magics FFmpeg reads (.sf), an SBC or mSBC
 /// frame's sync (.sbc, .msbc), "RSD2" to "RSD6" (.rsd), "PVF1" (.pvf),
-/// and 8-bit PCM's tag (.rso: FFmpeg plays no ADPCM one). True for any
-/// head under another name. Looks at no disk.
+/// 8-bit PCM's tag (.rso: FFmpeg plays no ADPCM one), "SShd" and "SSbd"
+/// (.ads), and the marks libopenmpt's loaders check first for the
+/// trackers' names ("MMD0" for .med, "DMDL" for .mdl, "STP3" for .stp...).
+/// True for any head under another name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
 /// looksLikeOtherAppsHead() of the first kOtherAppsSniffBytes of the file at

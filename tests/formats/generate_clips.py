@@ -325,6 +325,39 @@ def append_tmp(out, tmp):
         o.write(f.read())
 
 
+# A Video CD's track as it lies on the disc and as copying it from the disc
+# gives it (MPEGAV/AVSEQ01.DAT): RIFF "CDXA", a 16-byte "fmt " chunk of the
+# disc's XA attributes, then "data": every 2352-byte raw sector whole, each
+# a 12-byte sync, its address on the disc (minutes, seconds, sectors, in
+# BCD, mode 2), an 8-byte subheader (file, channel, submode: 0x62 a video
+# sector, 0x64 an audio one, the same twice), 2324 bytes of the MPEG-1
+# program stream (FFmpeg's "vcd" target writes packs of that size), and a
+# 4-byte check that nothing reads back. FFmpeg's MPEG-PS reader skips the
+# rest of each sector as it looks for the next pack.
+def wrap_vcd_dat(out, tmp):
+    with open(tmp, "rb") as f:
+        mpeg = f.read()
+    if len(mpeg) % 2324:
+        raise ValueError(f"the VCD stream is {len(mpeg)} bytes, not whole 2324-byte packs")
+
+    def bcd(n):
+        return (n // 10) << 4 | n % 10
+
+    sectors = []
+    for i in range(len(mpeg) // 2324):
+        pack = mpeg[i * 2324:(i + 1) * 2324]
+        at = 375 + i   # the sector's place on the disc: past the 2 s pregap and the disc's first track
+        sid = pack[15] if pack.startswith(b"\x00\x00\x01\xba") else 0
+        submode = 0x62 if sid == 0xE0 else 0x64 if 0xC0 <= sid <= 0xDF else 0x60
+        sectors.append(b"\x00" + b"\xff" * 10 + b"\x00" + bytes([bcd(at // 4500), bcd(at // 75 % 60), bcd(at % 75), 2])
+                       + bytes([1, 1, submode, 0]) * 2 + pack + bytes(4))
+    data = b"".join(sectors)
+    xa = struct.pack(">HHH", 0, 0, 0x0D55) + b"XA" + bytes([1]) + bytes(7)   # owner, permissions, "XA", file 1
+    body = b"CDXA" + b"fmt " + struct.pack("<I", len(xa)) + xa + b"data" + struct.pack("<I", len(data)) + data
+    with open(out, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
 def id3v2_tag(title):
     """An ID3v2.3 tag holding a title (TIT2), as taggers put in front of a file."""
     text = b"\x00" + title.encode("latin-1")
@@ -521,6 +554,10 @@ CLIPS = [
          size=(853, 480), args=vsrc(720, 480, rate="30000/1001", dur=1.0) + asrc(dur=1.0) + ["-vf", "interlace", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-b:v", "3M", "-aspect", "16:9", "-c:a", "ac3", "-b:a", "192k", "-f", "vob"]),
     dict(name="mpg_mpeg1_vcd", dur=1.0, file="mpg_mpeg1_vcd.mpg", container="MPEG-1 system stream (Video CD)", vc="MPEG-1, 352x240", ac="MPEG Layer II",
          size=(352, 240), args=vsrc(352, 240, rate=30, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-c:v", "mpeg1video", "-q:v", "6", "-c:a", "mp2", "-b:a", "128k", "-f", "mpeg"]),
+    dict(name="vcd_dat_pal", dur=1.0, file="AVSEQ01.DAT", container="Video CD track as copied from the disc (.DAT: RIFF CDXA, raw 2352-byte sectors)",
+         vc="MPEG-1, 352x288 PAL 4:3", ac="MPEG Layer II", size=(384, 288),
+         steps=[["ffmpeg"] + vsrc(352, 288, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-target", "pal-vcd", "-aspect", "4:3", "-f", "vcd", "{tmp}"],
+                wrap_vcd_dat]),
     # Old Windows, Real and QuickTime
     dict(name="avi_divx3_mp3", dur=1.0, file="avi_divx3_mp3.avi", container="AVI", vc="MS MPEG-4 v3 (DivX 3)", ac="MP3",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(rate=44100, dur=1.0) + ["-c:v", "msmpeg4v3", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k"]),
