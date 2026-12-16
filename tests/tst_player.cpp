@@ -1457,6 +1457,131 @@ private slots:
         QVERIFY2(goneReason.contains(QLatin1String("no longer there")), qPrintable(goneReason));
     }
 
+    // A playlist saved under a media name that names itself, or two that
+    // name each other: mpv plays the file named in its place, finds a list
+    // it has opened already, and stops it as an endless loop, said only in
+    // its log, with the end of a file stopped, as when another file is
+    // asked for; then it waits. It is a file that can't be played, told
+    // once, whichever of the two the window reads first (held: the log
+    // line first, as on a busy computer). A list under a media name that
+    // names a song, and one that names the same song twice, play it.
+    void aPlaylistThatNamesItselfCantPlay_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("logFirst");
+        QTest::addColumn<bool>("plays");
+        QTest::newRow("itself") << "self.mp4" << false << false;
+        QTest::newRow("itself, log read first") << "self.mp4" << true << false;
+        QTest::newRow("each other") << "a.mp3" << false << false;
+        QTest::newRow("each other, log read first") << "a.mp3" << true << false;
+        QTest::newRow("a song") << "list.mp3" << false << true;
+        QTest::newRow("a song twice") << "twice.mkv" << false << true;
+    }
+
+    void aPlaylistThatNamesItselfCantPlay()
+    {
+        QFETCH(QString, name);
+        QFETCH(bool, logFirst);
+        QFETCH(bool, plays);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *file, const QByteArray &text) {
+            QFile f(dir.filePath(QLatin1String(file)));
+            return f.open(QIODevice::WriteOnly) && f.write(text) == text.size();
+        };
+        QVERIFY(write("self.mp4", "#EXTM3U\nself.mp4\n"));
+        QVERIFY(write("a.mp3", "#EXTM3U\nb.mkv\n"));
+        QVERIFY(write("b.mkv", "#EXTM3U\na.mp3\n"));
+        QVERIFY(write("list.mp3", "#EXTM3U\ntone.flac\n"));
+        QVERIFY(write("twice.mkv", "#EXTM3U\ntone.flac\ntone.flac\n"));
+        QVERIFY(QFile::copy(media("tone.flac"), dir.filePath(QStringLiteral("tone.flac"))));
+        const QString path = dir.filePath(name);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.holdStopEndsForTests(logFirst);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QStringList ends;   // the app's file's ends, but those said as stopped or redirected
+        connect(&player, &MpvPlayer::endOfFile, &player, [&](MpvPlayer::EndReason reason, const QString &at) {
+            if (at == path && reason == MpvPlayer::EndReason::Eof)
+                ends.append(QStringLiteral("end"));
+            else if (at == path && reason == MpvPlayer::EndReason::Error)
+                ends.append(QStringLiteral("error"));
+        });
+        player.load(path);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ends.isEmpty(), kTimeoutMs);
+        // A late second word would show by now.
+        QTest::qWait(500);
+        if (plays) {
+            QCOMPARE(ends.first(), QStringLiteral("end"));   // the song may play again after
+            QVERIFY2(failed.isEmpty(), qPrintable(failed.isEmpty() ? QString() : failed.first().at(1).toString()));
+            return;
+        }
+        QCOMPARE(ends, QStringList({"error"}));
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.first().at(0).toString(), path);
+        const QString why = failed.first().at(1).toString();
+        QVERIFY2(why.contains(QLatin1String("not a video or audio file")), qPrintable(why));
+    }
+
+    // The same, while another file was asked for (Next pressed as the list
+    // stopped): mpv gives out its log after its other reports, so its word
+    // on the loop can come after the next file has started. That file is
+    // not the one it speaks of: stopped later by the person, or left for a
+    // third file picked after it, it is no file that can't be played.
+    void aPlaylistThatNamesItselfSaysNothingOfTheNextFile_data()
+    {
+        QTest::addColumn<bool>("thirdFile");
+        QTest::newRow("stopped") << false;
+        QTest::newRow("another file picked") << true;
+    }
+
+    void aPlaylistThatNamesItselfSaysNothingOfTheNextFile()
+    {
+        QFETCH(bool, thirdFile);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString self = dir.filePath(QStringLiteral("self.mp4"));
+        QFile f(self);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QVERIFY(f.write("#EXTM3U\nself.mp4\n") > 0);
+        f.close();
+        const QString next = media("clip_30s.mp4");
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isIdle() && player.getMpvProperty(QStringLiteral("idle-active")).toBool(),
+                                 kTimeoutMs);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        player.load(self);
+        player.play();
+        // mpv stops the list and waits, idle; then the next file plays.
+        // Every word of both waits unread, its log last.
+        QTest::qWait(0);
+        QVERIFY(holdmpv::untilIdle(player));
+        player.load(next);
+        QVERIFY(holdmpv::untilPlaying(player, next));
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == next && !player.isIdle(), kTimeoutMs);
+        QTest::qWait(300);   // the log, read by now
+        // Stopped as any file is (Clear), or as any file is when another is
+        // picked: no file that can't be played.
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        if (thirdFile) {
+            const QString third = media("clip_160x90.mp4");
+            player.load(third);
+            QVERIFY(holdmpv::untilPlaying(player, third));
+        } else {
+            player.stop();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QTest::qWait(300);
+        for (const QList<QVariant> &args : failed)
+            QVERIFY2(args.at(0).toString() != next, qPrintable(args.at(1).toString()));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+        QCOMPARE(ended.first().at(1).toString(), next);
+    }
+
     // MIDI is notes, not sound: the app's synthesizer plays them
     // (MidiStream.h) and mpv gets a WAV. Length, seeking and the end of the
     // file work as for any audio file, and everything reported names the
