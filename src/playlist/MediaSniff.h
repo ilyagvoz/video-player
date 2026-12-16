@@ -62,7 +62,12 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// Mindstorms' sound and Nintendo's game modules (.rso), PlayStation 2
 /// sound and Ada's package specs (.ads), eleven trackers' songs and 3D
 /// models, CAD parts, terrain models and game data (.med, .psm, .j2b,
-/// .dmf, .mt2, .mdl, .ams, .sfx, .stp, .dtm, .plm); and Bluetooth mSBC
+/// .dmf, .mt2, .mdl, .ams, .sfx, .stp, .dtm, .plm); dictaphones' ACT and
+/// Photoshop's colour tables (.act), raw AAC and Advantage Database's
+/// tables (.adt), video recorders' recordings and other programs' records
+/// (.rec), Sega FILM and CRI's game archives (.cpk), DSMI's tracker music
+/// and 3D printers' models (.amf), Future Composer's and SELinux's file
+/// contexts or Fortran's submodules (.fc, .smod); and Bluetooth mSBC
 /// (.msbc), as captures that keep their radio framing play nothing.
 /// Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
@@ -78,7 +83,10 @@ bool isProvedByItsHead(const QString &suffix);
 /// frame's sync (.sbc, .msbc), "RSD2" to "RSD6" (.rsd), "PVF1" (.pvf),
 /// 8-bit PCM's tag (.rso: FFmpeg plays no ADPCM one), "SShd" and "SSbd"
 /// (.ads), and the marks libopenmpt's loaders check first for the
-/// trackers' names ("MMD0" for .med, "DMDL" for .mdl, "STP3" for .stp...).
+/// trackers' names ("MMD0" for .med, "DMDL" for .mdl, "STP3" for .stp...),
+/// ACT's RIFF header with 0x84 at byte 256 (.act), an ADTS sync or ID3 tag
+/// (.adt), Topfield's "TFrc" or MPEG-TS packets (.rec), "FILM" and "FDSC"
+/// (.cpk), "AMF", "DMF" or ASYLUM's (.amf), "SMOD" or "FC14" (.fc, .smod).
 /// True for any head under another name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 

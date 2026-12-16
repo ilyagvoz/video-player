@@ -1864,9 +1864,10 @@ def check_offered(clips, mod):
         return [f"error: {e}"], False
     missing = sorted(offered - have - set(mod.NO_SAMPLE))
     stale = sorted(set(mod.NO_SAMPLE) & have | set(mod.NO_SAMPLE) - offered)
-    lines = [f"the app offers {len(offered)} file types; {len(offered & have)} have a sample here, "
-             f"{len(offered & set(mod.NO_SAMPLE))} have none ("
-             + ", ".join(f".{e} ({mod.NO_SAMPLE[e]})" for e in sorted(offered & set(mod.NO_SAMPLE))) + ")"]
+    none = sorted(offered & set(mod.NO_SAMPLE))
+    lines = [f"the app offers {len(offered)} file types; {len(offered & have)} have a sample here"
+             + (f", {len(none)} have none (" + ", ".join(f".{e} ({mod.NO_SAMPLE[e]})" for e in none) + ")"
+                if none else "")]
     if missing:
         lines.append("error: offered, with no sample: " + " ".join("." + e for e in missing)
                      + " (add one to tests/formats/offered_clips.py, or name it in NO_SAMPLE there)")

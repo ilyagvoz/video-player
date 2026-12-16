@@ -7,12 +7,13 @@
 #   FF=<ffmpeg 8 with libvvenc, liboapv (0.2.0.x), liblc3, libx265 (10-bit)>
 #   X265=<x265 4.1 command line, built with ENABLE_ALPHA and ENABLE_MULTIVIEW>
 #   DOVI_TOOL=<dovi_tool>  MP4BOX=<MP4Box (GPAC)>
-#   and Ubuntu's libvo-amrwbenc0 (AMR-WB, through make_amrwb.py)
+#   and Ubuntu's libvo-amrwbenc0 (AMR-WB, through make_amrwb.py) and
+#   libbcg729-0 (G.729 in ACT, through make_act.py)
 #   bash tests/formats/samples/make_samples.sh OUT_DIR
 #
 # SECONDS_LONG=<n> makes the video samples n seconds long instead of 1 (as
 # for a manual seek check; the committed ones are 1 s). The sound-only ones
-# (IAMF, LC3, AMR-WB) are SOUND_SECONDS long, 3 s, as long as the other sound
+# (IAMF, LC3, AMR-WB, ACT) are SOUND_SECONDS long, 3 s, as long as the other sound
 # clips (generate_clips.py, SOUND_SECONDS), so the format check judges them
 # as strictly. AUDIO_ONLY=1 makes only those, and the IAMF one with an H.264
 # picture (an FFmpeg 8 with libx264 but without libvvenc, liboapv or libx265
@@ -197,4 +198,10 @@ fi
 # (Ubuntu's libvo-amrwbenc0), called by make_amrwb.py, 16 kHz mono.
 ff -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=$ASECS,aformat=channel_layouts=mono" -c:a pcm_s16le "$tmp/wb.wav"
 python3 -I "$(dirname "${BASH_SOURCE[0]}")/make_amrwb.py" "$tmp/wb.wav" "$out/audio_amrwb.awb"
+
+# ACT voice recordings (cheap dictaphones and MP3 players): G.729 from
+# Belledonne's bcg729 (Ubuntu's libbcg729-0), called by make_act.py, 8 kHz
+# mono.
+ff -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=$ASECS,aformat=channel_layouts=mono" -c:a pcm_s16le "$tmp/nb.wav"
+python3 -I "$(dirname "${BASH_SOURCE[0]}")/make_act.py" "$tmp/nb.wav" "$out/audio_act.act"
 ls -l "$out"

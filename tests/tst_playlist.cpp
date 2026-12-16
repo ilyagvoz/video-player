@@ -1380,7 +1380,12 @@ private slots:
                                  "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc",
                                  // planetary cameras', MythTV's and raw H.264
                                  // under its codec's name (16 December 2026)
-                                 "Jupiter_2026-12-16.ser", "1051_20261216.nuv", "cam.avc"}) {
+                                 "Jupiter_2026-12-16.ser", "1051_20261216.nuv", "cam.avc",
+                                 // games' cut scenes (Smacker, GameCube's THP,
+                                 // Sega's FILM), Topfield's and other
+                                 // recorders' .rec, raw H.266 (16 December 2026)
+                                 "INTRO.SMK", "attract.thp", "LOGO.CPK", "Recording.rec", "clip.266",
+                                 "clip.vvc", "clip.h266"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1410,7 +1415,11 @@ private slots:
                                  // trackers' (16 December 2026)
                                  "BGM01.ADS", "track.at3", "film.dtsma", "SONG01.MED", "tune.psm",
                                  "CASTLE1.J2B", "tune.dmf", "tune.mt2", "tune.mdl", "tune.ams", "tune.sfx",
-                                 "tune.stp", "tune.dtm", "tune.plm"}) {
+                                 "tune.stp", "tune.dtm", "tune.plm",
+                                 // dictaphones' ACT, raw AAC as Windows names
+                                 // it, more trackers' (16 December 2026)
+                                 "VOICE001.ACT", "song.adt", "tune.rtm", "ZONE66.AMF", "tune.fc", "tune.fc13",
+                                 "tune.fc14", "tune.smod", "tune.symmod"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -1728,6 +1737,27 @@ private slots:
         QVERIFY(write("tune.stp", padded(QByteArray("STP3", 4))));
         QVERIFY(write("tune.dtm", padded(QByteArray("D.T.", 4))));
         QVERIFY(write("tune.plm", padded(QByteArray("PLM\x1a", 4))));
+        QByteArray act(512, '\0');
+        act.replace(0, 20, QByteArray("RIFF\0\0\0\0WAVEfmt \x10\0\0\0", 20));
+        act[256] = '\x84';
+        act[257] = '\x01';
+        QVERIFY(write("VOICE001.act", padded(act)));
+        QVERIFY(write("song.adt", padded(QByteArray::fromHex("fff15080"))));
+        QVERIFY(write("tagged.adt", padded(QByteArray("ID3\x04\0\0\0\0\0\x10", 10))));
+        QVERIFY(write("Recording.rec", padded(QByteArray("TFrc\x50\x00\x00\x00", 8), 4096)));
+        QByteArray packet(188, '\xff');
+        packet[0] = 0x47;
+        QVERIFY(write("dvb.rec", packet.repeated(8)));
+        QByteArray stamped(192, '\0');
+        stamped[4] = 0x47;
+        QVERIFY(write("stamped.rec", stamped.repeated(8)));
+        QVERIFY(write("LOGO.cpk", padded(QByteArray("FILM\0\0\0\x20" "1.09\0\0\0\0FDSC", 20))));
+        QVERIFY(write("ZONE66.amf", padded(QByteArray("AMF\x0e", 4))));
+        QVERIFY(write("old.amf", padded(QByteArray("AMF\x01", 4))));
+        QVERIFY(write("game.amf", padded(QByteArray("DMF\x0e", 4))));
+        QVERIFY(write("asylum.amf", padded(QByteArray("ASYLUM Music Format V1.0\0", 25))));
+        QVERIFY(write("tune.fc", padded(QByteArray("SMOD\0\0\0\x0d", 8))));
+        QVERIFY(write("tune.smod", padded(QByteArray("FC14\0\0\0\x0d", 8))));
         // Other programs' files, and forms neither engine plays.
         QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
         QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
@@ -1753,11 +1783,26 @@ private slots:
         QVERIFY(write("deflemask.dmf", padded(QByteArray::fromHex("789c"))));
         QVERIFY(write("setup.sfx", padded(QByteArray("MZ\x90\0", 4))));
         QVERIFY(write("Extreme2.ams", padded(QByteArray("Extreme\x00\x02", 9))));   // no 1.x
-        const QStringList media = {"! Startup.rso", "01 Song.flac", "BGM01.ads", "call.msbc", "capture.sbc", "carl.sf",
-                                   "CASTLE1.j2b", "csound.sf", "message.pvf", "mnemotron.ice", "old.dsm", "old.psm",
-                                   "orpheus.imf", "SKIN.rsd", "song.dsm", "SONG01.med", "studio.dsm", "Track01.wsd",
-                                   "tune.ams", "tune.dmf", "tune.dtm", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm",
-                                   "tune.psm", "tune.sfx", "tune.stp", "tune31.sfx", "velvet.ams", "wide.sbc"};
+        QVERIFY(write("Swatches.act", QByteArray::fromHex("c0392b").repeated(256) + QByteArray::fromHex("0100ffff")));
+        QVERIFY(write("tone.act", padded(act.left(44) + QByteArray(468, '\x22'))));   // a plain WAV
+        QVERIFY(write("customers.adt", padded(QByteArray::fromHex("0000000014000000"))));
+        QVERIFY(write("mp3.adt", padded(QByteArray::fromHex("fffb9064"))));
+        QVERIFY(write("books.rec", "%rec: Book\n%key: Id\n\nId: 1\nTitle: GNU Emacs Manual\n"));   // GNU recutils
+        QVERIFY(write("short.rec", padded(QByteArray("\x47", 1), 200)));
+        QVERIFY(write("data.cpk", padded(QByteArray("CPK \xff\0\0\0", 8))));
+        QVERIFY(write("cube.amf", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<amf unit=\"millimeter\">\n</amf>\n"));
+        QVERIFY(write("packed.amf", padded(QByteArray("PK\x03\x04", 4))));   // a zipped one
+        QVERIFY(write("AMF2.amf", padded(QByteArray("AMF\x02", 4))));          // a version none reads
+        QVERIFY(write("file_contexts.fc", "/usr/sbin/httpd\t--\tgen_context(system_u:object_r:httpd_exec_t,s0)\n"));
+        QVERIFY(write("geometry@impl.smod", padded(QByteArray::fromHex("1f8b0800"))));   // gfortran's
+        const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM01.ads", "call.msbc", "capture.sbc",
+                                   "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "LOGO.cpk",
+                                   "message.pvf", "mnemotron.ice", "old.amf", "old.dsm", "old.psm", "orpheus.imf",
+                                   "Recording.rec", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med", "stamped.rec",
+                                   "studio.dsm", "tagged.adt", "Track01.wsd", "tune.ams", "tune.dmf", "tune.dtm",
+                                   "tune.fc", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm", "tune.psm", "tune.sfx",
+                                   "tune.smod", "tune.stp", "tune31.sfx", "velvet.ams", "VOICE001.act", "wide.sbc",
+                                   "ZONE66.amf"};
         QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
         QStringList scanned;
         media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
@@ -1765,18 +1810,21 @@ private slots:
 
         // Picked by hand, each is still tried.
         for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso", "Spec.ads", "player.mdl",
-                                 "bracket.stp"}) {
+                                 "bracket.stp", "Swatches.act", "books.rec", "data.cpk", "cube.amf",
+                                 "file_contexts.fc"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
 
         // The names, and others' heads left alone.
         for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
-                                 "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm"}) {
+                                 "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm", "act", "adt",
+                                 "rec", "cpk", "amf", "fc", "smod"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
-        for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "at3", "dtsma", "mod", "mp3", ""})
+        for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "at3", "dtsma", "mod", "mp3", "smk",
+                                 "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod", ""})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
     }

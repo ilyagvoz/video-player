@@ -70,6 +70,23 @@ STRANGERS = {
     # A terrain model's grid of heights, and a self-extracting archive's module.
     "hill.dtm": bytes([0x00, 0x00, 0xc8, 0x42, 0x00, 0x00, 0x48, 0x43]) * 64,
     "setup.sfx": b"MZ\x90\x00" + bytes(60) + b"This program cannot be run in DOS mode.\r\n" + bytes(300),
+    # A Photoshop colour table: 256 colours, a count and a transparent index.
+    "Swatches.act": bytes([0xc0, 0x39, 0x2b]) * 256 + bytes([0x01, 0x00, 0xff, 0xff]),
+    # A database table's header, binary, under Advantage Database's name.
+    "customers.adt": bytes([0, 0, 0, 0, 0x14, 0, 0, 0]) + bytes(392),
+    # A GNU recutils database: plain text records.
+    "books.rec": b"%rec: Book\n%key: Id\n\nId: 1\nTitle: GNU Emacs Manual\nAuthor: Richard M. Stallman\n\n"
+                 b"Id: 2\nTitle: The Colour of Magic\nAuthor: Terry Pratchett\n",
+    # A CRI game archive (CRIWARE's CPK).
+    "data.cpk": b"CPK \xff\x00\x00\x00" + bytes(2040),
+    # A 3D printer's model in Additive Manufacturing Format (XML).
+    "cube.amf": b'<?xml version="1.0" encoding="UTF-8"?>\n<amf unit="millimeter" version="1.1">\n'
+                b'  <object id="0">\n    <mesh>\n      <vertices/>\n    </mesh>\n  </object>\n</amf>\n',
+    # SELinux's file contexts.
+    "file_contexts.fc": b"/usr/sbin/httpd\t--\tgen_context(system_u:object_r:httpd_exec_t,s0)\n"
+                        b"/var/www(/.*)?\t\tgen_context(system_u:object_r:httpd_sys_content_t,s0)\n",
+    # A Fortran submodule's interface, as gfortran writes it: gzip.
+    "geometry@impl.smod": bytes([0x1f, 0x8b, 0x08, 0x00]) + bytes(200),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

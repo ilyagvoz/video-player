@@ -614,8 +614,39 @@ folder lists such a file only where its first bytes are the marks
 libopenmpt's or FFmpeg's reader checks first (`media::headProvesMedia()`;
 tested by `tst_playlist` and `app_others_files_folder`).
 
-Tried and left out: raw VVC (.vvc, .266, .h266), as Ubuntu 24.04's
-FFmpeg 6.1 has no VVC decoder (CI's Linux engine); FMOD's sound banks
+Added for the eleventh group (16 December 2026): 19 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here, and the three that were offered with none before (Bink, TAK,
+Monkey's Audio) now have one: every offered type has a sample. In Ubuntu
+26.04 Docker with 14 lanes on 4 cores, @TIMING@ With the app's sound off
+(`aid=no`) every new sample with sound fails (all but Bink's and the raw
+H.266), and with its picture off (`vid=no`) every new video. Each new
+sample also played to its end in the Windows build's pinned libmpv under
+Wine, @MAC@ All 19 in one folder were listed and played to
+their end.
+
+| Video | |
+|---|---|
+| Bink (.bik: games' cut scenes; written byte by byte, its "fill" blocks) | Smacker (.smk: older games' cut scenes; written byte by byte, with 16-bit PCM sound) |
+| GameCube and Wii games' THP (.thp: JPEG pictures, DSP ADPCM stereo; assembled here from FFmpeg's JPEGs) | Sega FILM (.cpk: Saturn and Sega CD games; Cinepak and PCM, FFmpeg's film_cpk muxer) |
+| Topfield and other video recorders' .rec (MPEG-2 and MP2 in MPEG-TS behind Topfield's 3712-byte header) | Raw H.266 / VVC under its three names (.266, .vvc, .h266: cut from the VVC MP4 sample) |
+
+| Audio-only | |
+|---|---|
+| TAK (.tak: Tom's lossless Audio Kompressor; written byte by byte, decodes to exactly its PCM) | Monkey's Audio (.ape: version 3.86 "fast", written byte by byte, decodes to exactly its PCM) |
+| ACT (.act: cheap dictaphones' and MP3 players' G.729 recordings; ready-made, `samples/make_act.py`) | Raw AAC as Windows names it (.adt) |
+| Tracker music written byte by byte: Real Tracker 2 (.rtm), DSMI's AMF (.amf: DOS games), Symphonie (.symmod: Amiga) | Future Composer (Amiga): 1.4 (.fc14) and 1.3 under its three names (.fc, .fc13, .smod) |
+
+Seven of these names are other programs' too (Photoshop's colour tables
+.act, Advantage Database's tables .adt, GNU recutils' and countless other
+programs' .rec, CRI's game archives .cpk, 3D printers' .amf, SELinux's
+file contexts .fc, gfortran's submodules .smod): a folder lists such a
+file only where its first bytes are the media's (`media::headProvesMedia()`;
+tested by `tst_playlist` and `app_others_files_folder`). FFmpeg ends every
+ACT file with "Invalid data found when processing input", as its reader
+asks for one more frame at the end: the whole file plays before it.
+
+Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
 and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,
 Sony's .aea, Yamaha's .vqf, Bonk, OptimFROG DualStream (.osq), RK Audio
@@ -623,15 +654,13 @@ Sony's .aea, Yamaha's .vqf, Bonk, OptimFROG DualStream (.osq), RK Audio
 sample of them; AC-4 (no decoder); Codec 2, AVS2, AVS3 and EVC (.c2, .avs2, .avs3,
 .evc), as their decoders need libraries the Mac's engine pins leave out.
 
-Offered, with no sample, as no free encoder makes them: Monkey's Audio
-(.ape), Bink (.bik), TAK (.tak).
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.
 
 Not covered, because FFmpeg can't make them (no encoder) and no sample
 files from other people's sites are used: WMV 9 / VC-1, RealVideo 3/4
-(.rmvb) and Cook audio, Monkey's Audio (APE), Musepack SV7, HE-AAC and
+(.rmvb) and Cook audio, Musepack SV7, HE-AAC and
 xHE-AAC (Ubuntu's AAC encoders make plain AAC only), WMA
 Pro/Lossless/Voice, image subtitles (PGS, VobSub), DTS-HD MA, TrueHD's and
 E-AC-3's Atmos parts (their core plays, as Dolby TrueHD 7.1 and E-AC-3 5.1

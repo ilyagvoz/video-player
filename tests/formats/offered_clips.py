@@ -38,11 +38,8 @@ import zlib
 
 # Offered types no free encoder in Ubuntu's packages makes, and no sample of
 # which is downloaded: both engines carry their decoders by name, untested.
-NO_SAMPLE = {
-    "ape": "Monkey's Audio",
-    "bik": "Bink video",
-    "tak": "TAK",
-}
+# (Empty since the eleventh group wrote Monkey's Audio byte by byte.)
+NO_SAMPLE = {}
 
 # ---- tracker music: XM, S3M, IT, written byte by byte -------------------------
 # One looped sine sample; a note every 8 rows on one channel; 25 rows at speed
@@ -2343,6 +2340,84 @@ def plm_file(channels=4):
     return head + index + pattern + smp + bytes((b + 128) & 0xFF for b in SINE8)
 
 
+# ---- more trackers, eleventh group: Real Tracker 2 (.rtm), DSMI's AMF (.amf),
+# Future Composer (.fc .fc13 .fc14 .smod: Amiga) and Symphonie (.symmod:
+# Amiga), each written from libopenmpt's loader (Load_rtm.cpp, Load_amf.cpp,
+# Load_fc.cpp, Load_symmod.cpp). The same tune as the others: C D E F on rows
+# 0, 8, 16, 24 of 25 at speed 6, 125 BPM (3 s), one order, so it ends there.
+# Future Composer has no instruments of its own, only scripts: one sets the
+# waveform (the file's sample 1), the other the volume. Symphonie plays its
+# sample at full scale, so at half volume here, the same in both channels
+# (it pans the first left and the second right).
+def _rtm_object(tag, size, name=b""):
+    return tag + b"\x20" + name.ljust(32, b"\0") + b"\x1a" + struct.pack("<HH", 0x0112, size)
+
+def rtm_file():
+    song = struct.pack("<20s32sHBBHHBB32bI32s", b"offered type test", b"", 0, 1, 1, 1, 1, 6, 125,
+                       *([0] * 32), 2, b"")
+    rows = bytearray()
+    for row in range(ROWS):
+        if row % 8 == 0:
+            rows += bytes([0x02 | 0x04, 48 + NOTES[row // 8], 1])
+        rows += b"\0"
+    pattern = _rtm_object(b"RTND", 9) + struct.pack("<HBHI", 1, 1, ROWS, len(rows)) + bytes(rows)
+    ins = (_rtm_object(b"RTIN", 341, b"sine") + bytes([1]) + struct.pack("<H", 0) + bytes(120)
+           + bytes(102) + bytes(102) + bytes(4) + struct.pack("<H", 0) + bytes(8))
+    smp = (_rtm_object(b"RTSM", 26, b"sine")
+           + struct.pack("<HBBIB3sIIIBb", 0, 64, 64, len(SINE8), 1, b"", 0, len(SINE8), 8363, 48, 0) + SINE8)
+    return _rtm_object(b"RTMM", 130, b"offered type test") + song + struct.pack("<H", 0) + pattern + ins + smp
+
+def amf_file():
+    events = b""
+    for row in range(0, ROWS, 8):
+        events += bytes([row, 0x80, 0x00, row, 0x3C + NOTES[row // 8], 0x40])
+    track = struct.pack("<HB", len(events) // 3, 0) + events
+    head = (b"AMF\x0e" + b"offered type test".ljust(32, b"\0") + struct.pack("<BBHB", 1, 1, 1, 1)
+            + bytes(32) + bytes([125, 6]) + struct.pack("<HH", ROWS, 1)
+            + struct.pack("<B32s13sIIHBII", 1, b"sine", b"SINE.SMP", 1, len(SINE8), 8363, 64, 0, len(SINE8))
+            + struct.pack("<H", 1))
+    return head + track + bytes((b + 128) & 0xFF for b in SINE8)
+
+def fc_file(fc14=False):
+    """Future Composer 1.3 ("SMOD") or 1.4 ("FC14": a table of 80 waveform
+    lengths after the header, all 0 here, each sample 2 bytes longer)."""
+    pattern = bytearray(64)
+    for row in range(0, ROWS, 8):
+        pattern[2 * row] = 0x18 + NOTES[row // 8]
+    pattern[2 * ROWS] = 0x49                      # the pattern ends: rows 0-24 play
+    seq_at = 180 if fc14 else 100
+    sample = SINE8 + (bytes(2) if fc14 else b"")
+    at = seq_at + 13
+    offsets = [13, at, 128, at + 128, 64, at + 192, 64, at + 256]
+    offsets.append(at + 256 + len(sample) if fc14 else len(sample))   # the waveforms, or the samples' size
+    head = struct.pack(">4s9I", b"FC14" if fc14 else b"SMOD", *offsets)
+    head += struct.pack(">3H", len(SINE8) // 2, 0, len(SINE8) // 2) + bytes(54) + (bytes(80) if fc14 else b"")
+    seq = bytes([0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 6])
+    freq = bytes([0xE2, 0, 0, 0xE1]).ljust(64, b"\0")
+    vol = bytes([1, 0, 0, 0, 0, 0x40, 0xE1]).ljust(64, b"\0")
+    return head + seq + bytes(pattern) + bytes(64) + freq + vol + sample
+
+
+def symmod_file():
+    ins = bytearray(256)
+    ins[0:4] = b"sine"
+    ins[128] = 4                                   # looped
+    ins[130] = 100                                 # loop length 100 %
+    ins[134] = 50                                  # half: the sample is played at full scale
+    ins[140] = 0x10                                # the new loop system
+    ins[152:154] = b"\xff\xff"
+    events = b""
+    for row in range(ROWS):
+        cell = bytes([0, 12 + NOTES[row // 8], 100, 0]) if row % 8 == 0 else bytes([0, 0xFF, 0, 0])
+        events += cell * 2                         # the same in both channels, left and right
+    position = struct.pack(">4xHHHHHHhH12x", 1, 0, 0, 0, ROWS, 6, 0, 0)
+    sequence = struct.pack(">HHHhh6x", 0, 1, 0, 0, 0)
+    chunk = lambda cid, data: struct.pack(">iI", cid, len(data)) + data
+    return (struct.pack(">4sIiI", b"SymM", 1, -1, 2) + struct.pack(">iI", -2, ROWS)
+            + chunk(-14, bytes(ins)) + chunk(-11, SINE8) + chunk(-13, events)
+            + chunk(-10, position) + chunk(-15, sequence))
+
+
 # PSP and PS3 games' ATRAC3 in a WAV (.at3, as Sony's at3tool wrote it):
 # RIFF WAVE, "fmt " with format 0x0270 and its 14 extra bytes (1, the
 # samples per channel, the coding mode twice: 0 for two channels each
@@ -2360,6 +2435,441 @@ def at3_file(codec, seconds, rate=44100):
     body = (b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"fact" + struct.pack("<III", 8, samples, 0)
             + b"data" + struct.pack("<I", len(frames)) + frames)
     return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+# ---- batch 11 (16 December 2026): game video, lossless sound, recorders -------
+class _LsbBits:
+    """Bits, least significant first: each value's bit 0 goes first, into
+    the lowest free bit of the current byte (FFmpeg's little-endian bit
+    reader, as Bink and TAK use)."""
+
+    def __init__(self):
+        self.out, self.acc, self.n = bytearray(), 0, 0
+
+    def put(self, value, n):
+        self.acc |= (value & ((1 << n) - 1)) << self.n
+        self.n += n
+        while self.n >= 8:
+            self.out.append(self.acc & 0xFF)
+            self.acc >>= 8
+            self.n -= 8
+
+    def bits(self):
+        return len(self.out) * 8 + self.n
+
+    def align(self, bits=8):
+        """Zero bits up to the next multiple of `bits` from the start."""
+        self.put(0, -self.bits() % bits)
+        return bytes(self.out)
+
+
+# Bink video (.bik: RAD Game Tools; countless PC and console games' film
+# scenes), version 'i', written byte by byte from FFmpeg's demuxer and
+# decoder (libavformat/bink.c, libavcodec/bink.c), as no free tool makes
+# Bink. The header: "BIKi", the file's size less 8, the frame count, the
+# largest frame, a skipped word, width, height, the frame rate as a
+# fraction, the video flags (none: no alpha) and the audio tracks (none,
+# as Bink audio's encoder is RAD's alone), then each frame's offset (bit 0:
+# a keyframe) and the file's end. Each frame: a skipped word, then the
+# planes Y, V, U, each made of 8x8 blocks of one colour (Bink's FILL
+# block): the plane starts with its bundles' code trees (all tree 0: a
+# value is 4 plain bits), then for each row of blocks the count of block
+# types (all FILL, as one run) and of colours (one per block, its high
+# then its low four bits), the other bundles empty, and the plane ends on
+# a 32-bit boundary. The picture: diagonal stripes of light and dark that
+# move one block a frame, under a band of red that grows across the frame
+# from left to right, over blue at the top and yellowish green at the
+# bottom.
+def _bink_plane(w, cols, width):
+    bw = len(cols[0])
+    aw = (max(width, 8) + 7) & ~7
+    bt = ((aw >> 3) + 511).bit_length()
+    sub = ((aw >> 4) + 511).bit_length()
+    col = (bw * 64 + 511).bit_length()
+    pat = ((bw << 3) + 511).bit_length()
+    mv = ((aw >> 3) + 511).bit_length()
+    run = (bw * 48 + 511).bit_length()
+    w.put(0, 92)                         # each bundle's tree: tree 0, plain 4-bit values
+    for by, row in enumerate(cols):
+        w.put(bw, bt)
+        w.put(1, 1)                      # one run: every block of the row
+        w.put(6, 4)                      # FILL_BLOCK
+        if by == 0:
+            w.put(0, sub)                # no sub-block types: this bundle closes
+        w.put(bw, col)
+        w.put(0, 1)                      # a colour for each block
+        for v in row:
+            w.put(v >> 4, 4)
+            w.put(v & 15, 4)
+        if by == 0:
+            for n in (pat, mv, mv, mv, mv, run):   # pattern, x and y offsets, DCs, runs: none
+                w.put(0, n)
+    w.align(32)
+
+
+def bink_file(w=320, h=180, fps=25, frames=25):
+    lbw, lbh = (w + 7) >> 3, (h + 7) >> 3
+    cbw, cbh = (w + 15) >> 4, (h + 15) >> 4
+    packets = []
+    for f in range(frames):
+        bits = _LsbBits()
+        bits.put(0, 32)
+        luma = [[60 + 140 * ((bx + by + f) // 4 % 2) for bx in range(lbw)] for by in range(lbh)]
+        red = [[200 if bx < cbw * f // frames + 3 else 110 for bx in range(cbw)] for _ in range(cbh)]
+        blue = [[90 if by < cbh // 2 else 180 for _ in range(cbw)] for by in range(cbh)]
+        _bink_plane(bits, luma, w)
+        _bink_plane(bits, red, w >> 1)
+        _bink_plane(bits, blue, w >> 1)
+        packets.append(bits.align(32))
+    at = 44 + 4 * (frames + 1)
+    offsets = []
+    for p in packets:
+        offsets.append(at)
+        at += len(p)
+    head = b"BIKi" + struct.pack("<10I", at - 8, frames, max(map(len, packets)), 0, w, h, fps, 1, 0, 0)
+    return head + b"".join(struct.pack("<I", o | 1) for o in offsets) + struct.pack("<I", at) + b"".join(packets)
+
+
+# TAK (.tak: Tom's lossless Audio Kompressor; lossless rips, above all of
+# Japanese music), written byte by byte from FFmpeg's demuxer and decoder
+# (libavformat/takdec.c, libavcodec/tak.c and takdec.c), as TAK's own
+# encoder runs on Windows alone and is closed. "tBaK", a STREAMINFO block
+# (codec 2, frames of 4096 samples, the sample count, rate, 16 bits, two
+# channels, front left and right) with its CRC-24, the end block, then
+# the frames: each a sync word, flags (its last, and with the stream's
+# info), its number, the stream info again, a CRC-24 of that header, then
+# each channel unpredicted: its first sample, then every other sample as a
+# residue in coding mode 31 (17 bits, zigzagged), the channels left
+# uncorrelated, and a CRC-24 of the audio. Lossless: FFmpeg decodes it
+# back to exactly the samples written (checked with -err_detect crccheck).
+_TAK_CRC = []
+for _i in range(256):
+    _c = _i << 24
+    for _ in range(8):
+        _c = ((_c << 1) & 0xFFFFFFFF) ^ (0x864CFB00 if _c & 0x80000000 else 0)
+    _TAK_CRC.append(int.from_bytes(_c.to_bytes(4, "big"), "little"))
+
+
+def _tak_crc(data):
+    """CRC-24 as FFmpeg checks TAK's (AV_CRC_24_IEEE from 0xCE04B7), big-endian."""
+    c = 0xCE04B7
+    for b in data:
+        c = _TAK_CRC[(c ^ b) & 0xFF] ^ (c >> 8)
+    return c.to_bytes(3, "big")
+
+
+def _tak_streaminfo(w, samples, rate, channels):
+    w.put(2, 6)                # codec: mono or stereo
+    w.put(0, 4)                # profile
+    w.put(4, 4)                # frames of 4096 samples
+    w.put(samples, 35)
+    w.put(0, 3)                # data type: PCM
+    w.put(rate - 6000, 18)
+    w.put(16 - 8, 5)
+    w.put(channels - 1, 4)
+    w.put(1, 1)                # a channel layout follows
+    w.put(0, 5)
+    w.put(1, 1)
+    for ch in range(channels):
+        w.put(ch + 1, 6)       # front left, front right
+
+
+def tak_file(seconds, rate=44100, tones=STEREO_TONES):
+    n = int(round(seconds * rate))
+    chans = [[int(round(amp * math.sin(2 * math.pi * freq * i / rate))) for i in range(n)] for freq, amp in tones]
+    si = _LsbBits()
+    _tak_streaminfo(si, n, rate, len(chans))
+    si = si.align().ljust(13, b"\0")
+    out = bytearray(b"tBaK" + bytes([1, 16, 0, 0]) + si + _tak_crc(si) + bytes(4))
+    frame = 4096
+    count = -(-n // frame)
+    for k in range(count):
+        at, size, last = k * frame, min(frame, n - k * frame), k == count - 1
+        hw = _LsbBits()
+        hw.put(0xA0FF, 16)
+        hw.put(2 | (1 if last else 0), 3)
+        hw.put(k, 21)
+        if last:
+            hw.put(size - 1, 14)
+            hw.put(0, 2)
+        _tak_streaminfo(hw, n, rate, len(chans))
+        hw.put(0, 6)
+        head = hw.align()
+        dw = _LsbBits()
+        for ch in chans:
+            piece = ch[at:at + size]
+            dw.put(0, 1)                     # no sample shift
+            dw.put(piece[0] & 0xFFFF, 16)    # the first sample as it is
+            dw.put(0, 2)                     # no integration
+            dw.put(0, 3)                     # one subframe
+            dw.put(0, 1)                     # unpredicted
+            dw.put(0, 1)                     # one coding mode for all of it
+            dw.put(31, 6)
+            for v in piece[1:]:
+                dw.put(2 * v if v >= 0 else -2 * v - 1, 17)
+        if len(chans) == 2:
+            dw.put(0, 1)
+            dw.put(0, 3)                     # channels uncorrelated
+        body = dw.align()
+        out += head + _tak_crc(head) + body + _tak_crc(body)
+    return bytes(out)
+
+
+# Nintendo GameCube and Wii film scenes (.thp), written byte by byte as
+# FFmpeg's thp.c reads them: "THP\0", version 1.0, the largest frame and
+# sound packet, the frame rate (a float), the frame count, the first
+# frame's size, the data's end, where the components are and where the
+# first and last frames are; the components (a video one: width and
+# height; an audio one: channels, rate, samples); then each frame: the
+# next and previous frames' sizes, its picture's and sound's sizes, a
+# JPEG picture with its scan's bytes not stuffed (THP's own: no 00 after
+# FF), and its sound: the size of each channel's part, the samples, each
+# channel's eight DSP ADPCM predictor pairs, the two samples before, then
+# the channels' frames (Nintendo's DSP ADPCM, encoded here: dsp_adpcm()),
+# each frame padded to 32 bytes. Every frame's sound is a whole number of
+# 14-sample ADPCM frames: FFmpeg's decoder fails a last packet that isn't.
+
+# ---- Monkey's Audio (.ape), written byte by byte --------------------------------
+# No encoder is in Ubuntu's packages, so this is the simplest stream FFmpeg's
+# decoder (libavcodec/apedec.c, libavformat/ape.c) takes: version 3.86,
+# "fast" (compression 1000), the old 32-byte header, 9216 samples a frame.
+# Each frame: a 32-bit CRC (not checked below 3.90; written 0), then the mid
+# and the side channel, each through the one-tap adaptive predictor
+# (filter_fast_3320) and the adaptive Rice code with no escape
+# (ape_decode_value_3860), bits first-to-last in 32-bit words stored little
+# endian. Decodes to exactly the PCM it was made from.
+
+def _wrap32(v):
+    v &= 0xFFFFFFFF
+    return v - (1 << 32) if v & 0x80000000 else v
+
+
+class _MsbWords:
+    def __init__(self):
+        self.words, self.cur, self.n = [], 0, 0
+
+    def put(self, value, n):
+        for i in range(n - 1, -1, -1):
+            self.cur = (self.cur << 1) | ((value >> i) & 1)
+            self.n += 1
+            if self.n == 32:
+                self.words.append(self.cur)
+                self.cur, self.n = 0, 0
+
+    def finish(self):
+        if self.n:
+            self.put(0, 32 - self.n)
+        return b"".join(struct.pack("<I", w) for w in self.words)
+
+
+def _ape_rice(bits, values):
+    k, ksum = 10, 16384
+    for v in values:
+        x = 2 * v - 1 if v > 0 else -2 * v
+        q = x >> k
+        while q >= 32:
+            bits.put(0, 32)
+            q -= 32
+        bits.put(1, q + 1)                  # q zeros, then a one
+        if k:
+            bits.put(x & ((1 << k) - 1), k)
+        ksum = (ksum + x - ((ksum + 8) >> 4)) & 0xFFFFFFFF
+        if k and ksum < (1 << (k + 4)):
+            k -= 1
+        elif ksum >= (1 << (k + 5)) and k < 24:
+            k += 1
+
+
+def _ape_residues(seq):
+    out, coef, a1, a2, prev = [], 375, 0, 0, 0
+    for n, t in enumerate(seq):
+        if n < 3:
+            d = last = t
+        else:
+            pred = _wrap32(2 * a1 - a2)
+            last = _wrap32(t - prev)
+            d = _wrap32(last - (_wrap32(pred * coef) >> 9))
+            coef += 1 if (d ^ pred) > 0 else -1
+        prev = t
+        out.append(d)
+        a2, a1 = a1, last
+    return out
+
+
+def ape_file(seconds, rate=44100, tones=STEREO_TONES):
+    n = int(round(seconds * rate))
+    left, right = ([int(round(amp * math.sin(2 * math.pi * freq * i / rate))) for i in range(n)]
+                   for freq, amp in tones)
+    per = 9216
+    frames = []
+    for at in range(0, n, per):
+        side = [r - l for l, r in zip(left[at:at + per], right[at:at + per])]
+        mid = [l + int(d / 2) for l, d in zip(left[at:at + per], side)]
+        bits = _MsbWords()
+        bits.put(0, 32)                     # CRC
+        _ape_rice(bits, _ape_residues(mid))
+        _ape_rice(bits, _ape_residues(side))
+        frames.append(bits.finish())
+    final = n - (len(frames) - 1) * per
+    head = struct.pack("<4sHHHHIIIII", b"MAC ", 3860, 1000, 0, 2, rate, 0, 0, len(frames), final)
+    seek, pos = [], 32 + 4 * len(frames)
+    for f in frames:
+        seek.append(pos)
+        pos += len(f)
+    return head + b"".join(struct.pack("<I", p) for p in seek) + b"".join(frames)
+
+def _jpegs(data):
+    out, at = [], 0
+    while True:
+        start = data.find(b"\xff\xd8", at)
+        if start < 0:
+            return out
+        end = data.find(b"\xff\xd9", start)
+        out.append(data[start:end + 2])
+        at = end + 2
+
+
+def _thp_jpeg(jpeg):
+    """A JPEG as THP holds it: the scan's 00 after each FF taken out."""
+    at = 2
+    while jpeg[at + 1] != 0xDA:
+        at += 2 + struct.unpack(">H", jpeg[at + 2:at + 4])[0]
+    scan_at = at + 2 + struct.unpack(">H", jpeg[at + 2:at + 4])[0]
+    return jpeg[:scan_at] + jpeg[scan_at:-2].replace(b"\xff\x00", b"\xff") + b"\xff\xd9"
+
+
+def thp_file(jpegs, fps=25, rate=32000, tones=STEREO_TONES):
+    pics = [_thp_jpeg(j) for j in _jpegs(jpegs)]
+    n = len(pics)
+    total = -(-round(n * rate / fps) // 14) * 14
+    cuts = [min(total, round(k * rate / fps) // 14 * 14) for k in range(n)] + [total]
+    chans = [dsp_adpcm(_tone(rate, total / rate, freq, amp)) for freq, amp in tones]
+    sizes = struct.unpack(">HH", pics[0][pics[0].find(b"\xff\xc0") + 5:][:4])
+    frames = []
+    for k in range(n):
+        a, b = cuts[k] // 14, cuts[k + 1] // 14
+        snd = struct.pack(">II", (b - a) * 8, (b - a) * 14)
+        snd += b"".join(struct.pack(">16h", *DSP_COEFS) for _ in chans)
+        snd += b"".join(struct.pack(">hh", *hist[a]) for _, hist in chans)
+        snd += b"".join(data[a * 8:b * 8] for data, _ in chans)
+        frames.append((pics[k], snd))
+    comp = (struct.pack(">I", 2) + bytes([0, 1]) + b"\xff" * 14 + struct.pack(">II", sizes[1], sizes[0])
+            + struct.pack(">III", len(chans), rate, total))
+    first = -(-(0x30 + len(comp)) // 32) * 32
+    sized = [16 + len(p) + len(s) for p, s in frames]
+    sized = [s + -s % 32 for s in sized]
+    body, offsets, at = bytearray(), [], first
+    for k, (pic, snd) in enumerate(frames):
+        offsets.append(at)
+        at += sized[k]
+        frame = struct.pack(">IIII", sized[(k + 1) % n], sized[k - 1], len(pic), len(snd)) + pic + snd
+        body += frame + bytes(sized[k] - len(frame))
+    head = b"THP\0" + struct.pack(">IIIfIIIIIII", 0x10000, max(sized), max(cuts[k + 1] - cuts[k] for k in range(n)),
+                                  float(fps), n, sized[0], at, 0x30, 0, first, offsets[-1])
+    return head + comp + bytes(first - 0x30 - len(comp)) + bytes(body)
+
+
+def wrap_thp(out, tmp):
+    with open(tmp, "rb") as f:
+        jpegs = f.read()
+    with open(out, "wb") as f:
+        f.write(thp_file(jpegs))
+
+
+# Smacker video (.smk: RAD Game Tools, the 1990s games' film scenes: Diablo,
+# StarCraft, Heroes of Might and Magic), written byte by byte from FFmpeg's
+# demuxer and decoder (libavformat/smacker.c, libavcodec/smacker.c), as no
+# free tool makes Smacker. The header: "SMK2", width, height, frames, each
+# frame's length in milliseconds, the audio tracks' rates and flags (one:
+# 22.05 kHz, 16-bit, mono, not packed), the size of the code trees and of
+# each tree's table; each frame's size and what it holds; the trees; then
+# each frame: a palette in the first (nine colours, the rest skipped), its
+# sound (a size, then PCM) and its picture. Of Smacker's four code trees
+# only the block-type one is here: each 4x4 block of a picture is a FILL
+# block, in runs of 40 (half a row), and the tree's leaves are the eight
+# colours, so a run costs 3 bits. The picture: bands of eight colours that
+# move a step every third frame.
+def smk_file(seconds=1.0, w=320, h=180, fps=25, rate=22050, depth=3):
+    frames, colours, run = round(seconds * fps), 1 << depth, 40
+    t = _LsbBits()
+    for present in (0, 0, 0, 1):              # MMAP, MCLR, FULL: none; TYPE
+        t.put(present, 1)
+    t.put(1, 1)                               # the type's low byte: one value,
+    t.put(0, 1)
+    t.put(((run - 1) << 2) | 3, 8)            # FILL, run 40
+    t.put(0, 1)
+
+    def colour_tree(d, first):                # the high byte: colours 1 to 8
+        if d == 0:
+            t.put(0, 1)
+            t.put(first, 8)
+        else:
+            t.put(1, 1)
+            colour_tree(d - 1, first)
+            colour_tree(d - 1, first + (1 << (d - 1)))
+
+    t.put(1, 1)
+    colour_tree(depth, 1)
+    t.put(0, 1)
+    t.put(0, 48)                              # three escape values: none used
+
+    def big_tree(d, k):                       # its leaves: low byte (no bits), high byte's code
+        if d == 0:
+            t.put(0, 1)
+            for i in range(depth - 1, -1, -1):
+                t.put((k >> i) & 1, 1)
+        else:
+            t.put(1, 1)
+            big_tree(d - 1, k)
+            big_tree(d - 1, k + (1 << (d - 1)))
+
+    big_tree(depth, 0)
+    t.put(0, 1)
+    trees = t.align()
+    # the palette: entries 0 to 8 as 6-bit RGB, then 247 skipped
+    palette = bytearray([0])
+    for rgb in ((0, 0, 0), (63, 10, 10), (10, 55, 10), (12, 12, 63), (63, 63, 10), (63, 30, 0), (10, 55, 63),
+                (55, 10, 55), (60, 60, 60)):
+        palette += bytes(rgb)
+    palette += bytes([0x80 | 127, 0x80 | (256 - 9 - 128 - 1)])
+    palette += bytes(-len(palette) % 4)
+    palette[0] = len(palette) // 4
+    per = rate // fps
+    tone = _tone(rate, frames * per / rate, 440, 12000)
+    packets = []
+    for f in range(frames):
+        pcm = tone[f * per:(f + 1) * per]
+        sound = struct.pack("<I", 4 + 2 * len(pcm)) + struct.pack(f"<{len(pcm)}h", *pcm)
+        pic = _LsbBits()
+        for by in range(-(-h // 4)):
+            for half in range((w >> 2) // run):
+                k = (by * 2 // 9 + half * 3 + f // 3) % colours
+                for i in range(depth - 1, -1, -1):
+                    pic.put((k >> i) & 1, 1)
+        frame = (bytes(palette) if f == 0 else b"") + sound + pic.align() + bytes(4)
+        packets.append((frame + bytes(-len(frame) % 4), 0x03 if f == 0 else 0x02))
+    head = (b"SMK2" + struct.pack("<IIIiI", w, h, frames, 1000 // fps, 0) + bytes(28)
+            + struct.pack("<I", len(trees)) + struct.pack("<4I", 0, 0, 0, 4 * (2 * colours - 1))
+            + struct.pack("<I", rate | 0x20 << 24) + bytes(24) + bytes(4)
+            + b"".join(struct.pack("<I", len(p)) for p, _ in packets) + bytes(flag for _, flag in packets))
+    return head + trees + b"".join(p for p, _ in packets)
+
+
+# Topfield's video recorders (.rec: TF5000 and its kin, satellite and
+# terrestrial, much sold in Europe and Australia): an MPEG transport
+# stream after a 3712-byte header, "TFrc" first, then the service's and
+# its streams' numbers and the recording's name, as VLC's ts.c reads it
+# (the rest, the programme's text, left as zeros). Other recorders' .rec
+# are a plain transport stream.
+def wrap_topfield(out, tmp):
+    with open(tmp, "rb") as f:
+        ts = f.read()
+    head = bytearray(3712)
+    head[0:4] = b"TFrc"
+    head[18:28] = struct.pack(">5H", 1, 0x1000, 0x100, 0x100, 0x101)   # service, PMT, PCR, video and audio PIDs (FFmpeg's)
+    head[28:52] = b"offered type test".ljust(24, b"\0")
+    with open(out, "wb") as f:
+        f.write(bytes(head) + ts)
 
 
 def offered(g):
@@ -2575,6 +3085,34 @@ def offered(g):
                     wrap_nuv]),
         dict(name="off_avc", file="off_avc.avc", container="raw H.264, named .avc", vc="H.264", ac="(none)",
              size=(320, 180), args=v() + X264 + ["-an", "-f", "h264"]),
+        # Added 16 December 2026, the eleventh group
+        dict(name="off_bik", file="off_bik.bik", container="Bink video (.bik: RAD Game Tools, games' film scenes), version i",
+             vc="Bink video, 8x8 colour blocks (written byte by byte)", ac="(none)", size=(320, 180), data=bink_file),
+        dict(name="off_thp", file="off_thp.thp", container="Nintendo THP (.thp: GameCube and Wii games' film scenes)",
+             vc="THP (JPEG pictures)", ac="Nintendo DSP ADPCM, 32 kHz stereo (written byte by byte)", size=(320, 180),
+             steps=[["ffmpeg"] + v() + ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-q:v", "5", "-f", "mjpeg", "{tmp}"],
+                    wrap_thp]),
+        dict(name="off_rec", file="off_rec.rec", container="Topfield video recorder .rec (a header, then MPEG-TS)",
+             vc="MPEG-2", ac="MPEG Layer II", size=(320, 180),
+             steps=[["ffmpeg"] + v() + a() + MPEG2 + MP2 + ["-shortest", "-f", "mpegts", "{tmp}"], wrap_topfield]),
+        dict(name="off_smk", file="off_smk.smk", container="Smacker video (.smk: RAD Game Tools, 1990s games' film scenes)",
+             vc="Smacker video, 4x4 colour blocks (written byte by byte)", ac="PCM 16-bit, 22 kHz mono", size=(320, 180),
+             data=smk_file),
+        dict(name="off_cpk", file="off_cpk.cpk", container="Sega FILM (.cpk: Sega Saturn and 3DO games' film scenes)",
+             vc="Cinepak", ac="PCM 16-bit big-endian, 22 kHz stereo", size=(160, 120),
+             # small, and one strip with no extra codebook rounds: FFmpeg's
+             # Cinepak encoder took 4.6 s for 320x180
+             args=v(160, 120) + a(22050) + ["-c:v", "cinepak", "-max_extra_cb_iterations", "0", "-max_strips", "1",
+                                           "-min_strips", "1", "-c:a", "pcm_s16be_planar", "-f", "film_cpk"]),
+    ] + [
+        # Raw H.266 / VVC under its three names, taken out of the ready-made
+        # VVC sample (samples/README.md: no FFmpeg making these clips has a
+        # VVC encoder)
+        dict(name=f"off_{ext}", file=f"off_{ext}.{ext}", container=f"raw H.266 / VVC, named .{ext}",
+             vc="H.266 / VVC 10-bit (vvenc)", ac="(none)", size=(320, 180),
+             steps=[["ffmpeg", "-i", os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "mp4_vvc_aac.mp4"),
+                     "-map", "0:v", "-c:v", "copy", "-bsf:v", "vvc_mp4toannexb", "-f", "vvc", "{out}"]])
+        for ext in ("266", "vvc", "h266")
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -2873,6 +3411,30 @@ def offered(g):
         dict(name="off_qoa", file="off_qoa.qoa", container="Quite OK Audio (.qoa: games, raylib)",
              ac="QOA, 44.1 kHz stereo (encoded here)", channel_peaks=TONE_PEAKS_STEREO,
              file_peaks=TONE_PEAKS_STEREO, file_peaks_decoder="qoa", data=lambda: qoa_file(g.SOUND_SECONDS)),
+        # Added 16 December 2026, the eleventh group
+        dict(name="off_tak", file="off_tak.tak", container="TAK (.tak: Tom's lossless Audio Kompressor)",
+             ac="TAK, 44.1 kHz stereo, lossless (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: tak_file(g.SOUND_SECONDS)),
+        dict(name="off_ape", file="off_ape.ape", container="Monkey's Audio (.ape)",
+             ac="Monkey's Audio 3.86, 44.1 kHz stereo, lossless (written byte by byte)",
+             channel_peaks=TONE_PEAKS_STEREO, file_peaks=TONE_PEAKS_STEREO,
+             data=lambda: ape_file(g.SOUND_SECONDS)),
+        dict(name="off_rtm", dur=TRACKER_SECONDS, file="off_rtm.rtm", container="Real Tracker 2 module (.rtm, DOS)",
+             ac="tracker music (libopenmpt)", data=rtm_file),
+        dict(name="off_amf", dur=TRACKER_SECONDS, file="off_amf.amf", container="DSMI module (.amf: DOS games)",
+             ac="tracker music (libopenmpt)", data=amf_file),
+        dict(name="off_symmod", dur=TRACKER_SECONDS, file="off_symmod.symmod", container="Symphonie module (.symmod, Amiga)",
+             ac="tracker music (libopenmpt)", data=symmod_file),
+        dict(name="off_fc14", dur=TRACKER_SECONDS, file="off_fc14.fc14", container="Future Composer 1.4 module (.fc14, Amiga)",
+             ac="tracker music (libopenmpt)", data=lambda: fc_file(fc14=True)),
+        dict(name="off_act", file="off_act.act", container="ACT voice recording (.act: cheap dictaphones and MP3 players)",
+             ac="G.729, 8 kHz mono (ready-made: samples/make_act.py, bcg729)", data=lambda: g.sample("audio_act.act")),
+        dict(name="off_adt", file="off_adt.adt", container="raw AAC (ADTS), named .adt", ac="AAC",
+             args=sound() + AAC + ["-f", "adts"]),
+    ] + [
+        dict(name=f"off_{ext}", dur=TRACKER_SECONDS, file=f"off_{ext}.{ext}",
+             container=f"Future Composer 1.3 module (.{ext}, Amiga)", ac="tracker music (libopenmpt)", data=fc_file)
+        for ext in ("fc", "fc13", "smod")
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)
