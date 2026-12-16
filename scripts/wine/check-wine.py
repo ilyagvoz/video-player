@@ -861,8 +861,11 @@ def clips_to_play(manifest, offered, only=None, no_offered=False):
     # must fail the Linux format check's test that the picture moves
     # (tests/formats/play_clips.py, MOVE_GAP), which this check doesn't
     # take: here it would play and pass, which for a control would read as
-    # "failed as expected".
-    clips = [c for c in manifest["clips"] + manifest.get("controls", []) if c.get("control") != "still"]
+    # "failed as expected". So would the silent-late one (a tone for 1 s,
+    # then silence), made for the Linux check's test that the sound is
+    # still heard late in the clip (play_clips.py, LATE_SOUND).
+    clips = [c for c in manifest["clips"] + manifest.get("controls", [])
+             if c.get("control") not in ("still", "silent_late")]
     offered = set(offered)
     if no_offered:
         clips = [c for c in clips if not (c.get("offered") or c["name"] in offered)]

@@ -184,6 +184,47 @@ same scripts run on the owner's own computers (see "Run it yourself").
      quiet passes once it gets loud. The app's volume and mute act after the
      measure, so the player must also not be muted or at volume 0. A level
      never measured fails too;
+   - its sound **is still heard late in the clip**: that peak is the
+     loudest moment since the file opened, so a copy whose sound is lost
+     after its first moments (zeros from some byte on, as a disk error or
+     an unfinished copy leaves a file) peaked loud before the loss and
+     passed. Zeros decode to silence, or, for 8-bit, mu-law and A-law PCM,
+     DSD and most ADPCM (the game sound), to one flat level that nobody
+     hears, which the peak counts as loud. A second `astats` follows the
+     first (`@vplate`, its numbers started anew with each block the
+     decoder gives), so `af-metadata/vplate` is the block decoded last. From
+     60% of the clip on (of a file cut short, that share of its own bar),
+     the check reads it every round until a block is heard: its peak above
+     -60 dB and not one flat level (some step between two samples). A clip
+     whose every block from there is silent or flat fails, its sound "went
+     silent late". The decoder runs ahead of what plays, never behind, so
+     a block read at a position is from there or later. A clip whose sound
+     ends early by design names that time (`sound_ends`: the MIDI clips,
+     whose notes end at 2 s of 3; the IAMF sample with an output gain, a
+     0.5 s tone): it is judged from 0.6 s before it, or not late at all.
+     A clip so short that no position past that point is read before it
+     ends is not judged late, with a warning. Measured in Ubuntu 26.04
+     Docker on 16 December 2026, against the check before it:
+
+     | Copies (each played whole by the app) | Passed before | Pass now |
+     |---|---|---|
+     | 405 sound clips, zeroed from half their bytes on | 62 | 5 |
+     | 356 sound clips, zeroed after their first 4 KB | 57 | 6 |
+     | 127 videos with sound, their sound silenced from 30% on (picture as it was) | 121 | 0 |
+     | Batch 12's 16 new samples (pull request #486), zeroed from half / after 4 KB | 8 / 4 | 0 / 0 |
+     | The clips and controls themselves, two runs each (with batch 12's types) | all 462 | all 463 (the new control fails, as it must) |
+     | 48 good sound files: fading out over the whole clip or its second half, fading to silence at 70%, a pause from 50% to 80%, a -50 dB tone, 0.2-0.5 s long; WAV, MP3, AAC, Opus, FLAC, Vorbis | 48 | 48 |
+
+     Those that still pass decode zeros to a loud buzz, not to silence
+     (G.722, GSM), or keep their sound past 80% of the clip (4 KB of
+     low-rate GSM or RealAudio 14.4). The rule reads one value, once, on
+     each good clip (all were heard at the first read), so it costs the
+     lanes nothing that shows: with batch 12's types, 74.6 and 75.9 s
+     against 75.2 and 75.5 s for the check before it, runs alternated (18
+     lanes, 4 cores; before batch 12, 78.7, 76.6, 73.9 and 73.0 s against
+     76.4, 73.2 and 75.6 s). A read that finds no level (as the file ends between a
+     round's position and its read) is no block; three such, and none
+     with a level, fail as never measured;
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
@@ -248,11 +289,13 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Four **controls** must fail every time: an all-black video (it must be
+   Five **controls** must fail every time: an all-black video (it must be
    caught by the window check), a video of colour bars that never change
    (bright, with sound and the right shape: it must be caught by the check
    that the picture moves), a 3 s WAV of digital silence (it plays to
-   its end, decoded, and must be caught by the sound level check below) and
+   its end, decoded, and must be caught by the sound level check below), a
+   3 s WAV of a tone for 1 s, then silence (it must be caught by the check
+   that the sound is still heard late, not by its peak) and
    a text file named `.mp4` (the app must report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
 4. **Report.** A Markdown table goes into the job summary and the
