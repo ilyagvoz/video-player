@@ -14,8 +14,9 @@ struct mpv_handle;
 
 /// The app's own streams that some local files are read through so that
 /// they play right: ADPCM WAVs whose header misstates their bytes per
-/// second ("vpwav://", WavHeaderFix.h), Olympus dictation padded past its
-/// last frame, read up to that frame ("vpdss://", DssEnd.h), RealMedia
+/// second ("vpwav://", WavHeaderFix.h), Olympus dictation, read straight
+/// through, held whole, and if padded past its last frame read up to that
+/// frame ("vpdss://", DssEnd.h), RealMedia
 /// videos whose RealAudio 14.4 sound FFmpeg stamped 0:00 ("vpra144://", Ra144TimeFix.h), and
 /// RealAudio's old format, read with no seek ("vpra1://", RealAudio1.h), and
 /// Matroska files still being written, read a whole cluster at a time
@@ -69,7 +70,7 @@ struct Route {
     /// usual 150 MB ahead and 50 MB behind (with readWhole): a file read
     /// through a stream that can't seek, whose every part must stay in
     /// mpv's cache for a seek back to land there (isChainedOgg(),
-    /// isPs2Stream(), isXwma()).
+    /// isPs2Stream(), isXwma(), and Olympus dictation, DssEnd.h).
     bool holdAll = false;
     /// IAMF surround sound: its sub-streams' channels, joined back into
     /// one sound as the file's tracks are chosen (IamfMix.h; OnLoad, mpv's
@@ -244,8 +245,8 @@ bool isXwmaFileName(const QString &path);
 bool isXwma(const QString &path);
 
 /// Whether `path` is named as a file that may be read straight through
-/// and held whole (isChainedOgg(), isPs2Stream(), isXwma()): by its name alone,
-/// without a look inside.
+/// and held whole (isChainedOgg(), isPs2Stream(), isXwma(), and Olympus
+/// dictation, DssEnd.h): by its name alone, without a look inside.
 bool mayBeReadStraight(const QString &path);
 
 /// Whether the file at `path` (a local path, as the player hands it to

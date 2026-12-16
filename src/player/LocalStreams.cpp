@@ -123,12 +123,17 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     Route route;
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
         route.url = wavfix::streamUrl(path);
-    } else if (dssend::isDssFileName(path) && dssend::needsStream(path)) {
-        // Dictation padded past its last frame: read up to that frame, so
-        // that FFmpeg 8.0 and older don't play the padding; and one paused
-        // or edited on the recorder, read with its frames run on, so that
-        // they don't read the rest out of step, as noise (DssEnd.h).
+    } else if (dssend::isDssFile(path)) {
+        // Dictation: read straight through, never seeked in by FFmpeg (whose
+        // seek in it up to 8.0 loses its time), and held whole by mpv, which
+        // seeks among what it has read; if padded past its last frame, read
+        // up to that frame, so that FFmpeg 8.0 and older don't play the
+        // padding; and if paused or edited on the recorder, read with its
+        // frames run on, so that they don't read the rest out of step, as
+        // noise (DssEnd.h). The stream decides which as it opens the file.
         route.url = dssend::streamUrl(path);
+        route.readWhole = true;
+        route.holdAll = true;
     } else if (ra144fix::isRealMediaFileName(path)) {
         // RealAudio's old format (".ra" 0xfd) can't be seeked in, and a
         // newer mpv's first seek in it lost its sound (RealAudio1.h).
@@ -186,8 +191,9 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
 
 bool mayBeReadStraight(const QString &path)
 {
-    return std::any_of(std::begin(kStraightReads), std::end(kStraightReads),
-                       [&](const StraightRead &kind) { return kind.named(path); });
+    return dssend::isDssFileName(path)
+           || std::any_of(std::begin(kStraightReads), std::end(kStraightReads),
+                          [&](const StraightRead &kind) { return kind.named(path); });
 }
 
 bool isRawDiracFileName(const QString &path)

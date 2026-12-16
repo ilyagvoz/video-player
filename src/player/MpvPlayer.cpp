@@ -499,6 +499,16 @@ void sayIfStopped(const QString &path, quint64 live, quint64 generation)
           live == ~quint64(0) ? "the player closed" : "another file started");
 }
 
+// Whether mpv opened a file by `url` (its stream-open-filename) through one
+// of the app's streams that read it straight through, never seeked in by
+// FFmpeg: a chained Ogg recording's, PS2 music's or xWMA's (RealAudio1.h,
+// linearStreamUrl()) or dictation's (DssEnd.h). mpv seeks only among what
+// it has read of it.
+bool readStraightUrl(const QString &url)
+{
+    return realaudio1::isLinearStreamUrl(url) || dssend::isStreamUrl(url);
+}
+
 } // namespace
 
 MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
@@ -663,8 +673,9 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     const bool ra1 = realaudio1::registerProtocol(m_mpv);
     const bool ts = tsjoin::registerProtocol(m_mpv);
     const bool growing = growingmkv::registerProtocol(m_mpv);
-    // And Olympus dictation padded past its last frame, so that FFmpeg 8.0
-    // and older end it there, not with a burst (DssEnd.h).
+    // And Olympus dictation, read straight through, so that FFmpeg 8.0 and
+    // older keep its time, and end it at its last frame, not with a burst
+    // (DssEnd.h).
     const bool dss = dssend::registerProtocol(m_mpv);
     // All or none: OnLoad may send a file to any of the six, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
@@ -1533,8 +1544,13 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     // read so far, the seek would land there. Undo of a cleared list goes
     // back into such a recording the moment it loads, when mpv has read
     // seconds of it: it came back at the start, or minutes in, not hours.
-    // The seek waits until mpv has read that far (checkReading()).
-    const bool waitsForReading = !m_noReadingWait && seconds > m_duration && seekWaitsForReading(seconds);
+    // The seek waits until mpv has read that far (checkReading()). So does
+    // one within the length in dictation (DssEnd.h), whose length FFmpeg
+    // estimates from the file's size as it opens it, before mpv has read
+    // that far: mpv answered a seek to 0:30 in a 40 s file as it loaded
+    // "Cannot seek in this stream", and it was lost.
+    const bool waitsForReading = !m_noReadingWait && (seconds > m_duration || readsStraightThrough())
+                                 && seekWaitsForReading(seconds);
     bool afterWait = m_waitedSeekGoes;
     if (!waitsForReading && m_readingWait->isActive()) {
         // A seek that waited is replaced by this one, which goes now.
@@ -1624,11 +1640,18 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         if (!m_readingWait->isActive()) {
             m_readingWaitClock.start();
             m_readingGrewClock.start();
-            m_readingLastEnd = m_duration;
+            // How far mpv has read: not the length, which in dictation is
+            // FFmpeg's estimate of the whole file, so that reading on would
+            // never be seen and the seek would go short after
+            // kReadingStillMs, on a slow drive.
+            m_readingLastEnd = getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                   .toMap()
+                                   .value(QStringLiteral("cache-end"))
+                                   .toDouble();
             m_readingWait->start();
         }
         qCDebug(lcSeek, "[%05lld] waits for mpv to read that far (it has read to %.3f s)", seekLogClock(),
-                m_duration);
+                m_readingLastEnd);
         emit positionChanged(position());
         return;
     }
@@ -2988,15 +3011,14 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
 bool MpvPlayer::readsStraightThrough()
 {
     // Only a file on this computer named as one read so (localstreams::
-    // routeFor(): an Ogg sound file, PS2 music, xWMA) may be: no other file's
-    // seek waits for the read below.
+    // routeFor(): an Ogg sound file, PS2 music, xWMA, dictation) may be: no
+    // other file's seek waits for the read below.
     if (m_currentFile.contains(QLatin1String("://")) || !localstreams::mayBeReadStraight(m_currentFile))
         return false;
     // The name mpv opened it by, as asked when it loaded (checkLength());
     // a seek as it loads comes before the answer.
     if (m_readStraight < 0)
-        m_readStraight
-            = realaudio1::isLinearStreamUrl(getMpvProperty(QStringLiteral("stream-open-filename")).toString()) ? 1 : 0;
+        m_readStraight = readStraightUrl(getMpvProperty(QStringLiteral("stream-open-filename")).toString()) ? 1 : 0;
     return m_readStraight > 0;
 }
 
@@ -3461,7 +3483,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                          : QString();
             m_soundTimesFixed = ra144fix::isStreamUrl(openedAs);
             m_noSeekStream = realaudio1::isStreamUrl(openedAs);
-            m_readStraight = realaudio1::isLinearStreamUrl(openedAs) ? 1 : 0;
+            m_readStraight = readStraightUrl(openedAs) ? 1 : 0;
             updateSeeking();
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {

@@ -60,6 +60,25 @@ struct mpv_handle;
 /// anyway; it is read whole into memory to do it (6 MB an hour of SP), up
 /// to kMaxReframeBytes.
 ///
+/// And FFmpeg up to 8.0 loses a dictation's time once it seeks in it: its
+/// reader stamps no time on the frames it reads, so FFmpeg counts them on
+/// from the start, and a seek leaves it nothing to count from. Every frame
+/// after one has no time, and mpv's clock has nothing to run by: in the
+/// window a click on the seek bar past the second or so mpv had read ahead
+/// stopped there, at the time clicked, with nothing heard, until a click
+/// back into what mpv still held (FFmpeg 6.1 and 8.0.1, SP and LP alike;
+/// small skips within what it held went on). FFmpeg's newer reader stamps
+/// each frame, counted from the file's start. So every DSS file is read
+/// through this stream, which can't seek: FFmpeg reads it from start to end
+/// once, stamping each frame as it goes, and mpv holds all of it, as it
+/// does a chained Ogg recording (LocalStreams.h, Route::holdAll), and
+/// seeks among what it holds, every frame with its time. A seek as the file
+/// loads, past what mpv has read, waits until it has
+/// (MpvPlayer::readsStraightThrough()). All of a recording of about 6 hours
+/// is held (an hour of SP, a 6 MB file, took 82 MB in mpv 0.37's cache:
+/// mpv keeps about 500 bytes with each frame of 24 ms); in a longer one a
+/// seek back to before what mpv still holds does nothing.
+///
 /// Which files need it is decided as mpv opens them, on a thread of its own,
 /// never on the window's (LocalStreams.h). On Windows the stream opens the
 /// file the way mpv does (localstreams::openToRead()).
@@ -103,12 +122,18 @@ constexpr qint64 kMaxReframeBytes = qint64(256) << 20;
 /// left out. Leaves the position where it was.
 QByteArray reframed(QIODevice &file);
 
-/// True if the DSS file at `path` is read through the app's stream:
+/// True if the stream serves the DSS file at `path` changed:
 /// soundEndOfFile() finds an end to cut at, or reframed() rewrites it.
+/// (Every DSS file is read through the stream, for its time; one that
+/// needs neither is served as it is.)
 bool needsStream(const QString &path);
 
 /// True for the file names a DSS file may have (.dss, any case).
 bool isDssFileName(const QString &path);
+
+/// True if the file at `path` has a DSS file's name and starts as one
+/// ("dss" after version 2 or 3): it is read through the stream.
+bool isDssFile(const QString &path);
 
 /// soundEnd() of the file at `path`; -1 if it can't be read.
 qint64 soundEndOfFile(const QString &path);
@@ -119,5 +144,9 @@ bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv for the DSS file at `path`.
 QString streamUrl(const QString &path);
+
+/// True if mpv opened `url` (its stream-open-filename) through this
+/// stream: mpv seeks only among what it has read of it.
+bool isStreamUrl(const QString &url);
 
 } // namespace dssend
