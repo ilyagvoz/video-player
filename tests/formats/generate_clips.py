@@ -8,7 +8,7 @@ the clips describes each one for play_clips.py:
     {"clips": [{"name", "file", "kind": "video"|"audio", "container",
                 "video_codec", "audio_codec", "display_w", "display_h",
                 "duration", "note"}],
-     "controls": [same fields + "control": "black"|"unplayable"|"silent"|"silent_late"|"still"
+     "controls": [same fields + "control": "black"|"unplayable"|"silent"|"silent_late"|"silent_end"|"still"
                   |"still_late"|"lost_late"],
      "skipped": [{"name", "reason"}]}
 
@@ -1405,9 +1405,11 @@ CLIPS = [
 # Controls: files that MUST fail, so every run also proves its checks can
 # fail on that machine. play_clips.py counts a control as passed only when it
 # fails for the expected reason ("black", "unplayable", "silent",
-# "silent_late", "still", "still_late" or "lost_late").
+# "silent_late", "silent_end", "still", "still_late" or "lost_late").
 # Where the late controls' pictures are lost (s, of their 2 s).
 LATE_LOSS_AT = 1.0
+# Where the silent-end control's tone stops (s, of its SOUND_SECONDS).
+SILENT_END_AT = 2.1
 CONTROLS = [
     dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
          vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
@@ -1454,6 +1456,13 @@ CONTROLS = [
     dict(name="control_silent_late", dur=SOUND_SECONDS, file="control_silent_late.wav", container="WAV",
          ac="PCM 16-bit, a tone for 1 s, then silence", kind="audio", expect="silent_late",
          args=asrc(rate=44100, dur=1.0) + ["-af", "apad", "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
+    # The same, its tone lasting to 70% of the clip (SILENT_END_AT), so it is
+    # heard late, and the check that it is still heard late passes it: it
+    # must be caught by the check that the sound is heard to near its end
+    # (play_clips.py, SOUND_TO_END), as a copy whose sound is lost at 70%.
+    dict(name="control_silent_end", dur=SOUND_SECONDS, file="control_silent_end.wav", container="WAV",
+         ac="PCM 16-bit, a tone for 2.1 s, then silence", kind="audio", expect="silent_end",
+         args=asrc(rate=44100, dur=SILENT_END_AT) + ["-af", "apad", "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
 ]
 
 
