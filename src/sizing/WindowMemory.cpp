@@ -237,6 +237,13 @@ QRect exactNativeGeometry(const WindowPlacement &saved, const RestoredPlacement 
     return saved.nativeGeometry;
 }
 
+QRect nativeForUndo(const QRect &native, const QRect &before, const QRect &back, const Screen &screen)
+{
+    if (back != before || !nativeMatchesLogical(native, back, screen))
+        return QRect();
+    return native;
+}
+
 bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens)
 {
     if (screens.isEmpty() || visible.isEmpty())

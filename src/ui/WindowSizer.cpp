@@ -962,17 +962,20 @@ void WindowSizer::undoFit()
     m_window->setGeometry(back);
     if (before.maximized) {
         m_window->showMaximized();
-    } else if (back == before.normal && before.native.isValid() && isNormal()) {
+    } else if (before.native.isValid() && isNormal()) {
         // At a fractional scaling, the person's own pixels, not Qt's
         // rounding of the logical geometry (as showRestored()). Only while
         // they are still that geometry's, on the screen the window is on
         // now: after a change of scaling or a move of the screens since the
-        // Fit, they are another size or place, and Qt's stands.
+        // Fit, they are another size or place, and Qt's stands
+        // (sizing::nativeForUndo(), whose checks tst_sizing tests).
         const QScreen *screen = m_window->screen();
+        const QRect exact = screen ? sizing::nativeForUndo(before.native, before.normal, back,
+                                                           sizing::screenFromQt(*screen))
+                                   : QRect();
         QRect now;
-        if (screen && sizing::nativeMatchesLogical(before.native, back, sizing::screenFromQt(*screen))
-            && sizing::native::windowClientPixels(m_window->winId(), &now) && now != before.native)
-            sizing::native::setWindowClientPixels(m_window->winId(), before.native);
+        if (exact.isValid() && sizing::native::windowClientPixels(m_window->winId(), &now) && now != exact)
+            sizing::native::setWindowClientPixels(m_window->winId(), exact);
     }
     // Rule 3: that is the remembered placement again (the move and resize
     // save it too, once the window keeps still).
