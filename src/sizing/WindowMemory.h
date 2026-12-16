@@ -42,6 +42,14 @@ struct WindowPlacement
     /// another display. followedScreen() moves the window with its screen.
     QPoint screenOrigin;
     bool hasScreenOrigin = false;
+    /// The client area of a normal window in the window system's own
+    /// physical pixels, where the app can read them (Windows:
+    /// native::windowClientPixels()); invalid where unknown (macOS, Linux,
+    /// older versions). At a fractional scaling `geometry` is these
+    /// rounded to whole logical pixels, and can't bring every size back:
+    /// at 150 % a window 880 px wide is 586.67 logical pixels, saved as 587,
+    /// which Qt makes 881 px at the next start. See exactNativeGeometry().
+    QRect nativeGeometry;
 
     bool isValid() const { return geometry.isValid(); }
     QRect frameGeometry() const { return geometry.marginsAdded(frameMargins); }
@@ -122,6 +130,28 @@ WindowPlacement followedScreen(const WindowPlacement &saved, const Screens &scre
 RestoredPlacement restorePlacement(const WindowPlacement &saved, const Screens &screens,
                                    const QSize &defaultSize, const QSize &minimumSize = QSize());
 
+/// True when Qt reports a top-level window whose client area is `native`
+/// (physical pixels) on `screen` as `logical`: each side's size, and its
+/// place counted from the screen's corner (which Qt keeps where the system
+/// has it), scaled by the screen's device pixel ratio and rounded, as
+/// QHighDpi::fromNativeWindowGeometry() does. A half pixel either way
+/// counts as rounding.
+bool nativeMatchesLogical(const QRect &native, const QRect &logical, const Screen &screen);
+
+/// Rule 3 at a fractional scaling: the client area to give the window in
+/// the window system's physical pixels after restorePlacement() placed it
+/// as `placed`, so it comes back at exactly the size and place it had, not
+/// the logical geometry's rounding of them (881 px for 880 at 150 %, and a
+/// pixel lower). Only where nothing changed since it was saved: `placed`
+/// is `saved` as it was (not adjusted, not maximised), the screen it was
+/// saved on is there once by its name, at the scale and corner saved, and
+/// `saved.nativeGeometry` is what Qt reports as `saved.geometry` there
+/// (nativeMatchesLogical(): a value an older version left beside a newer
+/// logical one, or a hand-edited one, doesn't). Invalid otherwise, and then
+/// the logical geometry stands. At a whole scaling the result is that
+/// geometry's own pixels: nothing moves.
+QRect exactNativeGeometry(const WindowPlacement &saved, const RestoredPlacement &placed, const Screens &screens);
+
 /// Rule 3 while the player runs: after the monitors changed (one unplugged,
 /// its resolution lowered, the screens rearranged), is the window lost? True
 /// when less than half of `visible` (the window as the user sees it, see
@@ -160,7 +190,8 @@ void savePlacement(QSettings &settings, const WindowPlacement &placement);
 
 /// Reads what savePlacement() wrote. Invalid if the position or size is
 /// missing, not a number or absurd. Unreadable frame margins count as none,
-/// an unreadable maximised flag as not maximised.
+/// an unreadable maximised flag as not maximised, an unreadable native
+/// geometry as unknown.
 WindowPlacement loadPlacement(const QSettings &settings);
 
 } // namespace sizing
