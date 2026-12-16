@@ -12,7 +12,8 @@ engine plays (raw Dirac .drc was one, until 11 December 2026) then fails the
 check instead of reaching people.
 
 generate_clips.py makes these only with --offered (the Linux format check
-does): some need tools besides FFmpeg (sox for AMR, mpcenc for Musepack) that
+does, and the Windows check under Wine, scripts/wine/build-and-test.sh, which
+plays them with the Windows build): some need tools besides FFmpeg (sox for AMR, mpcenc for Musepack) that
 the owner's PC and Mac runs don't have. The same flag fails the run when an
 offered type has no sample here or in the main list and is not named in
 NO_SAMPLE (--check-offered checks only that, without making anything).
@@ -2392,7 +2393,7 @@ def offered(g):
              file_peaks=TONE_PEAKS_MONO, data=lambda: rsd_file(b"PCM ", g.SOUND_SECONDS, tones=((440, 12000),))),
         dict(name="off_qoa", file="off_qoa.qoa", container="Quite OK Audio (.qoa: games, raylib)",
              ac="QOA, 44.1 kHz stereo (encoded here)", channel_peaks=TONE_PEAKS_STEREO,
-             file_peaks=TONE_PEAKS_STEREO, data=lambda: qoa_file(g.SOUND_SECONDS)),
+             file_peaks=TONE_PEAKS_STEREO, file_peaks_decoder="qoa", data=lambda: qoa_file(g.SOUND_SECONDS)),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

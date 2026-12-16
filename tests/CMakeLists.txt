@@ -346,6 +346,13 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME wine_checks_sync_give_up
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_sync_checks_test.py")
         set_tests_properties(wine_checks_sync_give_up PROPERTIES TIMEOUT 90 COST 100)
+        # The Wine check's play phase plays the sample of every other offered
+        # type too (tests/formats/offered_clips.py), each line marked, and
+        # fails a clips folder made without them: its play phase with a
+        # stand-in for the app. Under a second.
+        add_test(NAME wine_checks_offered_types
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/wine_offered_clips_test.py")
+        set_tests_properties(wine_checks_offered_types PROPERTIES TIMEOUT 60)
     endif()
     # The long-playlist soak's verdict (tests/soak/soak.py, run by hand: see
     # tests/soak/README.md): a warm-up that levels off passes; memory, open
@@ -1275,7 +1282,7 @@ endforeach()
 # idle before the timing tests could start (docs/ci.md). A test not named
 # here counts as busy.
 set(vp_light_tests
-    local_build_failure_causes wine_checks_sync_give_up mac_finder_open
+    local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
     generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
