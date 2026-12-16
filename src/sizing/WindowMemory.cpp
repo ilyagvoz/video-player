@@ -203,6 +203,40 @@ RestoredPlacement restorePlacement(const WindowPlacement &savedAtItsScale, const
     return out;
 }
 
+bool nativeMatchesLogical(const QRect &native, const QRect &logical, const Screen &screen)
+{
+    const qreal dpr = screen.devicePixelRatio;
+    if (!(dpr > 0) || !native.isValid() || !logical.isValid())
+        return false;
+    const QPoint origin = screen.geometry.topLeft();
+    const auto roundsTo = [dpr](qreal physical, int logicalValue) {
+        return std::abs(physical / dpr - logicalValue) <= 0.5 + 1e-9;
+    };
+    return roundsTo(native.x() - origin.x(), logical.x() - origin.x())
+        && roundsTo(native.y() - origin.y(), logical.y() - origin.y())
+        && roundsTo(native.width(), logical.width()) && roundsTo(native.height(), logical.height());
+}
+
+QRect exactNativeGeometry(const WindowPlacement &saved, const RestoredPlacement &placed, const Screens &screens)
+{
+    if (!saved.isValid() || !saved.nativeGeometry.isValid() || placed.adjusted || placed.maximized
+        || placed.geometry != saved.geometry || saved.screenName.isEmpty() || !(saved.scale > 0))
+        return QRect();
+    const Screen *screen = nullptr;
+    for (const Screen &s : screens) {
+        if (s.name != saved.screenName)
+            continue;
+        if (screen)
+            return QRect();   // two screens of that name: which one is unknown
+        screen = &s;
+    }
+    if (!screen || !qFuzzyCompare(screen->devicePixelRatio, saved.scale)
+        || (saved.hasScreenOrigin && screen->geometry.topLeft() != saved.screenOrigin)
+        || !nativeMatchesLogical(saved.nativeGeometry, saved.geometry, *screen))
+        return QRect();
+    return saved.nativeGeometry;
+}
+
 bool isWindowLost(const QRect &visible, int titleBarHeight, const Screens &screens)
 {
     if (screens.isEmpty() || visible.isEmpty())
@@ -295,6 +329,15 @@ void savePlacement(QSettings &settings, const WindowPlacement &placement)
         settings.remove(key("screenX"));
         settings.remove(key("screenY"));
     }
+    if (placement.nativeGeometry.isValid()) {
+        settings.setValue(key("nativeX"), placement.nativeGeometry.x());
+        settings.setValue(key("nativeY"), placement.nativeGeometry.y());
+        settings.setValue(key("nativeWidth"), placement.nativeGeometry.width());
+        settings.setValue(key("nativeHeight"), placement.nativeGeometry.height());
+    } else {
+        for (const char *name : {"nativeX", "nativeY", "nativeWidth", "nativeHeight"})
+            settings.remove(key(name));
+    }
 }
 
 WindowPlacement loadPlacement(const QSettings &settings)
@@ -335,6 +378,13 @@ WindowPlacement loadPlacement(const QSettings &settings)
         p.screenOrigin = QPoint(sx, sy);
         p.hasScreenOrigin = true;
     }
+    // And the physical pixels: all four, or unknown.
+    int nx = 0, ny = 0, nw = 0, nh = 0;
+    if (readInt(settings, "nativeX", -kMaxCoordinate, kMaxCoordinate, &nx)
+        && readInt(settings, "nativeY", -kMaxCoordinate, kMaxCoordinate, &ny)
+        && readInt(settings, "nativeWidth", 1, kMaxSize, &nw)
+        && readInt(settings, "nativeHeight", 1, kMaxSize, &nh))
+        p.nativeGeometry = QRect(nx, ny, nw, nh);
     return p;
 }
 

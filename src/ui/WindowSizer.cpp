@@ -1,4 +1,5 @@
 #include "WindowSizer.h"
+#include "sizing/NativePixels.h"
 
 #include "player/MpvPlayer.h"
 #include "player/PictureTrim.h"
@@ -404,8 +405,11 @@ void WindowSizer::restore()
     const sizing::WindowPlacement saved = sizing::loadPlacement(settings);
     if (saved.isValid())
         m_margins = saved.frameMargins;   // until the real frame can be measured
-    const sizing::RestoredPlacement placed = sizing::restorePlacement(
-        saved, sizing::currentScreens(), kDefaultSize, ownMinimum());
+    const sizing::Screens screens = sizing::currentScreens();
+    const sizing::RestoredPlacement placed = sizing::restorePlacement(saved, screens, kDefaultSize, ownMinimum());
+    // At a fractional scaling the logical geometry is the saved physical
+    // one rounded: showRestored() gives the window those pixels exactly.
+    m_restoredNative = sizing::exactNativeGeometry(saved, placed, screens);
     // A fitted size comes back as it was, also where it lies on other steps
     // than the default ones (alignSizeSteps()).
     alignSizeSteps(placed.geometry.isValid() ? placed.geometry.size() : kDefaultSize);
@@ -467,17 +471,65 @@ void WindowSizer::fitAhead(const QSize &video)
     // Rule 4, as the automatic Fit would have done.
     m_keepSaved = false;
     QSettings settings;
-    sizing::savePlacement(settings, sizing::placementAfterFit(fit));
+    sizing::savePlacement(settings, withNativePixels(sizing::placementAfterFit(fit)));
     emit fitted();
     updateCanUndoFit();
 }
 
 void WindowSizer::showRestored()
 {
-    if (m_restoredMaximized)
+    if (m_restoredMaximized) {
         m_window->showMaximized();
-    else
-        m_window->show();
+        return;
+    }
+    m_window->show();
+    // Rule 3 at a fractional scaling: Qt placed the window at the logical
+    // geometry, which can be a pixel off the physical one saved (880 px at
+    // 150 % is 586.67 logical pixels, saved as 587, which Qt makes 881):
+    // the window gets the saved pixels, before its first picture is drawn.
+    const QRect exact = std::exchange(m_restoredNative, QRect());
+    if (!exact.isValid() || !isNormal() || m_window->geometry() != m_restoredGeometry)
+        return;
+    QRect now;
+    if (!sizing::native::windowClientPixels(m_window->winId(), &now) || now == exact)
+        return;
+    if (sizing::native::setWindowClientPixels(m_window->winId(), exact))
+        qInfo("Window: placed at the physical pixels it was left at, %d,%d %dx%d (Qt's rounding of its logical "
+              "geometry made %d,%d %dx%d)",
+              exact.x(), exact.y(), exact.width(), exact.height(), now.x(), now.y(), now.width(), now.height());
+}
+
+QRect WindowSizer::nativeClientFor(const QRect &logical) const
+{
+#ifdef Q_OS_WIN
+    const QScreen *screen = m_window->screen();
+    QRect native;
+    if (!m_window->isVisible() || !isNormal() || !screen
+        || !sizing::native::windowClientPixels(m_window->winId(), &native))
+        return QRect();
+    return sizing::nativeMatchesLogical(native, logical, sizing::screenFromQt(*screen)) ? native : QRect();
+#else
+    // macOS scales by whole ratios, where the logical geometry is exact;
+    // on Linux the app does not ask the window system.
+    Q_UNUSED(logical);
+    return QRect();
+#endif
+}
+
+sizing::WindowPlacement WindowSizer::withNativePixels(sizing::WindowPlacement p) const
+{
+    p.nativeGeometry = QRect();
+    if (!p.isValid())
+        return p;
+    if (isNormal() && m_window->geometry() == p.geometry) {
+        p.nativeGeometry = nativeClientFor(p.geometry);
+    } else if (const QScreen *screen = m_window->screen(); screen && m_lastNormalNative.isValid()) {
+        // Maximised or full screen: its normal geometry, if that is still
+        // the one the physical pixels were read for.
+        if (sizing::nativeMatchesLogical(m_lastNormalNative, p.geometry, sizing::screenFromQt(*screen)))
+            p.nativeGeometry = m_lastNormalNative;
+    }
+    return p;
 }
 
 QMargins WindowSizer::measuredMargins() const
@@ -604,6 +656,9 @@ void WindowSizer::save()
     }
     if (!p.isValid())
         return;
+    p = withNativePixels(p);
+    if (isNormal())
+        m_lastNormalNative = p.nativeGeometry;
     if (m_keepSaved) {
         // Still where restore() put it: what was saved stands. A pixel or
         // two of slack for a window manager that rounds the size to its own
@@ -830,6 +885,9 @@ void WindowSizer::fit()
         m_beforeButtonFit.normal = m_window->normalGeometry();
         m_beforeButtonFit.maximized =
             m_window->isFullScreen() ? m_maximizedBeforeFullScreen : m_window->isMaximized();
+        sizing::WindowPlacement here;
+        here.geometry = m_beforeButtonFit.normal;
+        m_beforeButtonFit.native = withNativePixels(here).nativeGeometry;
     }
     m_buttonFitOnItsWay = true;
     fitVideo(true);
@@ -902,8 +960,20 @@ void WindowSizer::undoFit()
           before.maximized ? ", maximised" : "", back != before.normal ? " (placed on a screen)" : "");
     alignSizeSteps(back.size());
     m_window->setGeometry(back);
-    if (before.maximized)
+    if (before.maximized) {
         m_window->showMaximized();
+    } else if (back == before.normal && before.native.isValid() && isNormal()) {
+        // At a fractional scaling, the person's own pixels, not Qt's
+        // rounding of the logical geometry (as showRestored()). Only while
+        // they are still that geometry's, on the screen the window is on
+        // now: after a change of scaling or a move of the screens since the
+        // Fit, they are another size or place, and Qt's stands.
+        const QScreen *screen = m_window->screen();
+        QRect now;
+        if (screen && sizing::nativeMatchesLogical(before.native, back, sizing::screenFromQt(*screen))
+            && sizing::native::windowClientPixels(m_window->winId(), &now) && now != before.native)
+            sizing::native::setWindowClientPixels(m_window->winId(), before.native);
+    }
     // Rule 3: that is the remembered placement again (the move and resize
     // save it too, once the window keeps still).
     m_keepSaved = false;
@@ -1318,7 +1388,7 @@ bool WindowSizer::applyFit(bool afterStateChange)
     // that follow save the window's actual geometry again.)
     m_keepSaved = false;
     QSettings settings;
-    sizing::savePlacement(settings, sizing::placementAfterFit(fit));
+    sizing::savePlacement(settings, withNativePixels(sizing::placementAfterFit(fit)));
     if (afterStateChange)
         m_verifyTimer.start();
     emit fitted();
