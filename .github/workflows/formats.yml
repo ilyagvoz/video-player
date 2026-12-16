@@ -82,6 +82,13 @@ jobs:
       # program missed the compiler cache on every run. A fixed date makes
       # that code the same from run to run.
       QT_RCC_SOURCE_DATE_OVERRIDE: '1'
+      # ccache's depend mode: it takes the headers a file uses from the
+      # compiler's own list of them (-MD), instead of running the
+      # preprocessor once more for every file to find them. With an empty
+      # cache that extra preprocessor run cost about 22 CPU-s of the app's
+      # 146 (Ubuntu 26.04 in Docker, 4 cores, 16 December 2026); a full
+      # cache hits as before (58 of 58 files).
+      CCACHE_DEPEND: '1'
     steps:
       # The job's own clock, for the last step's stop time (below): lanes
       # that hang then fail with their logs, before the job's cap.
@@ -155,14 +162,16 @@ jobs:
       # (every clip made, every file compiled), to prove that it still ends
       # in time. Both went to v2 on 16 December 2026 for that proof, and to
       # v3 and v4 the same day for file types batch 10's (before and after
-      # its lanes went from 10 to 14).
+      # its lanes went from 10 to 14), and to v5 for the trims to that start
+      # (VP8 clips on one thread, ccache's depend mode, the build's order:
+      # see the step that makes the clips and builds the app).
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-formats-u2604-release-v4-${{ github.sha }}
-          restore-keys: ccache-formats-u2604-release-v4-
+          key: ccache-formats-u2604-release-v5-${{ github.sha }}
+          restore-keys: ccache-formats-u2604-release-v5-
 
       # The clips as an earlier run made them. They are made only from what
       # the key names: the two scripts that make them, the ready-made
@@ -179,12 +188,23 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v4-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
+          key: format-clips-v5-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
       # unless they came from the cache above; the step fails if either
       # fails.
+      #
+      # With both caches empty this step is the whole of the slow start.
+      # CMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF lets the moc of vp_core and vp_ui
+      # (and so MpvPlayer.cpp, MainWindow.cpp and the rest of the window)
+      # start without waiting for every file of vp_core_parts to compile:
+      # what moc reads is in the source tree, nothing that vp_core_parts
+      # makes. Together with ccache's depend mode (env, above) and the VP8
+      # clips made on one thread (generate_clips.py, X264), this step with
+      # both caches empty took 51.2-52.2 s in Ubuntu 26.04 Docker on 4 cores
+      # (four runs), against 58.5-64.1 s before (four runs), 16 December
+      # 2026. GitHub's runner takes about twice as long for it.
       - name: Generate clips and build the app
         env:
           CLIPS_CACHED: ${{ steps.clips.outputs.cache-hit }}
@@ -197,7 +217,8 @@ jobs:
             gen=$!
           fi
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVP_BUILD_TESTS=OFF \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF
           cmake --build build --target VideoPlayer
           rc=0
           if [ -n "$gen" ]; then wait "$gen" || rc=$?; fi

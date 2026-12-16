@@ -386,6 +386,12 @@ def written_an_hour_ago(out, tmp):
     os.utime(out, (then, then))
 
 
+# VP8 (libvpx) is encoded on one thread ("-threads", "1", here and in
+# offered_clips.py). Its encoder threads wait for each other by spinning:
+# with the clips made four at a time beside the app's compile, as the format
+# check does, webm_vp8_vorbis took 5.0 CPU-s instead of 0.2, and the five
+# VP8 clips 11.1 CPU-s instead of 0.5 (Ubuntu 26.04, 4 cores, 16 December
+# 2026). The bitstream is VP8 either way; one thread is as fast alone.
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p"]
 X265 = ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "34", "-x265-params", "log-level=error"]
 AAC = ["-c:a", "aac", "-b:a", "64k"]
@@ -425,7 +431,7 @@ CLIPS = [
     dict(name="mkv_hevc_ac3", file="mkv_hevc_ac3.mkv", container="Matroska MKV", vc="HEVC (H.265)", ac="Dolby Digital AC-3 5.1",
          size=(640, 360), args=vsrc(640, 360) + asrc(layout="5.1") + X265 + ["-c:a", "ac3", "-b:a", "192k"]),
     dict(name="webm_vp8_vorbis", file="webm_vp8_vorbis.webm", container="WebM", vc="VP8", ac="Vorbis",
-         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k", "-c:a", "libvorbis", "-q:a", "2"]),
+         size=(640, 360), args=vsrc(640, 360) + asrc() + ["-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-threads", "1", "-b:v", "300k", "-c:a", "libvorbis", "-q:a", "2"]),
     dict(name="webm_vp9_opus_odd", file="webm_vp9_opus_odd.webm", container="WebM", vc="VP9, odd size 333x187", ac="Opus",
          size=(333, 187), args=vsrc(334, 188) + asrc() + ["-vf", "scale=333:187","-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "200k", "-c:a", "libopus", "-b:a", "48k"]),
     dict(name="avi_mpeg4_mp3", file="avi_mpeg4_mp3.avi", container="AVI", vc="MPEG-4 Part 2 (XviD tag)", ac="MP3",
@@ -1154,7 +1160,7 @@ CLIPS = [
     dict(name="webm_mediarecorder", dur=1.0, file="webm_mediarecorder.webm", container="WebM as a browser records it (no length, no index)",
          vc="VP8", ac="Opus",
          size=(640, 360), args=vsrc(640, 360, rate=30, dur=1.0) + asrc(dur=1.0) + [
-             "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
+             "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8", "-threads", "1", "-b:v", "300k",
              "-c:a", "libopus", "-b:a", "48k", "-f", "webm", "-live", "1"]),
     # Anime and film downloads with two languages: the first sound track
     # (Japanese) is not the default one, the second (English) is
