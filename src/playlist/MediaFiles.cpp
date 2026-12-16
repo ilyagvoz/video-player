@@ -62,6 +62,11 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // MythTV and NuppelVideo recordings (.nuv), raw H.264 under its
         // codec's own name (.avc)
         "ser", "nuv", "avc",
+        // games' film scenes: RAD's Smacker (.smk), Nintendo GameCube and
+        // Wii (.thp), Sega Saturn's FILM (.cpk); Topfield's and other video
+        // recorders' recordings (.rec: MPEG-TS); raw H.266 / VVC under its
+        // names
+        "smk", "thp", "cpk", "rec", "266", "vvc", "h266",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -127,6 +132,11 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Velvet Studio (.ams), SoundFX (.sfx), SoundTracker Pro II (.stp),
         // Digital Tracker (.dtm), Disorder Tracker 2 (.plm)
         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
+        // cheap dictaphones' and MP3 players' voice recordings (.act: G.729);
+        // raw AAC under the name Windows gives it (.adt); more trackers: Real
+        // Tracker 2 (.rtm), DSMI's AMF (.amf: DOS games), Future Composer
+        // (.fc, .fc13, .fc14, .smod: Amiga), Symphonie (.symmod: Amiga)
+        "act", "adt", "rtm", "amf", "fc", "fc13", "fc14", "smod", "symmod",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -191,16 +201,20 @@ QString baseName(const QString &path);
 // patterns), .rso (Nintendo's game modules), .ads (Ada's package specs),
 // the trackers' .med, .psm, .j2b, .dmf, .mt2, .mdl, .ams, .sfx, .stp,
 // .dtm and .plm (3D models, CAD parts, terrain models, game data and
-// other trackers' songs the engines don't read), and .msbc (a capture
-// with its radio framing): there a file is media only where its first
-// bytes say so. A folder's or neighbour's file under such a name is
+// other trackers' songs the engines don't read), .msbc (a capture
+// with its radio framing), .act (Photoshop's colour tables), .adt
+// (Advantage Database tables), .rec (countless programs' recordings and
+// records), .cpk (CRI's game archives), .amf (3D printers' Additive
+// Manufacturing Format), .fc (SELinux's file contexts, among others) and
+// .smod (Fortran's submodules): there a file is media only
+// where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
 {
     static const QSet<QString> &set = *new QSet<QString>{"dif", "stm", "skm", "ts",  "mts", "mod", "mpp", "msf", "ser", "imf",
                                                          "ice", "dsm", "wsd", "sf",  "sbc", "msbc", "rsd", "pvf", "rso",
                                                          "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
-                                                         "dtm", "plm"};   // never destroyed, as above
+                                                         "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod"};   // never destroyed, as above
     return set;
 }
 

@@ -334,7 +334,13 @@ modems' PVF (".pvf"), Nintendo's game modules and Lego Mindstorms' sound
 eleven trackers' songs against 3D models (".mdl": Quake, Half-Life,
 Simulink), STEP CAD parts (".stp"), terrain models (".dtm"),
 self-extracting archives' modules (".sfx"), DefleMask's songs (".dmf")
-and the like (".med", ".psm", ".j2b", ".mt2", ".ams", ".plm"). There a folder's file is listed only where its first bytes are
+and the like (".med", ".psm", ".j2b", ".mt2", ".ams", ".plm"), Photoshop's
+colour tables and dictaphones' ACT (".act"), Advantage Database's tables
+and raw AAC (".adt"), countless programs' records and video recorders'
+recordings (".rec"), CRI's game archives and Sega FILM (".cpk"), 3D
+printers' models and DSMI's tracker music (".amf"), SELinux's file
+contexts, Fortran's submodules and Future Composer's songs (".fc",
+".smod"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB

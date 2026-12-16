@@ -140,6 +140,10 @@ ENGINES_CANT_PLAY = {}
 # is flagged corrupt there and on 8.0.1, and played whole all the same).
 # The seventh group, on 16 December 2026, the same three ways (PlayStation
 # 2's .ads, ATRAC3's .at3, DTS-HD's .dtsma, eleven more trackers).
+# The eleventh group, on 16 December 2026, the same three ways: games' cut
+# scenes (Bink, Smacker, GameCube's THP, Sega FILM), recorders' .rec, raw
+# H.266, TAK and Monkey's Audio (written byte by byte, so off the list
+# below), dictaphones' ACT, raw AAC as .adt and four more trackers.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -155,6 +159,7 @@ PLAYED_ON_BOTH = set("""
     ser nuv avc brstm bfstm bcstm vag ss2 msf xwm xwma aud dss sds omg digi dbm gdm
     pt36 st26 ice dsm imf wsd dfpwm rso sbc msbc 722 sf nist pvf rsd qoa
     ads at3 dtsma med psm j2b dmf mt2 mdl ams sfx stp dtm plm
+    bik smk thp cpk rec 266 vvc h266 tak ape act adt rtm amf fc fc13 fc14 smod symmod
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both
@@ -163,10 +168,7 @@ PLAYED_ON_BOTH = set("""
 # had a sample in the Linux format check since 14 December 2026 (written
 # bit by bit: tests/formats/offered_clips.py), not yet played on both.
 DECODER_BY_NAME = {
-    "ape": "Monkey's Audio",
-    "bik": "Bink video",
     "shn": "Shorten",
-    "tak": "TAK",
 }
 
 # Families of types: claiming one claims every type macOS counts in it,

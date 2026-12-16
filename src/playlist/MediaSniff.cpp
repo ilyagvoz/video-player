@@ -276,7 +276,8 @@ bool looksLikeOtherAppsHead(const QByteArray &head)
 bool isProvedByItsHead(const QString &suffix)
 {
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
-                                        "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm"};
+                                        "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
+                                        "act", "adt", "rec", "cpk", "amf", "fc", "smod"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -374,6 +375,50 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // Disorder Tracker 2 (Load_plm.cpp): "PLM\x1a".
     if (suffix == QLatin1String("plm"))
         return at(head, 0, "PLM\x1a");
+    // ACT voice recordings (FFmpeg's act.c): a RIFF WAVE with a 16-byte
+    // "fmt " chunk, zeros from byte 44 to 255, 0x84 at 256 and zeros from
+    // 264 to 511. Photoshop's colour tables are 768 or 772 bytes of colours.
+    if (suffix == QLatin1String("act")) {
+        if (head.size() < 512 || !at(head, 0, "RIFF") || !at(head, 8, "WAVE") || !at(head, 16, "\x10\0\0\0", 4)
+            || byte(head, 256) != 0x84)
+            return false;
+        for (int i = 44; i < 512; ++i) {
+            if ((i < 256 || i >= 264) && byte(head, i) != 0)
+                return false;
+        }
+        return true;
+    }
+    // Raw AAC (ADTS) as Windows names it: an ADTS frame's sync (12 one
+    // bits, layer 0), or an ID3 tag before it. Advantage Database's tables
+    // start with their header.
+    if (suffix == QLatin1String("adt"))
+        return at(head, 0, "ID3") || (byte(head, 0) == 0xff && (byte(head, 1) & 0xf6) == 0xf0);
+    // Video recorders' .rec: Topfield's header ("TFrc", a zero at byte 6,
+    // as VLC's ts.c checks), or an MPEG transport stream from its first
+    // byte, in 188-byte packets or 192-byte ones (a time stamp before each).
+    if (suffix == QLatin1String("rec")) {
+        if (at(head, 0, "TFrc") && head.size() > 6 && byte(head, 6) == 0)
+            return true;
+        return (byte(head, 0) == 0x47 && byte(head, 188) == 0x47 && byte(head, 376) == 0x47)
+               || (byte(head, 4) == 0x47 && byte(head, 196) == 0x47 && byte(head, 388) == 0x47);
+    }
+    // Sega FILM (FFmpeg's segafilm.c): "FILM", then "FDSC" where its header
+    // says. CRI's game archives start "CPK ".
+    if (suffix == QLatin1String("cpk"))
+        return at(head, 0, "FILM") && head.size() >= 20 && at(head, 16, "FDSC");
+    // DSMI's AMF (libopenmpt's Load_amf.cpp): "AMF" and a version (1, or 8
+    // to 14), its "DMF" form (10 to 14), or ASYLUM's. 3D printers' AMF is
+    // XML, or a zip of it.
+    if (suffix == QLatin1String("amf")) {
+        const int version = byte(head, 3);
+        return (at(head, 0, "AMF") && (version == 1 || (version >= 8 && version <= 14)))
+               || (at(head, 0, "DMF") && version >= 10 && version <= 14) || at(head, 0, "ASYLUM Music Format V1.0");
+    }
+    // Future Composer (libopenmpt's Load_fc.cpp): "SMOD" (1.0 to 1.3) or
+    // "FC14". Fortran's submodules are gzip files; SELinux's file contexts
+    // are text.
+    if (suffix == QLatin1String("fc") || suffix == QLatin1String("smod"))
+        return at(head, 0, "SMOD") || at(head, 0, "FC14");
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
