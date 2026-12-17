@@ -791,16 +791,39 @@ def play_one(a, exe, clip, clips_dir, outdir):
             r["problems"].append("no picture of the window taken while it played" + why)
         elif picture["nonblack"] < 0.25 or picture["stddev"] < 8:
             r["problems"].append(f"window shows a black or flat picture ({picture})")
-    if clip.get("control") == "black":
-        # the app must play it normally: only the picture check may object
-        r["passed"] = bool(r["problems"]) and all("black or flat" in x for x in r["problems"])
-        return r
-    if clip.get("control") == "silent":
-        # it plays to its end, decoded: only its sound's level may object
-        r["passed"] = bool(r["problems"]) and all("is silent" in x for x in r["problems"])
+    if clip.get("control"):
+        r["passed"] = control_caught(clip["control"], r["problems"])
+        if not r["passed"]:
+            r["problems"].insert(0, f"control did not fail as expected ({clip['control']})")
         return r
     r["passed"] = not r["problems"]
     return r
+
+
+# What must be the only problems found with each control this check plays
+# (play_one; "unplayable" is judged by its exit code alone). A control
+# passes when it fails, and for that reason only, as the Linux format check
+# counts its controls (tests/formats/play_clips.py).
+CONTROL_PROBLEMS = {
+    # the app must play it normally: only the picture check may object
+    "black": lambda p: "black or flat" in p,
+    # it plays to its end, decoded: only its sound's level may object
+    "silent": lambda p: "is silent" in p,
+    # a song cut off short of the 75% bar, its header stating the whole
+    # length (generate_clips.py, CUT_SONGS): it plays to its cut, loud, and
+    # only the sound's length may object (sound_problems), as on Linux,
+    # where the sound decoded in all must catch it ("its sound ran out at")
+    "ran_out": lambda p: p.startswith("only ") and " s of sound played, less than " in p,
+}
+
+
+def control_caught(control, problems):
+    """Whether a control failed as it must: some problem was found, and
+    every one is the kind CONTROL_PROBLEMS names for it. A control this
+    check has no rule for never counts as caught, so it can't pass by
+    playing cleanly."""
+    rule = CONTROL_PROBLEMS.get(control)
+    return bool(rule) and bool(problems) and all(rule(p) for p in problems)
 
 
 # A damaged or unplayable file must be refused within this many seconds: the
