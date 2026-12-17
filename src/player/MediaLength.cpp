@@ -421,14 +421,22 @@ std::optional<AviCount> countAvi(const QString &path, const std::function<bool()
     auto is = [](const uchar *p, const char *id) { return std::memcmp(p, id, 4) == 0; };
 
     const uchar *head = at(0, 12);
-    if (!head || !is(head, "RIFF") || !is(head + 8, "AVI "))
+    if (!head || !is(head, "RIFF") || !(is(head + 8, "AVI ") || is(head + 8, "AMV ")))
         return std::nullopt;
+    // AMV (cheap MP4 players' films): AVI's layout with every size but the
+    // chunks' left 0, the main header named `amvh` (its first field the
+    // same: microseconds a frame), the streams' headers empty (the video is
+    // stream 0), and no padding after a chunk of an odd size. FFmpeg states
+    // no length for it, and mpv's is how far it has read: a 24 s film showed
+    // 1.3 s as it opened, and Right went 1.4 s (the seek sweep on main,
+    // 17 December 2026).
+    const bool amv = is(head + 8, "AMV ");
 
     // Walk the chunks in order, stepping into every list (the header's,
     // each stream's, `movi`, later `AVIX` parts of a big file): a list's own
     // size is often wrong in such a file (0xFFFFFFFF here), a chunk's is not.
     int stream = -1;        // the stream whose `strl` list this is
-    int video = -1;         // the first video stream
+    int video = amv ? 0 : -1;   // the first video stream
     quint32 scale = 0, rate = 0;
     quint32 microSecPerFrame = 0;
     qint64 frames = 0;
@@ -464,7 +472,7 @@ std::optional<AviCount> countAvi(const QString &path, const std::function<bool()
         // damage or the end of what was written.
         if (!std::all_of(c, c + 4, [](uchar ch) { return ch >= 0x20 && ch <= 0x7E; }))
             break;
-        if (is(c, "avih")) {
+        if (is(c, "avih") || (amv && is(c, "amvh"))) {
             if (const uchar *h = at(pos + 8, 4))
                 microSecPerFrame = u32(h);
         } else if (is(c, "strh")) {
@@ -479,7 +487,7 @@ std::optional<AviCount> countAvi(const QString &path, const std::function<bool()
                    && c[2] == 'd' && (c[3] == 'c' || c[3] == 'b')) {
             ++frames;   // one frame each, empty ones too (a repeated frame)
         }
-        pos += 8 + qint64(chunkBytes) + (chunkBytes & 1);
+        pos += 8 + qint64(chunkBytes) + (amv ? 0 : chunkBytes & 1);
     }
     if (bytes.cutNow())
         return std::nullopt;   // cut shorter meanwhile: no count of anything
@@ -2244,6 +2252,27 @@ bool rawWithNoLength(const QString &format)
     static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
                                      QStringLiteral("obu")};
     return kRaw.contains(format);
+}
+
+bool lengthIsHowFarRead(const QString &format)
+{
+    // Sound with no index or length: Dolby TrueHD and MLP (.thd, .mlp),
+    // aptX and aptX HD, SBC and mSBC (Bluetooth captures), AAC in LATM/LOAS,
+    // Sony's MSF and Eurocom's MUSX (game music); and films: MTV and LVF
+    // (cheap players' and recorders'), TechnoTrend's PVA, TiVo's .ty,
+    // Autodesk's FLIC. 24 s samples showed 0.6 to 1.5 s as they opened and
+    // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
+    // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
+    // FFmpeg 8.0.1, the seek sweep on main, 17 December 2026). With the
+    // estimate every skip landed. Not Adobe's Filmstrip (.flm), the same so
+    // far: a skip past what mpv had read ended it, where cut to that it
+    // lands short.
+    static const QStringList kRead = {
+        QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
+        QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
+        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva"),  QStringLiteral("ty"),
+        QStringLiteral("flic")};
+    return kRead.contains(format);
 }
 
 bool implausibleVideoLength(double seconds, qint64 bytes)

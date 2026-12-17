@@ -140,6 +140,13 @@ STRANGERS = {
     "Lead synth.fst": b"FLhd" + struct.pack("<IHHH", 6, 0x10, 1, 96) + b"FLdt" + struct.pack("<I", 1500) + bytes(1500),
     # An IBM Spectrum LSF job script (.lsf).
     "render.lsf": b"#!/bin/bash\n#BSUB -J render\n#BSUB -n 4\n#BSUB -o render.%J.out\n\n./render --frames 1-240\n",
+    # A PostScript page (.ps) and an Encapsulated PostScript picture with
+    # its binary header (C5 D0 D3 C6) under the same name; a Windows Media
+    # Photo picture (.wmp: JPEG XR, "II" BC 01).
+    "Poster.ps": b"%!PS-Adobe-3.0\n%%Pages: 1\n%%EndComments\n/Helvetica findfont 24 scalefont setfont\n"
+                 b"72 720 moveto (Hello) show showpage\n%%EOF\n",
+    "Logo.ps": bytes.fromhex("c5d0d3c6") + struct.pack("<IIIIII", 30, 200, 0, 0, 0, 0) + b"\xff\xff" + bytes(200),
+    "Snapshot.wmp": b"II\xbc\x01" + struct.pack("<I", 8) + bytes(400),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
