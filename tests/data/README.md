@@ -351,6 +351,11 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" -frames:v 1 \
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=1" -frames:v 1 \
        -c:v mjpeg -q:v 31 -pix_fmt yuvj420p -f mjpeg jpeg_64x36.mjpeg
 
+# Flash Video, Sorenson Spark (FLV1), 0.5 s, no sound: 6 KB (tst_mixed_folder
+# copies it under JavaFX's name, .fxm, with each FLV header version)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=0.5" \
+       -c:v flv -q:v 10 -an -f flv flv_160x90.flv
+
 # Raw Dirac / VC-2, 30 pictures at 30 a second (1 s), no container: FFmpeg
 # stamps its pictures with wrong times, so the app plays it at its header's
 # rate (tst_player)
@@ -367,6 +372,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_30s_sound_apart.mp4 | clip_30s_sound.mp4 with its video stored whole before its sound (`make_mp4_apart.py`) |
 | clip_30s_sound_late.mp4 | clip_30s_sound.mp4 with its video 5 s late, after an empty edit: 35 s |
 | clip_30s_sound_remuxed.mp4 | clip_30s_sound.mkv copied into MP4 by FFmpeg: its video's edit list is an empty edit (46 ms), then the track; 30.046 s |
+| flv_160x90.flv | Flash Video, Sorenson Spark (FLV1) 160x90, 10 fps, 0.5 s, no sound, header version 1 (tst_mixed_folder) |
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |

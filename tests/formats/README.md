@@ -1349,6 +1349,15 @@ the whole check, each broken alone, failed `tst_playlist`; the name's
 places, and the whole check, failed `app_others_files_folder` too, whose
 folder now holds an AY tune.
 
+Later still: the check takes every FLV header version FFmpeg reads, 0 to 4
+(every encoder writes 1; FFmpeg's flvdec.c probe, the same in 6.1, 8.0 and
+its master, refuses 5 and up), and, as that probe does, wants more than 100
+bytes past the data offset within the 10 MB mpv probes (a 109-byte file of
+header and padding FFmpeg refuses, a 110-byte one it opens). `tst_mixed_folder`
+plays a folder of a 0.5 s FLV under .fxm with versions 0 to 4, skipping an AY
+tune and version 5; with the old check it listed version 1 alone. Each part
+of the check, broken alone, failed `tst_playlist`.
+
 Not taken from those lists: .dat (SMPlayer's and Kodi's: a Video CD's
 track is looked inside already, not offered by name, above); .aob (DVD-Audio:
 FFmpeg reads its MLP, but takes its plain PCM for MLP); .mxg (MxPEG: FFmpeg's
