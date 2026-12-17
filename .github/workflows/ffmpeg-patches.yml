@@ -1,0 +1,62 @@
+name: FFmpeg patches
+
+# Proves Video Player's own fixes to FFmpeg (packaging/ffmpeg-patches),
+# which the Mac's libmpv build applies to its FFmpeg, on the same FFmpeg:
+# the version and SHA-256 that packaging/macos/build-libmpv.sh pins, patched
+# by the same script. tests/ffmpeg-patches/check.sh builds the parts of it
+# the check uses, then for each patch shows that it fixes what it says, and
+# that the fault comes back with the patch taken out (only the patched file
+# is built again). Today: Dahua .dav exports, whose skips ahead past what was
+# read put the sound 65.5 s late without the patch.
+#
+# Runs only when the patches, their check or the Mac's FFmpeg pin change.
+# Measured on a 4-core machine: about 20 s for the whole check (FFmpeg's
+# source 6 s, configure 5 s, build 8 s, the two runs under 1 s each).
+#
+# Linux only, one job (GitHub bills each job rounded up to a whole minute),
+# within the owner's rule of "never more than 4-5 minutes total per workflow
+# run across all jobs": timeout-minutes 5, and the last step says how much
+# of that was left ("room").
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/ffmpeg-patches/**'
+      - 'tests/ffmpeg-patches/**'
+      - 'packaging/macos/build-libmpv.sh'
+      - '.github/workflows/ffmpeg-patches.yml'
+  pull_request:
+    paths:
+      - 'packaging/ffmpeg-patches/**'
+      - 'tests/ffmpeg-patches/**'
+      - 'packaging/macos/build-libmpv.sh'
+      - '.github/workflows/ffmpeg-patches.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ffmpeg-patches-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: FFmpeg patches fix what they say (FFmpeg as the Mac's)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the job's clock
+        run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+
+      - name: Build FFmpeg with and without the patches, skip through a .dav export
+        run: bash tests/ffmpeg-patches/check.sh "$RUNNER_TEMP/ffmpeg-patches"
+
+      - name: Time used
+        if: always()
+        run: |
+          used=$(( $(date +%s) - VP_JOB_START ))
+          echo "This job took $used s of its 300: room $((300 - used)) s."

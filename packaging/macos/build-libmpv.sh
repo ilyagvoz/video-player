@@ -19,6 +19,7 @@
 # files in <out>/<arch>/.stamps), so CI can cache <out> and resume.
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$PWD/deps/macos"
 MIN_MACOS="13.0"
 ARCHS=()
@@ -221,10 +222,16 @@ build_libopenmpt() {   # tracker music (.mod, .xm, .it, .s3m); FFmpeg has no rea
 }
 
 build_ffmpeg() {
-    local id; id="$(recipe "ffmpeg-$FFMPEG_VER-2" dav1d libopenmpt)"
+    # Video Player's own fixes to FFmpeg (packaging/ffmpeg-patches: what each
+    # fixes and where it comes from), applied by the same script as the Linux
+    # check of them (tests/ffmpeg-patches/check.sh). Their hash is part of the
+    # recipe id, so a changed patch rebuilds FFmpeg and libmpv.
+    local patches="$HERE/../ffmpeg-patches"
+    local id; id="$(recipe "ffmpeg-$FFMPEG_VER-2-patches-$(bash "$patches/apply.sh" --id)" dav1d libopenmpt)"
     stamp_ok ffmpeg "$id" && return 0
     fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VER.tar.xz" "ffmpeg-$FFMPEG_VER.tar.xz" "$FFMPEG_SHA256"
     unpack "ffmpeg-$FFMPEG_VER.tar.xz" ffmpeg
+    bash "$patches/apply.sh" "$SRC/ffmpeg"
     # FFmpeg's check for libopenmpt links "-lstdc++", which macOS no longer
     # has (Apple's C++ library is libc++), so the check would fail. Drop it:
     # libopenmpt.pc already names libc++ (see build_libopenmpt).
