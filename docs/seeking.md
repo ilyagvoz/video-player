@@ -433,9 +433,13 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
   PVA, TiVo's .ty and Autodesk's FLIC (`tst_player`
   `rawTrueHdSkipsPastWhatIsRead`). AMV films (cheap MP4 players') showed the
-  same; their frames are counted, as an AVI's are. Not yet Adobe's
-  Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
-  as a skip past that ended it.
+  same; their frames are counted, as an AVI's are. Adobe's Filmstrip
+  (.flm) showed it too, and a skip past what was read ended it: FFmpeg's
+  reader loses each picture's time and numbers them from 0 again after a
+  seek, so a skip to 6 s ran on to 12 s, past the end. It is read by
+  mpv's own reader of raw pictures instead, with the layout its footer
+  states (`localstreams::filmstripOf`): its length is whole from the
+  start, and skips land (`tst_player` `filmstripSkipsLand`).
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 
