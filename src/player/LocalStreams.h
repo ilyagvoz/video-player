@@ -96,6 +96,17 @@ struct Route {
     /// (mpv's video-sync=desync): a Vivo film (isVivo()), whose sound has
     /// no times.
     bool picturesOwnClock = false;
+    /// Read by mpv's own reader of raw pictures (its demuxer "rawvideo"),
+    /// not FFmpeg's, with this layout: Adobe's Filmstrip (filmstripOf()),
+    /// whose pictures FFmpeg's reader loses the times of. Invalid (no
+    /// width): read as mpv reads it.
+    struct RawPictures {
+        int width = 0;
+        int height = 0;
+        int rate = 0;              ///< pictures a second
+        qint64 pictureBytes = 0;   ///< from one picture's start to the next's
+        bool isValid() const { return width > 0 && height > 0 && rate > 0 && pictureBytes > 0; }
+    } rawPictures;
 };
 
 /// How much of a file mpv holds with Route::holdAll: up to 512 MiB of what
@@ -282,6 +293,33 @@ bool isVivoFileName(const QString &path);
 /// their own speed, side by side from the start, and the film takes its
 /// length.
 bool isVivo(const QString &path);
+
+/// Whether `path` is named as Adobe's Filmstrip (.flm: Premiere's and After
+/// Effects' strips of pictures).
+bool isFilmstripFileName(const QString &path);
+
+/// The layout of the Filmstrip at `path`, as its 36-byte footer states it
+/// (as FFmpeg's reader reads it, libavformat/filmstripdec.c): "Rand", the
+/// number of pictures, packing 0 (the only one there is), the width and
+/// height, the "leading" (blank rows after each picture) and the pictures
+/// a second. Each picture is width x height RGBA, 4 bytes a pixel, then
+/// its leading rows. Invalid if the file has no such footer, or states a
+/// layout mpv's reader of raw pictures can't take (wider or taller than
+/// 8192, more than 1000 pictures a second, none) or more pictures than it
+/// holds. Reads the file's last 36 bytes.
+///
+/// FFmpeg's reader stamps each picture with its number, but then reads it
+/// into a packet that is cleared first (av_get_packet()), so the time is
+/// lost, and FFmpeg numbers the pictures as they are read, from 0 again
+/// after a seek. mpv's length was then how far it had read (1 s as a 10 s
+/// strip opened), a skip was cut to that, and a skip past it ran to twice
+/// as far: from 1 s, Right (to 6 s) asked for the 90th picture, FFmpeg
+/// went there and called it 0:00, and mpv read on for 90 more, past the
+/// last, and the film ended (FFmpeg 6.1 to 8.0; mpv 0.37 and 0.41, 17
+/// December 2026). mpv's own reader of raw pictures times each by where
+/// it is in the file and seeks by bytes: read by it with this layout
+/// (Route::rawPictures), the length is the strip's, and skips land.
+Route::RawPictures filmstripOf(const QString &path);
 
 /// Whether `path` is named as PlayStation 2 music or sound: .ss2 or .ads,
 /// the names FFmpeg's reader of Sony's "SShd"/"SSbd" streams ("ads") takes.

@@ -481,9 +481,13 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   so that FFmpeg's look at their first chunks can go back to the start;
   their length is read from their first and last chunks' picture times
   (`medialength::countTiVo`; `tst_player` `tiVoSkipsLand`). AMV films (cheap MP4 players') showed the
-  same; their frames are counted, as an AVI's are. Not yet Adobe's
-  Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
-  as a skip past that ended it.
+  same; their frames are counted, as an AVI's are. Adobe's Filmstrip
+  (.flm) showed it too, and a skip past what was read ended it: FFmpeg's
+  reader loses each picture's time and numbers them from 0 again after a
+  seek, so a skip to 6 s ran on to 12 s, past the end. It is read by
+  mpv's own reader of raw pictures instead, with the layout its footer
+  states (`localstreams::filmstripOf`): its length is whole from the
+  start, and skips land (`tst_player` `filmstripSkipsLand`).
   Which of these a file is, the player learns from mpv's answer on its
   format, which comes a moment after mpv has said its length (up to half a
   second on a busy computer). A skip past that length made in between waits
