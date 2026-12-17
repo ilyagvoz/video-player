@@ -486,7 +486,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 - **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator
-  and 3D Studio) are counted the same way. FFmpeg's FLIC reader states no
+  and 3D Studio, and .flic, Media Player Classic's name for either) are
+  counted the same way. FFmpeg's FLIC reader states no
   length and keeps the place of its first picture alone (every later one
   is drawn over the one before), so mpv's length was how far it had read:
   a 30 s film showed 1.04 s as it opened (mpv 0.41 with FFmpeg 8.0.1, and

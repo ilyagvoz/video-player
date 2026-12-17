@@ -1379,6 +1379,7 @@ private slots:
                                  // archives', recorders', Blu-ray 3D's and old
                                  // games' video (format check, 16 December 2026)
                                  "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc",
+                                 "Logo.flic",
                                  // planetary cameras', MythTV's and raw H.264
                                  // under its codec's name (16 December 2026)
                                  "Jupiter_2026-12-16.ser", "1051_20261216.nuv", "cam.avc",
