@@ -91,6 +91,9 @@ constexpr int kWaitingForDownloadMessageMs = 60 * 60 * 1000;
 // the rest is left to mpv (missing::findRun(), off the window's thread).
 constexpr int kGoneLookAheadMs = 250;
 const char kVolumeKey[] = "playback/volume";
+// Muted, as last asked: kept over a restart, as the level is (the walk of 17
+// December quit muted and came back to sound).
+const char kMutedKey[] = "playback/muted";
 const char kAutoFitKey[] = "view/autoFit";
 /// Whether the playlist panel was open when the person last opened or
 /// closed it (MainWindow::useAppDefaults(), setPlaylistVisible()).
@@ -320,8 +323,13 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_controls, &ControlBar::seekRequested, this, [this](double seconds, bool exact) {
         if (m_player->isIdle())
             return;
+        const bool playAgain = playsOnFromTheEnd(seconds);
         m_player->seekTo(seconds, exact);
+        if (playAgain)
+            m_player->play();
     });
+    // The wheel over the seek bar: Right or Left, a press a notch.
+    connect(m_controls, &ControlBar::seekStepsRequested, this, [this](int steps) { seekBy(steps * kShortSeek); });
     connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);
     connect(m_controls, &ControlBar::muteClicked, this, &MainWindow::toggleMute);
     connect(m_controls, &ControlBar::fitClicked, this, &MainWindow::fitWindowToVideo);
@@ -444,7 +452,18 @@ MainWindow::MainWindow(QWidget *parent)
         showControls();
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
-    connect(m_player, &MpvPlayer::positionChanged, m_controls, &ControlBar::setPosition);
+    connect(m_player, &MpvPlayer::positionChanged, this, [this](double seconds) {
+        // Whether it waits at its end first: the time then reads as all of
+        // the length, from the first report there on (ControlBar::setAtEnd()).
+        m_controls->setAtEnd(heldAtEnd());
+        m_controls->setPosition(seconds);
+    });
+    // Each change of what heldAtEnd() reads that comes with no new place.
+    const auto showEnd = [this] { m_controls->setAtEnd(heldAtEnd()); };
+    connect(m_player, &MpvPlayer::reachedEnd, this, showEnd);
+    connect(m_player, &MpvPlayer::pausedChanged, this, showEnd);
+    connect(m_player, &MpvPlayer::idleChanged, this, showEnd);
+    connect(m_player, &MpvPlayer::fileLoaded, this, showEnd);
     connect(m_player, &MpvPlayer::seekingChanged, this, [this] {
         m_controls->setSeekable(m_player->canSeek(), m_player->clockRuns());
     });
@@ -523,6 +542,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_comebackVolume = volume > 0 ? volume : kComebackDefault;
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
+    // And muted, if it was when the app last closed.
+    if (QSettings().value(QLatin1String(kMutedKey), false).toBool()) {
+        m_player->setMuted(true);
+        m_controls->setMuted(true);
+        m_actMute->setChecked(true);
+    }
 
     // The size and place the window had last time (the default size on the
     // first start). This window never resizes itself when a file loads; only
@@ -813,7 +838,9 @@ void MainWindow::showKeyboardShortcuts()
     // What the mouse does over the video.
     row(tr("Click the video"), tr("Play/Pause"));
     row(tr("Double-click the video"), tr("Fullscreen"));
-    row(tr("Mouse wheel over the video"), tr("Volume"));
+    // One row for the wheel: the list just fits a 1366x768 screen at 125 %
+    // in one column, and two would be wider than it.
+    row(tr("Mouse wheel"), tr("Volume; over the seek bar, back / forward 5 s"));
     // The playlist's own keys, while it has the keyboard (a click in it,
     // or Tab), from the table that drives them. Its heading row is marked,
     // so a column never ends on it.
@@ -1916,6 +1943,17 @@ void MainWindow::showAddFolderDialog()
         addDropped({folder});
 }
 
+bool MainWindow::playsOnFromTheEnd(double target) const
+{
+    // The list's last file played to its end and waits there, paused on its
+    // last frame by the end, not by the person: a seek back into it plays
+    // from there, as a seek in a playing file goes on playing. (It stayed
+    // paused until Space: the walk of 17 December.) A file paused by the
+    // person and then taken to its end stays paused, as any paused seek
+    // does, also while the hand drags the handle past the end and back.
+    return heldAtEnd() && m_player->playedToEnd() && target < m_player->duration();
+}
+
 bool MainWindow::heldAtEnd() const
 {
     // Within this of the end, paused, Play starts the file again: a seek
@@ -2083,8 +2121,11 @@ void MainWindow::seekBy(double seconds)
     // went on (docs/seeking.md). On ordinary files a seek is done well
     // before the next press, and every press is just exact.
     const bool overtakes = !repeat && m_player->isSeeking();
+    const bool playAgain = seconds < 0 && playsOnFromTheEnd(m_player->position() + seconds);
     m_seekKeyClock.start();
     m_player->seekRelative(seconds, !repeat && !overtakes);
+    if (playAgain)
+        m_player->play();
     if (repeat) {
         m_seekSettleTimer->start();
     } else if (overtakes) {
@@ -2105,6 +2146,7 @@ void MainWindow::setVolumeLevel(double volume)
         m_player->setMuted(false);
         m_controls->setMuted(false);
         m_actMute->setChecked(false);
+        QSettings().setValue(QLatin1String(kMutedKey), false);
     }
     m_player->setVolume(volume);
     m_controls->setVolume(volume);
@@ -2154,6 +2196,7 @@ void MainWindow::toggleMute()
     m_player->setMuted(mute);
     m_controls->setMuted(mute);
     m_actMute->setChecked(mute);
+    QSettings().setValue(QLatin1String(kMutedKey), mute);   // for the next start
     m_controls->showVolume(int(std::lround(m_volume)), mute);
     showControls();
 }

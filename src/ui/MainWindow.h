@@ -544,6 +544,9 @@ private:
     /// The file shown is the last, ended or paused at its very end: Play
     /// starts it again.
     bool heldAtEnd() const;
+    /// A seek to `target` (s) now plays on from there: the list's last file
+    /// played to its end and waits there, and `target` is before its end.
+    bool playsOnFromTheEnd(double target) const;
     /// Files opened are still to come: a folder (or many files) being read,
     /// or files kept until the video surface is ready.
     bool filesStillComing() const { return isReadingFolders() || !m_pending.empty(); }

@@ -3,9 +3,23 @@
 #include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 
+#include <QGuiApplication>
+#include <QHideEvent>
+#include <QLabel>
 #include <QMouseEvent>
+#include <QScreen>
 #include <QStyle>
-#include <QToolTip>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace {
+// Between the tip's bottom and the bar's top.
+constexpr int kTipGap = 4;
+// One notch of an ordinary mouse wheel, in Qt's 1/8 degrees.
+constexpr int kNotch = 120;
+}
 
 SeekSlider::SeekSlider(QWidget *parent)
     : JumpSlider(parent)
@@ -20,6 +34,17 @@ SeekSlider::SeekSlider(QWidget *parent)
     // Playing, the handle moves ten times a second at most, however many
     // frames the video has (JumpSlider).
     setMinRepaintInterval(100);
+    // Another app comes forward with the pointer still on the bar: the tip,
+    // a window of its own, goes, as a tooltip does.
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive)
+            hideTip();
+    });
+}
+
+SeekSlider::~SeekSlider()
+{
+    delete m_tip;   // a window of its own, not a child
 }
 
 void SeekSlider::setSeekable(bool seekable)
@@ -29,6 +54,8 @@ void SeekSlider::setSeekable(bool seekable)
     m_seekable = seekable;
     if (!seekable && isSliderDown())
         setSliderDown(false);
+    if (!seekable)
+        hideTip();
     setToolTip(seekable ? QString() : tr("This file can't be skipped through"));
     // The style sheet draws it by this property (SeekSlider[seekable="false"]).
     setProperty("seekable", seekable);
@@ -59,6 +86,101 @@ void SeekSlider::mouseMoveEvent(QMouseEvent *event)
     }
     if (m_seekable && maximum() > minimum()) {
         const int value = isSliderDown() ? sliderPosition() : valueAt(qRound(event->position().x()));
-        QToolTip::showText(event->globalPosition().toPoint(), ControlBar::formatTime(value / 1000.0), this);
+        showTip(ControlBar::formatTime(value / 1000.0), qRound(event->globalPosition().x()));
     }
+}
+
+void SeekSlider::mouseReleaseEvent(QMouseEvent *event)
+{
+    JumpSlider::mouseReleaseEvent(event);
+    // Let go off the bar (a drag can end anywhere): the tip goes with the
+    // hold. Over it, it shows the time under the pointer again with the
+    // next move.
+    if (!rect().contains(event->position().toPoint()))
+        hideTip();
+}
+
+void SeekSlider::wheelEvent(QWheelEvent *event)
+{
+    // Over the bar the wheel moves through the file, a press of Right or
+    // Left a notch (the window's wheel, over the video and the volume,
+    // still turns the volume: JumpSlider). Away from you is forward, as on
+    // the volume, also with macOS's natural scrolling (Qt turns its sign
+    // round: inverted()). Sideways, as a trackpad or a tilting wheel
+    // scrolls, follows the system's own scrolling, as a page does: to the
+    // right is later. A trackpad's small steps add up to whole ones; a
+    // movement mostly sideways counts sideways only, so a swipe along the
+    // bar doesn't also count its slight up or down.
+    event->accept();   // never the volume over the seek bar
+    // A trackpad's glide after the fingers lift (macOS) is no step: the
+    // film goes as far as the fingers moved it, and stops when they do.
+    if (event->phase() == Qt::ScrollMomentum)
+        return;
+    const QPoint angle = event->angleDelta();
+    int forward = 0;
+    if (std::abs(angle.x()) > std::abs(angle.y()))
+        forward = -angle.x();   // Qt: positive is to the left
+    else
+        forward = event->inverted() ? -angle.y() : angle.y();
+    if (maximum() <= minimum()) {
+        m_wheelAccum = 0;   // nothing loaded: nothing to move through
+        return;
+    }
+    // A change of direction starts afresh, so a turn back counts at once.
+    if ((forward > 0 && m_wheelAccum < 0) || (forward < 0 && m_wheelAccum > 0))
+        m_wheelAccum = 0;
+    m_wheelAccum += forward;
+    const int steps = m_wheelAccum / kNotch;
+    if (steps != 0) {
+        m_wheelAccum -= steps * kNotch;
+        emit wheelSteps(steps);
+    }
+}
+
+void SeekSlider::leaveEvent(QEvent *event)
+{
+    JumpSlider::leaveEvent(event);
+    if (!isSliderDown())
+        hideTip();
+}
+
+void SeekSlider::hideEvent(QHideEvent *event)
+{
+    JumpSlider::hideEvent(event);
+    hideTip();
+}
+
+void SeekSlider::showTip(const QString &text, int x)
+{
+    // Not QToolTip: Qt puts that below the pointer, right over the bar's own
+    // time and the name of what plays (the walk of 17 December). Above the
+    // bar it covers only the picture, as in most players.
+    if (!m_tip) {
+        m_tip = new QLabel(nullptr, Qt::ToolTip | Qt::FramelessWindowHint);
+        m_tip->setObjectName(QStringLiteral("SeekTimeTip"));
+        m_tip->setAttribute(Qt::WA_ShowWithoutActivating);
+        m_tip->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_tip->setTextFormat(Qt::PlainText);
+        m_tip->setAlignment(Qt::AlignCenter);
+        m_tip->setAccessibleName(tr("Time under the pointer"));
+    }
+    m_tip->setText(text);
+    m_tip->adjustSize();
+    const QPoint top = mapToGlobal(QPoint(0, 0));
+    QPoint at(x - m_tip->width() / 2, top.y() - kTipGap - m_tip->height());
+    // Kept on the screen: at its edges the tip slides along, still above.
+    if (const QScreen *screen = this->screen()) {
+        const QRect area = screen->geometry();
+        at.setX(std::clamp(at.x(), area.left(), std::max(area.left(), area.right() + 1 - m_tip->width())));
+        at.setY(std::max(at.y(), area.top()));
+    }
+    m_tip->move(at);
+    if (!m_tip->isVisible())
+        m_tip->show();
+}
+
+void SeekSlider::hideTip()
+{
+    if (m_tip)
+        m_tip->hide();
 }

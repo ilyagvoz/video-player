@@ -39,6 +39,12 @@ public:
     void setPaused(bool paused);
     void setDuration(double seconds);
     void setPosition(double seconds);
+    /// The file has played to its end and waits there, on its last frame
+    /// (MainWindow::heldAtEnd()): the time reads as its whole length and the
+    /// bar is full. mpv's last frame starts a little before the length
+    /// (179.96 s of 180.02), which read "2:59 / 3:00" (the walk of 17
+    /// December). Elsewhere the time counts whole seconds played, as ever.
+    void setAtEnd(bool atEnd);
     /// A file that can't be seeked in (`seekable` false): the seek bar takes
     /// no clicks or drags (SeekSlider::setSeekable()), and a length of 0 is
     /// shown as unknown, "–:––", not as 0:00. `clockRuns` false: the file's
@@ -131,6 +137,9 @@ signals:
     /// Seek to `seconds`; `exact` is false while the handle is dragged (fast
     /// keyframe seeks) and true when it is let go or clicked.
     void seekRequested(double seconds, bool exact);
+    /// The wheel over the seek bar: this many steps forward (back if
+    /// negative), each as far as a press of Right (SeekSlider::wheelSteps()).
+    void seekStepsRequested(int steps);
     /// 0..100, from the volume slider.
     void volumeRequested(double volume);
     void muteClicked();
@@ -233,6 +242,7 @@ private:
     double m_position = 0.0;
     bool m_seekable = true;
     bool m_clockRuns = true;
+    bool m_atEnd = false;         // setAtEnd()
     bool m_seekDragged = false;   // the handle moved since it was grabbed
     double m_volumeLevel = 100.0;
     bool m_muted = false;
