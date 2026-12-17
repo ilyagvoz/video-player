@@ -203,15 +203,27 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
 /// OBU's header and skips the rest, asking `goOn` at each.
 std::optional<double> countAv1Obu(const QString &path, const std::function<bool()> &goOn = {});
 
+/// The length of an Autodesk FLIC animation (.fli, .flc, .flx: FFmpeg's
+/// "flic"), as FFmpeg times it: its frame chunks, counted as FFmpeg's
+/// reader reads them (the header's own count leaves out Animator's "ring"
+/// frame at the end, which FFmpeg plays), each lasting the speed the header
+/// states (1/70 s units in a .fli, ms in a .flc), or as FFmpeg times X-COM's
+/// and Magic Carpet's. Reads each chunk's 6-byte header and skips the
+/// rest, asking `goOn` at each. Nothing if it isn't FLIC as FFmpeg reads it.
+std::optional<double> countFlic(const QString &path, const std::function<bool()> &goOn = {});
+
 /// The count above that fits mpv's file-format for the file: "mpegvideo"
-/// (countMpegVideo()), "m4v", "h261", "h263" or "obu". Nothing for others.
+/// (countMpegVideo()), "m4v", "h261", "h263", "obu" or "flic". Nothing for
+/// others.
 std::optional<double> countRawVideo(const QString &format, const QString &path,
                                     const std::function<bool()> &goOn = {});
 
 /// True for FFmpeg's raw video streams (mpv's file-format) that state no
 /// length and have no times of their own, but that FFmpeg seeks in by
 /// timing their pictures as it reads them: MPEG-4 Part 2 ("m4v"), H.261,
-/// H.263 and AV1 as OBUs ("obu"). mpv's length is then how far it has read,
+/// H.263 and AV1 as OBUs ("obu"); and FLIC ("flic"), whose reader numbers
+/// its pictures as it reads them, and finds a place by reading on from the
+/// first. mpv's length is then how far it has read,
 /// a second or so ahead of playback (mpv 0.37 and 0.41), so a seek cut to
 /// it fell short: the player counts their length as FFmpeg times them
 /// (countRawVideo()), estimating it from the bitrate meanwhile (MpvPlayer).
@@ -223,9 +235,10 @@ bool rawWithNoLength(const QString &format);
 /// True for the sound and films (mpv's file-format) that FFmpeg states no
 /// length for and reads with no index, so that mpv's length is how far it
 /// has read, as in rawWithNoLength()'s streams, but that aren't counted:
-/// raw TrueHD, MLP, aptX, SBC and LOAS; MSF, MUSX, MTV, LVF, PVA, TiVo and
-/// FLIC (the list in MediaLength.cpp). The player estimates their length
-/// from the bitrate, and a seek isn't cut to it (MpvPlayer).
+/// raw TrueHD, MLP, aptX, SBC and LOAS; MSF, MUSX, MTV, LVF, PVA and TiVo
+/// (the list in MediaLength.cpp); not FLIC, whose frames are counted. The
+/// player estimates their length from the bitrate, and a seek isn't cut to
+/// it (MpvPlayer).
 bool lengthIsHowFarRead(const QString &format);
 
 /// For tests: each count of a file's length (countMotionJpeg(), countRawVideo(),

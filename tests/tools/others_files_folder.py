@@ -147,6 +147,10 @@ STRANGERS = {
                  b"72 720 moveto (Hello) show showpage\n%%EOF\n",
     "Logo.ps": bytes.fromhex("c5d0d3c6") + struct.pack("<IIIIII", 30, 200, 0, 0, 0, 0) + b"\xff\xff" + bytes(200),
     "Snapshot.wmp": b"II\xbc\x01" + struct.pack("<I", 8) + bytes(400),
+    # Fuxoft's ZX Spectrum AY music (.fxm), as his fxmasm.lua compiles it:
+    # "FXSM", the load address less 6, the three voices' addresses, then
+    # their bytes. Neither engine reads it.
+    "Axel F.fxm": b"FXSM" + struct.pack("<HHHH", 0x8000, 0x8006, 0x8040, 0x8080) + bytes([0x84, 0x30, 0x0c]) * 600,
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

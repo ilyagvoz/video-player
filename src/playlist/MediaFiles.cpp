@@ -290,8 +290,9 @@ QString baseName(const QString &path);
 // programs' format and report files), .ftm (FamiTracker's songs, which
 // neither engine reads, and Family Tree Maker's trees), .fst (FL Studio's
 // plugin states), .lsf (IBM Spectrum LSF's job scripts, among others), .ps
-// (PostScript's pages and Encapsulated PostScript's pictures) and .wmp
-// (Windows Media Photo's pictures, now JPEG XR):
+// (PostScript's pages and Encapsulated PostScript's pictures), .wmp
+// (Windows Media Photo's pictures, now JPEG XR) and .fxm (Fuxoft's ZX
+// Spectrum AY music, which neither engine reads):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -304,7 +305,7 @@ const QSet<QString> &sharedExtensions()
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
                                                          "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf",
                                                          "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                                         "ps", "wmp"};   // never destroyed, as above
+                                                         "ps", "wmp", "fxm"};   // never destroyed, as above
     return set;
 }
 
