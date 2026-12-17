@@ -25,6 +25,11 @@ on:
 
 permissions:
   contents: read
+  # Main's first run after a merge reads the merged pull request's compiler
+  # cache from its CI run's artifact (scripts/ci/fetch-pr-ccache.sh): which
+  # pull request a commit came from, and that run's artifacts. Read only.
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -112,6 +117,36 @@ jobs:
           path: .ccache
           key: ccache-linux-debug-g1-${{ github.sha }}
           restore-keys: ccache-linux-debug-g1-
+
+      # GitHub's caches are scoped: main reads only main's, never a pull
+      # request's, so the first run on main after a merge found main's
+      # previous cache and compiled again all that the pull request changed,
+      # which its own runs had just compiled (17 December 2026: builds of
+      # 70 s and 38 s after #527 and #528, 5 s and 16 s on a re-run; room to
+      # the stop 23 s and 56 s). Artifacts aren't scoped that way. Each run
+      # of a pull request from this repository's own branches shares the
+      # compiler cache entries its build used (the two "Share" steps), and a
+      # run on main, or one started by hand, takes the artifact of the pull
+      # request its commit came from as ccache's read-only remote storage:
+      # what main's cache lacks comes from there (a second or two to fetch,
+      # ~20 MB). ccache checks every entry as it checks its own, so a wrong
+      # or stale one is a miss, never a wrong object. Without a pull request
+      # or an artifact the build runs on main's cache alone, as before.
+      - name: Add the merged pull request's compiler cache
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/fetch-pr-ccache.sh "$RUNNER_TEMP/ccache-pr"
+
+      # A pull request of this repository (not a fork) writes every entry its
+      # build uses, compiled or found, to a folder of its own as well
+      # (ccache's remote storage, CCACHE_RESHARE: also the hits), which the
+      # last step uploads as the artifact ccache-pr-<number>.
+      - name: Share this build's compiler cache (pull request)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          echo "CCACHE_REMOTE_STORAGE=file:$RUNNER_TEMP/ccache-share" >> "$GITHUB_ENV"
+          echo "CCACHE_RESHARE=true" >> "$GITHUB_ENV"
 
       # One Debug build for everything: Debug keeps the app's own asserts on,
       # so app_quit_clean catches a crash or assert at exit, and the unit,
@@ -304,3 +339,19 @@ jobs:
         with:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      # For main's run after this pull request merges (above). Uncompressed:
+      # ccache's entries are compressed already. Kept 7 days, so a pull
+      # request merged within a week of its last run still has it.
+      - name: Share this build's compiler cache (upload)
+        if: >-
+          !cancelled() && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccache-pr-${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/ccache-share
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: ignore
