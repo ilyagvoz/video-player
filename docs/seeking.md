@@ -475,15 +475,31 @@ runs again once the picture is back on.
 ## Files read straight through, and seeked among what is held
 
 Some films have no index, and FFmpeg's own seek in them ends playback or
-lands far off: MythTV's NuppelVideo (.nuv), Nintendo's THP (.thp), Nullsoft
-video (.nsv) and Dahua camera exports (.dav). On mpv 0.37 the first skip
-in a .nuv ended it, a .nsv's skip to 3.5 s landed at 6.4 s and the next one
-back at 11.7 s, and a .dav jumped to 76 s of a 24 s file. Read from the
-start through the app's stream that can't seek, held whole as it plays
-(`localstreams::isUnindexedFilm`, chosen by the file's first bytes), mpv
-seeks among what it holds, and every skip lands where asked; one past what
-is held reads on to it (`nullsoft_6s.nsv`, tst_player
+lands far off: MythTV's NuppelVideo (.nuv), Nintendo's THP (.thp) and
+Nullsoft video (.nsv). On mpv 0.37 the first skip in a .nuv ended it, and
+a .nsv's skip to 3.5 s landed at 6.4 s and the next one back at 11.7 s.
+Read from the start through the app's stream that can't seek, held whole
+as it plays (`localstreams::isUnindexedFilm`, chosen by the file's first
+bytes), mpv seeks among what it holds, and every skip lands where asked;
+one past what is held reads on to it (`nullsoft_6s.nsv`, tst_player
 nullsoftFilmSkipsLand).
+
+Dahua security camera exports (.dav) are timed by the camera's date, a
+second at a time, and FFmpeg's seek ahead of what it has read took the
+first packet it found for 65.5 s later: a 5 s skip jumped to 1:16 of a
+0:24 file for a moment, the length ran on to 1:17, and a click on the
+bar's middle then ended it. Read straight through, as the films above,
+their length was unknown until read, and mpv's hold cut a long export
+off: a 36-minute export of 3.3 GB showed 15:49 and took 1.2 GB. So an
+export of up to 128 MiB (85 s at 12 Mbit/s, 4 to 9 minutes at a camera's
+usual 2 to 4) is read whole into mpv's cache as the file it is
+(`localstreams::isDahuaExport`): its length shows at once, and every
+skip lands. A bigger one plays as before, with its length at once and
+little memory, but a skip of less than a minute ahead may still land far
+off for a moment; reading it ahead into mpv's usual 150 MB hold fixed
+those, took up to 250 MB more, and moved the same fault to skips just past what
+was held (tst_player dahuaExportSkipsLand,
+dahuaExportBeyondWhatIsReadWholeStaysAsItIs).
 
 ## Amiga sound
 

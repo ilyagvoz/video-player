@@ -663,9 +663,11 @@ def annexb_access_units(data):
 
 def dav_chunk(kind, number, ms, ext, payload):
     length = 24 + len(ext) + len(payload) + 8
-    sec = ms // 1000
-    # 2026-12-12 10:00:ss, packed as Dahua recorders do
-    date = (sec & 0x3F) | (10 << 12) | (12 << 17) | (12 << 22) | ((2026 - 2000) << 26)
+    t = 10 * 3600 + ms // 1000
+    # 2026-12-12 10:00:00 on, packed as Dahua recorders do: seconds,
+    # minutes and hours each in a field of their own
+    date = (t % 60) | ((t // 60 % 60) << 6) | ((t // 3600 % 24) << 12) | (12 << 17) | (12 << 22) \
+        | ((2026 - 2000) << 26)
     head = (b"DHAV" + bytes([kind, 0, 0, 0]) + struct.pack("<III", number, length, date)
             + struct.pack("<H", ms & 0xFFFF) + bytes([len(ext), 0]))
     return head + ext + payload + b"dhav" + struct.pack("<I", length)

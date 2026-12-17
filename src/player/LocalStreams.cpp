@@ -35,6 +35,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <iterator>
@@ -62,6 +63,9 @@ constexpr char kWholeFileReadahead[] = "86400";
 // (setDictationHoldForTests()), and routeFor() reads it off the window's
 // thread.
 std::mutex g_dictationHoldMutex;
+// The most of a Dahua export that is read whole (kDahuaWholeBytes), or the
+// tests' own (setDahuaWholeForTests()): read on the OnLoad thread.
+std::atomic<qint64> g_dahuaWholeBytes{0};
 QByteArray g_dictationHold;
 QByteArray g_dictationHoldBack;
 
@@ -87,6 +91,7 @@ bool mayGoThroughAStream(const QString &path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
+           || isDahuaExportFileName(path)
            || weakSuffix(path) != WeakSuffix::None;
 }
 
@@ -127,6 +132,11 @@ void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
 }
 
 } // namespace
+
+void setDahuaWholeForTests(qint64 bytes)
+{
+    g_dahuaWholeBytes = bytes;
+}
 
 void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back)
 {
@@ -176,6 +186,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         // packets it holds instead. (With the sound stamped 0:00 mpv used
         // to read the whole file ahead, its 1 s ahead never reached.)
         route.readWhole = !route.url.isEmpty() || rmindex::lacksIndexFile(path);
+    } else if (isDahuaExportFileName(path) && isDahuaExport(path)) {
+        // Read whole ahead into mpv's cache, among which skips land, if it
+        // is small enough; a bigger one as it is (isDahuaExport()).
+        const qint64 most = g_dahuaWholeBytes.load() > 0 ? g_dahuaWholeBytes.load() : kDahuaWholeBytes;
+        route.readWhole = QFileInfo(path).size() <= most;
     }
     if (isMotionJpegFileName(path) && isRawMotionJpeg(path))
         route.lavfFormat = QStringLiteral("mjpeg");
@@ -504,8 +519,7 @@ bool isXwma(const QString &path)
 bool isUnindexedFilmFileName(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QLatin1String("nuv") || suffix == QLatin1String("thp") || suffix == QLatin1String("nsv")
-           || suffix == QLatin1String("dav");
+    return suffix == QLatin1String("nuv") || suffix == QLatin1String("thp") || suffix == QLatin1String("nsv");
 }
 
 bool isUnindexedFilm(const QString &path)
@@ -523,13 +537,25 @@ bool isUnindexedFilm(const QString &path)
         return head.startsWith(QByteArray("THP", 4));
     if (suffix == QLatin1String("nsv"))
         return head.startsWith("NSVf") || head.startsWith("NSVs");
-    if (suffix == QLatin1String("dav")) {
-        if (head.startsWith("DAHUA"))
-            return true;
-        const auto type = head.size() > 4 ? quint8(head.at(4)) : 0;
-        return head.startsWith("DHAV") && (type == 0xf0 || type == 0xf1 || type == 0xfc || type == 0xfd);
-    }
     return false;
+}
+
+bool isDahuaExportFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("dav"), Qt::CaseInsensitive) == 0;
+}
+
+bool isDahuaExport(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/dhav.c, dhav_probe()).
+    const QByteArray head = file.read(5);
+    if (head.startsWith("DAHUA"))
+        return true;
+    const auto type = head.size() > 4 ? quint8(head.at(4)) : 0;
+    return head.startsWith("DHAV") && (type == 0xf0 || type == 0xf1 || type == 0xfc || type == 0xfd);
 }
 
 bool isMotionJpegFileName(const QString &path)

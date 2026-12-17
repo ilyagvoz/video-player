@@ -37,8 +37,9 @@ struct mpv_handle;
 /// and PC games' xWMA sound, whose start FFmpeg's seek to it misses, are
 /// read straight through, held whole (isPs2Stream(), isXwma(),
 /// Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
-/// .nuv, Nintendo's .thp, Nullsoft's .nsv and security cameras' .dav) are
-/// read straight through and held whole the same way (isUnindexedFilm()).
+/// .nuv, Nintendo's .thp and Nullsoft's .nsv) are read straight through
+/// and held whole the same way (isUnindexedFilm()); security cameras' .dav
+/// is read as it is, ahead into mpv's cache (isDahuaExport()).
 /// And Amiga IFF sound is read as an AIFF ("vpiff://", AmigaSound.h).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
@@ -120,6 +121,16 @@ constexpr char kHoldAllBackBytes[] = "128MiB";
 /// 110 to 190 MB.
 constexpr char kDictationHoldBytes[] = "96MiB";
 constexpr char kDictationHoldBackBytes[] = "32MiB";
+
+/// The most of a Dahua export that is read whole ahead into mpv's cache
+/// (isDahuaExport()): 128 MiB, 85 s at 12 Mbit/s, and 4 to 9 minutes at a
+/// camera's usual 2 to 4. mpv's usual hold ahead (demuxer-max-bytes, 150
+/// MiB) holds all of it, and it takes no more memory than its own size.
+constexpr qint64 kDahuaWholeBytes = qint64(128) << 20;
+
+/// For tests: the most of a Dahua export that is read whole, in place of
+/// kDahuaWholeBytes; 0 puts that back.
+void setDahuaWholeForTests(qint64 bytes);
 
 /// For tests: what Olympus dictation is held with, in place of
 /// kDictationHoldBytes and kDictationHoldBackBytes, so that a short
@@ -308,8 +319,7 @@ bool isXwmaFileName(const QString &path);
 bool isXwma(const QString &path);
 
 /// Whether `path` is named as one of the films whose reader in FFmpeg
-/// can't find a place in them (isUnindexedFilm()): .nuv, .thp, .nsv or
-/// .dav.
+/// can't find a place in them (isUnindexedFilm()): .nuv, .thp or .nsv.
 bool isUnindexedFilmFileName(const QString &path);
 
 /// Whether the file at `path` is one of these films, as FFmpeg's reader of
@@ -324,11 +334,7 @@ bool isUnindexedFilmFileName(const QString &path);
 ///   - Nullsoft video (.nsv: "NSVf" or "NSVs", nsvdec.c), whose table of
 ///     contents may be empty, as a stream recorder leaves it: a skip didn't
 ///     move the film, while the clock jumped ahead and ran past its end
-///     (0:58 of a 0:24 film);
-///   - Dahua security cameras' exports (.dav: "DAHUA", or "DHAV" and a
-///     packet type, dhav.c), timed by the camera's date stamps: after the
-///     first skip the sound was gone, the clock showed 1:16 of a 0:24 film,
-///     and a click on the bar ended it.
+///     (0:58 of a 0:24 film).
 /// Each the same with mpv 0.41 and FFmpeg 8.0.1, and with the Windows
 /// build's libmpv under Wine (17 December 2026). Read straight through, by
 /// the stream that can't seek (RealAudio1.h, linearStreamUrl()), and held
@@ -338,6 +344,36 @@ bool isUnindexedFilmFileName(const QString &path);
 /// skip elsewhere steps on to it, or opens the film again from its start,
 /// out of sight (MpvPlayer::startReach()). Reads the file's first bytes.
 bool isUnindexedFilm(const QString &path);
+
+/// Whether `path` is named as a Dahua security camera's export (.dav).
+bool isDahuaExportFileName(const QString &path);
+
+/// Whether the file at `path` is a Dahua security camera's export, as
+/// FFmpeg's reader tells it (dhav.c, dhav_probe()): "DAHUA", or "DHAV" and
+/// a packet type. FFmpeg times its packets by the camera's date stamps, a
+/// second at a time, and the milliseconds within it. A seek ahead of what
+/// it has read searches on from the last key frame it has read; the first
+/// packet there, in the same second as the last one read, is taken for
+/// 65.5 s later (dhav.c, get_pts(), whose state FFmpeg's search in seek.c
+/// doesn't reset; the code the same on FFmpeg's master, 17 December 2026).
+/// So a skip of less than about a minute ahead landed far off: a 5 s skip
+/// landed at 1:16 of a 0:24 film, or at 1:09 of a 3-minute one, and a
+/// click on the bar could end it; a skip further ahead read on past that,
+/// and landed (mpv 0.37 and 0.41, FFmpeg 6.1 and 8.0.1).
+///
+/// An export of up to kDahuaWholeBytes is read whole ahead into mpv's
+/// cache (Route::readWhole), as the file it is, so that FFmpeg finds its
+/// length from its last packet at once; every skip then lands among what
+/// mpv holds. A bigger one is read as it is, as before, for its memory:
+/// mpv reads its usual second or so ahead, and a skip within the minute
+/// ahead may still land far off. Neither is read straight through: its
+/// length was then unknown until read, and in a long export mpv's hold cut
+/// it off (a 36-minute export of 3.3 GB showed 15:49, reached no further,
+/// and took 1.2 GB). Reading a big one ahead into mpv's usual hold (150
+/// MB) took up to 250 MB more, and moved the minute where a skip lands far
+/// off to just past what it held, where a skip landed before. Reads the
+/// file's first 5 bytes.
+bool isDahuaExport(const QString &path);
 
 /// Whether `path` is named as a file that may be read straight through
 /// and held whole (isChainedOgg(), isPs2Stream(), isXwma(),

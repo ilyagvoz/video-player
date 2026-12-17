@@ -8803,8 +8803,6 @@ private slots:
             write(QStringLiteral("scene.thp"), QByteArray("THP\0\0\x01\0\0", 8)),
             write(QStringLiteral("radio.nsv"), QByteArray("NSVf")),
             write(QStringLiteral("stream.nsv"), QByteArray("NSVs")),
-            write(QStringLiteral("camera.dav"), QByteArray("DHAV\xfd", 5)),
-            write(QStringLiteral("export.dav"), QByteArray("DAHUA")),
         };
         for (const QString &path : films) {
             QVERIFY2(localstreams::isUnindexedFilm(path), qPrintable(path));
@@ -8847,6 +8845,154 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.3, kTimeoutMs);
         QVERIFY(player.canSeek());
         for (const double to : {3.5, 1.0, 4.0}) {
+            player.seek(to);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QTest::qWait(300);
+            QCOMPARE(ended.count(), 0);
+            QVERIFY2(player.position() > to - 0.1 && player.position() < to + 1.0,
+                     qPrintable(QStringLiteral("to %1 s, at %2 s").arg(to).arg(player.position())));
+        }
+        player.stop();
+    }
+
+    // A Dahua security camera's export, `seconds` long (even), made of
+    // camera_2s.dav's packets over and over, each with its own number, the
+    // camera's date (2026-12-12 10:00:00 on) and milliseconds moved on, as
+    // a camera writes them. Empty if it can't be made.
+    static QString makeDahuaExport(const QString &path, int seconds)
+    {
+        QFile in(media("camera_2s.dav"));
+        if (!in.open(QIODevice::ReadOnly))
+            return {};
+        const QByteArray piece = in.readAll();
+        QFile out(path);
+        if (!out.open(QIODevice::WriteOnly))
+            return {};
+        quint32 number = 0;
+        for (int rep = 0; rep < seconds / 2; ++rep) {
+            for (qsizetype pos = 0; pos + 24 <= piece.size();) {
+                const quint32 length = qFromLittleEndian<quint32>(piece.constData() + pos + 12);
+                if (length < 24 || pos + length > piece.size())
+                    return {};
+                QByteArray chunk = piece.mid(pos, length);
+                const quint32 ms = quint32(rep) * 2000 + qFromLittleEndian<quint16>(chunk.constData() + 20);
+                const quint32 t = 10 * 3600 + ms / 1000;
+                const quint32 date = (t % 60) | ((t / 60 % 60) << 6) | ((t / 3600 % 24) << 12) | (12u << 17)
+                                     | (12u << 22) | (26u << 26);
+                qToLittleEndian<quint32>(number++, chunk.data() + 8);
+                qToLittleEndian<quint32>(date, chunk.data() + 16);
+                qToLittleEndian<quint16>(quint16(ms), chunk.data() + 20);
+                if (out.write(chunk) != chunk.size())
+                    return {};
+                pos += length;
+            }
+        }
+        return path;
+    }
+
+    // A Dahua export: FFmpeg's seek ahead of what it has read took the first
+    // packet it found for 65.5 s later (LocalStreams.h, isDahuaExport()), so
+    // a 5 s skip landed a minute off for a moment, and the length ran on to
+    // 1:17 of a 0:30 film (mpv 0.37 and 0.41). An export of up to
+    // kDahuaWholeBytes is read whole ahead into mpv's cache, as the file it
+    // is: its length shows at once and stays, and each skip lands, ahead
+    // and back.
+    void dahuaExportSkipsLand()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // As FFmpeg tells one: "DAHUA", or "DHAV" and a packet type.
+        for (const QByteArray &head : {QByteArray("DAHUA"), QByteArray("DHAV\xfd", 5), QByteArray("DHAV\xf0", 5),
+                                       QByteArray("DHAV\x01", 5), QByteArray("DHA")}) {
+            const QString name = dir.filePath(QStringLiteral("head.dav"));
+            QFile f(name);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QVERIFY(f.write(head + QByteArray(64, '\x11')) == head.size() + 64);
+            f.close();
+            const bool is = head == "DAHUA" || head.size() == 5;
+            QCOMPARE(localstreams::isDahuaExport(name), is && quint8(head.at(4)) != 0x01);
+            QVERIFY(!localstreams::isUnindexedFilm(name));
+        }
+        const QString path = makeDahuaExport(dir.filePath(QStringLiteral("camera.dav")), 30);
+        QVERIFY(!path.isEmpty());
+        QVERIFY(localstreams::isDahuaExport(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QVERIFY(route.url.isEmpty());   // as it is: FFmpeg finds the length at once
+        QVERIFY(route.readWhole);
+        QVERIFY(!route.holdAll);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy lengths(&player, &MpvPlayer::durationChanged);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 1.0, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        // FFmpeg's length runs to the second its last packet is dated by.
+        QVERIFY2(std::abs(player.duration() - 30) < 1.5, qPrintable(QString::number(player.duration())));
+        // Each skip 5 s ahead of where it plays, as the arrow key's, after a
+        // second and a half of play; then back, as the bar's.
+        for (int skip = 0; skip < 4; ++skip) {
+            const double to = player.position() + 5;
+            player.seek(to);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QTest::qWait(100);
+            QCOMPARE(ended.count(), 0);
+            QVERIFY2(player.position() > to - 0.1 && player.position() < to + 0.6,
+                     qPrintable(QStringLiteral("skip %1 to %2 s, at %3 s").arg(skip + 1).arg(to).arg(player.position())));
+            QTest::qWait(1500);
+        }
+        // Nor did the length run on with the packets taken for a minute
+        // later: it showed 1:14, where a click on the bar's middle ended
+        // the film.
+        double longest = 0;
+        for (const QList<QVariant> &change : lengths)
+            longest = std::max(longest, change.first().toDouble());
+        QVERIFY2(longest < 31.5 && player.duration() < 31.5, qPrintable(QString::number(longest)));
+        player.seek(3.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(300);
+        QVERIFY2(player.position() > 2.9 && player.position() < 4.0, qPrintable(QString::number(player.position())));
+        QCOMPARE(ended.count(), 0);
+        player.stop();
+    }
+
+    // A Dahua export bigger than kDahuaWholeBytes (here made smaller) is read
+    // as it is, never straight through: read straight, a 36-minute export
+    // of 3.3 GB showed 5:53, then 15:49, which a click at 90% of the bar
+    // couldn't pass, and took 1.2 GB. Its length shows at once, and a click
+    // far along the bar lands.
+    void dahuaExportBeyondWhatIsReadWholeStaysAsItIs()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = makeDahuaExport(dir.filePath(QStringLiteral("long export.dav")), 240);
+        QVERIFY(!path.isEmpty());
+        localstreams::setDahuaWholeForTests(QFileInfo(path).size() - 1);
+        const auto restore = qScopeGuard([] { localstreams::setDahuaWholeForTests(0); });
+        const localstreams::Route route = localstreams::routeFor(path);
+        QVERIFY(route.url.isEmpty());
+        QVERIFY(!route.readWhole);
+        QVERIFY(!route.holdAll);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy lengths(&player, &MpvPlayer::durationChanged);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.5, kTimeoutMs);
+        // The first length it shows is all of it (to the second its last
+        // packet is dated by).
+        double first = 0;
+        for (const QList<QVariant> &change : lengths)
+            if (first <= 0)
+                first = change.first().toDouble();
+        QVERIFY2(std::abs(first - 240) < 1.5, qPrintable(QString::number(first)));
+        for (const double to : {216.0, 24.0}) {   // the bar at 90%, then at 10%
             player.seek(to);
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QTest::qWait(300);
