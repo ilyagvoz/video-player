@@ -391,13 +391,24 @@ LEVEL = "af-metadata/vplevel"
 # stand-in-lead=SECONDS that far ahead of it (a decoder that runs ahead, as
 # mpv's does by 0.1-0.23 s), with stand-in-track-ends=SECONDS no further
 # than there (a sound track that ends before the picture: the count stands
-# while the position runs on), and with stand-in-no-count as a player that
-# doesn't say it (the position alone is then judged, play_clips.END_LEAD).
+# while the position runs on), with stand-in-sound-starts=SECONDS counted
+# from there (a sound track that starts after the picture: nothing is
+# decoded before it), and with stand-in-no-count as a player that doesn't
+# say it (the position alone is then judged, play_clips.END_LEAD).
 LATE = "af-metadata/vplate"
 LATE_BLOCK = @LATE_BLOCK@
 LATE_COUNT_KEY = "@LATE_COUNT_KEY@"
 LEAD = float(opts.get("stand-in-lead", 0))
 TRACK_ENDS = float(opts.get("stand-in-track-ends", DURATION))
+SOUND_STARTS = float(opts.get("stand-in-sound-starts", 0))
+# Where its sound output is (mpv's "audio-pts", observed on videos): with
+# each position it sends, the position, while the sound plays, from
+# SOUND_STARTS; before that, and once the sound has ended, none. As mpv
+# 0.41 does by default (gapless-audio=weak), it says none from when the last
+# sound has been decoded (LEAD before the end of the sound track) while
+# that still plays out; with gapless-audio=no (play_clips.BASE_OPTIONS),
+# only once it has played out (see play_clips.TRACK_TO_END).
+SOUND_OUT_TO = TRACK_ENDS if opts.get("gapless-audio") == "no" else TRACK_ENDS - LEAD
 LATE_QUIET = [float(t) for t in opts["stand-in-late-quiet"].split(",")] if "stand-in-late-quiet" in opts else None
 LATE_PEAK = opts.get("stand-in-late-peak", "-inf")
 LATE_FLAT = float(opts["stand-in-late-flat"]) if "stand-in-late-flat" in opts else None
@@ -467,6 +478,7 @@ early_eof = float(opts["stand-in-early-eof"]) if "stand-in-early-eof" in opts el
 SHORT = [float(t) for t in opts["stand-in-short"].split(",")] if "stand-in-short" in opts else None
 short_from = time.monotonic()
 pushed = None           # the last time-pos sent of itself
+pushed_out = None       # and the last audio-pts
 
 
 def level():
@@ -482,7 +494,9 @@ def late_level():
     played = position() if started is not None else 0.0
     # The block decoded last: it ends at `count` samples, and starts one
     # block before (`now`, which decides what it holds).
-    count = int(min(played + LEAD, DURATION, TRACK_ENDS) * 44100) // LATE_BLOCK * LATE_BLOCK
+    if played + LEAD < SOUND_STARTS:
+        return None   # no sound decoded yet: no block measured
+    count = int((min(played + LEAD, DURATION, TRACK_ENDS) - SOUND_STARTS) * 44100) // LATE_BLOCK * LATE_BLOCK
     now = max(0.0, (count - LATE_BLOCK) / 44100)
     said = {} if "stand-in-no-count" in opts else {LATE_COUNT_KEY: f"{count:.6f}"}
     if LATE_FLAT is not None and now >= LATE_FLAT:
@@ -556,6 +570,13 @@ while True:
         pushed = shown()
         send(json.dumps({"event": "property-change", "id": observed["time-pos"], "name": "time-pos",
                          "data": pushed}).encode() + b"\n")
+        if "audio-pts" in observed:
+            out = position()
+            out = round(out, 6) if SOUND_STARTS <= out < SOUND_OUT_TO else None
+            if out != pushed_out:
+                pushed_out = out
+                send(json.dumps({"event": "property-change", "id": observed["audio-pts"], "name": "audio-pts",
+                                 "data": out}).encode() + b"\n")
     if gone_until is not None and time.monotonic() >= gone_until:
         sys.exit(0)
     if SHORT and time.monotonic() - short_from >= SHORT[0]:
@@ -2045,6 +2066,22 @@ def main():
                                         SOUND_SECONDS),
                       "track-ends-97": (["stand-in-track-ends=2.91", "stand-in-lead=0.1"], 30.0, "audio",
                                         SOUND_SECONDS)})
+        # Short videos (25 pictures a second) judged by where the sound
+        # output said it was (audio-pts): a 1 s one whose sound starts
+        # 0.25 s after the picture and ends at 0.95 s, its decoder 0.13 s
+        # ahead, so that the count, moved on by the gap it sees, places the
+        # end at 0.82 s; the same with mpv's default gapless-audio (weak),
+        # whose sound output stops saying where it is once the last sound
+        # is decoded; one whose sound so starts late and ends at 0.72 s, and
+        # one whose sound track simply ends at 0.8 s (play_clips.py
+        # TRACK_TO_END).
+        late_video = ["stand-in-pictures=25", "stand-in-sound-starts=0.25", "stand-in-lead=0.13"]
+        cases.update({"track-late-95-video": (late_video + ["stand-in-track-ends=0.95"], 30.0, "video", 1.0),
+                      "track-late-95-video-weak": (late_video + ["stand-in-track-ends=0.95", "gapless-audio=weak"],
+                                                   30.0, "video", 1.0),
+                      "track-late-72-video": (late_video + ["stand-in-track-ends=0.72"], 30.0, "video", 1.0),
+                      "track-ends-80-video": (["stand-in-pictures=25", "stand-in-lead=0.13",
+                                               "stand-in-track-ends=0.8"], 30.0, "video", 1.0)})
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2439,6 +2476,26 @@ def main():
         r = res["track-ends-97"]
         expect("... but one whose track ends at 2.91 s, a little before its picture, passes",
                r["passed"] and (r.get("sound_reach") or 0) >= 2.9, show(r))
+        def track_end(r):
+            return [p for p in r["problems"] if p.startswith("its sound stopped before the end: its sound track")]
+        r = res["track-late-95-video"]
+        expect("a 1 s video whose sound starts 0.25 s after its picture and ends at 0.95 s, its decoder 0.13 s "
+               "ahead, passes the sound track's end: its sound output said where it was to its end (gapless-audio="
+               "no), though the count, moved on by the gap it sees, falls short of 0.87 s",
+               not track_end(r) and r.get("audio_pts_top") is not None and r["audio_pts_top"] >= 0.9
+               and r.get("dec_last") is not None and r["dec_last"] + r.get("dec_behind", 0.0) < 0.87
+               and "gapless-audio=no" in play_clips.BASE_OPTIONS, show(r))
+        r = res["track-late-95-video-weak"]
+        expect("... but with mpv's default gapless-audio, whose sound output stops saying where it is once its "
+               "last sound is decoded, the same video fails: why the check plays with gapless-audio=no",
+               len(track_end(r)) == 1 and (r.get("audio_pts_top") or 0) < 0.85, show(r))
+        r = res["track-late-72-video"]
+        expect("a 1 s video whose sound so starts late and ends at 0.72 s fails: its sound track ended before 0.87 s",
+               len(track_end(r)) == 1 and r.get("sound_reach") is not None and r["sound_reach"] < 0.75, show(r))
+        r = res["track-ends-80-video"]
+        expect("... and so does one whose sound track simply ends at 0.8 s: its sound output, said to its end, "
+               "goes no further",
+               len(track_end(r)) == 1 and r.get("sound_reach") is not None and r["sound_reach"] < 0.83, show(r))
         r = res["control-silent-end"]
         expect("the silent-end control passes as a control (fails as expected) when its sound stops before the end",
                r["passed"] and r.get("control") == "silent_end", show(r))

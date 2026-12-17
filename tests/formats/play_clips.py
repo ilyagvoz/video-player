@@ -92,6 +92,13 @@ IS_WINDOWS = os.name == "nt"
 #                       mpv reports the end of an audio file while 0.4 s of it
 #                       is still queued, and the app then quits, so the
 #                       measured position stops short of the end
+#   gapless-audio=no    mpv's sound output says where it is (audio-pts, see
+#                       TRACK_TO_END) to the end of the sound: by default
+#                       (weak) mpv stops saying it once the last sound is
+#                       decoded and queued, with 0.07-0.11 s of it still to
+#                       play, so a 1 s video's sound seemed to end that much
+#                       too soon. It changes only how one file follows
+#                       another, and the app plays one file per run here
 #   ao-null-outburst    mpv's null output writes in bursts of 256 samples by
 #                       default; a 0.05 s buffer of an 8 kHz file is only 400
 #                       samples, and then mpv drops about 0.45 s of a 1 s
@@ -278,6 +285,27 @@ LATE_UNMEASURED_FAIL = 3
 # frames were taken. Every one whose track ends at 95 or 97%, or 50 ms
 # short, passed, as did all 466 samples. TRACK_TO_END names this rule: it
 # has the same line as the rule above.
+#
+# The sound output says where it is to the end of the sound only with
+# gapless-audio=no (BASE_OPTIONS). By default mpv stops saying it once the
+# last sound is decoded and queued, 0.07-0.11 s before that has played,
+# and the count, moved on by dec_behind, places a sound that starts after
+# the picture about 0.1 s short (the gap is read against a decoder that
+# runs ahead of the position): a good 1 s video whose sound starts 0.25 s
+# late and ends at 95% was placed at 0.84-0.86 s, and failed every run in
+# MP4/AAC, MKV/FLAC, MKV/Opus and MOV/ALAC. With it, measured in Ubuntu
+# 26.04 Docker, 17 December 2026, 18 lanes, two runs on 4 cores and two
+# held to 2, against 8 kinds of video (MP4/AAC, MKV/FLAC, MKV/Opus,
+# MOV/ALAC, MPEG-TS/MP2, WebM/Vorbis, ASF/WMA, Ogg/Vorbis; 1, 2 and 4 s):
+# tracks that end at 80% were placed at 0.80-0.82 s of 1 s, and those late
+# ones at 0.91-0.95 s (0.04 s of room or more); copies that lost the
+# packets from 35 to 75% of their sound at 0.95 s or more (0.004 s of room
+# before). mpv plays WMA's sound in ASF about 0.09 s after its time (it
+# starts there), so a 1 s ASF video whose track "ends at 80%" is heard to
+# 0.86-0.88 s, and passed on 4 cores: one that ends at 75%, heard to
+# 0.78-0.84 s, fails. Every track that ends at 60-80% of the other kinds
+# failed, and every one at 70 or 75% of the ASF ones; all 480 samples
+# passed, the lanes as fast as before.
 SOUND_TO_END = 0.87
 TRACK_TO_END = SOUND_TO_END
 # While there is sound to decode, mpv's decoder runs ahead of the position
@@ -313,7 +341,8 @@ END_READ_GAP = 0.01
 START_SOUND = 0.3
 START_SOUND_MAX = 0.5
 START_QUIET_READS = 2
-BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
+BASE_OPTIONS = ["ao=null", "gapless-audio=no", "ao-null-buffer=0.05", "ao-null-outburst=64",
+                "audio-buffer=0",
                 "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no",
                 LEVEL_FILTER + "," + LATE_FILTER]
 
