@@ -2246,17 +2246,27 @@ def main():
                                                   "ran_out"),
                        "control-cut-song-uncounted": (cut[:1], 30.0, "audio", 1.0, None, None, None, False, "ran_out"),
                        "counts-plays": (["stand-in-counts"], 30.0),
-                       "counts-drain-answered": (["stand-in-drain=0.75", "stand-in-drain-answer", "stand-in-counts"],
-                                                 30.0),
-                       "counts-end-drain": (["stand-in-end-drain=0.75", "stand-in-counts"], 30.0),
+                       "counts-drain-answered": (["stand-in-drain=0.75", "stand-in-drain-seen", "stand-in-drain-answer",
+                                                  "stand-in-counts"], 30.0),
+                       "counts-end-drain": (["stand-in-end-drain=0.75", "stand-in-drain-seen", "stand-in-counts"],
+                                            30.0),
                        "counts-tta-frame-3s-clip": (tta_like + ["stand-in-counts"], 30.0, "audio", SOUND_SECONDS, tta),
                        "counts-stop-saying": (["stand-in-counts=stop:0.3"], 30.0),
-                       "counts-stop-saying-drain": (["stand-in-drain=0.5", "stand-in-drain-answer",
-                                                     "stand-in-counts=stop:0.3"], 30.0),
+                       "counts-stop-saying-drain": (["stand-in-drain=0.5", "stand-in-drain-seen",
+                                                     "stand-in-drain-answer", "stand-in-counts=stop:0.3"],
+                                                    30.0),
                        "counts-fall": (["stand-in-counts=fall:0.5"], 30.0),
-                       "counts-fall-drain": (["stand-in-drain=0.5", "stand-in-drain-answer",
+                       "counts-fall-drain": (["stand-in-drain=0.5", "stand-in-drain-seen", "stand-in-drain-answer",
                                               "stand-in-counts=fall:0.3"], 30.0),
                        "counts-once-short": (["stand-in-short=0.5,1", "stand-in-counts=once:0.05"], 30.0)}
+        # The cut-song control failing for another reason: cut off at 20%,
+        # its player saying no count, it fails by its playing time alone,
+        # not by the sound decoded in all, and must not count as passed
+        # (as the silent-end control mustn't, caught by the rule before
+        # it). In the batch: 0.2 s played is far enough under the bar
+        # that a late look at the end can't lift it past it.
+        cases["control-cut-song-other-reason"] = (["stand-in-stop=0.2"], 30.0, "audio", 1.0, None, None, None,
+                                                  False, "ran_out")
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2419,6 +2429,12 @@ def main():
             r = res[name]
             expect(f"... and doesn't, {what}", not r["passed"]
                    and any("control did not fail as expected" in p for p in r["problems"]), show(r))
+        r = res["control-cut-song-other-reason"]
+        expect("... nor when it fails for another reason: cut off at 0.2 s where its player says no count, it is "
+               "caught by its playing time, not by the sound decoded in all",
+               not r["passed"] and r["problems"][0].startswith("control did not fail as expected (ran_out)")
+               and ("ended too soon" in r["problems"][0] or "played only" in r["problems"][0])
+               and "its sound ran out" not in r["problems"][0], show(r))
         for name, what in (("counts-plays", "plays the file whole"),
                            ("counts-drain-answered", "plays out its last 0.75 s answering nothing"),
                            ("counts-end-drain", "says the file ended, then plays out its last 0.75 s answering nothing"),
