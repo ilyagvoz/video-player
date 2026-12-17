@@ -8860,6 +8860,219 @@ private slots:
         return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
     }
 
+    // Raw MPEG-1 and MPEG-2 video (.m1v, .m2v) says no length: its
+    // pictures are counted, as FFmpeg times them (from the frame rate its
+    // sequence header states, two fields a picture, three or more where a
+    // field or a frame is shown again, one pair of field pictures to a
+    // frame). Each stream here holds headers alone, which is all FFmpeg
+    // times pictures by: the lengths are what FFmpeg 6.1 and 8.0 give the
+    // same streams (ffprobe's packet times).
+    static QByteArray mpegSequence(int rateCode)
+    {
+        return QByteArray("\0\0\1\xb3\x0a\x00\x5a", 7) + char(0x10 | rateCode) + QByteArray("\xff\xff\xe0\x00", 4);
+    }
+    static QByteArray mpegSequenceExtension(bool progressive, int rateN = 0, int rateD = 0)
+    {
+        return QByteArray("\0\0\1\xb5\x14", 5) + char(0x82 | (progressive ? 0x08 : 0)) + QByteArray("\x01\x00\x00", 3)
+               + char(0x80 | (rateN << 5) | rateD);
+    }
+    // A picture: its header, its coding extension (MPEG-2: `structure` 3 a
+    // frame, 1 or 2 a field) and a slice.
+    static QByteArray mpegPicture(bool mpeg2 = true, int structure = 3, bool topFirst = false, bool repeatFirst = false,
+                                  bool progressiveFrame = true)
+    {
+        QByteArray p("\0\0\1\x00\x00\x08\xff\xf8", 8);
+        if (mpeg2)
+            p += QByteArray("\0\0\1\xb5\x8f\xff", 6) + char(0xf0 | structure)
+                 + char((topFirst ? 0x80 : 0) | (repeatFirst ? 0x02 : 0) | 0x01) + char(progressiveFrame ? 0x80 : 0);
+        return p + QByteArray("\0\0\1\x01\x12\x34\x56\x78", 8);
+    }
+    static QByteArray mpegPictures(int n)
+    {
+        QByteArray out;
+        for (int i = 0; i < n; ++i)
+            out += mpegPicture();
+        return out;
+    }
+
+    void mpegVideoPicturesAreCounted_data()
+    {
+        QTest::addColumn<QByteArray>("stream");
+        QTest::addColumn<double>("seconds");
+        const QByteArray end("\0\0\1\xb7", 4);
+        QTest::newRow("MPEG-2, 25 a second") << mpegSequence(3) + mpegSequenceExtension(false) + mpegPictures(50) + end << 2.0;
+        QTest::newRow("no end code") << mpegSequence(3) + mpegSequenceExtension(true) + mpegPictures(25) << 1.0;
+        QByteArray pulldown = mpegSequence(4) + mpegSequenceExtension(false);
+        for (int i = 0; i < 40; ++i)   // 40 film pictures shown as 50 frames at 29.97
+            pulldown += mpegPicture(true, 3, (i / 2) % 2 == 0, i % 2 == 0);
+        QTest::newRow("3:2 pulldown") << pulldown + end << 50 * 1001 / 30000.0;
+        QByteArray repeats = mpegSequence(1) + mpegSequenceExtension(true);
+        for (int i = 0; i < 30; ++i)   // shown once, twice, three times, at 23.976
+            repeats += mpegPicture(true, 3, i % 3 == 2, i % 3 != 0);
+        QTest::newRow("progressive, frames repeated") << repeats + end << 60 * 1001 / 24000.0;
+        QByteArray fields = mpegSequence(3) + mpegSequenceExtension(false);
+        for (int i = 0; i < 50; ++i)   // 25 frames, each as two field pictures
+            fields += mpegPicture(true, 1 + i % 2, false, false, false);
+        QTest::newRow("field pictures") << fields + end << 1.0;
+        // FFmpeg's parser keeps a field with the picture after it, whatever
+        // that is: a frame's time for both.
+        QByteArray fieldThenFrame = mpegSequence(3) + mpegSequenceExtension(false);
+        for (int i = 0; i < 10; ++i)
+            fieldThenFrame += mpegPicture(true, 1, false, false, false) + mpegPicture();
+        QTest::newRow("a field, then a frame") << fieldThenFrame + end << 0.4;
+        QByteArray mpeg1 = mpegSequence(2);
+        for (int i = 0; i < 24; ++i)
+            mpeg1 += mpegPicture(false);
+        QTest::newRow("MPEG-1, 24 a second") << mpeg1 + end << 1.0;
+        QTest::newRow("120 a second, by the extension")
+            << mpegSequence(8) + mpegSequenceExtension(true, 1, 0) + mpegPictures(120) + end << 1.0;
+        // Films joined: each part at its own rate, a sequence header before
+        // each 5 pictures as a DVD's or a broadcast's. (FFmpeg's own times
+        // can be a frame off for a group of pictures right after the rate
+        // changes, as it ends looking at the file's start.)
+        QByteArray joined;
+        for (const auto &[rate, groups] : {std::pair{3, 5}, std::pair{5, 6}, std::pair{3, 5}}) {
+            for (int g = 0; g < groups; ++g)
+                joined += mpegSequence(rate) + mpegSequenceExtension(true) + mpegPictures(5);
+            joined += end;
+        }
+        QTest::newRow("joined, 25 then 30 then 25") << joined << 3.0;
+        // What FFmpeg makes of a file's end: bytes after the end code, with
+        // no start code in them, are one more picture's time; a sequence
+        // header cut short is no header, and its bytes too are one more
+        // picture's time, at the rate before it.
+        const QByteArray film = mpegSequence(3) + mpegSequenceExtension(true) + mpegPictures(25);
+        QTest::newRow("zeros after the end code") << film + end + QByteArray(8, '\0') << 1.04;
+        QTest::newRow("a header cut short at the end") << film + mpegSequence(5).left(8) << 1.04;
+    }
+
+    void mpegVideoPicturesAreCounted()
+    {
+        QFETCH(QByteArray, stream);
+        QFETCH(double, seconds);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("film.m2v"));
+        QVERIFY(writeFile(path, stream));
+        const std::optional<double> counted = medialength::countMpegVideo(path);
+        QVERIFY(counted);
+        QVERIFY2(std::abs(*counted - seconds) < 1e-9, qPrintable(QString::number(*counted, 'f', 9)));
+    }
+
+    // What isn't raw MPEG video, or can't be timed, isn't counted; nor is
+    // a count told to stop.
+    void mpegVideoNotCounted()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString noRate = dir.filePath(QStringLiteral("norate.m2v"));
+        QVERIFY(writeFile(noRate, mpegSequence(0) + mpegSequenceExtension(true) + mpegPictures(25)));
+        QVERIFY(!medialength::countMpegVideo(noRate));
+        const QString film = dir.filePath(QStringLiteral("film.m2v"));
+        QVERIFY(writeFile(film, mpegSequence(3) + mpegSequenceExtension(true) + mpegPictures(25)));
+        QVERIFY(medialength::countMpegVideo(film));
+        QVERIFY(!medialength::countMpegVideo(film, [] { return false; }));
+        for (const char *other : {"clip_160x90.mp4", "not_media.txt", "noindex.avi", "jpeg_160x90.mjpeg"})
+            QVERIFY2(!medialength::countMpegVideo(media(other)), other);
+        QVERIFY(!medialength::countMpegVideo(dir.filePath(QStringLiteral("none.m2v"))));
+        // The other raw streams mpv gives no length but how far it has read.
+        for (const char *format : {"m4v", "h261", "h263", "obu"})
+            QVERIFY2(medialength::rawWithNoLength(QString::fromLatin1(format)), format);
+        for (const char *format : {"mpegvideo", "mjpeg", "h264", "hevc", "mpeg", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2", ""})
+            QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
+    }
+
+    // A raw MPEG-2 film shows its whole length once its pictures are counted
+    // (mpv's own is how far it has read, about a second ahead), and a skip
+    // of 5 s goes 5 s, forward and back, also past where mpv has read. Before,
+    // a 30 s film showed 1 to 3.3 s, and Right went no further than that.
+    // 30 s: the 1 s film (25 pictures a second) 30 times over, as films
+    // joined end to end.
+    void rawMpegVideoShowsItsLengthAndSkips()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("film.m2v"));
+        const QByteArray second = picture("mpeg2_160x90_1s.m2v");
+        QVERIFY(second.startsWith(QByteArray("\0\0\1\xb3", 4)));
+        QVERIFY(writeFile(path, second.repeated(30)));
+        const std::optional<double> counted = medialength::countMpegVideo(path);
+        QCOMPARE(counted, std::optional<double>(30.0));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        // What a press of Right and Left asks for (MainWindow): 5 s on or
+        // back, exactly, from where the picture is.
+        const auto skip = [&](double by, double lands) {
+            player.seekRelative(by, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.shownPosition() - lands) < 0.1,
+                     qPrintable(QStringLiteral("%1 s: at %2 s, not %3 s").arg(by).arg(player.shownPosition()).arg(lands)));
+        };
+        player.seekTo(2, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 2) < 0.1, qPrintable(QString::number(player.shownPosition())));
+        skip(5, 7);
+        skip(5, 12);
+        skip(5, 17);
+        skip(5, 22);
+        skip(-5, 17);
+        skip(-5, 12);
+        skip(-5, 7);
+        QCOMPARE(ended.count(), 0);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.001, qPrintable(QString::number(player.duration())));
+        // Played from 27 s, it ends at its end.
+        player.seekTo(27, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
+    // Raw MPEG-4 Part 2 (.m4v) also says no length, and mpv's is how far it
+    // has read: its length is estimated from its bitrate (mpv's count of
+    // the bytes it holds ahead, which counts its own bookkeeping too, so it
+    // comes out short for a film of pictures as small as these), and a skip
+    // past it goes as far as asked, where it was cut to what mpv had read.
+    // A 10 s film, 10 pictures a second, 1.5 s of it read as it opens.
+    void rawMpeg4VideoSkipsPastWhatIsRead()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(media("mpeg4_160x90_10s.m4v"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 2, qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        player.seekTo(1, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 1) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        player.seekRelative(5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 6) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        player.seekRelative(2, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 8) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        // An estimate the place passes was short: it grows.
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() >= player.shownPosition(),
+                                  qPrintable(QStringLiteral("%1 s long, at %2 s").arg(player.duration()).arg(player.shownPosition())),
+                                  kTimeoutMs);
+        player.seekRelative(-5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 3) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        QCOMPARE(ended.count(), 0);
+    }
+
     // Raw Motion JPEG says no length: its pictures are counted, a picture's
     // thumbnail (in its header, with start markers of its own) not among
     // them. Estimated from a few places in it, the number is near.
@@ -9319,10 +9532,11 @@ private slots:
 
     // The same for the player's other counts of a file's length, each of
     // which reads about the whole file (on a slow drive, seconds or more):
-    // an MP3's frames, an AVI's chunks, a RealAudio 14.4 file's packets.
-    // Closed while one still counts, the player stops it, so the app's exit
-    // doesn't wait. A pause at each step stands in for the slow drive:
-    // counted to the end, each of these files takes 8-12 s.
+    // an MP3's frames, an AVI's chunks, a RealAudio 14.4 file's packets,
+    // raw MPEG-2 video's start codes. Closed while one still counts, the
+    // player stops it, so the app's exit doesn't wait. A pause at each step
+    // stands in for the slow drive: counted to the end, each of these files
+    // takes 4-12 s.
     void lengthScanStopsWithThePlayer_data()
     {
         QTest::addColumn<QString>("file");
@@ -9331,6 +9545,8 @@ private slots:
         QTest::newRow("AVI chunks") << QStringLiteral("noindex.avi") << QStringLiteral("avi");      // 596
         QTest::newRow("RealAudio 14.4 packets") << QStringLiteral("tone_steps_ra144_piped.rm")
                                                 << QStringLiteral("rm");                          // 400
+        QTest::newRow("MPEG-2 video start codes") << QStringLiteral("mpeg2_160x90_1s.m2v")
+                                                  << QStringLiteral("mpegvideo");                 // 203
     }
 
     void lengthScanStopsWithThePlayer()

@@ -119,6 +119,10 @@ public:
     /// estimated from its bitrate (an AVI that claims years), see
     /// MediaLength.h.
     double duration() const { return m_duration; }
+    /// duration() is an estimate (from the bitrate, or how far mpv has
+    /// read), which grows if playback or a seek passes it: no place near
+    /// it is known to be the end.
+    bool isLengthEstimated() const { return m_durationEstimated; }
     /// Seconds. While a seek runs, the place it goes to (so the seek bar and
     /// the time don't jump back to where the picture was before it); after,
     /// where the picture is. Paused on sound alone, after an exact seek: the
@@ -668,6 +672,9 @@ private:
     /// Works out canSeek() and clockRuns() for this file again.
     void updateSeeking();
     void estimateLengthFromBitrate();
+    /// The file is a raw video stream with no length of its own, whose
+    /// length mpv says is how far it has read (countFramesIfNeeded()).
+    bool rawStreamLength() const;
     void sendSeek(double target, bool exact);
     void onSeekDone();
     void endSeek(bool landed);
@@ -961,6 +968,7 @@ private:
     int m_bitrateTicks = 0;
     double m_bitsSum = 0;            // bit/s measured at each tick, summed
     int m_bitSamples = 0;            // ticks that measured something
+    double m_estimatePassed = 0;     // the furthest place shown while the length was an estimate
     double m_volume = 100.0;
     bool m_muted = false;
     double m_volumeAsked = 100.0;
