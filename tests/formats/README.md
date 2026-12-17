@@ -329,6 +329,40 @@ same scripts run on the owner's own computers (see "Run it yourself").
      0.73 s, first heard at 0.77 s); made right, it is heard from its
      start. The lanes took 84.2 and 79.5 s against 79.2 and 77.6 s for
      the check before it on the 458 samples of the day, runs alternated;
+   - its **sound track goes on to near its end**: a video whose sound
+     track simply ends at 75% of its picture passed the late-sound and
+     silent-end rules above, its last block, heard, read again and again
+     to the end. So the sound
+     must also go as far as the same line, 87% of the clip
+     (`TRACK_TO_END`): how far it went is the samples decoded (moved on
+     where the sound starts after the picture, as above), or where mpv's
+     sound output said it was (its `audio-pts`, watched on videos),
+     whichever is further. It is judged once the position has run past
+     that line, and to where the sound went at the last read of the count
+     (or to within 0.05 s of it, where the decoder, while it has sound,
+     runs 0.10-0.23 s ahead): mpv's clock follows the sound while there is
+     any, so a position that runs on while the count stands means the
+     track has ended. The sound output's time counts as
+     mpv may play the sound after a gap in it (a damaged file's lost
+     packets) at once, not at its own time: the damaged MKV
+     (`mkv_zeroed_piece`) lacks 0.62 s of its sound, and in one run of
+     four on 2 cores its sound ran out at 1.45 s of 2. Such a sample
+     names what it lacks (`sound_lost`), and its sound may run out that
+     much sooner. Measured in Ubuntu 26.04 Docker on 17 December 2026, 18
+     lanes, two runs on 4 cores and two held to 2:
+
+     | Files | Before | Now |
+     |---|---|---|
+     | 60 videos whose sound track ends at 70, 75 or 80% (H.264 with AAC in MP4 and with MP3 in MKV, VP9 with Opus in WebM, MPEG-4 with AC-3 in AVI, H.264 with PCM in MOV; 1, 2, 3 and 10 s) | 52 pass on 4 cores, 52 on 2 | all fail, but on 2 cores, in one run of two, a 1 s one whose track ends at 0.8 s: its last round of reads came at 0.76 s, while the late frames were taken |
+     | 100 good videos of the same kinds: the track to the end, ending at 95 or 97%, or 50 ms short, or silent from 90% | all pass | all pass |
+     | 20 the same whose track ends at 85%, short of the line | | 2-3 pass (sound that its encoder carries past 87%) |
+     | 3 videos whose sound starts 0.3 s after the picture and ends at 75%, and 3 good ones so | | as they should |
+     | 148 lost sound copies, and the good files above (the 1 s bursts and the decay files fail by design, before and now) | | none judged by this rule |
+     | The samples and controls | | all 466, but on 2 cores a few whose second screenshot failed, as before |
+
+     The lanes took 75-79 s on 4 cores, against 75-77 s for the check
+     before it, and 134 and 134 s held to 2, against 137 and 137 s, runs
+     alternated;
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround

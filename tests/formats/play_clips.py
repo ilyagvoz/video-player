@@ -44,7 +44,9 @@ A clip passes when all of these hold:
   * its sound is heard to near its end: once heard late, it may not stand
     silent or flat from before 87% of the clip, by the samples decoded
     (SOUND_TO_END), to the end of what played (end_silence_problems), so a
-    copy whose sound is lost at 70% or 80% of it fails too,
+    copy whose sound is lost at 70% or 80% of it fails too, and so does
+    one whose sound track ends there, the picture playing on
+    (track_end_problems: the samples decoded must reach that line),
   * for a surround sample that lists each channel's level (the IAMF 5.1
     ones, and the IAMF one whose base layer asks for an output gain): every
     channel reaches the output, each at its own level (channel_problems;
@@ -249,7 +251,43 @@ LATE_UNMEASURED_FAIL = 3
 # how many samples it decoded (no LATE_COUNT_KEY) is judged by the
 # position, from sound_end_at() on: SOUND_TO_END of the clip, or END_LEAD
 # before its end if that is earlier.
+#
+# The sound track itself may end early: a video whose sound track stops at
+# 75% of the picture, the picture playing on, passed both rules above, its
+# last block heard read again and again to the end (16 December 2026). So
+# its sound must also go as far as end_line (track_end_problems): how far
+# it went (sound_reach) is the samples decoded (decoded_to, moved on by
+# dec_behind), or where mpv's sound output said it was (its observed
+# "audio-pts", for videos), whichever is further. It is judged only once
+# the position has run past both: to where the sound went, at the last
+# read of the count (the count stood while the position ran on: mpv's
+# clock follows the sound while there is any, so the track has ended;
+# within TRACK_LEAD),
+# and past end_line, by the furthest position seen. The sound output's
+# time counts too, as mpv may play the sound that follows a gap in it
+# (lost packets of a damaged file) at once, so the samples decoded fall
+# short of its time; a damaged sample that lacks some of its sound names
+# how much ("sound_lost"), and its sound may run out that much sooner.
+# Measured in Ubuntu 26.04 Docker, 17 December 2026, 18 lanes, on 4 cores
+# and held to 2 (tests/formats/README.md): every video (H.264 with AAC in
+# MP4 and with MP3 in MKV, VP9 with Opus in WebM, MPEG-4 with AC-3 in AVI,
+# H.264 with PCM in MOV; 1, 2, 3 and 10 s) whose sound track ends at 70,
+# 75 or 80% failed, on 4 cores in each of two runs, and on 2 in one run
+# of two; in the other a 1 s one whose track ends at 0.8 s passed: its
+# last round of reads came at 0.76 s, and the file ended while the late
+# frames were taken. Every one whose track ends at 95 or 97%, or 50 ms
+# short, passed, as did all 466 samples. TRACK_TO_END names this rule: it
+# has the same line as the rule above.
 SOUND_TO_END = 0.87
+TRACK_TO_END = SOUND_TO_END
+# While there is sound to decode, mpv's decoder runs ahead of the position
+# (0.10-0.23 s, above), so a count less than this ahead of the position at
+# its last read had stopped: a 1 s AVI video whose track ended at 0.8 s,
+# its count last read at 0.80 s (the late frames due after it), passed
+# once in two runs on 2 cores when the position had to pass the count.
+# No good file or sample had its last count read before its sound was all
+# decoded, but the two damaged ones ("sound_lost").
+TRACK_LEAD = 0.05
 END_LEAD = 0.15
 # A silent end of fewer reads is not judged (one read can be the file's
 # last block, read as the file ends).
@@ -567,6 +605,9 @@ class MpvIpc:
         # The highest time-pos mpv sent of itself (observe_property, see
         # play_one): every change, also while this script was held up.
         self.top_pos = None
+        # The furthest time mpv's sound output was at (its observed
+        # "audio-pts", see TRACK_TO_END), while it had one.
+        self.top_audio_pts = None
         # The longest length of the file mpv said (its observed "duration",
         # see LENGTH_SLACK): mpv may first estimate it, and say more later.
         self.top_duration = None
@@ -703,6 +744,9 @@ class MpvIpc:
                 self.props[msg.get("name")] = msg["data"]
             if msg.get("name") == "time-pos" and isinstance(msg.get("data"), (int, float)):
                 self.top_pos = max(self.top_pos or 0.0, float(msg["data"]))
+            if msg.get("name") == "audio-pts" and isinstance(msg.get("data"), (int, float)) \
+                    and not isinstance(msg.get("data"), bool):
+                self.top_audio_pts = max(self.top_audio_pts or 0.0, float(msg["data"]))
             if msg.get("name") == "duration" and isinstance(msg.get("data"), (int, float)) \
                     and not isinstance(msg.get("data"), bool):
                 self.top_duration = max(self.top_duration or 0.0, float(msg["data"]))
@@ -1379,6 +1423,7 @@ def note_decoded(r, level, params, pos):
     r["dec_block"] = round(LATE_BLOCK / rate, 4)
     moved = dec > r.get("dec_last", -1.0)
     r["dec_last"] = dec
+    r["dec_read_at"] = round(float(pos), 3)
     behind = float(pos) - dec
     if moved and behind > r.get("dec_behind", 0.0):
         r["dec_behind"] = round(behind, 3)
@@ -1500,6 +1545,43 @@ def silent_end_from(r):
     return r["silent_from"]
 
 
+def sound_reach(r):
+    """How far into the clip its sound went, in seconds (see TRACK_TO_END):
+    the samples decoded by the last read that said so (dec_last), moved on
+    by the decoder's delay behind the position (dec_behind), or the
+    furthest time the sound output said it was at (audio_pts_top), which
+    is further; None if the player said neither. Kept in `r`."""
+    reach = [r["dec_last"] + r.get("dec_behind", 0.0)] if r.get("dec_last") is not None else []
+    if r.get("audio_pts_top") is not None:
+        reach.append(r["audio_pts_top"])
+    if not reach:
+        return None
+    r["sound_reach"] = round(max(reach), 3)
+    return r["sound_reach"]
+
+
+def track_end_problems(r):
+    """Why a clip's sound track ended before its end (see TRACK_TO_END):
+    the sound went no further (sound_reach) than short of r["end_line"],
+    while the position ran on to where it went, or to within TRACK_LEAD
+    of it (dec_read_at, the position of the last read that said how many
+    samples were decoded: the count stood there) and past that line (r["played"], the furthest
+    position seen). A damaged sample that lacks some of its sound
+    ("sound_lost") may run out that much sooner. Starts "its sound stopped
+    before the end"."""
+    reach = sound_reach(r)
+    if reach is None or r.get("end_line") is None or r.get("dec_read_at") is None:
+        return []
+    line = r["end_line"] - r.get("sound_lost", 0.0)
+    ran_to = max(r.get("played") or 0.0, r["dec_read_at"])
+    if reach >= line or r["dec_read_at"] + TRACK_LEAD < reach or ran_to < r["end_line"]:
+        return []
+    lost = f" (less the {r['sound_lost']:g} s that the file lacks)" if r.get("sound_lost") else ""
+    return [f"its sound stopped before the end: its sound track ended at about {reach:.2f} s of the "
+            f"{r['duration']:g} s clip (by the samples decoded and where its sound output was), while the "
+            f"clip played on to {ran_to:.2f} s; its sound must reach {line:.2f} s{lost}"]
+
+
 def end_silence_problems(r):
     """Why a clip heard late can't be heard to its end (see SOUND_TO_END):
     after the last block heard, END_QUIET_READS or more reads to the end of
@@ -1617,6 +1699,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
          "late_at": late_sound_at(clip, min_played), "end_at": sound_end_at(clip, min_played),
          "end_line": sound_end_at(clip, min_played, lead=0.0),
          "start_at": sound_start_by(clip, min_played)}
+    if clip.get("sound_lost") is not None:
+        r["sound_lost"] = float(clip["sound_lost"])
     for key in ("late_at", "end_at", "end_line", "start_at"):
         if r[key] is not None:
             r[key] = round(r[key], 2)
@@ -1685,6 +1769,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 # mute: their last values.
                 for n, prop in enumerate((LEVEL_PROPERTY, "volume", "mute"), 5):
                     ipc.command("observe_property", n, prop)
+                if want_video:
+                    # Where the sound output is in the file, as it plays:
+                    # past a gap in the sound, ahead of the samples decoded
+                    # (see TRACK_TO_END).
+                    ipc.command("observe_property", 8, "audio-pts")
             while True:
                 asked = time.monotonic()
                 end_dec = None   # this round's read_sound_end(), if any
@@ -1988,6 +2077,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     for prop in ("volume", "mute"):
                         if ipc.props.get(prop) is not None:
                             r[prop] = ipc.props[prop]
+                if ipc.top_audio_pts is not None:
+                    r["audio_pts_top"] = round(ipc.top_audio_pts, 3)
                 if want_video and ipc.top_pos is not None and ipc.top_pos > r["played"]:
                     r["played_polled"] = r["played"]   # as read by request
                     r["played"] = ipc.top_pos
@@ -2196,8 +2287,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         r["problems"] += silent
         if not silent:
             r["problems"] += start_silence_problems(r)
-            r["problems"] += late_silence_problems(r)
-            r["problems"] += end_silence_problems(r)
+            lost = late_silence_problems(r) + end_silence_problems(r)
+            r["problems"] += lost or track_end_problems(r)
+            sound_reach(r)
         r["problems"] += channel_problems(r, clip)
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(

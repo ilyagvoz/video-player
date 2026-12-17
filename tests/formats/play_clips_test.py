@@ -1547,6 +1547,39 @@ def check_sound_end():
            "the late sound's reads; one from before it, or with no time of the sound, isn't",
            late == {"quiet block from 2.63 s": True, "quiet block from 2.5 s": False,
                     "quiet block from 2.5 s, sound 0.15 s behind": True, "no time of the sound": False}, repr(late))
+    # The sound track's end (track_end_problems): how far the sound went
+    # (the samples decoded, moved on by dec_behind, or where the sound
+    # output said it was, audio_pts_top: the further), against how far
+    # the position ran (the last read of the count, dec_read_at, and the
+    # furthest position seen, played).
+    track = {"end_line": 2.61, "duration": 3.0, "played": 2.9}
+    cases = {"ends at 2.25 s, read to 2.88 s": {"dec_last": 2.25, "dec_read_at": 2.88},
+             "ends at 2.25 s, last read at 2.3 s": {"dec_last": 2.25, "dec_read_at": 2.3},
+             "ends at 2.25 s, last read at 2.22 s": {"dec_last": 2.25, "dec_read_at": 2.22},
+             "ends at 2.25 s, last read at 2.15 s": {"dec_last": 2.25, "dec_read_at": 2.15},
+             "ends at 2.25 s, played to 2.5 s": {"dec_last": 2.25, "dec_read_at": 2.4, "played": 2.5},
+             "ends at 2.9 s": {"dec_last": 2.9, "dec_read_at": 2.88},
+             "2.25 s decoded, sound 0.5 s behind": {"dec_last": 2.25, "dec_behind": 0.5, "dec_read_at": 2.88},
+             "2.25 s decoded, its output at 2.85 s (a gap in the sound)": {"dec_last": 2.25,
+                                                                          "audio_pts_top": 2.85,
+                                                                          "dec_read_at": 2.88},
+             "no count": {"audio_pts_top": 2.2}}
+    verdicts = {name: bool(play_clips.track_end_problems(dict(track, **extra))) for name, extra in cases.items()}
+    expect("a sound track that ends at 2.25 s of a 3 s clip fails once the position runs to it (or to within "
+           "0.05 s of it, where the decoder would run ahead) and past 2.61 s; not while the count was last read "
+           "0.1 s before it ends, nor while the clip played only to 2.5 s; one "
+           "that ends at 2.9 s passes, and so do one whose sound starts 0.5 s late, one whose sound output went "
+           "on past a gap that the count skipped, and one whose player doesn't say the count",
+           verdicts == {"ends at 2.25 s, read to 2.88 s": True, "ends at 2.25 s, last read at 2.3 s": True,
+                        "ends at 2.25 s, last read at 2.22 s": True, "ends at 2.25 s, last read at 2.15 s": False,
+                        "ends at 2.25 s, played to 2.5 s": False,
+                        "ends at 2.9 s": False, "2.25 s decoded, sound 0.5 s behind": False,
+                        "2.25 s decoded, its output at 2.85 s (a gap in the sound)": False,
+                        "no count": False}, repr(verdicts))
+    said = play_clips.track_end_problems(dict(track, dec_last=2.25, dec_read_at=2.88))
+    expect("... saying where its sound track ended",
+           len(said) == 1 and said[0].startswith("its sound stopped before the end: its sound track ended at about "
+                                                 "2.25 s of the 3 s clip"), repr(said))
     flat = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-0.2, end_flat=12))
     faint = play_clips.end_silence_problems(dict(base, end_quiet=2.4, end_reads=12, end_loudest=-65.0))
     expect("... a flat one as flat, a faint one by its level",
@@ -2002,7 +2035,16 @@ def main():
                       "tiny-quiet-tail-lead": (["stand-in-late-quiet=0.37", "stand-in-lead=0.15"], 30.0, "audio",
                                                0.4),
                       "track-ends-85-silent-75": (["stand-in-late-quiet=2.25", "stand-in-track-ends=2.55",
-                                                   "stand-in-lead=0.1"], 30.0, "audio", SOUND_SECONDS)})
+                                                   "stand-in-lead=0.1"], 30.0, "audio", SOUND_SECONDS),
+                      # A sound track that simply ends at 75% of a 3 s
+                      # file, the position running on (its last block,
+                      # heard, read again and again), and one that ends at
+                      # 97%, as a track a little shorter than its picture
+                      # (play_clips.py TRACK_TO_END).
+                      "track-ends-75": (["stand-in-track-ends=2.25", "stand-in-lead=0.1"], 30.0, "audio",
+                                        SOUND_SECONDS),
+                      "track-ends-97": (["stand-in-track-ends=2.91", "stand-in-lead=0.1"], 30.0, "audio",
+                                        SOUND_SECONDS)})
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2389,6 +2431,14 @@ def main():
                "end doesn't push the silent end past the line",
                only_silence(r, "its sound stopped before the end: ") and r.get("silent_from") is not None
                and r["silent_from"] < 2.45 and (r.get("dec_behind") or 0) < 0.1, show(r))
+        r = res["track-ends-75"]
+        expect("a 3 s file whose sound track simply ends at 2.25 s, its last block heard to the end, the "
+               "position running on to 3 s, fails: its sound track ended before 2.61 s (TRACK_TO_END)",
+               only_silence(r, "its sound stopped before the end: its sound track ended at about 2.2")
+               and r.get("sound_reach") is not None and r["sound_reach"] < 2.3, show(r))
+        r = res["track-ends-97"]
+        expect("... but one whose track ends at 2.91 s, a little before its picture, passes",
+               r["passed"] and (r.get("sound_reach") or 0) >= 2.9, show(r))
         r = res["control-silent-end"]
         expect("the silent-end control passes as a control (fails as expected) when its sound stops before the end",
                r["passed"] and r.get("control") == "silent_end", show(r))
