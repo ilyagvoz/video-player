@@ -2029,6 +2029,13 @@ bool MainWindow::heldAtEnd() const
 
 void MainWindow::togglePlayPause()
 {
+    // Paused near the counted end of a recording that has been written past
+    // since (a raw video film, its length counted from what was there):
+    // not its end. The length is an estimate again, and Play plays on.
+    // Before, paused at the written edge of a recording, Play started it
+    // again from 0:00.
+    if (heldAtEnd() && !m_player->isAtEnd() && m_player->lengthGrew())
+        m_controls->setAtEnd(heldAtEnd());
     if (heldAtEnd()) {
         // The last file ended and waits on its last frame: play it again.
         playFromStart();

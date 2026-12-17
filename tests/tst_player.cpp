@@ -9908,6 +9908,12 @@ private slots:
     // that came first ended the film there ("held at the end"), so Play
     // started it again from 0:00 (MainWindow::heldAtEnd()); one that came
     // after cut the length short of the place shown.
+    // Nor is the length ever counted, not an estimate, and standing at the
+    // place (within the window's quarter second, MainWindow::heldAtEnd()):
+    // paused there, the window took that for the end, and Play started the
+    // film again from 0:00 (the separate check of 17 December, in the real
+    // app). It stays an estimate until the file is counted again, all of
+    // it that has been written by then.
     void rawVideoSkippedPastWhatIsWritten_data()
     {
         QTest::addColumn<bool>("slowCount");
@@ -9928,8 +9934,10 @@ private slots:
         const std::optional<double> firstSeconds = medialength::countRawVideo(QStringLiteral("h263"), path);
         QVERIFY(writeFile(path, three.repeated(7)));
         const std::optional<double> writtenSeconds = medialength::countRawVideo(QStringLiteral("h263"), path);
+        QVERIFY(writeFile(path, three.repeated(10)));
+        const std::optional<double> wholeSeconds = medialength::countRawVideo(QStringLiteral("h263"), path);
         QVERIFY(writeFile(path, three.repeated(5)));
-        QVERIFY(firstSeconds && writtenSeconds && *writtenSeconds - *firstSeconds > 5);
+        QVERIFY(firstSeconds && writtenSeconds && wholeSeconds && *writtenSeconds - *firstSeconds > 5);
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -9950,6 +9958,17 @@ private slots:
         };
         QVERIFY(append(2));
         const double target = *writtenSeconds + 3;
+        // The window's end, at each change of the length or the place.
+        QString endAt;
+        QObject watch;
+        const auto lookForEnd = [&] {
+            if (endAt.isEmpty() && !player.isSeeking() && !player.isLengthEstimated() && player.duration() > 0
+                && player.duration() - player.position() < 0.25)
+                endAt = QStringLiteral("%1 s long, counted, at %2 s").arg(player.duration()).arg(player.position());
+        };
+        connect(&player, &MpvPlayer::durationChanged, &watch, lookForEnd);
+        connect(&player, &MpvPlayer::positionChanged, &watch, lookForEnd);
+        connect(&player, &MpvPlayer::seekingChanged, &watch, lookForEnd);
         if (slowCount) {
             // The rest written the moment the count has taken the size of
             // what is written now, which then takes 1.3 s (315 pictures at
@@ -9962,9 +9981,6 @@ private slots:
             rest.reset();
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY(player.isLengthEstimated());   // landed before the count
-            QTRY_VERIFY_WITH_TIMEOUT(!player.isLengthEstimated(), kTimeoutMs);
-            QVERIFY2(std::abs(player.duration() - std::max(*writtenSeconds, target)) < 0.001,
-                     qPrintable(QString::number(player.duration(), 'f', 4)));
         } else {
             // The count is quick; mpv waits for more of the file at its end,
             // written 0.8 s later, as a recording goes on.
@@ -9974,9 +9990,12 @@ private slots:
         }
         // Not the end, held there.
         QCOMPARE(held.count(), 0);
-        // Counted again (what was written as the skip was asked for, or
-        // more), and not an estimate.
-        QTRY_VERIFY_WITH_TIMEOUT(!player.isLengthEstimated(), kTimeoutMs);
+        // Counted again, all of it that is written by now (30 s), and not
+        // an estimate; never a counted end at the place.
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - *wholeSeconds) < 0.001
+                                      && !player.isLengthEstimated(),
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        QVERIFY2(endAt.isEmpty(), qPrintable(endAt));
         QVERIFY2(std::abs(player.shownPosition() - target) < 0.15,
                  qPrintable(QStringLiteral("at %1 s, not %2 s").arg(player.shownPosition()).arg(target)));
         QVERIFY2(player.duration() >= player.shownPosition(),

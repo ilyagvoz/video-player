@@ -123,6 +123,14 @@ public:
     /// read), which grows if playback or a seek passes it: no place near
     /// it is known to be the end.
     bool isLengthEstimated() const { return m_durationEstimated; }
+    /// A raw video film whose pictures were counted (H.263, MPEG-4 Part 2
+    /// and the like) that has grown since: a recording still being
+    /// written. Its length is an estimate again, from here on, it is
+    /// counted again (rawVideoGrew()), and mpv, which may have read to the
+    /// old end and met it, reads on from where it stands into what has been
+    /// written since (readOnFromHere()). False for any other film, or one
+    /// that hasn't grown: a look at the file's size, nothing read.
+    bool lengthGrew();
     /// Seconds. While a seek runs, the place it goes to (so the seek bar and
     /// the time don't jump back to where the picture was before it); after,
     /// where the picture is. Paused on sound alone, after an exact seek: the
@@ -947,6 +955,7 @@ private:
     qint64 m_rawCountMs = 0;          // ... how long the last count took
     QElapsedTimer m_rawCountEnded;    // ... since it ended (rawVideoGrew() paces the next)
     bool m_seekIntoGrowingRaw = false;   // the last seek asked for went past it, in a file grown since (seekTo())
+    bool m_rawGrows = false;          // ... it has grown since a count, once at least: a recording
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;
