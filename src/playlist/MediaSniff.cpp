@@ -339,7 +339,8 @@ bool isProvedByItsHead(const QString &suffix)
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
-                                        "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722"};
+                                        "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
+                                        "iff", "svx", "wve", "smf"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -532,6 +533,21 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // that starts quiet is text to that).
     if (suffix == QLatin1String("722"))
         return fitsG722(head) && !isAsciiText(head);
+    // Amiga sound (FFmpeg's iff.c): an IFF "FORM" of 8SVX, 16SV or MAUD.
+    // The other forms under these names are pictures (ILBM, Maya's FOR4
+    // renders, which FFmpeg reads as a one-frame video or not at all),
+    // animations and documents; Simple Voxels' models (.svx) are ZIP files.
+    if (suffix == QLatin1String("iff") || suffix == QLatin1String("svx"))
+        return at(head, 0, "FORM") && (at(head, 8, "8SVX") || at(head, 8, "16SV") || at(head, 8, "MAUD"));
+    // Psion's voice notes (FFmpeg's wvedec.c): "ALawSoundFile**", a zero,
+    // 0F 10, then after the sample count 00 00 00 01 and six zeros.
+    // Wondershare's video editing projects have heads of their own.
+    if (suffix == QLatin1String("wve"))
+        return at(head, 0, "ALawSoundFile**\0\x0f\x10", 18) && at(head, 22, "\0\0\0\x01\0\0\0\0\0\0", 10);
+    // A Standard MIDI File (the app's synthesizer, player/MidiStream.h):
+    // "MThd". StarMath's formulas (StarOffice) have heads of their own.
+    if (suffix == QLatin1String("smf"))
+        return at(head, 0, "MThd");
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

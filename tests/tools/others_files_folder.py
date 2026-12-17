@@ -24,6 +24,7 @@ import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,18 @@ STRANGERS = {
     # The 722nd part: FFmpeg takes any file named .722 as raw G.722, which
     # has no header, and plays it as loud white noise too.
     "backup.7z.722": random.Random(722).randbytes(256 * 1024),
+    # An Amiga picture (IFF ILBM: 16 x 16, 1 bit plane, a black and white
+    # palette, checkered), which FFmpeg shows as a one-frame video, under
+    # .iff; a voxel model (Simple Voxels: a ZIP) under .svx; another
+    # program's project under .wve (XML); a StarMath formula under .smf
+    # (StarOffice's compound file).
+    "Boing.iff": (lambda body: b"FORM" + struct.pack(">I", 4 + len(body)) + b"ILBM" + body)(
+        b"BMHD" + struct.pack(">IHHhhBBBBHBBhh", 20, 16, 16, 0, 0, 1, 0, 0, 0, 0, 1, 1, 320, 200)
+        + b"CMAP" + struct.pack(">I", 6) + bytes([0, 0, 0, 255, 255, 255])
+        + b"BODY" + struct.pack(">I", 32) + bytes([0xAA, 0xAA, 0x55, 0x55]) * 8),
+    "teapot.svx": b"PK\x03\x04\x14\x00\x00\x00\x08\x00" + bytes(16) + b"manifest.xml" + bytes(300),
+    "Holiday.wve": b'<?xml version="1.0" encoding="UTF-8"?>\n<Project version="3.1">\n  <Timeline/>\n</Project>\n',
+    "formula.smf": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

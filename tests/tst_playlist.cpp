@@ -1395,7 +1395,10 @@ private slots:
                                  // TiVo's recordings (whole, and copied off in
                                  // parts), Adobe's filmstrips, raw H.264 under
                                  // its draft's name (17 December 2026)
-                                 "Show.ty", "Show.ty+", "render.FLM", "jm.h26l"}) {
+                                 "Show.ty", "Show.ty+", "render.FLM", "jm.h26l",
+                                 // cheap MP4 players' films, DVB cards' recordings
+                                 // (17 December 2026)
+                                 "clip.MTV", "Tatort.pva"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1439,7 +1442,11 @@ private slots:
                                  // more game sound, D-Cinema sound, samplers'
                                  // dumps, four more trackers' (17 December 2026)
                                  "music.tun", "voice.way", "reel1.302", "reel1.daud", "kick.sdx",
-                                 "tune.sfx2", "tune.stx", "tune.unic", "tune.gmc"}) {
+                                 "tune.sfx2", "tune.stx", "tune.unic", "tune.gmc",
+                                 // Amiga sound, BW64, Psion's voice notes, MIDI
+                                 // as .smf (17 December 2026)
+                                 "kick.8svx", "kick.SVX", "kick.iff", "kick.16sv", "master.bw64", "memo.wve",
+                                 "song.smf"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
@@ -1711,7 +1718,7 @@ private slots:
     // Visual C++ 6's macros, ZeroC's interfaces, Nintendo's modules, Ada's
     // specs, game and Simulink models, CAD parts, terrain, installers, Valve's
     // game archives, Minecraft's worlds, microscope slide scans, Finale's
-    // scores, video projects), and
+    // scores, video projects, pictures, voxel models, StarMath's formulas), and
     // forms the engines can't play, are left out, not tried and failed;
     // picked by hand, each is still tried. The real app on such a folder:
     // app_others_files_folder (tools/others_files_folder.py).
@@ -1809,6 +1816,12 @@ private slots:
         QVERIFY(quietReel.size() == 43212);
         QVERIFY(write("Quiet reel.daud", quietReel));
         QVERIFY(write("Long reel.daud", quietReel.repeated(17 * 1024 * 1024 / quietReel.size() + 1)));
+        QVERIFY(write("kick.iff", padded(QByteArray("FORM\0\0\x08\x00" "8SVXVHDR", 16))));
+        QVERIFY(write("snare.svx", padded(QByteArray("FORM\0\0\x08\x00" "16SVVHDR", 16))));
+        QVERIFY(write("maestro.iff", padded(QByteArray("FORM\0\0\x08\x00" "MAUDMHDR", 16))));
+        QVERIFY(write("memo.wve", padded(QByteArray("ALawSoundFile**\0\x0f\x10\0\0\x5d\xc0\0\0\0\x01", 26)
+                                         + QByteArray(6, '\0'))));
+        QVERIFY(write("song.smf", padded(QByteArray("MThd\0\0\0\x06\0\x01\0\x02\x01\xe0", 14))));
         // Other programs' files, and forms neither engine plays.
         QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
         QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
@@ -1838,6 +1851,24 @@ private slots:
         QVERIFY(write("tone.act", padded(act.left(44) + QByteArray(468, '\x22'))));   // a plain WAV
         QVERIFY(write("customers.adt", padded(QByteArray::fromHex("0000000014000000"))));
         QVERIFY(write("mp3.adt", padded(QByteArray::fromHex("fffb9064"))));
+        // An Amiga picture and a Maya render (.iff), a voxel model (.svx: a
+        // ZIP), another program's project (.wve), a StarMath formula (.smf),
+        // a Psion header with the rest not FFmpeg's.
+        QVERIFY(write("Boing.iff", padded(QByteArray("FORM\0\0\x08\x00" "ILBMBMHD", 16))));
+        QVERIFY(write("render.iff", padded(QByteArray("FOR4\0\0\x08\x00" "CIMGTBHD", 16))));
+        QVERIFY(write("teapot.svx", padded(QByteArray("PK\x03\x04\x14\0\0\0", 8))));
+        QVERIFY(write("Holiday.wve", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Project version=\"3.1\">\n</Project>\n"));
+        QVERIFY(write("odd.wve", padded(QByteArray("ALawSoundFile**\0\x0f\x10\0\0\x5d\xc0\0\0\0\x02", 26))));
+        // Each part of those two guards, by a file only it leaves out: an
+        // IFF LIST (not a FORM) of 8SVX properties; a .wve whose rest is
+        // Psion's but whose first 15 bytes are not "ALawSoundFile**"; one
+        // whose first 15 are, but whose zero and 0F 10 after them are not.
+        QVERIFY(write("props.iff", padded(QByteArray("LIST\0\0\x08\x00" "8SVXPROP", 16))));
+        QVERIFY(write("mulaw.wve", padded(QByteArray("uLawSoundFile**\0\x0f\x10\0\0\x5d\xc0\0\0\0\x01", 26)
+                                          + QByteArray(6, '\0'))));
+        QVERIFY(write("v2.wve", padded(QByteArray("ALawSoundFile**\0\x0e\x10\0\0\x5d\xc0\0\0\0\x01", 26)
+                                       + QByteArray(6, '\0'))));
+        QVERIFY(write("formula.smf", padded(QByteArray::fromHex("d0cf11e0a1b11ae1"))));
         QVERIFY(write("books.rec", "%rec: Book\n%key: Id\n\nId: 1\nTitle: GNU Emacs Manual\n"));   // GNU recutils
         QVERIFY(write("short.rec", padded(QByteArray("\x47", 1), 200)));
         QVERIFY(write("data.cpk", padded(QByteArray("CPK \xff\0\0\0", 8))));
@@ -1923,12 +1954,14 @@ private slots:
         QVERIFY(writeBig("Movie.mkv.722", QByteArray(media::kProvedNameSniffBytes, '\xfa')));
         QVERIFY(write("Film.mkv.722", part + QByteArray(40000, '\xfa')));
         QVERIFY(write("notes.722", "notes for the call: the venue first, then the caterer; agenda for monday\n"));
+        QVERIFY(writeBig("Render 4K.iff", padded(QByteArray("FOR4\0\0\x08\x00" "CIMGTBHD", 16))));
         const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM_MAP.mca", "BGM01.ads", "BGM01.svs",
                                    "BGM01.vpk", "call.722", "call.msbc", "capture.sbc",
-                                   "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "intro.pdv", "kick.sdx",
-                                   "LOGO.cpk", "Long call.722", "Long reel.daud", "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm",
-                                   "old.psm", "orpheus.imf", "Quiet call.722", "Quiet reel.daud",
-                                   "Recording.rec", "reel2.302", "reel3.302", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med",
+                                   "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "intro.pdv", "kick.iff",
+                                   "kick.sdx", "LOGO.cpk", "Long call.722", "Long reel.daud", "maestro.iff", "memo.wve",
+                                   "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm", "old.psm",
+                                   "orpheus.imf", "Quiet call.722", "Quiet reel.daud", "Recording.rec", "reel2.302",
+                                   "reel3.302", "SKIN.rsd", "snare.svx", "song.adt", "song.dsm", "song.smf", "SONG01.med",
                                    "stamped.rec", "studio.dsm", "tagged.adt", "Track01.wsd", "tune.ams", "tune.dmf", "tune.dtm",
                                    "tune.fc", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm", "tune.psm", "tune.sfx",
                                    "tune.smod", "tune.stp", "tune.stx", "tune31.sfx", "velvet.ams", "voice.way",
@@ -1944,7 +1977,9 @@ private slots:
                                  "file_contexts.fc", "pak01_dir.vpk", "r.0.0.mca", "slide.svs", "Prelude in C.musx",
                                  "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302",
                                  "backup.7z.daud", "cut.7z.302", "spliced.302", "odd.302", "zeros.302", "frayed.302",
-                                 "backup.7z.722", "Film.mkv.722", "notes.722"}) {
+                                 "backup.7z.722", "Film.mkv.722", "notes.722",
+                                 "Boing.iff", "teapot.svx", "Holiday.wve", "formula.smf", "props.iff", "mulaw.wve",
+                                 "v2.wve"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -1953,7 +1988,7 @@ private slots:
         for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
                                  "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm", "act", "adt",
                                  "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
-                                 "sdx", "302", "daud", "722"}) {
+                                 "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
@@ -1961,7 +1996,7 @@ private slots:
                                  "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod",
                                  "usm", "lvf", "cdxl", "h261", "h263", "svag", "xvag", "genh", "g729", "aptx",
                                  "aptxhd", "ty", "ty+", "flm", "h26l", "tun", "sfx2", "unic", "gmc",
-                                 ""})
+                                 "mtv", "pva", "8svx", "16sv", "bw64", ""})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
     }
