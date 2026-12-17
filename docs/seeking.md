@@ -424,14 +424,30 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   looks at the file's size, and if it has grown since the count, the
   length is an estimate again (playback makes it longer) until the file
   is counted again (`tst_player` `rawVideoGrowsWithItsFile`). A seek past
-  the count goes no further than what is written: the count, and on
-  from it as much as the bytes written since hold, at the rate of those
-  it counted (`MpvPlayer::rawWrittenSeconds()`; the count alone where the
-  file hasn't grown, as a recording that has stopped), and never short of
-  where playback, or a skip that landed, has been: a newer part that takes
-  fewer bytes a second (a still scene after a moving one) is longer than
-  its bytes say, and Right there went back to the estimate
-  (`rawVideoSkipInACheaperPartNeverGoesBack`). Each skip counts
+  the count goes no further than what is written
+  (`MpvPlayer::rawWrittenSeconds()`; the count alone where the file
+  hasn't grown, as a recording that has stopped): the count, and on from
+  it the pictures that start in the bytes written since, each as long as
+  the count's last ones (`medialength::countRawPictureStarts()`, by their
+  start codes in H.263, H.261, MPEG-4 Part 2 and MPEG-1/2). Up to 2 MB of
+  the newest bytes are read, from the disk cache where the recording has
+  just put them, once for each size of the file: all that came since
+  where it fits, else the newest at their rate, and no more than the
+  bytes written since hold at the counted rate. A newer part that takes
+  more bytes a second (a moving scene after a still one, a better
+  quality) is shorter than its bytes say at that rate: on a 5-hour
+  recording of 1 GB, 6 s more at twelve times the rate read 74 s, and
+  quick Rights went 24 s past what was written, the picture standing
+  still while the file was counted again; now they stop at 0.4 s short of
+  it (`rawVideoSkipInACostlierPartStopsAtWhatIsWritten`). AV1 and FLIC,
+  with no look, go by the bytes alone. Never short of where playback, or
+  a skip that landed, has been: a newer part that takes fewer bytes a
+  second (a still scene after a moving one) is longer than its bytes say,
+  and Right there went back to the estimate
+  (`rawVideoSkipInACheaperPartNeverGoesBack`). A skip cut to the count,
+  where the file grows before mpv makes it, can land on the first picture
+  written after it: the length then holds that place, an estimate again,
+  and the file is counted again. Each skip counts
   from the last one's place, so before, when a seek into what came since
   went as far as asked and mpv waited there for the recording to get that
   far, a held Right or quick presses went 5 s further each time (1:17 into

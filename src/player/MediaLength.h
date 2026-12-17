@@ -172,7 +172,8 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
 /// between them, and stops (nothing) when it says no. Call it off the GUI thread. Nothing if `path` doesn't
 /// start with a sequence header (within its first 64 KB), or states a
 /// frame rate FFmpeg doesn't know, or is only in the cloud.
-std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn = {});
+std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn = {},
+                                     double *perPicture = nullptr);
 
 /// The length of a raw MPEG-4 Part 2 video stream (.m4v, FFmpeg's "m4v"),
 /// in seconds, as FFmpeg times it: such a stream states each picture's
@@ -180,14 +181,16 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
 /// the end of the last one shown. Reads the start codes of the whole file,
 /// as countMpegVideo() does, asking `goOn` at each; nothing if told to
 /// stop, if it states no clock, or if it is in the studio profile.
-std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn = {});
+std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn = {},
+                                      double *perPicture = nullptr);
 
 /// The length of a raw H.261 video stream (FFmpeg's "h261"), as FFmpeg
 /// times it: its pictures at 30000/1001 a second (H.261 states no rate).
 /// Reads every byte (a picture's start isn't aligned to one), asking
 /// `goOn` at each picture and every 64 KB. Nothing if no picture starts in
 /// it.
-std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn = {});
+std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn = {},
+                                     double *perPicture = nullptr);
 
 /// The length of a raw H.263 video stream (FFmpeg's "h263"), as FFmpeg
 /// times it: its pictures at the rate its first picture headers state
@@ -195,7 +198,8 @@ std::optional<double> countH261Video(const QString &path, const std::function<bo
 /// second. Reads every byte, asking `goOn` at each picture and every 64 KB.
 /// Nothing if no picture starts in it, or it states a rate FFmpeg times
 /// nothing at (1000 a second or more).
-std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn = {});
+std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn = {},
+                                     double *perPicture = nullptr);
 
 /// The length of a raw AV1 stream as low-overhead OBUs (.obu, FFmpeg's
 /// "obu"), as FFmpeg times it: a frame for each temporal unit, at the rate
@@ -214,9 +218,24 @@ std::optional<double> countFlic(const QString &path, const std::function<bool()>
 
 /// The count above that fits mpv's file-format for the file: "mpegvideo"
 /// (countMpegVideo()), "m4v", "h261", "h263", "obu" or "flic". Nothing for
-/// others.
+/// others. `perPicture`, where given: how long each of the last pictures
+/// lasts in the count (H.263's after its first ones at 25 a second, MPEG-4
+/// Part 2's last frame, MPEG-1/2's on average), or 0 where that isn't known
+/// (AV1, FLIC). With countRawPictureStarts(), the length of what a
+/// recording still being written got since its count.
 std::optional<double> countRawVideo(const QString &format, const QString &path,
-                                    const std::function<bool()> &goOn = {});
+                                    const std::function<bool()> &goOn = {}, double *perPicture = nullptr);
+
+/// The pictures that start in bytes `from` to `until` of a raw video
+/// stream, by their start codes, as the counts above find them: H.263's
+/// and H.261's picture start codes, MPEG-4 Part 2's VOP start codes,
+/// MPEG-1/2's picture start codes. A start code counts where its last byte
+/// lies, so a range that starts where an earlier count's file ended counts
+/// only what came after it. Reads only those bytes and the few before
+/// them: a look at what a recording still being written has got since its
+/// count (MpvPlayer::rawWrittenSeconds()). Nothing for other formats
+/// ("obu", "flic"), or where the bytes can't be read.
+std::optional<qint64> countRawPictureStarts(const QString &format, const QString &path, qint64 from, qint64 until);
 
 /// True for FFmpeg's raw video streams (mpv's file-format) that state no
 /// length and have no times of their own, but that FFmpeg seeks in by
@@ -256,7 +275,8 @@ void pauseForTests();
 /// or scanCutShort() has opened the file and taken its size, before it reads any of
 /// it, so a test can write more to it then, as a camera that still records
 /// it does, or cut it shorter, as one that starts again under the same name
-/// does. Null, the default, calls nothing.
+/// does. Not for countRawPictureStarts()'s look at part of a file. Null, the
+/// default, calls nothing.
 ///
 /// What a count looks at is what the file held when it was opened: what is
 /// written after isn't counted. A file cut shorter meanwhile gives nothing

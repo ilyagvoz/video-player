@@ -10270,6 +10270,12 @@ private slots:
         // is apparently being appended to", as it did after the old runaway
         // skips; a skip there in a film no longer written ends it at once:
         // tst_window heldRightPastARecordingsWrittenPartStopsThereAndPlaysOn.)
+        // mpv may land on the first picture written after the count (its
+        // next read, after the file grew, found it): the length is then an
+        // estimate that holds that place, and the file is counted again.
+        // That count is slowed (450 pictures at 10 ms), so the recording is
+        // still being counted at Play, as at the count's end.
+        medialength::setScanPauseForTests(10000);
         QVERIFY(append(3));
         unhold.dismiss();
         player.holdPlaybackRestartsForTests(false);
@@ -10304,9 +10310,14 @@ private slots:
     // passes the estimate while the file is counted again. Paused there,
     // Right goes no further than where playback has been until that count
     // is in, then on; never back. Without the bound, the skip was cut to
-    // the estimate, behind the picture shown.
+    // the estimate, behind the picture shown. The estimate from the size
+    // alone, as for AV1 and FLIC: the pictures of H.263 written since the
+    // count are looked at (rawVideoSkipInACostlierPartStopsAtWhatIsWritten),
+    // which finds this one's length.
     void rawVideoSkipInACheaperPartNeverGoesBack()
     {
+        MpvPlayer::setRawLookBytesForTests(0);
+        const auto lookBack = qScopeGuard([] { MpvPlayer::setRawLookBytesForTests(-1); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         // 15 s of a moving picture, then 15 s of a still one at a quarter
@@ -10375,6 +10386,100 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.shownPosition() - (counted + 5)) < 0.15,
                  qPrintable(QStringLiteral("at %1 s, not %2 s").arg(player.shownPosition()).arg(counted + 5)));
+        QCOMPARE(ended.count(), 0);
+    }
+
+    // A recording whose newer part takes more bytes a second than the part
+    // counted (a moving scene after a still one, as a camera's, or a
+    // better quality): its size, at the counted rate, says more than is
+    // written, 39 s of 21 s here. A skip past what is written goes no
+    // further than the pictures that start in the bytes written since the
+    // count (MpvPlayer::rawWrittenSeconds(), medialength::
+    // countRawPictureStarts()): all of them, or the newest of them, at
+    // their rate. Before, it went as far as the size said while the file
+    // was counted again: on a 4-hour recording of 1 GB, 24 s past what was
+    // written, the picture standing still (the separate check of 17
+    // December, in the real app).
+    void rawVideoSkipInACostlierPartStopsAtWhatIsWritten_data()
+    {
+        QTest::addColumn<int>("lookThirds");   // of the bytes written since the count; 0: the app's look
+        QTest::newRow("all written since looked at") << 0;
+        QTest::newRow("the newest looked at") << 1;
+    }
+
+    void rawVideoSkipInACostlierPartStopsAtWhatIsWritten()
+    {
+        QFETCH(int, lookThirds);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // 15 s of a still picture, then 6 s of a moving one at four times
+        // its bytes a second.
+        const QByteArray moving = picture("h263p_128x96_15fps_3s.h263");
+        const QByteArray still = picture("h263p_128x96_15fps_3s_still.h263");
+        const QString path = dir.filePath(QStringLiteral("film.h263"));
+        QVERIFY(writeFile(path, still.repeated(5) + moving.repeated(2)));
+        const std::optional<double> writtenSeconds = medialength::countRawVideo(QStringLiteral("h263"), path);
+        // The look counts the pictures (45 in each 3 s), also from part
+        // way, by where their start codes end.
+        const qint64 writtenPictures = 7 * 45;
+        const qint64 size = still.size() * 5 + moving.size() * 2;
+        QCOMPARE(medialength::countRawPictureStarts(QStringLiteral("h263"), path, 0, size), writtenPictures);
+        const qint64 half = still.size() * 5 + 3;
+        QCOMPARE(*medialength::countRawPictureStarts(QStringLiteral("h263"), path, 0, half)
+                     + *medialength::countRawPictureStarts(QStringLiteral("h263"), path, half, size),
+                 writtenPictures);
+        QVERIFY(writeFile(path, still.repeated(5)));
+        const std::optional<double> firstSeconds = medialength::countRawVideo(QStringLiteral("h263"), path);
+        QVERIFY(firstSeconds && writtenSeconds && *writtenSeconds - *firstSeconds > 5);
+        const double written = *writtenSeconds;
+        const double bySize = *firstSeconds * double(size) / double(still.size() * 5);
+        QVERIFY2(bySize > written + 10, qPrintable(QString::number(bySize)));
+        if (lookThirds > 0)
+            MpvPlayer::setRawLookBytesForTests(moving.size() * 2 * lookThirds / 3);
+        const auto lookBack = qScopeGuard([] { MpvPlayer::setRawLookBytesForTests(-1); });
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setHoldAtEnd(true);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - *firstSeconds) < 0.001,
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        player.seekTo(*firstSeconds - 2, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        const auto append = [&](const QByteArray &more) {
+            QFile grows(path);
+            return grows.open(QIODevice::Append) && grows.write(more) == more.size();
+        };
+        QVERIFY(append(moving.repeated(2)));
+        // Counted again slowly (315 pictures at 40 ms: 13 s), so the skips
+        // come while that count runs.
+        medialength::setScanPauseForTests(40000);
+        const auto unpause = qScopeGuard([] { medialength::setScanPauseForTests(0); });
+
+        // 24 s asked for, 21 s written; then Right from there.
+        player.seekTo(written + 3, true);
+        QVERIFY(player.countsRawVideoAgainForTests());
+        // (position(): where the running seek goes.)
+        QVERIFY2(std::abs(player.position() - written) < 0.15,
+                 qPrintable(QStringLiteral("the skip went to %1 s, %2 s written, %3 s by the size")
+                                .arg(player.position())
+                                .arg(written)
+                                .arg(bySize)));
+        player.seekRelative(5, true);
+        QVERIFY2(player.position() <= written + 0.15,
+                 qPrintable(QStringLiteral("Right went to %1 s, %2 s written").arg(player.position()).arg(written)));
+        // The recording goes on: mpv, waiting at the written edge for more
+        // of it, lands there.
+        QVERIFY(append(moving.repeated(2)));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - written) < 0.15,
+                 qPrintable(QStringLiteral("at %1 s, not %2 s").arg(player.shownPosition()).arg(written)));
+        QVERIFY2(player.duration() >= player.shownPosition() && player.duration() <= written + 0.15,
+                 qPrintable(QStringLiteral("%1 s long at %2 s").arg(player.duration()).arg(player.shownPosition())));
         QCOMPARE(ended.count(), 0);
     }
 
