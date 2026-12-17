@@ -13,6 +13,7 @@
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "ShortWindow.h"
+#include "SignalWait.h"
 #include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -928,7 +929,9 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
         auto *video = m_window->findChild<MpvVideoWidget *>();
         QVERIFY(video);
-        QTRY_VERIFY_WITH_TIMEOUT(video->isReady() || video->hasFailed(), 10000);
+        signalwait::Until started;
+        started.on(video, &MpvVideoWidget::ready).on(video, &MpvVideoWidget::failed);
+        VP_WAIT_VERIFY(started, video->isReady() || video->hasFailed(), 10000);
         m_hasVideo = video->isReady();
     }
 
