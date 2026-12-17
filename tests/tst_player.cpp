@@ -9550,6 +9550,17 @@ private slots:
             withB << QPair<int, qint64>{1, p} << QPair<int, qint64>{2, p - 2} << QPair<int, qint64>{2, p - 1};
         withB << QPair<int, qint64>{1, 49};
         QTest::newRow("B pictures") << m4vVol(25, 1) + m4vGov(0, 0, 0) + m4vPictures(25, withB) << 2.0;
+        // At 29.97 a second, not fixed, cut after a P picture, before the
+        // two B pictures that come before it: the last picture shown lasts
+        // a frame, not the three since the P picture before it (FFmpeg
+        // 6.1's times run to 49 frames; mpv's last picture lasts a frame).
+        QList<QPair<int, qint64>> cutB{{0, 0}};
+        for (int p = 3; p <= 48; p += 3)
+            cutB << QPair<int, qint64>{1, p * 1001} << QPair<int, qint64>{2, (p - 2) * 1001}
+                 << QPair<int, qint64>{2, (p - 1) * 1001};
+        cutB << QPair<int, qint64>{1, 51 * 1001};
+        QTest::newRow("B pictures, cut before the last ones")
+            << m4vVol(30000, 0) + m4vGov(0, 0, 0) + m4vPictures(30000, cutB) << 52 * 1001 / 30000.0;
         // Every other picture not coded (a VOP that says "as before", as
         // Xvid and DivX write them): each still takes its time.
         QList<bool> everyOther;
@@ -9587,9 +9598,9 @@ private slots:
 
     // Raw H.263 states its rate in its picture headers: H.263's own,
     // 30000/1001, or an H.263+ custom clock. FFmpeg times each picture at
-    // the rate its first headers state, but those in the first 1024 bytes
-    // it reads (and the first one) at 25 a second, before it reads any
-    // header. The lengths are FFmpeg 6.1's and 8.0's for these streams of
+    // the rate its first headers state, but the first one, and those that
+    // end in the same 1024 bytes it reads as the first one, at 25 a second,
+    // before it reads any header. The lengths are FFmpeg 6.1's and 8.0's for these streams of
     // headers alone. `size`: the picture's bytes, all told.
     static QByteArray h263Picture(int size, int ufep = -1, int divisor = 0)
     {
@@ -9618,6 +9629,13 @@ private slots:
         // 100-byte pictures: the first 10 end in the first 1024 bytes.
         QTest::newRow("H.263, small pictures") << h263Picture(100).repeated(60) << 10 * 0.04 + 50 * 1001 / 30000.0;
         QTest::newRow("H.263, big pictures") << h263Picture(2000).repeated(30) << 0.04 + 29 * 1001 / 30000.0;
+        // A first picture bigger than a read (1500 bytes), then small ones:
+        // the first and the five that end in the same read as it (bytes 1024
+        // to 2047), at 25 a second (FFmpeg 6.1, 6 packets of 0.04 s).
+        QTest::newRow("H.263, a big first picture")
+            << h263Picture(1500) + h263Picture(100).repeated(29) << 6 * 0.04 + 24 * 1001 / 30000.0;
+        QTest::newRow("H.263+, 15 a second, a big first picture")
+            << h263Picture(1500, 1, 120) + h263Picture(100, 0).repeated(29) << 6 * 0.04 + 24 / 15.0;
         // A custom clock of 1800000 / (1000 x 120): 15 a second; the
         // headers after the first keep it.
         const QByteArray fifteen = h263Picture(2000, 1, 120) + h263Picture(2000, 0).repeated(29);
