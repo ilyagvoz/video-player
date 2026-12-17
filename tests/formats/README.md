@@ -262,6 +262,27 @@ same scripts run on the owner's own computers (see "Run it yourself").
      the bytes). The lanes took 71.9, 71.9 and 72.0 s against 72.1 and
      72.2 s for the check before it (4 cores), and 108 s held to 2 cores,
      every clip passing;
+   - its sound **is heard from near its start**: a tracker song read a few
+     bytes out of step (the first SoundFX 2.0 sample, missing the 4 bytes
+     after its order list) lost its first note and began with 0.84 s of
+     silence, then played to its end, and every rule above passed it. So
+     from the start the check reads the block decoded last on every round
+     until one is heard, and keeps the last read before it that was
+     silent or flat. As a block read at a position is from there or later,
+     silence read at or after 30% of the clip (`START_SOUND`; 0.5 s at
+     most, `START_SOUND_MAX`; of a file cut short, that share of its own
+     bar), in two reads or more, means the sound had not begun there: the
+     clip fails, its sound "started late". A slow first read can't fail a
+     clip, nor can a decoder's short silence before its first sound. A
+     clip whose sound starts late by design names that time
+     (`sound_starts`) and is judged from 0.5 s after it. The control
+     `control_silent_start` (silence for 1 s of 3, then a tone) must fail
+     so. Measured in Ubuntu 26.04 Docker on 17 December 2026, 18 lanes:
+     of the 471 samples, every one with sound was heard at its first read
+     but that SoundFX 2.0 sample as first made, which failed (silent to
+     0.73 s, first heard at 0.77 s); made right, it is heard from its
+     start. The lanes took 84.2 and 79.5 s against 79.2 and 77.6 s for
+     the check before it on the 458 samples of the day, runs alternated;
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
@@ -820,9 +841,9 @@ rising over the clip and 0.3 s short, and the cause wasn't found.
 Added for the thirteenth group (17 December 2026): 13 more types offered
 (Open dialog, folder reading, "Open with" on Windows and Mac), each with a
 sample here. In Ubuntu 26.04 Docker with 18 lanes on 4 cores, runs
-alternated, the 471 clips and 8 controls played in 78.1 and 76.3 s,
-against 79.5 and 75.9 s for the 458 clips and 8 controls before them, and
-making every clip took 24.3 and 23.6 s against 23.2 and 22.4 s. With the app's sound off (`aid=no`) every new
+alternated, the 471 clips and 9 controls played in 84.2 and 79.5 s,
+against 79.2 and 77.6 s for the 458 clips and 8 controls before them, and
+making every clip took 25.9 and 24.5 s against 26.2 and 22.4 s. With the app's sound off (`aid=no`) every new
 sample with sound fails, and with its picture off (`vid=no`) every new
 video; each one cut to half its length fails. Each new sample also played
 to its end in the Windows build's pinned libmpv under Wine. For the Mac,
@@ -842,12 +863,23 @@ from Ubuntu's 0.8.4 but in UNIC's size check, which the sample passes.
 | D-Cinema sound under its two names (.302, .daud: SMPTE 302M, 24-bit, 96 kHz 5.1) | Sample Dump eXchange (.sdx: samplers' sounds from a MIDI sample dump; written byte by byte) |
 | Tracker music written byte by byte: SoundFX 2.0 (.sfx2: Amiga), Scream Tracker Music Interface Kit (.stx: DOS), UNIC Tracker (.unic: Amiga), Game Music Creator (.gmc: Amiga) | |
 
-Three of these names are other programs' too (templates and forms .stx,
-GPS waypoint lists .way, indexes .sdx): a folder lists such a file only
-where its first bytes are the media's, as FFmpeg's and libopenmpt's own
-readers check them (`media::headProvesMedia()`; tested by `tst_playlist`
-and `app_others_files_folder`). A map's spatial index (.sdx) can pass
-16 MB, so .sdx files are looked inside at any size, as .msf files are.
+Four of these names are other programs' too (templates and forms .stx,
+GPS waypoint lists .way, indexes .sdx, and the 302nd part of a split
+archive .302): a folder lists such a file only where its first bytes are
+the media's, as FFmpeg's and libopenmpt's own readers check them
+(`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). A split archive's part has no head of its
+own, and FFmpeg takes any file named .302 as D-Cinema sound (it played
+4 MB of random bytes as loud white noise), so a .302 must be a chain of
+blocks: each block's size a whole number of 5.1 frames of 24 bits, the
+next block where the size says, its first four blocks checked
+(`media::laterBlocksProveMedia()`). A map's spatial index (.sdx) and a
+split archive's part can pass 16 MB, so .sdx and .302 files are looked
+inside at any size, as .msf files are. The SoundFX 2.0 sample first left
+out the 4 bytes after its order list, which libopenmpt skips: it played
+late and lost its first note, and the format check passed it. Made
+right, it plays its four notes in time, as the SoundFX sample does, and
+the check now fails a sound that starts late (above).
 
 Tried and left out: Xbox film scenes (.xmv). FFmpeg's reader takes the film's
 length, in milliseconds, as the sound track's count of 64-sample blocks:

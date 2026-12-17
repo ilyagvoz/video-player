@@ -1405,11 +1405,29 @@ CLIPS = [
 # Controls: files that MUST fail, so every run also proves its checks can
 # fail on that machine. play_clips.py counts a control as passed only when it
 # fails for the expected reason ("black", "unplayable", "silent",
-# "silent_late", "silent_end", "still", "still_late" or "lost_late").
+# "silent_late", "silent_end", "silent_start", "still", "still_late" or
+# "lost_late").
 # Where the late controls' pictures are lost (s, of their 2 s).
 LATE_LOSS_AT = 1.0
 # Where the silent-end control's tone stops (s, of its SOUND_SECONDS).
 SILENT_END_AT = 2.1
+# Where the silent-start control's tone begins (s, of its SOUND_SECONDS).
+SILENT_START_AT = 1.0
+
+
+def silent_start_wav(rate=44100):
+    """A 16-bit stereo WAV of SOUND_SECONDS: zeros until SILENT_START_AT,
+    then a 440 Hz tone at -6 dB to its end (written here: the clips' FFmpeg
+    builds have no filter that delays a sound)."""
+    n, start = round(rate * SOUND_SECONDS), round(rate * SILENT_START_AT)
+    frames = bytearray(4 * n)
+    for i in range(start, n):
+        v = round(16384 * math.sin(2 * math.pi * 440 * (i - start) / rate))
+        struct.pack_into("<hh", frames, 4 * i, v, v)
+    fmt = struct.pack("<HHIIHH", 1, 2, rate, rate * 4, 4, 16)
+    return (b"RIFF" + struct.pack("<I", 36 + len(frames)) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt
+            + b"data" + struct.pack("<I", len(frames)) + bytes(frames))
+
 CONTROLS = [
     dict(name="control_black_video", file="control_black_video.mp4", container="MP4",
          vc="H.264, all-black picture", ac="AAC", size=(640, 360), expect="black",
@@ -1464,6 +1482,14 @@ CONTROLS = [
     dict(name="control_silent_end", dur=SOUND_SECONDS, file="control_silent_end.wav", container="WAV",
          ac="PCM 16-bit, a tone for 2.1 s, then silence", kind="audio", expect="silent_end",
          args=asrc(rate=44100, dur=SILENT_END_AT) + ["-af", "apad", "-t", str(SOUND_SECONDS), "-c:a", "pcm_s16le"]),
+    # Silent for its first second (SILENT_START_AT), then a tone to its end,
+    # as a tracker song read out of step, which loses its first note: it is
+    # heard, heard late and to its end, so it must be caught by the check
+    # that the sound is heard from near its start (play_clips.py,
+    # START_SOUND).
+    dict(name="control_silent_start", dur=SOUND_SECONDS, file="control_silent_start.wav", container="WAV",
+         ac="PCM 16-bit, silence for 1 s, then a tone", kind="audio", expect="silent_start",
+         data=silent_start_wav),
 ]
 
 

@@ -152,10 +152,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // captured)
         "svag", "vpk", "xvag", "svs", "genh", "musx", "mca", "g729", "aptx", "aptxhd",
         // game sound: High Voltage Software's ALP (.tun), Marble's WADY
-        // (.way: Japanese visual novels); D-Cinema sound (SMPTE 302M: .302, .daud); samplers' Sample Dump
-        // eXchange (.sdx); SoundFX 2.0 (.sfx2: Amiga), Scream Tracker Music
-        // Interface Kit (.stx: DOS), UNIC Tracker (.unic: Amiga), Game Music
-        // Creator (.gmc: Amiga)
+        // (.way: Japanese visual novels); D-Cinema sound (SMPTE 302M: .302,
+        // .daud); samplers' Sample Dump eXchange (.sdx); SoundFX 2.0 (.sfx2:
+        // Amiga), Scream Tracker Music Interface Kit (.stx: DOS), UNIC
+        // Tracker (.unic: Amiga), Game Music Creator (.gmc: Amiga)
         "tun", "way", "302", "daud", "sdx", "sfx2", "stx", "unic", "gmc",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
@@ -230,7 +230,8 @@ QString baseName(const QString &path);
 // (Minecraft's region files), .svs (Aperio's microscope slide scans),
 // .musx (Finale's scores), .pdv (other programs' video projects), .stx
 // (other programs' templates and forms), .way (GPS programs' waypoint
-// lists) and .sdx (other programs' indexes and documents):
+// lists), .sdx (other programs' indexes and documents) and .302 (the
+// 302nd part of a split archive, which has no head of its own):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -241,7 +242,7 @@ const QSet<QString> &sharedExtensions()
                                                          "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
                                                          "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
-                                                         "sdx"};   // never destroyed, as above
+                                                         "sdx", "302"};   // never destroyed, as above
     return set;
 }
 
@@ -260,15 +261,16 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // up to 200 MB each, with no head of their own), Minecraft's region files
 // (.mca, past 16 MB in a big world) and Aperio's slide scans (.svs: a
 // microscope slide is hundreds of megabytes), Finale's scores (.musx: a
-// ZIP that can hold its sounds), other programs' video projects (.pdv) and
-// indexes (.sdx: a map's spatial index passes 16 MB): game sound, Playdate
-// video and samplers' dumps under those names come a few files to a folder
-// too.
+// ZIP that can hold its sounds), other programs' video projects (.pdv),
+// indexes (.sdx: a map's spatial index passes 16 MB) and split archives'
+// parts (.302: a part is often hundreds of megabytes): game sound, Playdate
+// video, samplers' dumps and D-Cinema reels under those names come a few
+// files to a folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
            || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv")
-           || suffix == QLatin1String("sdx");
+           || suffix == QLatin1String("sdx") || suffix == QLatin1String("302");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

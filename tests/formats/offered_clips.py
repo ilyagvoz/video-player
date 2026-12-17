@@ -3283,15 +3283,17 @@ def wrap_ty(out, tmp, fps=25, base=90000):
 
 
 # SoundFX 2.0 (.sfx2, Amiga, 1991): SoundFX's layout (sfx_file()) with 31
-# samples, "SO31" after their lengths, as libopenmpt reads it.
+# samples, "SO31" after their lengths, and 4 more bytes after the order
+# list, as libopenmpt reads it (Load_sfx.cpp skips them: without them it
+# reads every cell and sample 4 bytes late, and the song starts silent).
 def sfx2_file():
     data = sfx_file()
     lengths = struct.pack(">31I", len(SINE8), *([0] * 30))
     head = b"SO31" + data[60 + 4:60 + 20]
     rest = data[60 + 20:]
     smp, empty = rest[:30], rest[30:60]
-    orders_and_patterns = rest[30 * 15:]
-    return lengths + head + smp + empty * 30 + orders_and_patterns
+    orders, patterns = rest[30 * 15:30 * 15 + 130], rest[30 * 15 + 130:]
+    return lengths + head + smp + empty * 30 + orders + bytes(4) + patterns
 
 
 # Scream Tracker Music Interface Kit (.stx, DOS, 1994: STM2STX's output, the

@@ -1788,6 +1788,15 @@ private slots:
                                          + "SCRM")));
         QVERIFY(write("voice.way", padded(QByteArray("WADY\0\x02\x02\0\x22\x56\0\0", 12))));
         QVERIFY(write("kick.sdx", padded(QByteArray("SDX:Sample Dump Exchange file\r\n\x1a\x01"))));
+        // D-Cinema sound: three blocks of 100 frames of 24-bit 5.1, each
+        // after its size and FFmpeg's 80 10.
+        QByteArray reel;
+        for (int block = 0; block < 3; ++block) {
+            reel += QByteArray::fromHex("07088010");
+            for (int i = 0; i < 1800; ++i)
+                reel += char((i * 37 + block) & 0xff);
+        }
+        QVERIFY(write("reel2.302", reel));
         // Other programs' files, and forms neither engine plays.
         QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
         QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
@@ -1842,8 +1851,19 @@ private slots:
         QVERIFY(write("Hike.way", "W  WPT001 S33.86 E151.21 Start\nW  WPT002 S33.87 E151.22 Summit\n"));
         QVERIFY(write("mute.way", padded(QByteArray("WADY\0\x02\0\0\x22\x56\0\0", 12))));
         QVERIFY(write("catalog.sdx", padded(QByteArray::fromHex("53445849000100000000000000000000"))));
+        // The 302nd part of a split archive: no head of its own, bytes as
+        // random as a compressed archive's.
+        QByteArray part(4096, '\0');
+        quint32 seed = 302;
+        for (char &c : part) {
+            seed = seed * 1664525u + 1013904223u;
+            c = char(seed >> 24);
+        }
+        QVERIFY(write("backup.7z.302", part));
         // A big region file, a big slide: looked inside at any size, and
-        // left out.
+        // left out. So is a big split part whose first bytes happen to make
+        // a D-Cinema block's header (a size of 36000, 80 10), but whose
+        // bytes 36000 on make no next one.
         const auto writeBig = [&](const char *name, const QByteArray &head) {
             QFile f(dir.filePath(QLatin1String(name)));
             return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
@@ -1853,11 +1873,12 @@ private slots:
         QVERIFY(writeBig("Symphony.musx", padded(QByteArray("PK\x03\x04\x14\0\0\0\0\0", 10))));
         QVERIFY(writeBig("Long edit.pdv", padded(QByteArray("BMDT\x01\0\0\0", 8))));
         QVERIFY(writeBig("streets.sdx", padded(QByteArray::fromHex("53445849000100000000000000000000"))));
+        QVERIFY(writeBig("Movie.7z.302", QByteArray::fromHex("8ca08010") + part));
         const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM_MAP.mca", "BGM01.ads", "BGM01.svs",
                                    "BGM01.vpk", "call.msbc", "capture.sbc",
                                    "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "intro.pdv", "kick.sdx",
                                    "LOGO.cpk", "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm", "old.psm", "orpheus.imf",
-                                   "Recording.rec", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med",
+                                   "Recording.rec", "reel2.302", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med",
                                    "stamped.rec", "studio.dsm", "tagged.adt", "Track01.wsd", "tune.ams", "tune.dmf", "tune.dtm",
                                    "tune.fc", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm", "tune.psm", "tune.sfx",
                                    "tune.smod", "tune.stp", "tune.stx", "tune31.sfx", "velvet.ams", "voice.way",
@@ -1871,7 +1892,7 @@ private slots:
         for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso", "Spec.ads", "player.mdl",
                                  "bracket.stp", "Swatches.act", "books.rec", "data.cpk", "cube.amf",
                                  "file_contexts.fc", "pak01_dir.vpk", "r.0.0.mca", "slide.svs", "Prelude in C.musx",
-                                 "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx"}) {
+                                 "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -1880,14 +1901,14 @@ private slots:
         for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
                                  "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm", "act", "adt",
                                  "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
-                                 "sdx"}) {
+                                 "sdx", "302"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
         for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "at3", "dtsma", "mod", "mp3", "smk",
                                  "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod",
                                  "usm", "lvf", "cdxl", "h261", "h263", "svag", "xvag", "genh", "g729", "aptx",
-                                 "aptxhd", "ty", "ty+", "flm", "h26l", "tun", "302", "daud", "sfx2", "unic", "gmc",
+                                 "aptxhd", "ty", "ty+", "flm", "h26l", "tun", "daud", "sfx2", "unic", "gmc",
                                  ""})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
