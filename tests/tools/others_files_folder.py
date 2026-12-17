@@ -108,6 +108,9 @@ STRANGERS = {
     # bytes as random as compressed data. Played as D-Cinema sound, it is
     # loud white noise.
     "backup.7z.302": random.Random(302).randbytes(256 * 1024),
+    # Random bytes under D-Cinema sound's other name, which FFmpeg's same
+    # reader takes: as loud.
+    "backup.7z.daud": random.Random(1302).randbytes(256 * 1024),
     # The 722nd part: FFmpeg takes any file named .722 as raw G.722, which
     # has no header, and plays it as loud white noise too.
     "backup.7z.722": random.Random(722).randbytes(256 * 1024),
