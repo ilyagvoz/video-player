@@ -17,6 +17,7 @@
 #include "FitWait.h"
 #include "KeysActive.h"
 #include "OwnSettings.h"
+#include "SignalWait.h"
 #include "Skip.h"
 #include "SlowDrive.h"
 #include "player/MpvPlayer.h"
@@ -4741,7 +4742,9 @@ private:
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         m_video = m_window->findChild<MpvVideoWidget *>();
         QVERIFY(m_video);
-        QTRY_VERIFY_WITH_TIMEOUT(m_video->isReady() || m_video->hasFailed(), 10000);
+        signalwait::Until started;
+        started.on(m_video, &MpvVideoWidget::ready).on(m_video, &MpvVideoWidget::failed);
+        VP_WAIT_VERIFY(started, m_video->isReady() || m_video->hasFailed(), 10000);
         if (!m_video->isReady()) {
             stop();
             if (pixelsRequired())
@@ -4867,7 +4870,11 @@ private:
         const QRect wanted(available.topLeft() + offset, size);
         m_window->setGeometry(wanted);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
-        QTest::qWait(100);   // a window manager may still move it a little
+        // A window manager may still move it a little. Without one nothing
+        // else places the window: the window system made the size and place
+        // asked for in one change, and Qt has read both.
+        if (hasWindowManager() || m_window->geometry() != wanted)
+            QTest::qWait(100);
     }
 
     /// Presses Fit for `file`, playing now, and waits for the fit. If the
@@ -5190,10 +5197,15 @@ private:
     /// Waits until `file` plays and its picture shows.
     void waitForPicture(const QString &file, QSize video)
     {
-        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), file, 10000);
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->videoSize(), video, 10000);
+        MpvPlayer *player = m_window->player();
+        signalwait::Until loading;
+        loading.on(player, &MpvPlayer::fileLoaded)
+            .on(player, &MpvPlayer::videoSizeChanged)
+            .on(player, &MpvPlayer::videoSizeSettled);
+        VP_WAIT_COMPARE(loading, QFileInfo(player->currentFile()).fileName(), file, 10000);
+        VP_WAIT_COMPARE(loading, player->videoSize(), video, 10000);
         // ... and the player knows it is this file's, so Fit acts at once.
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->player()->isVideoSizeSettled(), 10000);
+        VP_WAIT_VERIFY(loading, player->isVideoSizeSettled(), 10000);
         auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
         QVERIFY(button);
         QTRY_VERIFY(button->isEnabled());
@@ -5232,6 +5244,13 @@ private:
         // manager's frame) has no place off it: there the pointer rests
         // still over the picture, away from the controls, as a viewer's
         // does, and they fade all the same.
+        // The wait before they fade and the fade itself at a tenth of their
+        // length (ui/UiTiming.h): their order and the rule that hides them
+        // stay the app's, but the picture is no longer drawn at its fitted
+        // size for 2-3 s only to wait for them (most of what these checks
+        // cost a busy computer).
+        uitiming::setScaleForTests(0.1);
+        const auto restoreScale = qScopeGuard([] { uitiming::setScaleForTests(1.0); });
         const QRect frame = m_window->frameGeometry();
         const QRect screen = m_window->screen()->geometry();
         bool off = false;
@@ -5244,11 +5263,21 @@ private:
         }
         if (!off)
             QCursor::setPos(m_window->screen(), m_window->mapToGlobal(QPoint(m_window->width() / 2, m_window->height() / 4)));
+        // The wait before the fade starts now, at that scale, as after the
+        // pointer's last move (a move off the window starts none).
+        m_window->showControls();
         const bool faded = QTest::qWaitFor([&] { return !m_window->controlsShown(); }, 6000);
         if (!faded)
             stop();
         QVERIFY2(faded, "the controls did not fade");
-        QTest::qWait(400);   // the fade itself
+        // The fade itself: the bar is hidden as it ends.
+        const bool gone = QTest::qWaitFor([&] { return !m_window->controls()->isVisible(); }, 2000);
+        if (!gone)
+            stop();
+        QVERIFY2(gone, "the controls faded but stayed on the window");
+        // Drawn without them now, so no part of the bar left on the screen
+        // can cover a black row at the picture's foot in the grabs below.
+        m_window->repaint();
         // The client area on the screen's own pixels, as Qt rounds its corner
         // and size on their way to the window system: a row past the
         // screen's edge isn't shown, and the grab below reads it as black.
