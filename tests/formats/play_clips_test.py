@@ -2105,13 +2105,12 @@ def main():
                                                 "silent")})
         # Sound heard at its start, then lost (play_clips.py LATE_FILTER):
         # silent, or one flat level, from 0.3 s of a 1 s file; silent only
-        # past 0.9 s; a 3 s file silent from 1.2 s, as a MIDI song whose
-        # notes end there, with and without its "sound_ends"; never
-        # measured late; and the control (generate_clips.py
-        # control_silent_late), silent late or heard.
+        # past 0.9 s (on its own after the batch, below); a 3 s file silent
+        # from 1.2 s, as a MIDI song whose notes end there, with and without
+        # its "sound_ends"; never measured late; and the control
+        # (generate_clips.py control_silent_late), silent late or heard.
         cases.update({"late-silent": (["stand-in-late-quiet=0.3"], 30.0),
                       "late-flat": (["stand-in-late-flat=0.3"], 30.0),
-                      "late-silent-at-end": (["stand-in-late-quiet=0.9"], 30.0),
                       "late-silent-by-design": (["stand-in-late-quiet=1.2"], 30.0, "audio", SOUND_SECONDS,
                                                 None, None, None, False, None, {"sound_ends": 1.2}),
                       "late-silent-not-by-design": (["stand-in-late-quiet=1.2"], 30.0, "audio", SOUND_SECONDS),
@@ -2330,6 +2329,11 @@ def main():
         # 17 December 2026; 0.88-0.90 s on the others).
         for name, lead in (("short-quiet-90-lead", "0.23"), ("short-quiet-90-lead-0.1", "0.1")):
             res[name] = play(name, ["stand-in-late-quiet=0.9", f"stand-in-lead={lead}"], 30.0, "audio", 1.0)
+        # So does the 1 s file silent only past 0.9 s, its decoder at the
+        # position: its silence lies 0.03 s past the same line. In the batch,
+        # on 2 cores under heavy load, it failed 1 run in 27 (17 December
+        # 2026), as its twins above did.
+        res["late-silent-at-end"] = play("late-silent-at-end", ["stand-in-late-quiet=0.9"])
         # Stood still while answering, then said the file ended: their
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
