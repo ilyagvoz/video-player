@@ -1379,6 +1379,7 @@ private slots:
                                  // archives', recorders', Blu-ray 3D's and old
                                  // games' video (format check, 16 December 2026)
                                  "Reel 1.mj2", "001.vdr", "00001.ssif", "INTRO.FLI", "anim.flc",
+                                 "Logo.flic",
                                  // planetary cameras', MythTV's and raw H.264
                                  // under its codec's name (16 December 2026)
                                  "Jupiter_2026-12-16.ser", "1051_20261216.nuv", "cam.avc",
@@ -2405,15 +2406,31 @@ private slots:
         QVERIFY(write("Marker.ps", QByteArray("\x00\x00\x01\xba\x80", 5) + QByteArray(2048, '\x11')));
         QVERIFY(write("Cut.ps", pack2.left(4)));
         QVERIFY(write("Cut.wmp", asf.left(15)));
-        // An AY tune, and FLV's header a byte out of place, with another
-        // version, or cut short.
+        // FLV's header with each other version FFmpeg reads (0 to 4; every
+        // encoder writes 1), and with 101 bytes after it, the fewest
+        // FFmpeg's probe opens.
+        const auto version = [&](char v) {
+            QByteArray header = flv;
+            header[3] = v;
+            return header + QByteArray(2048, '\x11');
+        };
+        QVERIFY(write("Version0.fxm", version('\x00')));
+        QVERIFY(write("Version2.fxm", version('\x02')));
+        QVERIFY(write("Version3.fxm", version('\x03')));
+        QVERIFY(write("Version4.fxm", version('\x04')));
+        QVERIFY(write("Short.fxm", flv + QByteArray(101, '\x11')));
+        // An AY tune, and FLV's header a byte out of place, with a version
+        // FFmpeg refuses, cut short, or with only 100 bytes after it.
         QVERIFY(write("Axel F.fxm", ay));
         QVERIFY(write("Shifted.fxm", QByteArray(1, '\0') + flv + QByteArray(2048, '\x11')));
-        QVERIFY(write("Version.fxm", QByteArray("FLV\x02\x05\0\0\0\x09", 9) + QByteArray(2048, '\x11')));
+        QVERIFY(write("Version5.fxm", version('\x05')));
+        QVERIFY(write("Version255.fxm", version('\xff')));
         QVERIFY(write("Cut.fxm", flv.left(8)));
-        const QStringList media = {"Film.fxm",   "Recording.ps", "clip.fxm",  "clip.hdmov", "clip.mpeg1",
-                                   "clip.mpeg2", "clip.mpeg4",   "clip.mpv4", "clip.vfw",   "dvd.ps",
-                                   "song.m3a",   "song.mp2a",    "song.mp4a", "talk.wmp",   "vcd.ps"};
+        QVERIFY(write("Header.fxm", flv + QByteArray(100, '\x11')));
+        const QStringList media = {"Film.fxm",     "Recording.ps", "Short.fxm",  "Version0.fxm", "Version2.fxm",
+                                   "Version3.fxm", "Version4.fxm", "clip.fxm",   "clip.hdmov",   "clip.mpeg1",
+                                   "clip.mpeg2",   "clip.mpeg4",   "clip.mpv4",  "clip.vfw",     "dvd.ps",
+                                   "song.m3a",     "song.mp2a",    "song.mp4a",  "talk.wmp",     "vcd.ps"};
         // Which files, not their order (the biggest first, tested above).
         QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
         expanded.sort();
@@ -2426,8 +2443,8 @@ private slots:
 
         // Picked by hand, each is still tried.
         for (const char *name : {"Poster.ps", "Logo.ps", "Snapshot.wmp", "Brochure.ps", "Sunset.wmp", "Shifted.ps",
-                                 "Marker.ps", "Cut.ps", "Cut.wmp", "Axel F.fxm", "Shifted.fxm", "Version.fxm",
-                                 "Cut.fxm"}) {
+                                 "Marker.ps", "Cut.ps", "Cut.wmp", "Axel F.fxm", "Shifted.fxm", "Version5.fxm",
+                                 "Version255.fxm", "Cut.fxm", "Header.fxm"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -2462,15 +2479,21 @@ private slots:
             changed[i] = char(changed[i] ^ 0x01);
             QVERIFY2(!media::headProvesMedia(QStringLiteral("wmp"), changed), qPrintable(QString::number(i)));
         }
-        // FLV's: each byte of "FLV" and the version pinned, and the data
-        // offset past the header, within 24 bits.
+        // FLV's, as FFmpeg's flvdec.c probes it: each byte of "FLV"
+        // pinned, the versions FFmpeg reads (0 to 4) and no other, and the
+        // data offset past the header, within 24 bits.
         QVERIFY(media::isProvedByItsHead(QStringLiteral("fxm")));
         QVERIFY(media::headProvesMedia(QStringLiteral("fxm"), flv));
         QVERIFY(!media::headProvesMedia(QStringLiteral("fxm"), {}));
         QVERIFY(!media::headProvesMedia(QStringLiteral("fxm"), ay));
         QVERIFY(!media::headProvesMedia(QStringLiteral("fxm"), flv.left(8)));
         QVERIFY(!media::headProvesMedia(QStringLiteral("fxm"), asf));
-        for (int i = 0; i < 4; ++i) {
+        for (int v = 0; v < 256; ++v) {
+            QByteArray changed = flv;
+            changed[3] = char(v);
+            QVERIFY2(media::headProvesMedia(QStringLiteral("fxm"), changed) == (v < 5), qPrintable(QString::number(v)));
+        }
+        for (int i = 0; i < 3; ++i) {
             QByteArray changed = flv;
             changed[i] = char(changed[i] ^ 0x01);
             QVERIFY2(!media::headProvesMedia(QStringLiteral("fxm"), changed), qPrintable(QString::number(i)));
@@ -2486,6 +2509,31 @@ private slots:
         QByteArray later = flv;
         later[7] = '\x01';
         QVERIFY(media::headProvesMedia(QStringLiteral("fxm"), later));
+        // And more than 100 bytes past the data offset, as FFmpeg's probe
+        // wants them, within the 10 MB mpv hands it (demux_lavf.c).
+        const auto followedBy = [](const QByteArray &header, qsizetype size) {
+            QByteArray bytes = header + QByteArray(size - header.size(), '\x11');
+            QBuffer buffer(&bytes);
+            return buffer.open(QIODevice::ReadOnly) && media::laterBlocksProveMedia(QStringLiteral("fxm"), buffer);
+        };
+        QVERIFY(!followedBy(flv, 109));
+        QVERIFY(followedBy(flv, 110));
+        QByteArray refused = flv;
+        refused[3] = '\x05';
+        QVERIFY(!followedBy(refused, 2048));
+        QVERIFY(!followedBy(ay, 2048));
+        constexpr qint64 probed = 10 * 1024 * 1024;
+        const auto withOffset = [&](qint64 offset) {
+            QByteArray header = flv;
+            header[6] = char(offset >> 16);
+            header[7] = char(offset >> 8);
+            header[8] = char(offset);
+            return header;
+        };
+        QVERIFY(!followedBy(withOffset(300), 400));
+        QVERIFY(followedBy(withOffset(300), 401));
+        QVERIFY(followedBy(withOffset(probed - 101), probed + 4096));
+        QVERIFY(!followedBy(withOffset(probed - 100), probed + 4096));
         for (const char *name : {"mpeg1", "mpeg2", "mpeg4", "mpv4", "hdmov", "vfw", "mp2a", "m3a", "mp4a"})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
     }

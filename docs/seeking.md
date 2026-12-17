@@ -492,10 +492,18 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   same; their frames are counted, as an AVI's are. Not yet Adobe's
   Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
   as a skip past that ended it.
+  Which of these a file is, the player learns from mpv's answer on its
+  format, which comes a moment after mpv has said its length (up to half a
+  second on a busy computer). A skip past that length made in between waits
+  for the answer, and then goes as any skip does: cut to the length only
+  where it is one to cut to. Before, a skip to 1 s in raw TrueHD in that
+  moment was cut to the 0.1 s mpv had read (once on CI; `tst_player`
+  `aSkipAsAFileOpensWaitsForItsFormat`).
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 - **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator
-  and 3D Studio) are counted the same way. FFmpeg's FLIC reader states no
+  and 3D Studio, and .flic, Media Player Classic's name for either) are
+  counted the same way. FFmpeg's FLIC reader states no
   length and keeps the place of its first picture alone (every later one
   is drawn over the one before), so mpv's length was how far it had read:
   a 30 s film showed 1.04 s as it opened (mpv 0.41 with FFmpeg 8.0.1, and

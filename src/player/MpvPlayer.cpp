@@ -208,6 +208,10 @@ struct TestHolds
     // has nothing more to report, and the one waiting.
     bool holdStopEnds = false;
     std::optional<std::pair<mpv_event, mpv_event_end_file>> heldStopEnd;
+    // mpvtesthooks::holdFormatAnswer(): whether mpv's answer to the
+    // file-format read (checkLength()) waits, and that answer, while it does.
+    bool holdFormat = false;
+    std::function<void()> formatAnswer;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -896,6 +900,21 @@ bool mpvtesthooks::pauseBackHeld(const MpvPlayer &player)
 {
     const auto it = g_testHolds.find(&player);
     return it != g_testHolds.end() && it->second.pauseBack;
+}
+
+void mpvtesthooks::holdFormatAnswer(MpvPlayer &player, bool hold)
+{
+    TestHolds &holds = g_testHolds[&player];
+    holds.holdFormat = hold;
+    if (hold || !holds.formatAnswer)
+        return;
+    std::exchange(holds.formatAnswer, {})();
+}
+
+bool mpvtesthooks::formatAnswerHeld(const MpvPlayer &player)
+{
+    const auto it = g_testHolds.find(&player);
+    return it != g_testHolds.end() && bool(it->second.formatAnswer);
 }
 
 void mpvtesthooks::setReadingWaitLimit(int ms)
@@ -1667,6 +1686,18 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         = !m_noReadingWait
           && ((m_reach.active && !m_waitedSeekGoes)
               || ((seconds > m_duration || readsStraightThrough()) && seekWaitsForReading(seconds)));
+    // Past the length mpv has said, before it has said the file's format
+    // (checkLength() asks for it as the file loads, after the length; on a
+    // busy computer the answer comes up to half a second later). The
+    // format says whether that length is one to cut a seek to: in raw
+    // TrueHD and the other streams with no length of their own
+    // (countFramesIfNeeded()), mpv's is how far it has read, a tenth of a
+    // second of a song as it opens, and a skip to 1 s made in that moment
+    // was cut to 0.1 s (tst_player rawTrueHdSkipsPastWhatIsRead, once on
+    // CI). The seek waits for the answer, then goes as any seek does
+    // (applyFileFormat()); one within the length goes now.
+    const bool waitsForFormat = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty() && m_duration > 0
+                                && !m_durationEstimated && seconds > m_duration;
     bool afterWait = m_waitedSeekGoes;
     if (!waitsForReading && m_readingWait->isActive()) {
         // A seek that waited is replaced by this one, which goes now.
@@ -1675,8 +1706,14 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         m_seekPending = false;
         afterWait = true;
     }
+    if (!waitsForFormat && std::exchange(m_seekWaitsForFormat, false) && !waitsForReading) {
+        // The same for one that waited for the format.
+        m_seeking = false;
+        m_seekPending = false;
+        afterWait = true;
+    }
     double target = std::max(0.0, seconds);
-    if (m_duration > 0 && !m_durationEstimated && !waitsForReading)
+    if (m_duration > 0 && !m_durationEstimated && !waitsForReading && !waitsForFormat)
         target = std::min(target, m_duration);
     // The way the seeks go (startSeek()) counts from the picture. While a
     // seek waits (for mpv's reading, or a first picture, below), each new
@@ -1732,10 +1769,10 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         return;
     }
 
-    // Waiting for mpv's reading, the same way: nothing is sent meanwhile.
-    // The place shown is the target; the sound plays on from where it is
-    // until the seek goes.
-    if (waitsForReading) {
+    // Waiting for mpv's reading, or for the file's format, the same way:
+    // nothing is sent meanwhile. The place shown is the target; the sound
+    // plays on from where it is until the seek goes.
+    if (waitsForReading || waitsForFormat) {
         // A keyframe seek still running ends here: its restart is no
         // longer this seek's (m_seekTaken), and its watchdog would send
         // this one before mpv has read that far.
@@ -1754,6 +1791,13 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         m_seekAfterReadOn = -1;
         m_seekNotRunYet = false;
         m_reach.landing = false;   // a seek sent in a reach is replaced too
+        if (waitsForFormat) {
+            m_seekWaitsForFormat = true;
+            qCDebug(lcSeek, "[%05lld] past the %.3f s mpv has said: waits for the file's format", seekLogClock(),
+                    m_duration);
+            emit positionChanged(position());
+            return;
+        }
         if (!m_readingWait->isActive()) {
             m_readingWaitClock.start();
             m_readingGrewClock.start();
@@ -2152,6 +2196,36 @@ void MpvPlayer::endSeek(bool landed)
     }
 }
 
+void MpvPlayer::applyFileFormat(const QString &format)
+{
+    m_formatAsked = false;
+    m_fileFormat = format;
+    if (format != QLatin1String("mjpeg") && localstreams::isMotionJpegFileName(m_currentFile)
+        && m_durationOverride == 0 && m_durationEstimated) {
+        // Named so, but not raw Motion JPEG (an AVI, say): its own
+        // length, asked for again, as at its load.
+        m_durationOverride = -1;
+        m_durationEstimated = false;
+        mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+    }
+    updateSeeking();
+    countFramesIfNeeded(format);
+    // A seek that waited for it (seekTo()) goes now, as asked: cut to the
+    // length only if that is one to cut to.
+    if (!std::exchange(m_seekWaitsForFormat, false) || !m_seekPending)
+        return;
+    qCDebug(lcSeek, "[%05lld] the file's format is %s: the waiting seek goes", seekLogClock(),
+            format.isEmpty() ? "unknown" : qPrintable(format));
+    m_seekPending = false;
+    m_seeking = false;
+    m_askingReadOn = m_readOnIsNext;   // the waiting seek, a read on or not
+    m_waitedSeekGoes = true;
+    seekTo(m_pendingTarget, m_pendingExact);
+    m_waitedSeekGoes = false;
+    if (!m_seeking)
+        emit positionChanged(position());   // not made (the file can't be seeked in)
+}
+
 void MpvPlayer::checkLength()
 {
     if (m_currentFile.contains(QLatin1String("://")))
@@ -2180,6 +2254,7 @@ void MpvPlayer::checkLength()
     mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
     mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+    m_formatAsked = true;
 
     // Its size, asked on a thread of its own: on a network drive each look
     // at the disk is a round trip to the server, which a busy share, a slow
@@ -3971,6 +4046,7 @@ void MpvPlayer::resetSeeking()
     m_resumeHeld = false;
     m_checkNextTime = false;
     m_seekWaitsForFirstPicture = false;
+    m_seekWaitsForFormat = false;
     m_endBySeek = false;
     endReach();   // pause back as the window asked, before what comes next
 }
@@ -4348,17 +4424,16 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             QString format;
             if (event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data)
                 format = QString::fromUtf8(*static_cast<char **>(prop->data));
-            m_fileFormat = format;
-            if (format != QLatin1String("mjpeg") && localstreams::isMotionJpegFileName(m_currentFile)
-                && m_durationOverride == 0 && m_durationEstimated) {
-                // Named so, but not raw Motion JPEG (an AVI, say): its own
-                // length, asked for again, as at its load.
-                m_durationOverride = -1;
-                m_durationEstimated = false;
-                mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+#ifdef VP_TEST_HOOKS
+            if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdFormat) {
+                held->second.formatAnswer = [this, format, generation = m_fileGeneration] {
+                    if (generation == m_fileGeneration)
+                        applyFileFormat(format);
+                };
+                break;
             }
-            updateSeeking();
-            countFramesIfNeeded(format);
+#endif
+            applyFileFormat(format);
         }
         break;
 
@@ -4457,6 +4532,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileBytes = 0;
         m_fileSizeAsked = false;
         m_heldDuration = -1;
+        m_formatAsked = false;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
         m_soundTimesFixed = false;

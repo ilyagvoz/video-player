@@ -25,6 +25,24 @@ unsigned byte(const QByteArray &head, qsizetype i)
     return i < head.size() ? unsigned(static_cast<unsigned char>(head.at(i))) : 0u;
 }
 
+// FLV's header as FFmpeg's flvdec.c probes it (probe(), the same in
+// FFmpeg 6.1, 8.0 and its master of 17 December 2026): "FLV", a version
+// below 5 (every encoder writes 1, but FFmpeg reads 0 to 4 alike), then
+// at byte 5 a 32-bit big-endian data offset whose first byte is 0, past
+// the 9-byte header. The offset, or -1 if `head` doesn't start so.
+qint64 flvDataOffset(const QByteArray &head)
+{
+    if (head.size() < 9 || !at(head, 0, "FLV") || byte(head, 3) >= 5 || byte(head, 5) != 0)
+        return -1;
+    const qint64 offset = qint64((byte(head, 6) << 16) | (byte(head, 7) << 8) | byte(head, 8));
+    return offset > 8 ? offset : -1;
+}
+
+// How much of a file mpv hands FFmpeg to probe at most
+// (demux_lavf.c's PROBE_BUF_SIZE): FFmpeg's FLV probe wants 100 bytes
+// past the data offset within it.
+constexpr qint64 kMpvProbeBytes = 10 * 1024 * 1024;
+
 // D-Cinema sound's block at `offset` (FFmpeg's dauddec.c): its size,
 // big-endian, then two bytes (FFmpeg's muxer writes 80 10), then that many
 // bytes of 24-bit 5.1 PCM: a whole number of 18-byte frames. The block's
@@ -582,14 +600,14 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // Media Photo's pictures (JPEG XR) start "II" BC.
     if (suffix == QLatin1String("lsf") || suffix == QLatin1String("wmp"))
         return at(head, 0, "\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
-    // Flash Video under JavaFX's name (.fxm): "FLV", version 1, and a
-    // data offset past the 9-byte header that fits in 24 bits, as FFmpeg's
-    // flvdec.c probes it. Fuxoft's ZX Spectrum AY music starts "FXSM" and
-    // its load address (Fuxoft's own fxmasm.lua writes and checks it),
-    // and neither engine reads it.
+    // Flash Video under JavaFX's name (.fxm): FLV's header as FFmpeg's
+    // flvdec.c probes it (flvDataOffset()), any version FFmpeg takes, 0 to
+    // 4; and 100 bytes past its data offset (laterBlocksProveMedia()).
+    // Fuxoft's ZX Spectrum AY music starts "FXSM" and its load address
+    // (Fuxoft's own fxmasm.lua writes and checks it), and neither engine
+    // reads it.
     if (suffix == QLatin1String("fxm"))
-        return at(head, 0, "FLV\x01") && head.size() >= 9 && head[5] == 0
-               && ((uchar(head[6]) << 16) | (uchar(head[7]) << 8) | uchar(head[8])) > 8;
+        return flvDataOffset(head) > 0;
     // An MPEG program stream under VLC's name (.ps): a pack header's start
     // code, 00 00 01 BA, then the MPEG-2 pack's marker bits ('01') or
     // MPEG-1's ('0010'), as FFmpeg's mpeg.c reads the pack. PostScript
@@ -618,6 +636,16 @@ bool laterBlocksProveMedia(const QString &suffix, QIODevice &file)
                 return false;
         }
         return true;
+    }
+    // Flash Video (.fxm): FFmpeg's FLV probe also wants more than 100
+    // bytes past the data offset in what it probes: the whole file, up to
+    // the 10 MB mpv hands it. A header with nothing after it, or an offset
+    // past where mpv probes, FFmpeg doesn't open.
+    if (suffix == QLatin1String("fxm")) {
+        if (!file.seek(0))
+            return false;
+        const qint64 offset = flvDataOffset(file.read(9));
+        return offset > 0 && offset + 100 < qMin(file.size(), kMpvProbeBytes);
     }
     // D-Cinema sound (.302, .daud: FFmpeg's one reader takes both names):
     // a chain of blocks from the start, each size a whole number of 5.1

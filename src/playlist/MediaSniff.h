@@ -105,8 +105,8 @@ bool isProvedByItsHead(const QString &suffix);
 /// (.fmt), "FTMN" version 3 (.ftm), and ProTracker's or its kin's tag at
 /// 1080 after a song length of 1 to 128 at 950 (.fst), ASF's header
 /// object's GUID (.lsf, .wmp), and a pack header's start code with MPEG-1's
-/// or MPEG-2's marker bits after it (.ps), and "FLV", version 1 and a data
-/// offset past its header (.fxm). True for any head under another
+/// or MPEG-2's marker bits after it (.ps), and "FLV", a version from 0 to
+/// 4 and a data offset past its header (.fxm). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
@@ -116,7 +116,9 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head);
 /// split archive's part or random bytes under those names have no head
 /// that could tell it, so the first few blocks' sizes are read, each past
 /// the one before. Raw G.722 (.722) has no header at all, so its codes are
-/// read in 31 more stretches too, evenly spread to its end. True for any other name
+/// read in 31 more stretches too, evenly spread to its end. Flash Video
+/// (.fxm) has more than 100 bytes past its data offset, within the 10 MB
+/// mpv probes, as FFmpeg's probe wants. True for any other name
 /// (headProvesMedia() alone tells those), with no read.
 /// `suffix` is in lower case, without the dot. Not on the window's thread.
 bool laterBlocksProveMedia(const QString &suffix, QIODevice &file);

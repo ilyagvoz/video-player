@@ -9925,20 +9925,24 @@ private slots:
     // there. FFmpeg's FLIC reader states no length and keeps no place but
     // its first picture's: mpv's length was how far it had read (about 1 s
     // as it opened, 4.1 s at 3 s in), and a skip was cut to it, so Right at
-    // 3 s landed at 5 s.
+    // 3 s landed at 5 s. Under Media Player Classic's name for either
+    // (.flic) the same.
     void flicShowsItsLength_data()
     {
         QTest::addColumn<bool>("fli");
-        QTest::newRow(".fli, 10 a second") << true;
-        QTest::newRow(".flc, 25 a second") << false;
+        QTest::addColumn<QString>("name");
+        QTest::newRow(".fli, 10 a second") << true << QStringLiteral("film.fli");
+        QTest::newRow(".flc, 25 a second") << false << QStringLiteral("film.flc");
+        QTest::newRow(".flic, 25 a second") << false << QStringLiteral("film.flic");
     }
 
     void flicShowsItsLength()
     {
         QFETCH(bool, fli);
+        QFETCH(QString, name);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString path = dir.filePath(fli ? QStringLiteral("film.fli") : QStringLiteral("film.flc"));
+        const QString path = dir.filePath(name);
         QVERIFY(writeFile(path, fli ? flicFile(true, 300, 7) : flicFile(false, 750, 40)));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -10699,6 +10703,75 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.shownPosition() - 3) < 0.15, qPrintable(QString::number(player.shownPosition())));
         QCOMPARE(ended.count(), 0);
+    }
+
+    // A skip as a file opens, past the length mpv has said, before mpv has
+    // said the file's format (a moment later, up to half a second on a busy
+    // computer: MpvPlayer::checkLength()). In raw TrueHD that length is how
+    // far mpv has read (0.1 s of a 10 s song), and the format says it is
+    // to be estimated, not cut to: a skip to 1 s in that moment was cut to
+    // 0.1 s (CI, 17 December 2026, rawTrueHdSkipsPastWhatIsRead once in
+    // many runs). The skip waits for the format, then goes as any skip
+    // does: here as far as asked in a 5-minute song (1:00, and Right after
+    // it, 1:05), and to its end in a 2 s FLAC, held there. A skip within
+    // the length heard waits for nothing.
+    void aSkipAsAFileOpensWaitsForItsFormat_data()
+    {
+        QTest::addColumn<QString>("piece");    // a second joined 300 times over, or the file itself
+        QTest::addColumn<double>("target");
+        QTest::addColumn<double>("lands");
+        QTest::addColumn<bool>("waits");
+        QTest::newRow("TrueHD, past what is read") << QStringLiteral("silence_1s.thd") << 60.0 << 65.0 << true;
+        QTest::newRow("FLAC, past its end") << QStringLiteral("tone.flac") << 5.0 << 2.0 << true;
+        QTest::newRow("FLAC, within its length") << QStringLiteral("tone.flac") << 1.0 << 1.0 << false;
+    }
+
+    void aSkipAsAFileOpensWaitsForItsFormat()
+    {
+        QFETCH(QString, piece);
+        QFETCH(double, target);
+        QFETCH(double, lands);
+        QFETCH(bool, waits);
+        QString path = media(qPrintable(piece));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        if (piece.endsWith(QLatin1String(".thd"))) {
+            path = dir.filePath(QStringLiteral("song.thd"));   // 5 minutes, 5 MB: far more than mpv reads as it opens
+            QVERIFY(writeFile(path, picture(qPrintable(piece)).repeated(300)));
+        }
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        mpvtesthooks::holdFormatAnswer(player, true);
+        player.setHoldAtEnd(true);   // as the window has it for the last file
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // mpv's length heard, its format not yet.
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
+        const double heard = player.duration();
+        if (waits)
+            QVERIFY2(heard < target, qPrintable(QString::number(heard)));
+        else
+            QVERIFY2(heard > target, qPrintable(QString::number(heard)));
+        player.seekTo(target, true);
+        if (waits) {
+            QTest::qWait(200);
+            QVERIFY(player.isSeeking());
+            // Another skip meanwhile counts from where the first one goes.
+            player.seekRelative(5, true);
+            QTest::qWait(100);
+            QVERIFY(player.isSeeking());
+            mpvtesthooks::holdFormatAnswer(player, false);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - lands) < 0.15,
+                 qPrintable(QStringLiteral("at %1 s, %2 s long (%3 s as it opened)")
+                                .arg(player.shownPosition()).arg(player.duration()).arg(heard)));
+        if (!waits)
+            QVERIFY(mpvtesthooks::formatAnswerHeld(player));   // it went without the format
+        mpvtesthooks::holdFormatAnswer(player, false);
     }
 
     // Adobe's Filmstrip (.flm: raw RGBA pictures, then a 36-byte footer)
