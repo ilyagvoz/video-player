@@ -221,8 +221,8 @@ std::optional<double> countFlic(const QString &path, const std::function<bool()>
 std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn = {});
 
 /// The count above that fits mpv's file-format for the file: "mpegvideo"
-/// (countMpegVideo()), "m4v", "h261", "h263", "obu" or "ty" (countTiVo()).
-/// Nothing for others.
+/// (countMpegVideo()), "m4v", "h261", "h263", "obu", "flic" (countFlic())
+/// or "ty" (countTiVo()). Nothing for others.
 std::optional<double> countRawVideo(const QString &format, const QString &path,
                                     const std::function<bool()> &goOn = {});
 
