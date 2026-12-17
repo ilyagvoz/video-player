@@ -70,6 +70,14 @@ as the app's --mpv-option, make it misbehave:
   unavailable" before it quits, as mpv does at the end of TTA and WavPack
   files (the request is answered after 0.99 s or 0.56 s). Must pass too,
   going on after its last position for no longer than what was left.
+  With stand-in-drain-seen (on every such case here, and on those of
+  stand-in-end-drain below), the file stands still where its play out
+  starts until it has shown that position, and plays out from the next
+  request: the watch sees where the play out began however slow its
+  rounds are. (Without it, on 2 cores in a whole ctest run, the watch's
+  round after its first came only once the play out had begun, it saw
+  nothing past 0 s, and a good player failed for 1.16 s after that
+  position.)
 - stand-in-stall=0,1 with stand-in-stop=0.4: answers its first request
   (the first position) at once, then nothing for 1 s (standing still),
   then stops 0.4 s into the file. Must fail: a later stall is no playing
@@ -94,9 +102,13 @@ as the app's --mpv-option, make it misbehave:
 - stand-in-stall-gone: a stall then ends the file: the stalled request is
   answered "property unavailable" (with stand-in-stall-gone=quiet, not
   answered at all), mpv's end-file is sent, and it quits, as mpv does
-  after it plays out the end of a file. With stand-in-stall=0 ten times
-  then 1.5: stands still 1.5 s about 0.2 s into the file, then says it
-  ended. Must fail, both ways: with 0.8 s of the file left, the 1.5 s
+  after it plays out the end of a file. With stand-in-stall-from=0.2 and
+  stand-in-stall=1.5: plays to 0.2 s, stands still there until the next
+  request, answers nothing for 1.5 s on it, then says it ended. (The
+  stall came on the eleventh request, meant as about 0.2 s in; on 2 cores
+  in a whole ctest run the watch's rounds were slow enough that the file
+  had played to 0.82-0.98 s by then, where a stall is mpv playing out the
+  end, and the case passed.) Must fail, both ways: with 0.8 s of the file left, the 1.5 s
   after the last position can't all have been playing (it passed, playing
   time 1.77 s, while the stall stayed under the stall budget). So must
   stand-in-stall=0,0,0,2.3, standing still 2.3 s at the start. A stall no
@@ -351,6 +363,19 @@ from generate_clips import SOUND_SECONDS  # noqa: E402
 FAILURES = []
 # How long the watch is held up in the held-watch cases (see main).
 WATCH_HOLD = 0.5
+# How many cases of the batch (see main) play at once, each with its own
+# stand-in and its own watch in a thread of this process. The cases time
+# the watch against the stand-in's clock, so what they test is how late
+# the watch is. With all 89 at once (89 watch threads sharing this
+# process's one interpreter lock, and 89 stand-ins starting together), the
+# batch held its own watches up far more than any machine's load holds
+# up the format check, which watches one clip per process: on 2 cores in
+# a whole ctest run, as on CI, the self-test failed on every run (5 of 5
+# on 17 December 2026), a different case each time, and with 3 self-tests
+# and 2 CPU hogs on 2 cores on 9 runs of 9 (19 different cases). With 16
+# at a time, 0 of 6 failed so, and the whole ctest runs passed it; the
+# batch takes about 10 s longer (60-65 s alone on 2 cores, against 55).
+BATCH_WATCHES = 16
 
 STAND_IN = r'''
 import json, socket, sys, time
@@ -450,6 +475,23 @@ paused_for = 0.0
 held_at = None
 end = min(DURATION, float(opts.get("stand-in-stop", DURATION)))
 stall_no = 0            # stalls so far (stand-in-stall-plays-at)
+# stand-in-stall-from=SECONDS: the stalls wait for the file to reach that
+# far: it stands still there until the next request, which takes the first
+# stall. Keyed to how many requests came before, the stall came that much
+# later into the file on a busy machine (its watch's rounds slow, the file
+# playing on in real time), and a stall meant to come at 0.2 s of a 1 s
+# file came at 0.8-0.98 s, where it is mpv playing out the end, and passed.
+STALL_FROM = float(opts["stand-in-stall-from"]) if "stand-in-stall-from" in opts else None
+stall_armed = STALL_FROM is None   # the file has reached STALL_FROM
+# stand-in-drain-seen, with stand-in-drain or stand-in-end-drain: the play
+# out waits for a position at its start to be shown: the file stands still
+# there until it answers a request for the position, and plays out from
+# the next request on. Without it, on a busy machine, the watch's next
+# round came after the file was past that point, and the last position it
+# saw was from its round before, up to the whole play out earlier: a good
+# player then looked as if it had stood still, and failed (0.00 s seen of
+# a 1 s file, then 1.16 s of play out).
+drain_seen = "stand-in-drain-seen" not in opts   # its start was shown
 # With stand-in-stall-plays-at, the file plays only in that stall until a
 # position after it is shown: from the first answer on, it stands still
 # between requests (and in the other stalls), and after that stall it
@@ -587,8 +629,28 @@ def send(data):
         conn = None
 
 
+def drain_from():
+    if "stand-in-end-drain" in opts:
+        return DURATION - float(opts["stand-in-end-drain"])
+    return DURATION - float(opts["stand-in-drain"])
+
+
+def check_marks():
+    # Stands still where a stall or a play out is to start (see
+    # stand-in-stall-from, stand-in-drain-seen), from the moment it got there.
+    global stall_armed, held_at
+    if started is None or held_at is not None or paused_at is not None:
+        return
+    if not stall_armed and position() >= STALL_FROM:
+        stall_armed = True
+        held_at = time.monotonic() - (position() - STALL_FROM)
+    elif not drain_seen and decoder_read and position() >= drain_from():
+        held_at = time.monotonic()
+
+
 while True:
     check_hold()
+    check_marks()
     say_count()
     if PICTURE and not restart_sent and started is not None and paused_at is None \
             and position() > 0:
@@ -693,7 +755,8 @@ while True:
         send(json.dumps({"request_id": req["request_id"], "error": "property unavailable"
                          if req["command"][0] == "get_property" else "success"}).encode() + b"\n")
         continue
-    if "stand-in-end-drain" in opts and started is not None and decoder_read \
+    check_marks()
+    if "stand-in-end-drain" in opts and started is not None and decoder_read and drain_seen \
             and position() >= DURATION - float(opts["stand-in-end-drain"]):
         # mpv's own order at the end of a file whose last sound is still
         # queued: it says the file ended, plays that sound out answering
@@ -708,7 +771,7 @@ while True:
         gone_until = time.monotonic() + QUIT
         continue
     if "stand-in-drain" in opts and started is not None \
-            and (decoder_read or "stand-in-drain-unread" in opts) \
+            and (decoder_read or "stand-in-drain-unread" in opts) and drain_seen \
             and position() >= DURATION - float(opts["stand-in-drain"]):
         say_count(end)
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
@@ -738,7 +801,7 @@ while True:
         if started is None:
             started = held_at = time.monotonic()
         time.sleep(answer_delay)
-    elif stalls:
+    elif stalls and stall_armed:
         if held_at is not None:
             # The file starts playing at the stall (and stands still in it).
             paused_for += time.monotonic() - held_at
@@ -806,6 +869,10 @@ while True:
             paused_at = None
     if cmd[:2] == ["get_property", "audio-codec-name"] and "data" in reply:
         decoder_read = True
+    if not drain_seen and held_at is not None and cmd[:2] == ["get_property", "time-pos"] and "data" in reply:
+        drain_seen = True   # its start shown: plays on, and plays out from the next request
+        paused_for += time.monotonic() - held_at
+        held_at = None
     if opening and cmd[:2] == ["get_property", "time-pos"] and "data" in reply:
         opening = False   # the file plays on from the position shown
         if held_at is not None:
@@ -1912,15 +1979,16 @@ def main():
         expect("several stalls before the same next position take ANSWER_FLOOR off once, not once each",
                abs(got - 1.2) < 1e-9, f"frozen {got}, expected 1.2 (5 x 0.3 - 0.1 - 0.2 moved)")
 
-        # Every case plays at once in this process, each app's player on a
+        # Many cases play at once in this process, each app's player on a
         # socket of its own: the path came from a hash of the case's name,
         # cut to 5 digits, and two names shared one about once in 650 runs.
         a, b = play_clips.ipc_path_for("song"), play_clips.ipc_path_for("song")
         expect("every clip played gets a player socket of its own, even under the same name",
                a != b, f"both {a}" if a == b else f"{a} and {b}")
 
-        # Every case at once: they are almost all waiting (two of them 11 s
-        # of it), so together they take as long as the longest one.
+        # BATCH_WATCHES cases at a time, the longest (11 s stalls) first:
+        # they are almost all waiting, so together they take not much more
+        # than the longest one.
         cases = {"plays": ([], 30.0),
                  "stall": (["stand-in-stall=11"], 30.0),
                  "hang": (["stand-in-hang"], 4.0),
@@ -1943,25 +2011,28 @@ def main():
                  "slow-open-3s-stall-stop": (["stand-in-no-pos=1", "stand-in-stall=3,0,0,3",
                                               "stand-in-stop=0.05"], 30.0),
                  "no-pos-stall": (["stand-in-no-pos=999", "stand-in-stall=3"], 30.0),
-                 "drain": (["stand-in-drain=0.75"], 30.0),
-                 "slow-answers-drain": (["stand-in-drain=0.75", "stand-in-answer-delay=0.15"], 30.0),
+                 "drain": (["stand-in-drain=0.75", "stand-in-drain-seen"], 30.0),
+                 "slow-answers-drain": (["stand-in-drain=0.75", "stand-in-drain-seen", "stand-in-answer-delay=0.15"],
+                                        30.0),
                  "later-2.3s-stall-stop": (["stand-in-stall-after=3", "stand-in-stall=2.3",
                                             "stand-in-stop=0.05"], 30.0),
-                 "drain-answered": (["stand-in-drain=0.75", "stand-in-drain-answer"], 30.0),
+                 "drain-answered": (["stand-in-drain=0.75", "stand-in-drain-seen", "stand-in-drain-answer"], 30.0),
                  "stall-plays-drain-answered": (["stand-in-stall=0,0.5", "stand-in-stall-plays",
-                                                 "stand-in-drain=0.3", "stand-in-drain-answer"], 30.0),
-                 "mid-1.5s-stall-gone": (["stand-in-stall=" + "0," * 10 + "1.5", "stand-in-stall-gone"], 30.0),
-                 "mid-1.5s-stall-quits": (["stand-in-stall=" + "0," * 10 + "1.5", "stand-in-stall-gone=quiet"], 30.0),
+                                                 "stand-in-drain=0.3", "stand-in-drain-seen",
+                                                 "stand-in-drain-answer"], 30.0),
+                 "mid-1.5s-stall-gone": (["stand-in-stall-from=0.2", "stand-in-stall=1.5", "stand-in-stall-gone"],
+                                         30.0),
+                 "mid-1.5s-stall-quits": (["stand-in-stall-from=0.2", "stand-in-stall=1.5",
+                                           "stand-in-stall-gone=quiet"], 30.0),
                  "early-2.3s-stall-gone": (["stand-in-stall=0,0,0,2.3", "stand-in-stall-gone"], 30.0),
                  "hold-plays": (["stand-in-hold=0.2,0.5", "stand-in-hold-plays"], 30.0),
                  "end-hold-plays": (["stand-in-hold=0.5,0.6", "stand-in-hold-plays"], 30.0),
-                 "end-drain-answered": (["stand-in-end-drain=0.75"], 30.0),
-                 "end-drain-slow-quit": (["stand-in-end-drain=0.75", "stand-in-quit=1.2"], 30.0),
+                 "end-drain-answered": (["stand-in-end-drain=0.75", "stand-in-drain-seen"], 30.0),
+                 "end-drain-slow-quit": (["stand-in-end-drain=0.75", "stand-in-drain-seen", "stand-in-quit=1.2"], 30.0),
                  "plays-slow-quit": (["stand-in-quit=1.2"], 30.0),
-                 "end-drain-slow-answers-quit": (["stand-in-end-drain=0.75", "stand-in-quit=3",
+                 "end-drain-slow-answers-quit": (["stand-in-end-drain=0.75", "stand-in-drain-seen", "stand-in-quit=3",
                                                   "stand-in-quit-answer-delay=1"], 30.0),
                  "early-eof-plays": (["stand-in-early-eof=0.2"], 30.0),
-                 "short-plays": (["stand-in-short=0.5,1"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         # Good players of a 3 s clip (SOUND_SECONDS): one that plays it all;
         # one that plays out its last 1.05 s answering nothing, as mpv does
@@ -2102,10 +2173,8 @@ def main():
         # position alone (a player that doesn't say how much it decoded:
         # stand-in-no-count), and a 3 s file lost from 80% so; a 0.4 s file
         # whose last 8% is quiet, its decoder there already at 60%.
-        cases.update({"short-quiet-90-lead": (["stand-in-late-quiet=0.9", "stand-in-lead=0.23"], 30.0, "audio", 1.0),
-                      "short-quiet-90-lead-0.1": (["stand-in-late-quiet=0.9", "stand-in-lead=0.1"], 30.0, "audio",
-                                                  1.0),
-                      "short-lost-80": (["stand-in-late-quiet=0.8"], 30.0, "audio", 1.0),
+        # (The first two play on their own, after the batch.)
+        cases.update({"short-lost-80": (["stand-in-late-quiet=0.8"], 30.0, "audio", 1.0),
                       "short-lost-80-lead": (["stand-in-late-quiet=0.8", "stand-in-lead=0.23"], 30.0, "audio", 1.0),
                       "short-quiet-90-lead-no-count": (["stand-in-late-quiet=0.9", "stand-in-lead=0.23",
                                                         "stand-in-no-count"], 30.0, "audio", 1.0),
@@ -2206,7 +2275,7 @@ def main():
             cases[name] = ([f"stand-in-hold={at},{lag + 0.05:.2f}",
                             f"stand-in-hold-quiet={playout + play_clips.TAIL_SLACK - 0.05:.2f}",
                             f"stand-in-codec={codec}"], 30.0, "audio", dur, block)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=BATCH_WATCHES) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
         res = {name: run.result() for name, run in runs.items()}
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(videos)) as pool:
@@ -2233,6 +2302,24 @@ def main():
         res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
         res["stop-slow-quit"] = play("stop-slow-quit", ["stand-in-stop=0.4", "stand-in-quit=0.8"])
         res["short-stop"] = play("short-stop", ["stand-in-short=0.5,0.4"])
+        # Its twin that plays the whole 1 s, on its own too: in the batch,
+        # on 2 cores in a whole ctest run, the event that says it started
+        # was read up to 0.16 s late, and its playing time came to 0.84 s
+        # against the 0.9 s it must reach. That line stays strict, with
+        # nothing added back for what the watch couldn't see of the start
+        # (start_unseen): that grows by just as much as a start counted
+        # too late takes off the playing time, so with it added, a fault
+        # that counts the start 0.12-0.15 s late passed (17 December 2026).
+        res["short-plays"] = play("short-plays", ["stand-in-short=0.5,1"])
+        # The two good short quiet tails, their decoder ahead, on their own
+        # too: their silent end is placed at the middle of the last block
+        # heard and the first quiet one, as far apart as the watch's reads.
+        # In the batch, with 3 self-tests and 2 CPU hogs on 2 cores, two
+        # reads came 0.09 s apart across it, the middle fell at 0.865 s,
+        # before the 0.87 s line, and a good player failed (1 run in 30 on
+        # 17 December 2026; 0.88-0.90 s on the others).
+        for name, lead in (("short-quiet-90-lead", "0.23"), ("short-quiet-90-lead-0.1", "0.1")):
+            res[name] = play(name, ["stand-in-late-quiet=0.9", f"stand-in-lead={lead}"], 30.0, "audio", 1.0)
         # Stood still while answering, then said the file ended: their
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
@@ -2910,12 +2997,14 @@ def main():
                not r["passed"] and any("ended too soon" in p for p in r["problems"])
                and r.get("quit_after_end", 0) >= 0.7, show(r))
 
+        # Played on its own, after the batch (see there): its playing time
+        # must reach 0.9 s by itself, so a start counted late fails it.
         r = res["short-plays"]
         expect("a player that shows no position, then says at 0.5 s that playback has started and the "
                "file ended, plays out the whole 1 s answering nothing, and quits, passes (mpv with a short "
                "song it queues whole)",
                r["passed"] and r["played"] == 0.0 and r.get("playing_time", 0) >= 0.9
-               and r.get("plays") == 1, show(r))
+               and r.get("plays") == 1, show(r) + f", start unseen {r.get('start_unseen')}")
 
         r = res["short-stop"]
         expect("... but one that plays out only 0.4 s fails: with no position seen, the playing time "
