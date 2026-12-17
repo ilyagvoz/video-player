@@ -87,8 +87,10 @@ std::optional<FolderScan::Look> FolderScan::look(const QStringList &paths, Order
         if (!look.read) {
             look.files = media::expandPaths(order == Order::AsDrop ? media::orderDroppedItems(paths) : paths);
             const QString one = look.files.size() == 1 ? look.files.first() : QString();
-            if (options.folder && !one.isEmpty())
+            if (options.folder && !one.isEmpty()) {
                 look.files = media::videosBeside(one);
+                look.folder = true;
+            }
             if (options.biggestFirst)
                 look.files = media::biggestFirst(look.files);
             if (!one.isEmpty())

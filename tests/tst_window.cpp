@@ -6739,6 +6739,37 @@ private slots:
         QTest::newRow("a sub-folder, then this folder's") << QStringLiteral("other") << false;
     }
 
+    // One file dropped on the empty window brings its folder: the list is
+    // the folder biggest first, the dropped file in its place, and it
+    // plays; Next goes on to the smaller ones. (Before, the bigger files
+    // but the first went after the dropped one: they counted as added and
+    // still to come.)
+    void oneFileDroppedOnAnEmptyWindowListsItsFolderBiggestFirst()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name, qint64 extra) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile::copy(data("clip_30s.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(make("a small.mp4", 0) && make("b big.mp4", 3 << 20) && make("c middle.mp4", 1 << 20)
+                && make("d huge.mp4", 5 << 20));
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->setBiggestFirst(true);
+        m_window->setFillFromFolder(true);
+        m_window->addDropped({dir.filePath("c middle.mp4")});
+        const QStringList sorted = {"d huge.mp4", "b big.mp4", "c middle.mp4", "a small.mp4"};
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), sorted, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("c middle.mp4"), 10000);
+        QTest::keyClick(m_window.get(), Qt::Key_Down);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("a small.mp4"), 10000);
+        QCOMPARE(names(m_window->playlist()), sorted);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+    }
+
     void filesFromTwoFoldersMakeANewListInAnyOrder()
     {
         QFETCH(QString, other);

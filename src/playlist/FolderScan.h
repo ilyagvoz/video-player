@@ -65,6 +65,9 @@ public:
         QStringList files;
         /// Where in `files` the one asked for is (LookOptions::folder).
         int start = 0;
+        /// `files` are the folder of the one asked for (LookOptions::folder),
+        /// in the order the list has them (LookOptions::biggestFirst).
+        bool folder = false;
         /// Of them, the files that can't play, which `files` leaves out
         /// and the window tells of (media::namedNotMedia()): not a video
         /// or song saved under a name that says otherwise ("clip.txt"),

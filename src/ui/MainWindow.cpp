@@ -1324,6 +1324,7 @@ void MainWindow::classify(AddRequest &request)
         request.kind = AddRequest::Kind::Quick;
         request.files = answer->files;
         request.start = answer->start;
+        request.folder = answer->folder;
         request.notMedia = answer->notMedia;
     }
 }
@@ -1338,6 +1339,7 @@ void MainWindow::onLookAnswered(quint64 look, const FolderScan::Look &answer)
     it->kind = answer.read ? AddRequest::Kind::Read : AddRequest::Kind::Quick;
     it->files = answer.files;
     it->start = answer.start;
+    it->folder = answer.folder;
     it->notMedia = answer.notMedia;
     // Files join the list now, where they would have at once: before files
     // opened after them at the same place, after what was opened before
@@ -1476,8 +1478,14 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // like such a file, "Trip.bak", is read in the background, and the
     // reading tells, FolderScan::namedNotMedia()).
     const QStringList &notMedia = request.notMedia;
+    // One file opened on an empty list with its folder around it: the
+    // folder comes in the list's order already, biggest first with the one
+    // opened in its place, and joins as listed. Sorted in, the files above
+    // the one that starts would go after it (Playlist::sortBySize() moves
+    // only what is to come).
+    const bool toSort = sortsIn(request) && !(request.folder && m_playlist->isEmpty());
     const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty() && skipped == 0, &started,
-                               !earlierFirst && !playThere.isValid(), start, sortsIn(request));
+                               !earlierFirst && !playThere.isValid(), start, toSort);
     if (playThere.isValid() && (request.playNow || idleStart)) {
         playRow(playThere.row());
         started = true;
