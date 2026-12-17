@@ -1446,6 +1446,244 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
     return double(size) * perByte / measured;
 }
 
+namespace {
+
+// Start codes of MPEG-1 and MPEG-2 video (ISO/IEC 13818-2, 6.2).
+constexpr int kSliceFirst = 0x01;
+constexpr int kSliceLast = 0xAF;
+constexpr int kSequenceHeader = 0xB3;
+constexpr int kExtension = 0xB5;
+constexpr int kSequenceEnd = 0xB7;
+
+// FFmpeg's ff_mpeg12_frame_rate_tab: the sequence header's frame rate
+// code, with the unofficial ones FFmpeg also reads (9-13). 0 and 14-15
+// state none.
+constexpr std::array<std::array<int, 2>, 16> kMpegVideoRates{{{0, 0},
+                                                              {24000, 1001},
+                                                              {24, 1},
+                                                              {25, 1},
+                                                              {30000, 1001},
+                                                              {30, 1},
+                                                              {50, 1},
+                                                              {60000, 1001},
+                                                              {60, 1},
+                                                              {15, 1},
+                                                              {5, 1},
+                                                              {10, 1},
+                                                              {12, 1},
+                                                              {15, 1},
+                                                              {0, 0},
+                                                              {0, 0}}};
+
+// The next start code (00 00 01 xx) at or after `from`: where its 00 00 01
+// starts, or -1 if none is left, the file was cut shorter meanwhile
+// (bytes.cut()) or goOn says to stop. Searches a window at a time for the
+// 01, then looks back, and asks goOn at each window: a long stretch with
+// no start code, like a preallocated file's zeros, takes a while to read.
+qint64 nextStartCode(FileBytes &bytes, qint64 from, qint64 size, const std::function<bool()> &goOn)
+{
+    for (qint64 p = from; p + 4 <= size;) {
+        if (goOn && !goOn())
+            return -1;
+        const uchar *data = bytes.at(p, 4);
+        if (!data)
+            return -1;
+        const qint64 n = std::min(bytes.until(), size) - p;   // 4 at least
+        // A 01 at i (2 <= i < n - 1) with 00 00 before it.
+        const void *one = std::memchr(data + 2, 0x01, size_t(n - 3));
+        if (!one) {
+            p += n - 3;
+            continue;
+        }
+        const qint64 i = static_cast<const uchar *>(one) - data;
+        if (data[i - 1] == 0 && data[i - 2] == 0)
+            return p + i - 2;
+        p += i - 1;
+    }
+    return -1;
+}
+
+} // namespace
+
+std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;   // a read would download it all first
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    // FFmpeg's raw MPEG video reader looks at the start of a file for its
+    // sequence header: one must come before any picture, near the start.
+    const qint64 first = nextStartCode(bytes, 0, std::min(size, qint64(64 * 1024)), goOn);
+    {
+        const uchar *code = first >= 0 ? bytes.at(first, 4) : nullptr;
+        if (!code || code[3] != kSequenceHeader)
+            return std::nullopt;
+    }
+    // How FFmpeg times them (libavcodec/mpegvideo_parser.c, the same in
+    // FFmpeg 6.1 to 8.0): its parser cuts the stream into packets, each
+    // one picture's or one pair of fields' (mpeg1_find_frame_end()), and
+    // gives each one (1 + repeat_pict) fields' time at the frame rate the
+    // sequence header last said (libavformat compute_frame_duration()), so
+    // a film with no times of its own gets them from its pictures. A
+    // packet's repeat_pict is its first picture coding extension's before
+    // its first slice (mpegvideo_extract_headers()), or the last packet's
+    // if it has none there: 1, a frame's two fields; 2, three, where the
+    // first field is shown again (3:2 pulldown on interlaced video); 3 or
+    // 5, two or three frames, in a progressive sequence. MPEG-1, and a
+    // packet of two fields, has 1.
+    double seconds = 0;
+    int rate = 0;             // the sequence header's frame rate code
+    int rateN = 1, rateD = 1; // and its extension's (MPEG-2)
+    bool mpeg2 = false;
+    bool progressiveSequence = false;
+    int repeatPict = 0;       // FFmpeg's parser starts with none
+    // The packet being read: FFmpeg's frame_start_found (0: its start, up
+    // to its first slice; 1 and 3: in a picture coding extension's bytes;
+    // 2: after the first of two fields' extension; 4: past its first
+    // slice, looking for its end), whether it has any start code yet, and
+    // whether its headers are still read (up to its first slice).
+    int found = 0;
+    bool open = false;
+    bool reading = true;
+    int pictureExtensions = 0;
+    bool unknownRate = false;
+    // Fields counted at one rate, added up once the rate changes, so that
+    // 750 pictures at 25 a second come to 30 s, not a hair under it.
+    qint64 fields = 0;
+    std::array<int, 3> fieldsRate{0, 1, 1};
+    const auto addFields = [&] {
+        if (fields > 0) {
+            const auto &[num, den] = kMpegVideoRates[fieldsRate[0]];
+            seconds += double(fields) * den * fieldsRate[2] / (2.0 * num * fieldsRate[1]);
+        }
+        fields = 0;
+    };
+    const auto finish = [&] {
+        if (!open)
+            return;
+        if (!mpeg2 || pictureExtensions > 1)
+            repeatPict = 1;
+        if (rate == 0) {
+            unknownRate = true;
+        } else {
+            if (fieldsRate != std::array<int, 3>{rate, rateN, rateD}) {
+                addFields();
+                fieldsRate = {rate, rateN, rateD};
+            }
+            fields += 1 + repeatPict;
+        }
+        open = false;
+        reading = true;
+        pictureExtensions = 0;
+        found = 0;
+    };
+    for (qint64 at = first; at >= 0; at = nextStartCode(bytes, at + 3, size, goOn)) {
+        // At each start code: on a slow drive reading its pages takes the
+        // time, and the app's exit waits for this to stop.
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
+        // The start code, and the 7 bytes after it that a header needs
+        // (fewer at the end of the file).
+        const qint64 n = std::min<qint64>(11, size - at);
+        const uchar *c = bytes.at(at, n);
+        if (!c)
+            break;
+        const int code = c[3];
+        const uchar *b = c + 4;
+        const qint64 left = n - 4;
+        const bool slice = code >= kSliceFirst && code <= kSliceLast;
+        // Where the packet ends (mpeg1_find_frame_end()): at the end of a
+        // sequence, which is its last code (or alone, a packet of its own);
+        // else at the first start code past its first slice that isn't a
+        // slice's, which starts the next one.
+        if (code == kSequenceEnd) {
+            open = true;
+            finish();
+            // Any bytes after it, even with no start code in them, like a
+            // file's zeros at its end, are a packet FFmpeg times too.
+            open = at + 4 < size;
+            continue;
+        }
+        if (found == 4 && !slice)
+            finish();
+        open = true;
+        if (found == 0 && slice)
+            found = 4;
+        if (found == 2 && code == kSequenceHeader)
+            found = 0;
+        if (found < 4 && code == kExtension && left >= 3) {
+            ++found;   // 1 or 3
+            if ((b[0] >> 4) != 8)
+                --found;   // not a picture's
+            else if ((b[2] & 3) == 3)
+                found = 0;   // a frame's
+            else
+                found = (found + 1) & 3;   // a field's: the first (2) or the second (0)
+        }
+        // The packet's headers, up to its first slice
+        // (mpegvideo_extract_headers()).
+        if (!reading)
+            continue;
+        if (slice) {
+            reading = false;
+            continue;
+        }
+        // FFmpeg reads no header cut short by the end of the file
+        // (mpegvideo_extract_headers()), so neither does this.
+        if (code == kSequenceHeader && left >= 7) {
+            rate = b[3] & 0xF;
+            if (kMpegVideoRates[rate][0] == 0)
+                rate = 0;
+            rateN = rateD = 1;
+            mpeg2 = false;
+        } else if (code == kExtension && left >= 1) {
+            const int type = b[0] >> 4;
+            if (type == 1 && left >= 6) {   // sequence extension
+                progressiveSequence = b[1] & 0x08;
+                rateN = ((b[5] >> 5) & 3) + 1;
+                rateD = (b[5] & 0x1F) + 1;
+                mpeg2 = true;
+            } else if (type == 8 && left >= 5) {   // picture coding extension
+                const bool topFirst = b[3] & 0x80;
+                const bool repeatFirst = b[3] & 0x02;
+                const bool progressiveFrame = b[4] & 0x80;
+                repeatPict = 1;
+                if (repeatFirst) {
+                    if (progressiveSequence)
+                        repeatPict = topFirst ? 5 : 3;
+                    else if (progressiveFrame)
+                        repeatPict = 2;
+                }
+                ++pictureExtensions;
+            }
+        }
+    }
+    finish();
+    addFields();
+    // Told to stop, or the file was cut shorter meanwhile: what was counted
+    // is no count of the file as it is. A rate FFmpeg doesn't know gives it
+    // no time to count by.
+    if (bytes.cutNow() || unknownRate || !(seconds > 0))
+        return std::nullopt;
+    if (goOn && !goOn())
+        return std::nullopt;
+    return seconds;
+}
+
+bool rawWithNoLength(const QString &format)
+{
+    // Each measured with mpv 0.37 (FFmpeg 6.1) and 0.41 (8.0), 30 s films:
+    // the length read 1.04 to 1.2 s as each opened, and grew to 1 s past
+    // the place played or seeked to. Not raw H.266 ("vvc"): FFmpeg 8.0
+    // gave it no length at all, so no seek was cut short.
+    static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
+                                     QStringLiteral("obu")};
+    return kRaw.contains(format);
+}
+
 bool implausibleVideoLength(double seconds, qint64 bytes)
 {
     return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;

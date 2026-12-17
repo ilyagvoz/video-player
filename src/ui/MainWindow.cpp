@@ -1960,11 +1960,14 @@ bool MainWindow::heldAtEnd() const
     // past the end while paused stops on the last frame without mpv calling
     // it the end, and there is nothing left to play.
     // Only the last file is held there: paused this close to the end of any
-    // other, Play plays on and the next file follows.
+    // other, Play plays on and the next file follows. Nor near a length
+    // that is an estimate, which grows to the place as playback or a skip
+    // passes it (a raw MPEG-4 film's, estimated short): paused there, Play
+    // started the film again (mpv says where the true end is: isAtEnd()).
     constexpr double kEndSlack = 0.25;
     const bool atEnd = m_player->isAtEnd()
         || (!m_playlist->hasNext() && m_player->isPaused() && m_player->duration() > 0
-            && m_player->duration() - m_player->position() < kEndSlack);
+            && !m_player->isLengthEstimated() && m_player->duration() - m_player->position() < kEndSlack);
     return !m_player->isIdle() && atEnd;
 }
 
