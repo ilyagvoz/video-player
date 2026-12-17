@@ -427,9 +427,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   and 3D Studio) are counted the same way. FFmpeg's FLIC reader states no
   length and keeps the place of its first picture alone (every later one
   is drawn over the one before), so mpv's length was how far it had read:
-  a 30 s film showed about 1 s as it opened and 4 s at 3 s in, and Right
-  at 3 s landed at 4.3 s (mpv 0.41 with FFmpeg 8.0.1, and the Windows
-  build's libmpv under Wine). Its frames are counted as FFmpeg's reader
+  a 30 s film showed 1.04 s as it opened (mpv 0.41 with FFmpeg 8.0.1, and
+  the Windows build's libmpv under Wine), and Right at 3 s landed at
+  4.3 s (mpv 0.41). Its frames are counted as FFmpeg's reader
   reads them, each lasting the speed its header states (1/70 s units in a
   .fli, ms in a .flc and .flx; X-COM's and Magic Carpet's films as FFmpeg
   times them), in milliseconds: it reads only each chunk's header. The

@@ -2300,9 +2300,10 @@ bool rawWithNoLength(const QString &format)
     // gave it no length at all, so no seek was cut short.
     // FLIC ("flic": .fli, .flc) the same: its reader states no length and
     // keeps no place but its first picture's, so mpv's length was how far
-    // it had read (4.1 s of a 30 s film, mpv 0.41 with FFmpeg 8.0.1, and
-    // the Windows build's libmpv under Wine, 17 December 2026), and a skip
-    // was cut to it: Right at 3 s landed at 5 s.
+    // it had read, and a skip was cut to it: a 30 s film showed 1.04 s as
+    // it opened (mpv 0.41 with FFmpeg 8.0.1, and the Windows build's
+    // libmpv under Wine, 17 December 2026), and Right at 3 s landed at
+    // 4.3 s (mpv 0.41).
     static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
                                      QStringLiteral("obu"), QStringLiteral("flic")};
     return kRaw.contains(format);
