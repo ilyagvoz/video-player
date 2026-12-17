@@ -2077,6 +2077,15 @@ void MpvPlayer::endSeek(bool landed)
         // at 4 s, the bar ended at 4 s with the picture at 8 s.
         // So too a raw video's count of what was written as a seek past it
         // was asked for (m_seekIntoGrowingRaw), where that count came first.
+        // And a raw video's counted length that the seek landed past: the
+        // file grew after the seek was asked for, and mpv landed on the
+        // first picture written since, 21.0 s, the bar still 20.97 s long
+        // (tst_player rawVideoSkipsStopAtWhatIsWritten, "counted between,
+        // a held key", on a busy CI runner). The place is in the film: the
+        // length reaches it, still counted, so paused there Play plays on
+        // from it (lengthGrew(), which reads on and counts again).
+        if (landed && m_rawVideoCounted && m_duration > 0 && pos > m_duration)
+            setDurationOverride(pos);
         if (landed && (m_durationEstimated || m_seekIntoGrowingRaw)) {
             // A count of what was written came in before the skip landed,
             // short of where it landed (or kept the length an estimate for
