@@ -474,6 +474,17 @@ UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), 
               ("tst_black_bars", "offscreen"), ("tst_manifest", "offscreen"),
               ("tst_big_folder", "windows"), ("tst_odd_names", "windows"), ("tst_hdr_colour", "windows"))
 NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars", "tst_manifest"}
+# How long each test program may run before the check calls it hung: 300 s,
+# and 600 s for tst_player. That one is a few hundred functions, and its
+# time grows with each one added (passing, under Wine 9.0 on 4 cores: 278 s
+# a few merges before, 292 s on 17 December 2026, with rows that wait on Wine's
+# own reading left out), so 300 s, once its time with room to spare, was
+# soon a limit it met while passing. A hang is still caught: within a
+# function by Qt Test's own watchdog (QTEST_FUNCTION_TIMEOUT, below), and
+# anywhere else by this limit. A function that waits on something Wine
+# does differently fails in its own row (QTRY's timeout) and says so; it is
+# left out under Wine only once that is shown to be Wine's doing.
+PROGRAM_TIMEOUTS = {"tst_player": 600}
 
 
 def phase_tests(a):
@@ -495,7 +506,7 @@ def phase_tests(a):
         # QtTest's own log file: under Wine its console output is lost when
         # stdout is a pipe
         logf = os.path.join(a.out, f"{name}.txt")
-        rc, _, secs = run(["wine", exe, "-o", winpath(logf) + ",txt"], timeout=300, env=env,
+        rc, _, secs = run(["wine", exe, "-o", winpath(logf) + ",txt"], timeout=PROGRAM_TIMEOUTS.get(name, 300), env=env,
                           log_to=os.path.join(a.out, f"{name}-wine.log"))
         out = open(logf, errors="replace").read() if os.path.exists(logf) else ""
         m = re.search(r"Totals: (\d+) passed, (\d+) failed, (\d+) skipped", out)

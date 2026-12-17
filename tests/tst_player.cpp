@@ -10268,6 +10268,22 @@ private slots:
         QVERIFY2(longest <= written + 0.15 && player.duration() <= written + 0.15,
                  qPrintable(QStringLiteral("%1 s long, %2 s written").arg(std::max(longest, player.duration())).arg(written)));
 
+        // Under Wine the rest is left out, and says so (skipped), for the
+        // reason grownAfterItsOldEndWasReadPlaysToItsEnd is: mpv's reader,
+        // held at the written edge, has met the file's end there, and
+        // Wine's C runtime (9.0) answers every read after that with nothing,
+        // with no seek between, however much more is written. mpv then
+        // waits out its retries ("File is apparently being appended to")
+        // and only lands some 17.5 s later, in each row. Microsoft's C
+        // runtime sets that end only for a Ctrl+Z in a file read as text:
+        // mpv reads it as binary, and lands as on Linux and macOS. (Under
+        // Wine 9.0 as it ships, all four rows wait 17.5 to 17.8 s here; with
+        // only that line of Wine's runtime taken out, all four pass, the
+        // four in 6 s.) The skips' bounds above run there as here.
+        if (underWine())
+            VP_SKIP("the rest left out under Wine, whose C runtime reads nothing more of a file once a read has "
+                    "met its end, until a seek, however it grows (see above)");
+
         // The recording goes on: the rest written as the hold ends, so mpv,
         // waiting at the written edge for more of the file, lands there.
         // (With nothing more written, mpv waits seconds there for more, "File
@@ -10476,6 +10492,16 @@ private slots:
         player.seekRelative(5, true);
         QVERIFY2(player.position() <= written + 0.15,
                  qPrintable(QStringLiteral("Right went to %1 s, %2 s written").arg(player.position()).arg(written)));
+        // Under Wine the rest is left out, and says so (skipped), for the
+        // reason rawVideoSkipsStopAtWhatIsWritten's is: mpv's reader has met
+        // the file's end at the written edge, and Wine's C runtime (9.0)
+        // reads nothing more there, however much more is written, so mpv
+        // lands only after waiting out its retries, some 17.8 s later. (With
+        // only that line of Wine's runtime taken out, both rows pass, in
+        // under 3 s.) The skips' bounds above run there as here.
+        if (underWine())
+            VP_SKIP("the rest left out under Wine, whose C runtime reads nothing more of a file once a read has "
+                    "met its end, until a seek, however it grows (see above)");
         // The recording goes on: mpv, waiting at the written edge for more
         // of it, lands there.
         QVERIFY(append(moving.repeated(2)));
