@@ -1293,6 +1293,62 @@ its channels as a track of its own, and mpv plays one of them. DXA films
 file and has no seek. Apple's .mpeg4 and .vfw and CMAF's .cmfv and .cmfa
 were not found in a list that could be read.
 
+Added for the eighteenth group (17 December 2026): 12 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. All are names other players and lists give formats the app
+already played: VLC's own list of the types it opens (.mpeg1, .mpeg2,
+.mpeg4, .ps: `include/vlc_interface.h`), Media Player Classic's
+(.mpv4, .hdmov, .wmp: `src/mpc-hc/MediaFormats.cpp`), SMPlayer's (.vfw:
+`src/extensions.cpp`), freedesktop.org's shared MIME database (.fxm:
+JavaFX's name for FLV) and the Apache web server's mime.types (.mp2a,
+.m3a, .mp4a; Apache Tika's list has them too). In Ubuntu 26.04 (FFmpeg
+8.0.1, mpv 0.41), each new sample plays to its end in the app; with the
+app's sound off (`aid=no`) all 12 fail, and with its picture off
+(`vid=no`) all 9 videos; each cut to half its length fails; random bytes
+under each of the twelve names play nothing in mpv. 30 s copies of each
+played at their own speed in the app, with the Right and Left keys moving
+5 s forward and back and the file playing on to its end, in Ubuntu 26.04
+and in the Windows build's pinned libmpv under Wine.
+
+| Video | |
+|---|---|
+| MPEG-1 system stream named .mpeg1 (MPEG-1, MPEG Layer II) | MPEG-2 program stream named .mpeg2 (MPEG-2, AC-3) |
+| MPEG-2 program stream named .ps (MPEG-2, MPEG Layer II) | MP4 named .mpeg4 (H.264, AAC) |
+| MP4 named .mpv4 (MPEG-4 Part 2, AAC) | MP4 named .hdmov (H.264, AC-3) |
+| ASF named .wmp (WMV2, WMA 2) | AVI named .vfw (Cinepak, 8-bit PCM: Video for Windows) |
+| FLV named .fxm (Sorenson Spark, MP3) | |
+
+| Audio-only | |
+|---|---|
+| MPEG Layer II named .mp2a | MP3 named .m3a |
+| MP4 sound (AAC) named .mp4a | |
+
+Two of the names are other programs' too: PostScript's pages and
+Encapsulated PostScript's pictures (.ps), and Windows Media Photo's
+pictures, now JPEG XR (.wmp). A folder lists a .ps only where an MPEG pack
+header starts it (00 00 01 BA, then MPEG-2's marker bits '01' or MPEG-1's
+'0010', as FFmpeg's mpeg.c reads the pack), and a .wmp only where ASF's
+header object's GUID does, all 16 bytes, at any size, as print jobs and
+HDR photos pass 16 MB (`media::headProvesMedia()`; tested by `tst_playlist`
+and `app_others_files_folder`). Each byte of the start code and the GUID,
+the marker bits, each name's place in the shared names, its place in the
+names looked inside at any size, and each new name's place in the lists,
+broken alone, failed `tst_playlist`.
+
+Not taken from those lists: .dat (SMPlayer's and Kodi's: a Video CD's
+track is looked inside already, not offered by name, above); .aob (DVD-Audio:
+FFmpeg reads its MLP, but takes its plain PCM for MLP); .mxg (MxPEG: FFmpeg's
+reader has no probe and no seek, and its A-law sound is timed by the
+camera's clock); .rpl (ARMovie: FFmpeg decodes only two of its video codecs,
+not the Moving Lines most films hold); .xa (Maxis XA: no free encoder);
+.dsm, .dsv, .dsa (DirectShow Media: no FFmpeg reader); VLC's .txd (game
+textures), .xesc, .crf, .amrec, .vp6 and .m5p, which no reader names.
+Tried and left out: Media Player Classic's .flic, FLIC under a third name:
+FFmpeg's FLIC reader has no seek and no length, so mpv guesses the length
+from the first frames (4 s for a 30 s film) and a skip lands far off (5 s
+on from 3 s landed at 5 s). The .fli and .flc it already offers do the same
+(their 1 s samples here never seek); that is for a fix of its own.
+
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.

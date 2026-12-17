@@ -367,18 +367,21 @@ EasyTrax's songs (".etx"), other programs' format and report files and FM
 Tracker's songs (".fmt"), FamiTracker's songs, which neither engine reads,
 Family Tree Maker's trees and Face The Music's songs (".ftm"), FL
 Studio's plugin states and ProTracker's modules (".fst"), IBM Spectrum
-LSF's job scripts and NetShow's streaming ASF (".lsf"). There a folder's file is listed only where its first bytes are
+LSF's job scripts and NetShow's streaming ASF (".lsf"), PostScript and
+MPEG program streams (".ps"), Windows Media Photo's pictures and Windows
+Media (".wmp"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm" and ".fst", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps" and ".wmp", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
 spatial indexes, split archives' parts, Maya's renders, comic books of
-scans, family trees with their photos, a sampler's state with its sounds)
+scans, family trees with their photos, a sampler's state with its sounds,
+print jobs, HDR photos)
 can pass 16 MB, and whose media comes a few files to a folder:
 those are looked inside at any size. Picked by
 hand (opened, dropped, Open with), such a file is still tried. Raw G.722
