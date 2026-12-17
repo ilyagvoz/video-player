@@ -302,7 +302,11 @@ How the time is kept down, all inside the one job:
   check of `tst_open_files` on the size the person gave sets that size
   itself, as `tst_big_folder` sets the first-start size for its message,
   and `tst_big_folder`'s stalls already leave out the window's software
-  composing. The tests of the window's size and of Fit (`tst_window_size`,
+  composing. A build with coverage ran exactly the same lines of the app
+  and of their three test files at both heights (one run each, 11,531
+  lines), and each still fails at 300 px on a fault planted in what it
+  guards (a stalled window, a held picture left on screen, a mangled file
+  name in the title). The tests of the window's size and of Fit (`tst_window_size`,
   `tst_screens`, `tst_shipped`) keep their sizes, and the owner's Mac and PC
   open every test window at its usual size. A smaller width (640x400) saved
   as much but lays the controls out narrower, and wasn't taken; neither
