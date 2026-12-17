@@ -123,6 +123,14 @@ public:
     /// read), which grows if playback or a seek passes it: no place near
     /// it is known to be the end.
     bool isLengthEstimated() const { return m_durationEstimated; }
+    /// A raw video film whose pictures were counted (H.263, MPEG-4 Part 2
+    /// and the like) that has grown since: a recording still being
+    /// written. Its length is an estimate again, from here on, it is
+    /// counted again (rawVideoGrew()), and mpv, which may have read to the
+    /// old end and met it, reads on from where it stands into what has been
+    /// written since (readOnFromHere()). False for any other film, or one
+    /// that hasn't grown: a look at the file's size, nothing read.
+    bool lengthGrew();
     /// Seconds. While a seek runs, the place it goes to (so the seek bar and
     /// the time don't jump back to where the picture was before it); after,
     /// where the picture is. Paused on sound alone, after an exact seek: the
@@ -291,8 +299,11 @@ public:
     /// included, and is read then: as on a busy computer, where the window
     /// can read mpv's log lines written before that end ahead of it.
     void holdStopEndsForTests(bool hold);
-    /// Test builds only: the twelve functions above (holdReadAnswersForTests()
-    /// to holdStopEndsForTests()) are compiled only into
+    /// Tests: a raw video film whose pictures are being counted again, as
+    /// it grew (rawVideoGrew()): the count runs, or waits its turn.
+    bool countsRawVideoAgainForTests() const;
+    /// Test builds only: the thirteen functions above (holdReadAnswersForTests()
+    /// to countsRawVideoAgainForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -556,6 +567,11 @@ private:
     /// then (a recording still being written): its length is an estimate
     /// again, until it is counted again. True while that count runs.
     bool rawVideoGrew();
+    /// Seconds of a raw video whose pictures were counted that are written
+    /// now: the count, and on from it as much as the bytes written since
+    /// hold, at the rate of those it counted (a look at the size). A seek
+    /// goes no further (seekTo()).
+    double rawWrittenSeconds() const;
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
     /// the background.
@@ -942,8 +958,12 @@ private:
     bool m_dictationCounted = false;  // m_durationOverride is a dictation's frames (countDictationLength())
     bool m_rawVideoCounted = false;   // m_durationOverride is raw video's pictures counted (countRawVideoLength())
     qint64 m_rawCountedBytes = 0;     // ... the file's size as they were counted
+    double m_rawCountSeconds = 0;     // ... and the seconds that count read
     bool m_rawRecounting = false;     // ... counted again, as the file grew (rawVideoGrew())
     QString m_rawVideoFormat;         // ... its format, as FFmpeg names it
+    qint64 m_rawCountMs = 0;          // ... how long the last count took
+    QElapsedTimer m_rawCountEnded;    // ... since it ended (rawVideoGrew() paces the next)
+    bool m_seekIntoGrowingRaw = false;   // the last seek asked for went past it, in a file grown since (seekTo())
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;

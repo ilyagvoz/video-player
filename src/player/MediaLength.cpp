@@ -1872,9 +1872,12 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
     // its state starts at 0, as here.
     quint32 state = 0;
     qint64 pictures = 0;
-    // The packets that end within the first 1024 bytes, the first bytes
-    // FFmpeg reads.
+    // The packets that FFmpeg's parser ends in the same read of 1024 bytes
+    // (rawdec.c's raw_packet_size) as it ends the first one: their end,
+    // the next start code, is found in it. `firstRead`: that read, by its
+    // start (none until a second picture starts).
     qint64 early = 0;
+    qint64 firstRead = -1;
     // Where the first pictures' start codes are, for their headers.
     std::vector<qint64> starts;
     for (qint64 pos = 0, n = 0; pos < bytes.size(); pos += n) {
@@ -1889,7 +1892,9 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
             if (goOn && !goOn())
                 return std::nullopt;
             pauseForTests();
-            if (pictures > 1 && pos + i < kRawChunk)
+            if (pictures == 2)
+                firstRead = (pos + i) / kRawChunk;
+            if (pictures > 1 && (pos + i) / kRawChunk == firstRead)
                 ++early;
             if (starts.size() < 16 && pos + i >= 3)
                 starts.push_back(pos + i - 3);
@@ -1900,8 +1905,12 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
     // Each packet lasts a frame at the rate FFmpeg's decoder last read in
     // a picture header as FFmpeg first looked at the file (the first
     // pictures). FFmpeg times a packet as its parser finds its end, before
-    // its decoder has read any header: the packets in the first bytes it
-    // reads, and the first one, get the raw reader's 25 a second.
+    // its decoder has read any header: the first packet, and those that end
+    // in the same read as it (libavformat's parse_packet() and
+    // compute_pkt_fields()), get the raw reader's 25 a second. Where the
+    // first picture is bigger than a read, that is the first two or more:
+    // a first picture of 4184 bytes, at 12 a second, with the next ending
+    // in the same read, read 0.03 s long by one (FFmpeg 6.1 and 8.0).
     std::pair<qint64, qint64> rate{25, 1};
     for (const qint64 at : starts) {
         if (const auto stated = h263Rate(bytes, at)) {
@@ -2029,13 +2038,20 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
     // first picture's time to the end of the last picture shown, which
     // lasts a frame at the VOL header's fixed rate. (With no fixed rate,
     // the clock's ticks a second are FFmpeg's frame rate, and at 1000 or
-    // more, as 30000 for 29.97, it gives the picture no time: then the gap
-    // between the last two times shown is its frame.)
+    // more, as 30000 for 29.97, it gives the picture no time: then its
+    // frame is the shortest gap between the last pictures' times. Not the
+    // gap before the last time shown: a film cut after a P picture, before
+    // the B pictures that come before it, read that P's gap, two frames
+    // more, 0.1 s at 29.97 with two B pictures.)
     Mpeg4Clock clock;
     bool volInPacket = false;   // FFmpeg reads one VOL header a packet
     bool broken = false;        // and no picture after a broken one
     bool any = false;
-    qint64 first = 0, last = 0, beforeLast = -1, lastTicks = 0;
+    qint64 first = 0, last = 0, lastTicks = 0;
+    // The last pictures' times, in the file's order: enough to hold the
+    // last P picture's and the B pictures' before it.
+    std::array<qint64, 16> recent{};
+    size_t recentCount = 0;
     for (qint64 at = nextStartCode(bytes, 0, size, goOn); at >= 0; at = nextStartCode(bytes, at + 3, size, goOn)) {
         if (goOn && !goOn())
             return std::nullopt;
@@ -2057,13 +2073,10 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
                 if (!any)
                     first = pts;
                 if (!any || pts > last) {
-                    if (any)
-                        beforeLast = last;
                     last = pts;
                     lastTicks = rawTicks(clock.resolution, clock.fixedIncrement);
-                } else if (pts < last && pts > beforeLast) {
-                    beforeLast = pts;
                 }
+                recent[recentCount++ % recent.size()] = pts;
                 any = true;
             }
             volInPacket = false;
@@ -2091,7 +2104,17 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
     }
     if (bytes.cutNow() || !any || (goOn && !goOn()))
         return std::nullopt;
-    const qint64 lastFrame = lastTicks > 0 ? lastTicks : beforeLast >= 0 ? last - beforeLast : 0;
+    qint64 lastFrame = lastTicks;
+    if (lastFrame <= 0) {
+        std::vector<qint64> times(recent.begin(), recent.begin() + std::min(recentCount, recent.size()));
+        std::sort(times.begin(), times.end());
+        for (size_t i = 1; i < times.size(); ++i) {
+            const qint64 gap = times[i] - times[i - 1];
+            if (gap > 0 && (lastFrame <= 0 || gap < lastFrame))
+                lastFrame = gap;
+        }
+        lastFrame = std::max<qint64>(lastFrame, 0);
+    }
     const double seconds = double(last + lastFrame - first) / kRawTicks;
     if (!(seconds > 0))
         return std::nullopt;
