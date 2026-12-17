@@ -362,7 +362,48 @@ same scripts run on the owner's own computers (see "Run it yourself").
 
      The lanes took 75-79 s on 4 cores, against 75-77 s for the check
      before it, and 134 and 134 s held to 2, against 137 and 137 s, runs
-     alternated;
+     alternated.
+
+     mpv's sound output says where it is to the very end of the sound only
+     with `gapless-audio=no`, which the check sets for videos alone: by
+     default mpv stops saying it once the last sound is queued, 0.07-0.11 s
+     before that has played. A good 1 s video whose sound starts 0.25 s
+     after the picture and ends at 95% was then placed at 0.84-0.86 s, and
+     failed every run in MP4/AAC, MKV/FLAC, MKV/Opus and MOV/ALAC. With it,
+     measured in Ubuntu 26.04 Docker on 17 December 2026, 18 lanes, two
+     runs on 4 cores and two held to 2, against videos of 8 kinds (MP4/AAC,
+     MKV/FLAC, MKV/Opus, MOV/ALAC, MPEG-TS/MP2, WebM/Vorbis, ASF/WMA,
+     Ogg/Vorbis; 1, 2 and 4 s):
+
+     | Files | Before | Now |
+     |---|---|---|
+     | 1 s videos whose sound starts 0.25 s late and ends at 95% (MP4/AAC, MKV/FLAC, MKV/Opus, MOV/ALAC) | fail, placed at 0.84-0.86 s | pass, placed at 0.91-0.95 s |
+     | 1 s videos that lost the packets from 35 to 75% of their sound, played to the end | pass with 0.004 s of room or more | pass with 0.086 s or more |
+     | Videos whose track ends at 60, 72 or 80%, or starts 0.25 s late and ends at 72% (96 per run) | all fail | all fail, but the 1 s ASF/WMA one that ends at 80%, on 4 cores |
+     | 1, 2 and 4 s ASF/WMA videos whose track ends at 70 or 75% | all fail | all fail |
+     | The 480 samples and controls | all pass | all pass |
+
+     mpv plays WMA's sound in ASF about 0.09 s after its time (its first
+     sound comes at 0.09 s), so that ASF video's "80%" sound is heard to
+     0.86-0.88 s of the 1 s clip, past the line on 4 cores; the one that
+     ends at 75%, heard to 0.78-0.84 s, fails. In the other kinds every
+     track that ends early was placed within 0.02 s after its end (80% at
+     0.80-0.82 s). The 1 s
+     MPEG-TS and WebM ones whose sound starts late, and WebM ones that lost
+     packets, fail by the silent-end rule above, as before; in Ogg the
+     muxer drops the late start and the lost packets, so those files really
+     end early. The samples' lanes took 83.9 and 82.6 s on 4 cores against
+     83.7 and 82.6 s before, and 133.1 and 133.9 s held to 2 against 133.8
+     and 133.4 s, runs alternated. Songs (clips of kind "audio") don't get
+     the option: on a song it also moves when mpv says the file has ended,
+     from when its last sound is queued to when that has played out, and
+     what played is counted some 0.04 s further. With it for every clip,
+     songs cut to 64-74% of their sound passed the 75% bar in 36 of 240
+     plays, against 17 without it; with it for videos alone, 22 of 300
+     plays passed against 25 on main (12 of 270 each without the 2 s MP3
+     ones, which pass now and then either way), and every whole song
+     passed (MP3, FLAC, M4A, Ogg, WAV, 1 and 2 s; four runs on 4 cores and
+     two held to 2);
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
