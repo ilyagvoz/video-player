@@ -1872,9 +1872,12 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
     // its state starts at 0, as here.
     quint32 state = 0;
     qint64 pictures = 0;
-    // The packets that end within the first 1024 bytes, the first bytes
-    // FFmpeg reads.
+    // The packets that FFmpeg's parser ends in the same read of 1024 bytes
+    // (rawdec.c's raw_packet_size) as it ends the first one: their end,
+    // the next start code, is found in it. `firstRead`: that read, by its
+    // start (none until a second picture starts).
     qint64 early = 0;
+    qint64 firstRead = -1;
     // Where the first pictures' start codes are, for their headers.
     std::vector<qint64> starts;
     for (qint64 pos = 0, n = 0; pos < bytes.size(); pos += n) {
@@ -1889,7 +1892,9 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
             if (goOn && !goOn())
                 return std::nullopt;
             pauseForTests();
-            if (pictures > 1 && pos + i < kRawChunk)
+            if (pictures == 2)
+                firstRead = (pos + i) / kRawChunk;
+            if (pictures > 1 && (pos + i) / kRawChunk == firstRead)
                 ++early;
             if (starts.size() < 16 && pos + i >= 3)
                 starts.push_back(pos + i - 3);
@@ -1900,8 +1905,12 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
     // Each packet lasts a frame at the rate FFmpeg's decoder last read in
     // a picture header as FFmpeg first looked at the file (the first
     // pictures). FFmpeg times a packet as its parser finds its end, before
-    // its decoder has read any header: the packets in the first bytes it
-    // reads, and the first one, get the raw reader's 25 a second.
+    // its decoder has read any header: the first packet, and those that end
+    // in the same read as it (libavformat's parse_packet() and
+    // compute_pkt_fields()), get the raw reader's 25 a second. Where the
+    // first picture is bigger than a read, that is the first two or more:
+    // a first picture of 4184 bytes, at 12 a second, with the next ending
+    // in the same read, read 0.03 s long by one (FFmpeg 6.1 and 8.0).
     std::pair<qint64, qint64> rate{25, 1};
     for (const qint64 at : starts) {
         if (const auto stated = h263Rate(bytes, at)) {
@@ -2029,13 +2038,20 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
     // first picture's time to the end of the last picture shown, which
     // lasts a frame at the VOL header's fixed rate. (With no fixed rate,
     // the clock's ticks a second are FFmpeg's frame rate, and at 1000 or
-    // more, as 30000 for 29.97, it gives the picture no time: then the gap
-    // between the last two times shown is its frame.)
+    // more, as 30000 for 29.97, it gives the picture no time: then its
+    // frame is the shortest gap between the last pictures' times. Not the
+    // gap before the last time shown: a film cut after a P picture, before
+    // the B pictures that come before it, read that P's gap, two frames
+    // more, 0.1 s at 29.97 with two B pictures.)
     Mpeg4Clock clock;
     bool volInPacket = false;   // FFmpeg reads one VOL header a packet
     bool broken = false;        // and no picture after a broken one
     bool any = false;
-    qint64 first = 0, last = 0, beforeLast = -1, lastTicks = 0;
+    qint64 first = 0, last = 0, lastTicks = 0;
+    // The last pictures' times, in the file's order: enough to hold the
+    // last P picture's and the B pictures' before it.
+    std::array<qint64, 16> recent{};
+    size_t recentCount = 0;
     for (qint64 at = nextStartCode(bytes, 0, size, goOn); at >= 0; at = nextStartCode(bytes, at + 3, size, goOn)) {
         if (goOn && !goOn())
             return std::nullopt;
@@ -2057,13 +2073,10 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
                 if (!any)
                     first = pts;
                 if (!any || pts > last) {
-                    if (any)
-                        beforeLast = last;
                     last = pts;
                     lastTicks = rawTicks(clock.resolution, clock.fixedIncrement);
-                } else if (pts < last && pts > beforeLast) {
-                    beforeLast = pts;
                 }
+                recent[recentCount++ % recent.size()] = pts;
                 any = true;
             }
             volInPacket = false;
@@ -2091,7 +2104,17 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
     }
     if (bytes.cutNow() || !any || (goOn && !goOn()))
         return std::nullopt;
-    const qint64 lastFrame = lastTicks > 0 ? lastTicks : beforeLast >= 0 ? last - beforeLast : 0;
+    qint64 lastFrame = lastTicks;
+    if (lastFrame <= 0) {
+        std::vector<qint64> times(recent.begin(), recent.begin() + std::min(recentCount, recent.size()));
+        std::sort(times.begin(), times.end());
+        for (size_t i = 1; i < times.size(); ++i) {
+            const qint64 gap = times[i] - times[i - 1];
+            if (gap > 0 && (lastFrame <= 0 || gap < lastFrame))
+                lastFrame = gap;
+        }
+        lastFrame = std::max<qint64>(lastFrame, 0);
+    }
     const double seconds = double(last + lastFrame - first) / kRawTicks;
     if (!(seconds > 0))
         return std::nullopt;
@@ -2215,6 +2238,8 @@ std::optional<double> countTiVo(const QString &path, const std::function<bool()>
     // the records' data in that order. A video record that isn't a
     // continued block (kinds 02, 08, 0C) has its PES header within its
     // first bytes, and FFmpeg stamps the picture with its PTS.
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;   // a read of its end would download it first
     constexpr qint64 kChunk = 128 * 1024;
     constexpr int kLook = 32;   // chunks looked through at each end: 4 MB
     FileBytes bytes(path, kChunk);
@@ -2309,6 +2334,84 @@ std::optional<double> countTiVo(const QString &path, const std::function<bool()>
     return seconds;
 }
 
+std::optional<double> countFlic(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    // Jumps from one chunk's header to the next: a small window.
+    FileBytes bytes(path, 16 * 1024);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    // As FFmpeg's FLIC reader reads it (libavformat/flic.c, the same in
+    // FFmpeg 6.1 to 8.0 and on its master, 17 December 2026): a 128-byte
+    // header, then chunks of a 6-byte preamble (a size, which counts the
+    // preamble, and a type). Each frame chunk (0xF1FA, or 0xF5FA) is a
+    // picture, numbered from 0 as read; the clock's tick is one of:
+    //   - X-COM: Terror from the Deep (the first chunk is sound, 0xAAAA):
+    //     the size of that sound chunk, at 22050 samples a second;
+    //   - Magic Carpet (a frame chunk's type at byte 0x10, where the speed
+    //     would be): 5/70 s, its chunks from byte 12;
+    //   - an Autodesk Animator .fli (0xAF11): the speed at 0x10 (5 if 0)
+    //     in 1/70 s;
+    //   - a .flc (0xAF12) or .flx (0xAF44): the speed in ms.
+    // The header's own count of frames (at 6) leaves out the "ring" frame
+    // Animator adds at the end, back to the first picture, which FFmpeg
+    // plays as one more picture: the frames are counted as FFmpeg reads
+    // them instead.
+    const uchar *h = bytes.at(0, 128 + 6);
+    if (!h)
+        return std::nullopt;
+    const auto le16 = [](const uchar *p) { return quint32(p[0]) | quint32(p[1]) << 8; };
+    const auto le32 = [&](const uchar *p) { return le16(p) | le16(p + 2) << 16; };
+    const quint32 magic = le16(h + 4);
+    quint32 speed = le32(h + 0x10);
+    if (speed == 0)
+        speed = 5;
+    double tick = 0;
+    qint64 pos = 128;
+    if (le16(h + 128 + 4) == 0xAAAA) {
+        tick = double(le32(h + 128)) / 22050;
+    } else if (le16(h + 0x10) == 0xF1FA) {
+        tick = 5.0 / 70;
+        pos = 12;
+    } else if (magic == 0xAF11) {
+        tick = speed / 70.0;
+    } else if (magic == 0xAF12 || magic == 0xAF44) {
+        tick = speed / 1000.0;
+    } else {
+        return std::nullopt;
+    }
+    if (!(tick > 0))
+        return std::nullopt;
+    qint64 frames = 0;
+    while (pos + 6 <= size) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
+        const uchar *c = bytes.at(pos, 6);
+        if (!c)
+            return std::nullopt;
+        const qint64 chunk = le32(c);
+        const quint32 type = le16(c + 4);
+        if (chunk < 6)
+            break;   // FFmpeg would read it over and over: no further chunk is reached
+        if (type == 0xF1FA || type == 0xF5FA) {
+            if (chunk > size - pos)
+                break;   // a frame cut off by the file's end: not played
+            ++frames;
+            pos += chunk;
+        } else if (type == 0xAAAA) {
+            pos += 6 + 10 + chunk;   // FFmpeg's sound chunk: a 10-byte header its size leaves out
+        } else {
+            pos += chunk;
+        }
+    }
+    if (bytes.cutNow() || frames == 0 || (goOn && !goOn()))
+        return std::nullopt;
+    return frames * tick;
+}
+
 std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn)
 {
     if (format == QLatin1String("ty"))
@@ -2323,6 +2426,8 @@ std::optional<double> countRawVideo(const QString &format, const QString &path, 
         return countH263Video(path, goOn);
     if (format == QLatin1String("obu"))
         return countAv1Obu(path, goOn);
+    if (format == QLatin1String("flic"))
+        return countFlic(path, goOn);
     return std::nullopt;
 }
 
@@ -2332,13 +2437,19 @@ bool rawWithNoLength(const QString &format)
     // the length read 1.04 to 1.2 s as each opened, and grew to 1 s past
     // the place played or seeked to. Not raw H.266 ("vvc"): FFmpeg 8.0
     // gave it no length at all, so no seek was cut short.
+    // FLIC ("flic": .fli, .flc) the same: its reader states no length and
+    // keeps no place but its first picture's, so mpv's length was how far
+    // it had read, and a skip was cut to it: a 30 s film showed 1.04 s as
+    // it opened (mpv 0.41 with FFmpeg 8.0.1, and the Windows build's
+    // libmpv under Wine, 17 December 2026), and Right at 3 s landed at
+    // 4.3 s (mpv 0.41).
     // And TiVo's recordings ("ty"), which FFmpeg can't seek in at all
     // (read straight through: LocalStreams.h, isTiVoRecording()): their
     // length is read from the times of their first and last pictures
     // (countTiVo()). With an estimate from the bitrate alone, a 24 s
     // recording showed 27 s, its 128 KB chunks' padding counted as film.
     static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
-                                     QStringLiteral("obu"), QStringLiteral("ty")};
+                                     QStringLiteral("obu"), QStringLiteral("flic"), QStringLiteral("ty")};
     return kRaw.contains(format);
 }
 
@@ -2347,18 +2458,21 @@ bool lengthIsHowFarRead(const QString &format)
     // Sound with no index or length: Dolby TrueHD and MLP (.thd, .mlp),
     // aptX and aptX HD, SBC and mSBC (Bluetooth captures), AAC in LATM/LOAS,
     // Sony's MSF and Eurocom's MUSX (game music); and films: MTV and LVF
-    // (cheap players' and recorders'), TechnoTrend's PVA, Autodesk's FLIC
-    // (and TiVo's .ty, read whole and counted now: rawWithNoLength()). 24 s samples showed 0.6 to 1.5 s as they opened and
+    // (cheap players' and recorders'), TechnoTrend's PVA (and TiVo's .ty,
+    // read whole and counted now: rawWithNoLength()).
+    // 24 s samples showed 0.6 to 1.5 s as they opened and
     // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
     // FFmpeg 8.0.1, the seek sweep on main, 17 December 2026). With the
     // estimate every skip landed. Not Adobe's Filmstrip (.flm), the same so
     // far: a skip past what mpv had read ended it, where cut to that it
-    // lands short.
+    // lands short. Nor Autodesk's FLIC, the same too: its frames are
+    // counted (countFlic(), rawWithNoLength()), and this check comes first,
+    // so with it here a 30 s film showed about 1.6 s.
     static const QStringList kRead = {
         QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
         QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
-        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva"),  QStringLiteral("flic")};
+        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva")};
     return kRead.contains(format);
 }
 

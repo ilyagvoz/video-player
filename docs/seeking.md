@@ -380,7 +380,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
     last one shown, gaps (a camera that drops pictures), B pictures and
     pictures that aren't coded (Xvid's) and all. The last picture lasts a
     frame at the fixed rate the VOL header states, or with none (FFmpeg's
-    own encoder at 29.97), as long as the gap before it. Two films joined
+    own encoder at 29.97), as long as the shortest gap between the last
+    pictures' times (not the gap before it: a film cut after a P picture,
+    before its B pictures, read two frames long). Two films joined
     start their times again: mpv shows the longer one's length, and so
     does the player.
   - *H.261* states no rate: FFmpeg plays its pictures at 30000/1001 a
@@ -388,8 +390,10 @@ Two things make bursts (a held key, a drag) show pictures as they go:
     any bit.
   - *H.263* at the rate its first picture headers state: H.263's own
     30000/1001, or an H.263+ custom clock (15 a second, say). FFmpeg times
-    the first pictures, those in the first 1024 bytes it reads, at 25 a
-    second, before its decoder reads a header: 7 ms more each.
+    the first picture, and those that end in the same 1024 bytes it reads
+    as the first one, at 25 a second, before its decoder reads a header:
+    7 ms more each at 29.97 (a first picture bigger than 1 KB takes the
+    next ones that end in its last 1024 bytes with it).
   - *AV1* a frame for each temporal unit (hidden frames and frames shown
     again ride in one), at the rate the sequence header's timing info
     states, or 25 a second where it states none (most encoders write
@@ -418,11 +422,47 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   A recording still being written as it opened, in any of these and in
   raw MPEG-1/2: a seek past the counted length, or playback passing it,
   looks at the file's size, and if it has grown since the count, the
-  length is an estimate again (the seek goes as far as asked, into what
-  came since, and playback makes it longer) until the file is counted
-  again (`tst_player` `rawVideoGrowsWithItsFile`). mpv, once it has seen
-  the file grow, waits a few seconds at its end for more of it ("File is
-  apparently being appended to").
+  length is an estimate again (playback makes it longer) until the file
+  is counted again (`tst_player` `rawVideoGrowsWithItsFile`). A seek past
+  the count goes no further than what is written: the count, and on
+  from it as much as the bytes written since hold, at the rate of those
+  it counted (`MpvPlayer::rawWrittenSeconds()`; the count alone where the
+  file hasn't grown, as a recording that has stopped), and never short of
+  where playback, or a skip that landed, has been: a newer part that takes
+  fewer bytes a second (a still scene after a moving one) is longer than
+  its bytes say, and Right there went back to the estimate
+  (`rawVideoSkipInACheaperPartNeverGoesBack`). Each skip counts
+  from the last one's place, so before, when a seek into what came since
+  went as far as asked and mpv waited there for the recording to get that
+  far, a held Right or quick presses went 5 s further each time (1:17 into
+  a 30 s recording with 13 s written, the picture standing still, and the
+  bar kept that length); now they stop at the newest picture written
+  (`rawVideoSkipsStopAtWhatIsWritten`). A count of the new size that falls
+  short of where a seek landed, or of where playback has reached, doesn't
+  make it shorter, and leaves the length an estimate, not a counted length
+  that the place stands at, which the window would take for the end
+  (`MainWindow::heldAtEnd()`: paused, the last file, within a quarter
+  second of a length that counts as final); the file is counted again
+  once it has grown. Paused at a recording's written edge with a counted
+  length, or held there by a skip that landed on it, Play first looks at
+  the file's size: grown, mpv reads on from there into what came since,
+  and plays on (it had met the old end); not grown, it is the film's end,
+  and Play starts it again (`tst_window`
+  `pausedSkipPastARecordingsWrittenPartPlaysOn`,
+  `pausedAtARecordingsWrittenEdgePlaysOn`,
+  `heldRightPastARecordingsWrittenPartStopsThereAndPlaysOn`). Each count
+  reads the whole file, and watched close to where it is being written
+  playback passes each count soon after it, so the next count waits until
+  4 times as long as the last one took has passed since it ended, 30 s at
+  most (`rawVideoCountedAgainAtAPace`): at most a fifth of a core. The
+  size is looked at on the window's thread (a stat, microseconds on a
+  local disk) at each seek past the count, and as playback passes it.
+  mpv, once it has seen the file grow, waits seconds at its end for more
+  of it ("File is apparently being appended to"): a seek to one of a
+  grown file's last two pictures lands only then (8 to 18 s with mpv
+  0.37, nothing more written), one to the third from its end at once. In
+  a recording that goes on, the next pictures written end that wait; in
+  one that has stopped, a skip to its end shows the last picture late.
   Sound and films that FFmpeg states no length for and reads with no
   index show the same, how far mpv has read (24 s samples showed 0.6 to
   1.5 s as they opened and about 4.4 s three seconds in, and Right then
@@ -431,7 +471,7 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   growing as playback passes it), and seeks aren't cut to it
   (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA and Autodesk's FLIC (`tst_player`
+  PVA (`tst_player`
   `rawTrueHdSkipsPastWhatIsRead`). TiVo's recordings (.ty, .ty+) can't be
   seeked in by FFmpeg at all (its reader has no seek and keeps no index):
   mpv reached only what it had read ahead, so Right just after one opened
@@ -444,8 +484,30 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   same; their frames are counted, as an AVI's are. Not yet Adobe's
   Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
   as a skip past that ended it.
+  Which of these a file is, the player learns from mpv's answer on its
+  format, which comes a moment after mpv has said its length (up to half a
+  second on a busy computer). A skip past that length made in between waits
+  for the answer, and then goes as any skip does: cut to the length only
+  where it is one to cut to. Before, a skip to 1 s in raw TrueHD in that
+  moment was cut to the 0.1 s mpv had read (once on CI; `tst_player`
+  `aSkipAsAFileOpensWaitsForItsFormat`).
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
+- **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator
+  and 3D Studio) are counted the same way. FFmpeg's FLIC reader states no
+  length and keeps the place of its first picture alone (every later one
+  is drawn over the one before), so mpv's length was how far it had read:
+  a 30 s film showed 1.04 s as it opened (mpv 0.41 with FFmpeg 8.0.1, and
+  the Windows build's libmpv under Wine), and Right at 3 s landed at
+  4.3 s (mpv 0.41). Its frames are counted as FFmpeg's reader
+  reads them, each lasting the speed its header states (1/70 s units in a
+  .fli, ms in a .flc and .flx; X-COM's and Magic Carpet's films as FFmpeg
+  times them), in milliseconds: it reads only each chunk's header. The
+  header's own count of frames isn't used: it leaves out the "ring" frame
+  Animator adds at the end, back to the first picture, which FFmpeg plays
+  as one more. Every skip then lands: mpv goes back to the first picture
+  and decodes on to the place (`tst_player` `flicIsTimed`,
+  `flicShowsItsLength`).
 
 Each of these counts reads about the whole file, which on a slow drive (a
 network share, an old USB stick) takes as long as the drive takes to read

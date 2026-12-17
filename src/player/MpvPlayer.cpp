@@ -206,6 +206,10 @@ struct TestHolds
     // has nothing more to report, and the one waiting.
     bool holdStopEnds = false;
     std::optional<std::pair<mpv_event, mpv_event_end_file>> heldStopEnd;
+    // mpvtesthooks::holdFormatAnswer(): whether mpv's answer to the
+    // file-format read (checkLength()) waits, and that answer, while it does.
+    bool holdFormat = false;
+    std::function<void()> formatAnswer;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -874,6 +878,21 @@ bool mpvtesthooks::pauseBackHeld(const MpvPlayer &player)
     return it != g_testHolds.end() && it->second.pauseBack;
 }
 
+void mpvtesthooks::holdFormatAnswer(MpvPlayer &player, bool hold)
+{
+    TestHolds &holds = g_testHolds[&player];
+    holds.holdFormat = hold;
+    if (hold || !holds.formatAnswer)
+        return;
+    std::exchange(holds.formatAnswer, {})();
+}
+
+bool mpvtesthooks::formatAnswerHeld(const MpvPlayer &player)
+{
+    const auto it = g_testHolds.find(&player);
+    return it != g_testHolds.end() && bool(it->second.formatAnswer);
+}
+
 void mpvtesthooks::setReadingWaitLimit(int ms)
 {
     g_readingWaitMaxMs = std::max(0, ms);
@@ -925,6 +944,11 @@ void MpvPlayer::holdPlaybackRestartsForTests(bool hold)
 void MpvPlayer::holdStopEndsForTests(bool hold)
 {
     g_testHolds[this].holdStopEnds = hold;
+}
+
+bool MpvPlayer::countsRawVideoAgainForTests() const
+{
+    return m_rawRecounting;
 }
 #endif
 
@@ -1585,11 +1609,37 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     // of 10 (mpv 0.37, 0.41 and the Windows and Mac builds' mpv).
     if (m_duration > 0 && !m_durationEstimated && seconds > m_duration)
         readLengthNow();
-    // Past a raw video's counted length, in a file that has grown since (a
-    // recording still being written): the seek goes there, not to the old
-    // end, and the file is counted again (rawVideoGrew()).
-    if (m_duration > 0 && m_rawVideoCounted && seconds > m_duration)
-        rawVideoGrew();
+    // Past a raw video's count (its pictures counted, H.263, MPEG-4 Part 2
+    // and the like: countRawVideoLength()), a seek goes no further than
+    // what is written. In a file that has grown since the count (a
+    // recording still being written), that is the count and as much again
+    // as the bytes written since hold (rawWrittenSeconds()): the seek goes
+    // into them, not to the old end, and the file is counted again
+    // (rawVideoGrew()). In one that hasn't, it is the count: a recording
+    // that has stopped ends there (and Play, if more has been written by
+    // then, plays on: MainWindow::togglePlayPause(), lengthGrew()).
+    // Before, a seek into a grown file went as far as asked, and mpv
+    // waited there for the recording to get that far, the picture
+    // standing still for up to 18 s. Each skip counts from the last one's
+    // place, so a held Right, or quick presses, went 5 s further each
+    // time: 1:17 into a 30 s recording with 13 s written, and three
+    // presses on one that had stopped at 12 s went to 0:17. The bar then
+    // kept that length, and Play froze the picture (the separate check of
+    // 17 December, in the real app). The window's Right, a keyframe seek
+    // and then an exact one to the same place, goes to the same place
+    // twice: the second is no further than what is written either.
+    // Grown, the length is an estimate again (rawVideoGrew()), and the
+    // seek isn't cut to the old count below.
+    m_seekIntoGrowingRaw = false;
+    if ((m_rawVideoCounted || m_rawRecounting) && m_rawCountSeconds > 0 && seconds > m_rawCountSeconds) {
+        m_seekIntoGrowingRaw = rawVideoGrew();
+        const double written = rawWrittenSeconds();
+        if (seconds > written) {
+            qCDebug(lcSeek, "[%05lld] asked: %.3f s, past what is written (%.3f s): cut to it",
+                    seekLogClock(), seconds, written);
+            seconds = written;
+        }
+    }
     if (!m_seekSupport.canSeek) {
         // Any seek ends playback in this file (canSeek()): it plays on.
         qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
@@ -1612,6 +1662,18 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         = !m_noReadingWait
           && ((m_reach.active && !m_waitedSeekGoes)
               || ((seconds > m_duration || readsStraightThrough()) && seekWaitsForReading(seconds)));
+    // Past the length mpv has said, before it has said the file's format
+    // (checkLength() asks for it as the file loads, after the length; on a
+    // busy computer the answer comes up to half a second later). The
+    // format says whether that length is one to cut a seek to: in raw
+    // TrueHD and the other streams with no length of their own
+    // (countFramesIfNeeded()), mpv's is how far it has read, a tenth of a
+    // second of a song as it opens, and a skip to 1 s made in that moment
+    // was cut to 0.1 s (tst_player rawTrueHdSkipsPastWhatIsRead, once on
+    // CI). The seek waits for the answer, then goes as any seek does
+    // (applyFileFormat()); one within the length goes now.
+    const bool waitsForFormat = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty() && m_duration > 0
+                                && !m_durationEstimated && seconds > m_duration;
     bool afterWait = m_waitedSeekGoes;
     if (!waitsForReading && m_readingWait->isActive()) {
         // A seek that waited is replaced by this one, which goes now.
@@ -1620,8 +1682,14 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         m_seekPending = false;
         afterWait = true;
     }
+    if (!waitsForFormat && std::exchange(m_seekWaitsForFormat, false) && !waitsForReading) {
+        // The same for one that waited for the format.
+        m_seeking = false;
+        m_seekPending = false;
+        afterWait = true;
+    }
     double target = std::max(0.0, seconds);
-    if (m_duration > 0 && !m_durationEstimated && !waitsForReading)
+    if (m_duration > 0 && !m_durationEstimated && !waitsForReading && !waitsForFormat)
         target = std::min(target, m_duration);
     // The way the seeks go (startSeek()) counts from the picture. While a
     // seek waits (for mpv's reading, or a first picture, below), each new
@@ -1677,10 +1745,10 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         return;
     }
 
-    // Waiting for mpv's reading, the same way: nothing is sent meanwhile.
-    // The place shown is the target; the sound plays on from where it is
-    // until the seek goes.
-    if (waitsForReading) {
+    // Waiting for mpv's reading, or for the file's format, the same way:
+    // nothing is sent meanwhile. The place shown is the target; the sound
+    // plays on from where it is until the seek goes.
+    if (waitsForReading || waitsForFormat) {
         // A keyframe seek still running ends here: its restart is no
         // longer this seek's (m_seekTaken), and its watchdog would send
         // this one before mpv has read that far.
@@ -1699,6 +1767,13 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         m_seekAfterReadOn = -1;
         m_seekNotRunYet = false;
         m_reach.landing = false;   // a seek sent in a reach is replaced too
+        if (waitsForFormat) {
+            m_seekWaitsForFormat = true;
+            qCDebug(lcSeek, "[%05lld] past the %.3f s mpv has said: waits for the file's format", seekLogClock(),
+                    m_duration);
+            emit positionChanged(position());
+            return;
+        }
         if (!m_readingWait->isActive()) {
             m_readingWaitClock.start();
             m_readingGrewClock.start();
@@ -2000,10 +2075,28 @@ void MpvPlayer::endSeek(bool landed)
         // passes (applyTimePos(), which mpv's report of this place, the
         // same, no longer reaches): paused on a raw MPEG-4 film estimated
         // at 4 s, the bar ended at 4 s with the picture at 8 s.
-        if (landed && m_durationEstimated) {
+        // So too a raw video's count of what was written as a seek past it
+        // was asked for (m_seekIntoGrowingRaw), where that count came first.
+        if (landed && (m_durationEstimated || m_seekIntoGrowingRaw)) {
+            // A count of what was written came in before the skip landed,
+            // short of where it landed (or kept the length an estimate for
+            // that: countRawVideoLength()): the recording has gone on past
+            // it, as mpv waited for more of it there. The length stays
+            // open, an estimate, until a count reaches the place, not a
+            // counted length that the place stands at: paused there, the
+            // window took that for the end, and Play started the film again
+            // from 0:00 (MainWindow::heldAtEnd(), the separate check of 17
+            // December). Counted again, at a pace, if the file has grown
+            // since that count took its size.
+            const bool pastCount
+                = m_seekIntoGrowingRaw && m_rawVideoCounted && (m_durationEstimated || pos > m_duration);
             m_estimatePassed = std::max(m_estimatePassed, pos);
             if (m_duration > 0 && pos > m_duration)
                 setDurationOverride(pos);
+            if (pastCount) {
+                rawVideoGrew();
+                m_durationEstimated = true;
+            }
         }
     }
     qCDebug(lcSeek, "[%05lld] #%llu %s: target %.3f s, picture at %.3f s%s", seekLogClock(), m_seekSerial,
@@ -2032,8 +2125,12 @@ void MpvPlayer::endSeek(bool landed)
     // finished, so a file added then plays, and Previous goes back a file
     // (tst_window pausedSkipPastTheEndFinishesTheList, seekingPastTheEndHolds).
     // Playing, mpv goes on to its end, and holds it.
+    // Not in a raw video still being written, past what was written when
+    // the seek was asked for (seekTo()): paused on a recording, Right past
+    // its written part was "held at the end" where the count of that part
+    // came before the seek landed, and Play started it again from 0:00.
     const bool endLanded = landed && m_seekExact && !m_seekPending && m_paused && m_holdAtEnd && m_duration > 0
-                           && !m_durationEstimated && m_seekTarget >= m_duration;
+                           && !m_durationEstimated && m_seekTarget >= m_duration && !m_seekIntoGrowingRaw;
     // Paused on sound alone, mpv's time reads short of an exact seek that
     // landed (see m_seekHeld): the place is the target. One that landed
     // late (no more retries above) is where mpv says.
@@ -2064,6 +2161,36 @@ void MpvPlayer::endSeek(bool landed)
     }
 }
 
+void MpvPlayer::applyFileFormat(const QString &format)
+{
+    m_formatAsked = false;
+    m_fileFormat = format;
+    if (format != QLatin1String("mjpeg") && localstreams::isMotionJpegFileName(m_currentFile)
+        && m_durationOverride == 0 && m_durationEstimated) {
+        // Named so, but not raw Motion JPEG (an AVI, say): its own
+        // length, asked for again, as at its load.
+        m_durationOverride = -1;
+        m_durationEstimated = false;
+        mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+    }
+    updateSeeking();
+    countFramesIfNeeded(format);
+    // A seek that waited for it (seekTo()) goes now, as asked: cut to the
+    // length only if that is one to cut to.
+    if (!std::exchange(m_seekWaitsForFormat, false) || !m_seekPending)
+        return;
+    qCDebug(lcSeek, "[%05lld] the file's format is %s: the waiting seek goes", seekLogClock(),
+            format.isEmpty() ? "unknown" : qPrintable(format));
+    m_seekPending = false;
+    m_seeking = false;
+    m_askingReadOn = m_readOnIsNext;   // the waiting seek, a read on or not
+    m_waitedSeekGoes = true;
+    seekTo(m_pendingTarget, m_pendingExact);
+    m_waitedSeekGoes = false;
+    if (!m_seeking)
+        emit positionChanged(position());   // not made (the file can't be seeked in)
+}
+
 void MpvPlayer::checkLength()
 {
     if (m_currentFile.contains(QLatin1String("://")))
@@ -2092,6 +2219,7 @@ void MpvPlayer::checkLength()
     mpv_get_property_async(m_mpv, kOpenedAsReplyTag | generation, "stream-open-filename", MPV_FORMAT_STRING);
     mpv_get_property_async(m_mpv, kTracksReplyTag | generation, "track-list", MPV_FORMAT_NODE);
     mpv_get_property_async(m_mpv, kFormatReplyTag | generation, "file-format", MPV_FORMAT_STRING);
+    m_formatAsked = true;
 
     // Its size, asked on a thread of its own: on a network drive each look
     // at the disk is a round trip to the server, which a busy share, a slow
@@ -2184,7 +2312,7 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // playback or a seek passes it (startLengthEstimate()).
     const bool rawVideo = format == QLatin1String("mpegvideo") || medialength::rawWithNoLength(format);
     // Sound and films with no index or length the same way (raw TrueHD,
-    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA, FLIC): mpv's
+    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA): mpv's
     // length is how far it has read, and Right went 1.4 s, not 5. Not
     // counted: estimated from the bitrate, which a seek isn't cut to.
     if (medialength::lengthIsHowFarRead(format)) {
@@ -3114,28 +3242,67 @@ void MpvPlayer::countRawVideoLength(QPointer<MpvPlayer> self, const QString &pat
 {
     // On a counting thread. The size first: a recording still being
     // written grows past it, and is counted again (rawVideoGrew()).
+    QElapsedTimer took;
+    took.start();
     const qint64 bytes = QFileInfo(path).size();
     const std::optional<double> seconds
         = medialength::countRawVideo(format, path, [&] { return live->load() == generation; });
     if (!seconds)
         sayIfStopped(path, live->load(), generation);   // not counted: the estimate from its bitrate stands
-    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, seconds, bytes] {
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, seconds, bytes,
+                                                             ms = took.elapsed()] {
         if (!self || self->m_fileGeneration != generation)
             return;
         const bool again = std::exchange(self->m_rawRecounting, false);
+        self->m_rawCountMs = ms;
+        self->m_rawCountEnded.start();
         if (!seconds)
             return;
         qInfo("mpv: raw video (%s), its pictures counted: %.3f s", qPrintable(format), *seconds);
         if (self->m_endLookKept)
             return;   // another file is asked for: the bar is that file's (forgetLastFilesTime())
         self->m_bitrateTimer->stop();
-        self->m_durationEstimated = false;
         self->m_rawVideoCounted = true;
         self->m_rawCountedBytes = bytes;
+        self->m_rawCountSeconds = *seconds;
         // Counted again as playback passed the last count: the place it
-        // has reached is in the film, if this count fell short of it.
+        // has reached is in the film, if this count fell short of it. Then
+        // the recording has gone on past what this count read (a skip past
+        // it landed first): the length stays open, an estimate, not a
+        // counted end that the place stands at (endSeek()), and the file
+        // is counted again, at a pace, if it has grown since.
+        const bool shortOfPlace = again && self->m_estimatePassed > *seconds;
+        self->m_durationEstimated = shortOfPlace;
         self->setDurationOverride(again ? std::max(*seconds, self->m_estimatePassed) : *seconds);
+        if (shortOfPlace)
+            self->rawVideoGrew();
     }, Qt::QueuedConnection);
+}
+
+bool MpvPlayer::lengthGrew()
+{
+    // Paused at the written edge, mpv's reader met the end of what was
+    // there and holds it: played on, mpv ended the film there at once.
+    if (!rawVideoGrew())
+        return false;
+    readOnFromHere();
+    return true;
+}
+
+double MpvPlayer::rawWrittenSeconds() const
+{
+    // The count, and as much again as the bytes written since it hold, at
+    // the rate of those it counted: a look at the file's size, nothing
+    // read. Never short of where playback, or a skip that landed, has been
+    // past the count (m_estimatePassed): a newer part that takes fewer
+    // bytes a second, as a still scene after a moving one, is longer than
+    // its bytes say, and Right there went back to the estimate
+    // (tst_player rawVideoSkipInACheaperPartNeverGoesBack).
+    double seconds = m_rawCountSeconds;
+    const qint64 bytes = QFileInfo(m_currentFile).size();
+    if (m_rawCountedBytes > 0 && bytes > m_rawCountedBytes)
+        seconds = m_rawCountSeconds * static_cast<double>(bytes) / static_cast<double>(m_rawCountedBytes);
+    return std::max(seconds, m_estimatePassed);
 }
 
 bool MpvPlayer::rawVideoGrew()
@@ -3157,10 +3324,33 @@ bool MpvPlayer::rawVideoGrew()
     m_durationEstimated = true;
     m_estimatePassed = std::max(m_estimatePassed, m_position);
     m_rawRecounting = true;
-    QThreadPool::globalInstance()->start([self = QPointer<MpvPlayer>(this), path = m_currentFile,
-                                          format = m_rawVideoFormat, generation = m_fileGeneration,
-                                          live = m_liveGeneration] {
-        countRawVideoLength(self, path, format, generation, live);
+    const auto count = [this] {
+        QThreadPool::globalInstance()->start([self = QPointer<MpvPlayer>(this), path = m_currentFile,
+                                              format = m_rawVideoFormat, generation = m_fileGeneration,
+                                              live = m_liveGeneration] {
+            countRawVideoLength(self, path, format, generation, live);
+        });
+    };
+    // Each count reads the whole file (a disk's reading time for one of
+    // gigabytes), and watched close to where it is being written, playback
+    // passes each count soon after it: counted back to back, a recording
+    // of gigabytes would keep a core busy (1.5 s a GB for H.263). The next count waits until 4 times as
+    // long as the last one took has passed since it ended (at most a fifth
+    // of a core), 30 s at most; meanwhile the length is an estimate that
+    // playback and seeks make longer. Milliseconds for a file of megabytes.
+    const qint64 wait
+        = m_rawCountEnded.isValid() ? std::min<qint64>(4 * m_rawCountMs - m_rawCountEnded.elapsed(), 30000) : 0;
+    if (wait <= 0) {
+        count();
+        return true;
+    }
+    qInfo("mpv: raw video counted in %lld ms: counted again in %lld ms", static_cast<long long>(m_rawCountMs),
+          static_cast<long long>(wait));
+    QTimer::singleShot(wait, this, [this, count, generation = m_fileGeneration] {
+        if (m_fileGeneration == generation && m_rawRecounting && !m_endLookKept)
+            count();
+        else if (m_fileGeneration == generation)
+            m_rawRecounting = false;
     });
     return true;
 }
@@ -3788,6 +3978,7 @@ void MpvPlayer::resetSeeking()
     m_resumeHeld = false;
     m_checkNextTime = false;
     m_seekWaitsForFirstPicture = false;
+    m_seekWaitsForFormat = false;
     m_endBySeek = false;
     endReach();   // pause back as the window asked, before what comes next
 }
@@ -4165,17 +4356,16 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             QString format;
             if (event.error >= 0 && prop->format == MPV_FORMAT_STRING && prop->data)
                 format = QString::fromUtf8(*static_cast<char **>(prop->data));
-            m_fileFormat = format;
-            if (format != QLatin1String("mjpeg") && localstreams::isMotionJpegFileName(m_currentFile)
-                && m_durationOverride == 0 && m_durationEstimated) {
-                // Named so, but not raw Motion JPEG (an AVI, say): its own
-                // length, asked for again, as at its load.
-                m_durationOverride = -1;
-                m_durationEstimated = false;
-                mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
+#ifdef VP_TEST_HOOKS
+            if (const auto held = g_testHolds.find(this); held != g_testHolds.end() && held->second.holdFormat) {
+                held->second.formatAnswer = [this, format, generation = m_fileGeneration] {
+                    if (generation == m_fileGeneration)
+                        applyFileFormat(format);
+                };
+                break;
             }
-            updateSeeking();
-            countFramesIfNeeded(format);
+#endif
+            applyFileFormat(format);
         }
         break;
 
@@ -4254,7 +4444,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_dictationCounted = false;
         m_rawVideoCounted = false;
         m_rawCountedBytes = 0;
+        m_rawCountSeconds = 0;
         m_rawRecounting = false;
+        m_rawCountMs = 0;
+        m_rawCountEnded.invalidate();
+        m_seekIntoGrowingRaw = false;
         // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
         // as mpv says it is how far it has read (1 s or so at the start).
         // None until its pictures are counted (countFramesIfNeeded()); its
@@ -4268,6 +4462,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileBytes = 0;
         m_fileSizeAsked = false;
         m_heldDuration = -1;
+        m_formatAsked = false;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
         m_soundTimesFixed = false;
