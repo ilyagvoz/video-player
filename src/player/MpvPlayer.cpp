@@ -926,6 +926,11 @@ void MpvPlayer::holdStopEndsForTests(bool hold)
 {
     g_testHolds[this].holdStopEnds = hold;
 }
+
+bool MpvPlayer::countsRawVideoAgainForTests() const
+{
+    return m_rawRecounting;
+}
 #endif
 
 void MpvPlayer::onPlaybackRestart()
@@ -1585,25 +1590,37 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     // of 10 (mpv 0.37, 0.41 and the Windows and Mac builds' mpv).
     if (m_duration > 0 && !m_durationEstimated && seconds > m_duration)
         readLengthNow();
-    // Past a raw video's counted length, in a file that has grown since (a
-    // recording still being written): the seek goes there, not to the old
-    // end, and the file is counted again (rawVideoGrew()). Nor is where it
-    // lands the end, if the count of what is written now comes first and
-    // falls short of it (endSeek()): the recording goes on.
-    // So too a seek asked for while one into the growing file still runs
-    // (mpv waiting at the written edge for more of it), with nothing more
-    // written since that count: the window's Right is a keyframe seek and
-    // then an exact one to the same place, and the count of what was
-    // written came between them. The exact one was cut to the count, then
-    // held there as the end, and Play started the film again from 0:00.
-    // Past the count of a file that hasn't grown, with no such seek
-    // running, a seek is cut to it as before: a recording that has
-    // stopped ends there (and Play, if more has been written by then,
-    // plays on: MainWindow::togglePlayPause(), lengthGrew()).
-    m_seekIntoGrowingRaw = m_duration > 0 && seconds > m_duration && (m_rawVideoCounted || m_rawRecounting)
-                           && (rawVideoGrew() || (m_seekIntoGrowingRaw && m_seeking));
-    if (m_seekIntoGrowingRaw)
-        m_durationEstimated = true;   // not cut to the count (below)
+    // Past a raw video's count (its pictures counted, H.263, MPEG-4 Part 2
+    // and the like: countRawVideoLength()), a seek goes no further than
+    // what is written. In a file that has grown since the count (a
+    // recording still being written), that is the count and as much again
+    // as the bytes written since hold (rawWrittenSeconds()): the seek goes
+    // into them, not to the old end, and the file is counted again
+    // (rawVideoGrew()). In one that hasn't, it is the count: a recording
+    // that has stopped ends there (and Play, if more has been written by
+    // then, plays on: MainWindow::togglePlayPause(), lengthGrew()).
+    // Before, a seek into a grown file went as far as asked, and mpv
+    // waited there for the recording to get that far, the picture
+    // standing still for up to 18 s. Each skip counts from the last one's
+    // place, so a held Right, or quick presses, went 5 s further each
+    // time: 1:17 into a 30 s recording with 13 s written, and three
+    // presses on one that had stopped at 12 s went to 0:17. The bar then
+    // kept that length, and Play froze the picture (the separate check of
+    // 17 December, in the real app). The window's Right, a keyframe seek
+    // and then an exact one to the same place, goes to the same place
+    // twice: the second is no further than what is written either.
+    // Grown, the length is an estimate again (rawVideoGrew()), and the
+    // seek isn't cut to the old count below.
+    m_seekIntoGrowingRaw = false;
+    if ((m_rawVideoCounted || m_rawRecounting) && m_rawCountSeconds > 0 && seconds > m_rawCountSeconds) {
+        m_seekIntoGrowingRaw = rawVideoGrew();
+        const double written = rawWrittenSeconds();
+        if (seconds > written) {
+            qCDebug(lcSeek, "[%05lld] asked: %.3f s, past what is written (%.3f s): cut to it",
+                    seekLogClock(), seconds, written);
+            seconds = written;
+        }
+    }
     if (!m_seekSupport.canSeek) {
         // Any seek ends playback in this file (canSeek()): it plays on.
         qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
@@ -3164,6 +3181,7 @@ void MpvPlayer::countRawVideoLength(QPointer<MpvPlayer> self, const QString &pat
         self->m_bitrateTimer->stop();
         self->m_rawVideoCounted = true;
         self->m_rawCountedBytes = bytes;
+        self->m_rawCountSeconds = *seconds;
         // Counted again as playback passed the last count: the place it
         // has reached is in the film, if this count fell short of it. Then
         // the recording has gone on past what this count read (a skip past
@@ -3186,6 +3204,22 @@ bool MpvPlayer::lengthGrew()
         return false;
     readOnFromHere();
     return true;
+}
+
+double MpvPlayer::rawWrittenSeconds() const
+{
+    // The count, and as much again as the bytes written since it hold, at
+    // the rate of those it counted: a look at the file's size, nothing
+    // read. Never short of where playback, or a skip that landed, has been
+    // past the count (m_estimatePassed): a newer part that takes fewer
+    // bytes a second, as a still scene after a moving one, is longer than
+    // its bytes say, and Right there went back to the estimate
+    // (tst_player rawVideoSkipInACheaperPartNeverGoesBack).
+    double seconds = m_rawCountSeconds;
+    const qint64 bytes = QFileInfo(m_currentFile).size();
+    if (m_rawCountedBytes > 0 && bytes > m_rawCountedBytes)
+        seconds = m_rawCountSeconds * static_cast<double>(bytes) / static_cast<double>(m_rawCountedBytes);
+    return std::max(seconds, m_estimatePassed);
 }
 
 bool MpvPlayer::rawVideoGrew()
@@ -4322,6 +4356,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_dictationCounted = false;
         m_rawVideoCounted = false;
         m_rawCountedBytes = 0;
+        m_rawCountSeconds = 0;
         m_rawRecounting = false;
         m_rawCountMs = 0;
         m_rawCountEnded.invalidate();

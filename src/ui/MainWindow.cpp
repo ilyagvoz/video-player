@@ -2033,8 +2033,10 @@ void MainWindow::togglePlayPause()
     // since (a raw video film, its length counted from what was there):
     // not its end. The length is an estimate again, and Play plays on.
     // Before, paused at the written edge of a recording, Play started it
-    // again from 0:00.
-    if (heldAtEnd() && !m_player->isAtEnd() && m_player->lengthGrew())
+    // again from 0:00. So too where a skip there landed on that end and
+    // held it (a held Right, or quick presses, cut to what was written:
+    // MpvPlayer::seekTo()), not where mpv played to its end.
+    if (heldAtEnd() && !m_player->playedToEnd() && m_player->lengthGrew())
         m_controls->setAtEnd(heldAtEnd());
     if (heldAtEnd()) {
         // The last file ended and waits on its last frame: play it again.

@@ -299,8 +299,11 @@ public:
     /// included, and is read then: as on a busy computer, where the window
     /// can read mpv's log lines written before that end ahead of it.
     void holdStopEndsForTests(bool hold);
-    /// Test builds only: the twelve functions above (holdReadAnswersForTests()
-    /// to holdStopEndsForTests()) are compiled only into
+    /// Tests: a raw video film whose pictures are being counted again, as
+    /// it grew (rawVideoGrew()): the count runs, or waits its turn.
+    bool countsRawVideoAgainForTests() const;
+    /// Test builds only: the thirteen functions above (holdReadAnswersForTests()
+    /// to countsRawVideoAgainForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -564,6 +567,11 @@ private:
     /// then (a recording still being written): its length is an estimate
     /// again, until it is counted again. True while that count runs.
     bool rawVideoGrew();
+    /// Seconds of a raw video whose pictures were counted that are written
+    /// now: the count, and on from it as much as the bytes written since
+    /// hold, at the rate of those it counted (a look at the size). A seek
+    /// goes no further (seekTo()).
+    double rawWrittenSeconds() const;
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
     /// the background.
@@ -950,6 +958,7 @@ private:
     bool m_dictationCounted = false;  // m_durationOverride is a dictation's frames (countDictationLength())
     bool m_rawVideoCounted = false;   // m_durationOverride is raw video's pictures counted (countRawVideoLength())
     qint64 m_rawCountedBytes = 0;     // ... the file's size as they were counted
+    double m_rawCountSeconds = 0;     // ... and the seconds that count read
     bool m_rawRecounting = false;     // ... counted again, as the file grew (rawVideoGrew())
     QString m_rawVideoFormat;         // ... its format, as FFmpeg names it
     qint64 m_rawCountMs = 0;          // ... how long the last count took

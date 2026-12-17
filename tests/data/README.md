@@ -266,6 +266,9 @@ ffmpeg -f lavfi -i "testsrc2=size=176x144:rate=30000/1001:duration=3" \
        -c:v h261 -q:v 31 -f h261 h261_176x144_3s.h261
 ffmpeg -f lavfi -i "testsrc2=size=128x96:rate=15:duration=3" \
        -c:v h263p -q:v 31 -f h263 h263p_128x96_15fps_3s.h263
+# The same H.263+ of a still grey picture: a quarter of the bytes a second
+ffmpeg -f lavfi -i "color=c=gray:size=128x96:rate=15:duration=3" \
+       -c:v h263p -q:v 31 -f h263 h263p_128x96_15fps_3s_still.h263
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=3" \
        -c:v libaom-av1 -cpu-used 8 -crf 63 -f obu av1_64x36_3s.obu
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30000/1001:duration=3" \
@@ -429,6 +432,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | mpeg2_160x90_1s.m2v | raw MPEG-2 video (no container, no times), 160x90 at 25 pictures a second, 1 s, about 13 KB: joined 30 times over into a 30 s film, it shows 30 s once its pictures are counted, and Right and Left go 5 s each (tst_player rawMpegVideoShowsItsLengthAndSkips, tst_seek rawMpegVideoKeysSkipFiveSeconds); a count stops when the player closes (lengthScanStopsWithThePlayer) |
 | mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: it shows 10 s once its pictures are counted, and a skip past what mpv has read goes as far as asked (tst_player rawVideoShowsItsLength, rawMpeg4VideoSkipsPastWhatIsRead); a count stops when the player closes (lengthScanStopsWithThePlayer) |
 | h261_176x144_3s.h261, h263p_128x96_15fps_3s.h263, av1_64x36_3s.obu | raw H.261 (QCIF, 29.97 a second, 31 KB), H.263+ (128x96 with a custom clock of 15 a second, 12 KB) and AV1 as OBUs (64x36, 25 a second, no timing info, 2 KB), 3 s each: joined 10 times over, they show their length once their pictures are counted (30.03, 29.97 and 30 s, as FFmpeg times them), play to that end, and Right goes 5 s (tst_player rawVideoShowsItsLength); counts stop when the player closes (lengthScanStopsWithThePlayer); the AV1 one also cut short and joined (av1ObusAreTimed) |
+| h263p_128x96_15fps_3s_still.h263 | raw H.263+ as above, of a still grey picture, 3 s, 2.8 KB (a quarter of the moving one's bytes a second): joined after the moving one as a recording's newer part, the estimate of what is written from the file's size falls short of it, and a skip there goes no further back than where playback has been (tst_player rawVideoSkipInACheaperPartNeverGoesBack) |
 | av1_64x36_2997_3s.obu | AV1 as OBUs, 64x36, 90 frames with 29.97 a second stated in its sequence header's timing info, 2.4 KB: 3.003 s, alone and joined after a film with none (tst_player av1ObusAreTimed) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
 | noise_ra288_v4.ra | RealAudio's old format (".ra" 0xfd, version 4) with 28.8 sound, 5.76 s of hiss: its clock runs and its length shows, but it can't be seeked in; Play after its end plays it again (tst_player, tst_window). Made from nothing by make_noise_ra288.py, so no licence is owed. About 11 KB |

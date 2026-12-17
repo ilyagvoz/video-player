@@ -420,33 +420,47 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   A recording still being written as it opened, in any of these and in
   raw MPEG-1/2: a seek past the counted length, or playback passing it,
   looks at the file's size, and if it has grown since the count, the
-  length is an estimate again (the seek goes as far as asked, into what
-  came since, and playback makes it longer) until the file is counted
-  again (`tst_player` `rawVideoGrowsWithItsFile`). A count of the new
-  size that falls short of where the seek lands, or of where playback
-  has reached, doesn't make it shorter, and paused, a seek past what has
-  been written isn't the film's end: Play plays on from there, not from
-  the start (`rawVideoSkippedPastWhatIsWritten`). Such a count leaves the
-  length an estimate, not a counted length that the place stands at,
-  which the window would take for the end (`MainWindow::heldAtEnd()`:
-  paused, the last file, within a quarter second of a length that counts
-  as final), and the file is counted again once it has grown. A seek
-  asked for while one into the grown file still runs (mpv waiting there
-  for more of it) isn't cut to the count either: the window's Right is a
-  keyframe seek and then an exact one, and the count came between them.
-  Paused at a recording's written edge with a counted
-  length, Play first looks at the file's size: grown, mpv reads on from
-  there into what came since, and plays on (it had met the old end)
-  (`tst_window` `pausedSkipPastARecordingsWrittenPartPlaysOn`,
-  `pausedAtARecordingsWrittenEdgePlaysOn`). Each count reads the
-  whole file, and watched close to where it is being written playback
-  passes each count soon after it, so the next count waits until 4 times
-  as long as the last one took has passed since it ended, 30 s at most
-  (`rawVideoCountedAgainAtAPace`): at most a fifth of a core. The size is
-  looked at on the window's thread (a stat, microseconds on a local
-  disk) at each seek past the count, and as playback passes it, until
-  the file is found grown (then not again until it is counted). mpv, once it has seen the file grow, waits a few seconds at its end
-  for more of it ("File is apparently being appended to").
+  length is an estimate again (playback makes it longer) until the file
+  is counted again (`tst_player` `rawVideoGrowsWithItsFile`). A seek past
+  the count goes no further than what is written: the count, and on
+  from it as much as the bytes written since hold, at the rate of those
+  it counted (`MpvPlayer::rawWrittenSeconds()`; the count alone where the
+  file hasn't grown, as a recording that has stopped), and never short of
+  where playback, or a skip that landed, has been: a newer part that takes
+  fewer bytes a second (a still scene after a moving one) is longer than
+  its bytes say, and Right there went back to the estimate
+  (`rawVideoSkipInACheaperPartNeverGoesBack`). Each skip counts
+  from the last one's place, so before, when a seek into what came since
+  went as far as asked and mpv waited there for the recording to get that
+  far, a held Right or quick presses went 5 s further each time (1:17 into
+  a 30 s recording with 13 s written, the picture standing still, and the
+  bar kept that length); now they stop at the newest picture written
+  (`rawVideoSkipsStopAtWhatIsWritten`). A count of the new size that falls
+  short of where a seek landed, or of where playback has reached, doesn't
+  make it shorter, and leaves the length an estimate, not a counted length
+  that the place stands at, which the window would take for the end
+  (`MainWindow::heldAtEnd()`: paused, the last file, within a quarter
+  second of a length that counts as final); the file is counted again
+  once it has grown. Paused at a recording's written edge with a counted
+  length, or held there by a skip that landed on it, Play first looks at
+  the file's size: grown, mpv reads on from there into what came since,
+  and plays on (it had met the old end); not grown, it is the film's end,
+  and Play starts it again (`tst_window`
+  `pausedSkipPastARecordingsWrittenPartPlaysOn`,
+  `pausedAtARecordingsWrittenEdgePlaysOn`,
+  `heldRightPastARecordingsWrittenPartStopsThereAndPlaysOn`). Each count
+  reads the whole file, and watched close to where it is being written
+  playback passes each count soon after it, so the next count waits until
+  4 times as long as the last one took has passed since it ended, 30 s at
+  most (`rawVideoCountedAgainAtAPace`): at most a fifth of a core. The
+  size is looked at on the window's thread (a stat, microseconds on a
+  local disk) at each seek past the count, and as playback passes it.
+  mpv, once it has seen the file grow, waits seconds at its end for more
+  of it ("File is apparently being appended to"): a seek to one of a
+  grown file's last two pictures lands only then (8 to 18 s with mpv
+  0.37, nothing more written), one to the third from its end at once. In
+  a recording that goes on, the next pictures written end that wait; in
+  one that has stopped, a skip to its end shows the last picture late.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 
