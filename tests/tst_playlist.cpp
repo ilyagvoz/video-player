@@ -2139,6 +2139,109 @@ private slots:
         QVERIFY(!proves("ftm", QByteArray("FTMX\x03", 5)));
     }
 
+    // The sixteenth group (17 December 2026): RealVideo, RealAudio, 3GPP2,
+    // Motion JPEG 2000 and AIFF-C under the names freedesktop.org's shared
+    // MIME database gives them (.rv, .rvx, .rax, .3gpp2, .mjp2, .aiffc),
+    // Vivo's web films (.viv, .vivo) and three more trackers' songs (.mms,
+    // .fst, .dsym). FL Studio's plugin states are .fst too: a folder lists
+    // an .fst only where ProTracker's tag, or one of its kin's, lies at 1080,
+    // as libopenmpt reads it, at any size (a sampler's state with its sounds
+    // passes 16 MB); picked by hand, each is still tried.
+    void sixteenthGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"clip.rv", "Clip.RVX", "Phone.3gpp2", "Archive.mjp2", "film.viv", "Film.VIVO"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"song.rax", "Song.AIFFC", "tune.mms", "tune.fst", "tune.dsym"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        const auto module = [](const QByteArray &tag) {
+            return QByteArray("tune").leftJustified(1080, '\0') + tag + QByteArray(1024, '\0');
+        };
+        const QByteArray flState = QByteArray("FLhd\x06\0\0\0\x10\0\x01\0\x60\0FLdt\xdc\x05\0\0", 22) + QByteArray(1500, '\0');
+        // Modules under .fst: ProTracker's, Startrekker's and an 8-channel
+        // one, each as libopenmpt finds it.
+        QVERIFY(write("tune.fst", module("M.K.")));
+        QVERIFY(write("Trekker.fst", module("FLT4")));
+        QVERIFY(write("Eight.fst", module("8CHN")));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("clip.rv", QByteArray(".RMF\0\0\0\x12", 8) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.rvx", QByteArray(".RMF\0\0\0\x12", 8) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.rax", QByteArray(".RMF\0\0\0\x12", 8) + QByteArray(2048, '\x11')));
+        QVERIFY(write("Phone.3gpp2", QByteArray("\0\0\0\x18" "ftyp3g2a", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("Archive.mjp2", QByteArray("\0\0\0\x0cjP  \r\n\x87\n", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.viv", QByteArray("\0\x40\r\nVersion:Vivo/1.00\r\n", 23) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.vivo", QByteArray("\0\x40\r\nVersion:Vivo/1.00\r\n", 23) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.aiffc", QByteArray("FORM\0\0\x10\0AIFC", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("tune.mms", QByteArray(124, '\0') + "SO31" + QByteArray(2048, '\x11')));
+        QVERIFY(write("tune.dsym", QByteArray("\x02\x01\x13\x13\x14\x12\x01\x0b\x01\x04", 10) + QByteArray(2048, '\x11')));
+        // FL Studio's plugin states, a small one and a sampler's with its
+        // sounds, past 16 MB; and a module's tag a byte out of place.
+        QVERIFY(write("Lead synth.fst", flState));
+        QVERIFY(writeBig("Drum kit.fst", flState));
+        QVERIFY(write("Shifted.fst", QByteArray(1081, '\0') + "M.K." + QByteArray(1024, '\0')));
+        const QStringList media = {"Archive.mjp2", "Eight.fst", "Phone.3gpp2", "Trekker.fst", "clip.rv", "clip.rvx",
+                                   "film.viv", "film.vivo", "song.aiffc", "song.rax", "tune.dsym", "tune.fst",
+                                   "tune.mms"};
+        // Which files, not their order (the biggest first, tested above).
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"Lead synth.fst", "Drum kit.fst", "Shifted.fst"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and others' heads left alone.
+        QVERIFY(media::isProvedByItsHead(QStringLiteral("fst")));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), {}));
+        for (const char *name : {"rv", "rvx", "rax", "3gpp2", "mjp2", "viv", "vivo", "aiffc", "mms", "dsym"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
+    // The .fst head, each part pinned: every tag libopenmpt's ProTracker
+    // loader reads under it, only at 1080, and the bounds of the counted
+    // ones ("xCHN" from 1 to 9 channels, "xxCH" and "xxCN" from 10 to 99).
+    void sixteenthGroupFstHeadIsCheckedWhole()
+    {
+        const auto proves = [](const QByteArray &tag, qsizetype at = 1080) {
+            return media::headProvesMedia(QStringLiteral("fst"), QByteArray(at, '\0') + tag + QByteArray(64, '\0'));
+        };
+        for (const char *tag : {"M.K.", "M!K!", "PATT", "M&K!", "FEST", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8",
+                                "1CHN", "4CHN", "9CHN", "10CH", "32CH", "99CN"})
+            QVERIFY2(proves(tag), tag);
+        for (const char *tag : {"M.K", "M.K!", "PATx", "FLT5", "EXO6", "0CHN", "xCHN", "8CHX", "8CH ", "09CH", "1xCH",
+                                "10CX", "10C ", "FLhd"})
+            QVERIFY2(!proves(tag), tag);
+        QVERIFY(!proves("M.K.", 1079));
+        QVERIFY(!proves("M.K.", 1081));
+        QVERIFY(!proves("8CHN", 1079));
+        QVERIFY(!proves("10CH", 1081));
+        // A head that ends inside the tag.
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), QByteArray(1080, '\0') + "M.K"));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), QByteArray(1080, '\0') + "10C"));
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly

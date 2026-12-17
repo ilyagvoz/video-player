@@ -340,7 +340,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
-                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm"};
+                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -568,6 +568,21 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
         return at(head, 0, "FMTracker\x01\x01");
     if (suffix == QLatin1String("ftm"))
         return at(head, 0, "FTMN\x03", 5);
+    // ProTracker's modules under libopenmpt's other name for them (its
+    // Load_mod.cpp): after the title, the 31 samples' headers, the song's
+    // length, a restart byte and 128 orders, at 1080, ProTracker's tag
+    // ("M.K.", "M!K!", "PATT") or one of its kin's that libopenmpt reads
+    // ("M&K!", "FEST", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8", "xCHN",
+    // "xxCH", "xxCN"). FL Studio's plugin states start "FLhd".
+    if (suffix == QLatin1String("fst")) {
+        for (const char *tag : {"M.K.", "M!K!", "PATT", "M&K!", "FEST", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8"}) {
+            if (at(head, 1080, tag))
+                return true;
+        }
+        const auto digit = [&](int i, char from) { return byte(head, i) >= from && byte(head, i) <= '9'; };
+        return digit(1080, '1')
+               && (at(head, 1081, "CHN") || (digit(1081, '0') && (at(head, 1082, "CH") || at(head, 1082, "CN"))));
+    }
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

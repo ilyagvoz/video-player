@@ -163,6 +163,10 @@ ENGINES_CANT_PLAY = {}
 # (.cine), Monkey's Audio as .mac and eight more trackers (.tcb .etx .cba
 # .c67 .fmt .puma .ftm .gtk), played to the end under Wine and by Ubuntu
 # 26.04's libmpv.
+# The sixteenth group, on 17 December 2026: RealMedia as .rv .rvx .rax,
+# 3GPP2 as .3gpp2, Motion JPEG 2000 as .mjp2, AIFF-C as .aiffc, Vivo films
+# (.viv .vivo) and three more trackers (.mms .fst .dsym), played to the end
+# under Wine and by Ubuntu 26.04's libmpv.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -183,6 +187,7 @@ PLAYED_ON_BOTH = set("""
     ty ty+ flm h26l tun way 302 daud sdx sfx2 stx unic gmc
     mtv pva 8svx svx iff 16sv bw64 wve smf
     cine mac tcb etx cba c67 fmt puma ftm gtk
+    rv rvx 3gpp2 mjp2 viv vivo rax aiffc mms fst dsym
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

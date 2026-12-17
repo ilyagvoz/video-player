@@ -135,6 +135,9 @@ STRANGERS = {
     "Notes.etx": b"Title\n=====\n\n  A paragraph of Setext, with **bold** and ~italic~ words.\n",
     "report.fmt": b"FORMAT REPORT\n  WIDTH 80\n  LINES 60\nEND\n",
     "Theme.ftm": b"FamiTracker Module" + bytes([0x40, 0x04, 0, 0]) + b"PARAMS" + bytes(400),
+    # An FL Studio plugin state (.fst: "FLhd" and "FLdt" chunks, as its
+    # projects are), long enough to reach where a module's tag would be.
+    "Lead synth.fst": b"FLhd" + struct.pack("<IHHH", 6, 0x10, 1, 96) + b"FLdt" + struct.pack("<I", 1500) + bytes(1500),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
