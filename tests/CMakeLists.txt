@@ -418,7 +418,9 @@ if(Python3_Interpreter_FOUND)
     # play_clips_test.py BATCH_WATCHES, then 14 cut-song and count cases
     # together, then 29 one at a time): started
     # among the first. In whole ctest runs on 2 cores it took 78-90 s (17
-    # December 2026): its limit is 150 s, as a stop for a hang.
+    # December 2026): its limit is 150 s, as a stop for a hang. The 14 cut-song
+    # and count cases add about 6 s (74 s alone here against main's 68, 77-80 s
+    # with 3 copies and 2 CPU hogs on 2 cores; CI 82.19 s, 17 December 2026).
     if(NOT WIN32)
         add_test(NAME play_clips_slow_answer
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_clips_test.py")
@@ -1308,7 +1310,7 @@ endif()
 set(vp_test_seconds
     tst_window 230 tst_window_size 239 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
-    play_clips_slow_answer 75 tst_open_files 54 tst_vanished_files 50
+    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34
     mac_finder_open 31 tst_black_bars 36 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
