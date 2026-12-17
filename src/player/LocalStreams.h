@@ -36,7 +36,10 @@ struct mpv_handle;
 /// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, and Xbox
 /// and PC games' xWMA sound, whose start FFmpeg's seek to it misses, are
 /// read straight through, held whole (isPs2Stream(), isXwma(),
-/// Route::holdAll).
+/// Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
+/// .nuv, Nintendo's .thp, Nullsoft's .nsv and security cameras' .dav) are
+/// read straight through and held whole the same way (isUnindexedFilm()).
+/// And Amiga IFF sound is read as an AIFF ("vpiff://", AmigaSound.h).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -304,9 +307,42 @@ bool isXwmaFileName(const QString &path);
 /// first 12 bytes.
 bool isXwma(const QString &path);
 
+/// Whether `path` is named as one of the films whose reader in FFmpeg
+/// can't find a place in them (isUnindexedFilm()): .nuv, .thp, .nsv or
+/// .dav.
+bool isUnindexedFilmFileName(const QString &path);
+
+/// Whether the file at `path` is one of these films, as FFmpeg's reader of
+/// its name tells one by its first bytes:
+///   - MythTV's and NuppelVideo's recordings (.nuv: "MythTVVideo" or
+///     "NuppelVideo", nuv.c): the reader has no seek of its own, and
+///     FFmpeg's search for a place ran off the end: the first skip ended
+///     the film;
+///   - Nintendo's THP film scenes (.thp: "THP" and a zero, thp.c): no
+///     index; only what FFmpeg had already read could be reached, and a
+///     skip past it ended the film;
+///   - Nullsoft video (.nsv: "NSVf" or "NSVs", nsvdec.c), whose table of
+///     contents may be empty, as a stream recorder leaves it: a skip didn't
+///     move the film, while the clock jumped ahead and ran past its end
+///     (0:58 of a 0:24 film);
+///   - Dahua security cameras' exports (.dav: "DAHUA", or "DHAV" and a
+///     packet type, dhav.c), timed by the camera's date stamps: after the
+///     first skip the sound was gone, the clock showed 1:16 of a 0:24 film,
+///     and a click on the bar ended it.
+/// Each the same with mpv 0.41 and FFmpeg 8.0.1, and with the Windows
+/// build's libmpv under Wine (17 December 2026). Read straight through, by
+/// the stream that can't seek (RealAudio1.h, linearStreamUrl()), and held
+/// whole by mpv (Route::readWhole, Route::holdAll), each plays from its
+/// start, and every skip lands where it was asked to, among the packets
+/// mpv holds, with picture and sound. In a film longer than mpv holds, a
+/// skip elsewhere steps on to it, or opens the film again from its start,
+/// out of sight (MpvPlayer::startReach()). Reads the file's first bytes.
+bool isUnindexedFilm(const QString &path);
+
 /// Whether `path` is named as a file that may be read straight through
-/// and held whole (isChainedOgg(), isPs2Stream(), isXwma(), and Olympus
-/// dictation, DssEnd.h): by its name alone, without a look inside.
+/// and held whole (isChainedOgg(), isPs2Stream(), isXwma(),
+/// isUnindexedFilm(), and Olympus dictation, DssEnd.h): by its name alone,
+/// without a look inside.
 bool mayBeReadStraight(const QString &path);
 
 /// Whether the file at `path` (a local path, as the player hands it to

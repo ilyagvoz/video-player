@@ -5,6 +5,7 @@
 
 #include "HoldMpv.h"
 #include "Skip.h"
+#include "player/AmigaSound.h"
 #include "player/CloudFiles.h"
 #include "player/DssEnd.h"
 #include "player/GrowingMatroska.h"
@@ -8415,7 +8416,7 @@ private slots:
     void fileThatCantSeekPlaysOnThroughASeek()
     {
         using medialength::seekingFor;
-        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq", "vivo"}) {
+        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq", "vivo", "vvc", "shn"}) {
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 0).canSeek, format);
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 12.5).canSeek, format);   // an estimate
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).clockRuns, format);
@@ -8560,6 +8561,299 @@ private slots:
         QVERIFY(!player.isAtEnd());
         QVERIFY(!player.getMpvProperty(QStringLiteral("eof-reached")).toBool());
         QVERIFY(!player.getMpvProperty(QStringLiteral("idle-active")).toBool());
+        // Its clock stood at 0:00 to the end: the time played is unknown
+        // (the bar shows "–:––"), its length still the film's.
+        QVERIFY(!player.clockRuns());
+        QVERIFY(!player.canSeek());
+        QVERIFY2(std::abs(player.duration() - 8.0) < 0.5, qPrintable(QString::number(player.duration())));
+        // With the picture on again, its clock is its pictures' again.
+        player.setVideoOn(true);
+        QVERIFY(player.clockRuns());
+        player.stop();
+    }
+
+    // Amiga IFF sound (.8svx, .svx, .iff, .16sv), as the app hands it to
+    // mpv: an AIFF of the same samples (AmigaSound.h), the channels
+    // interleaved, packed ones unpacked as the 8SVX specification does it
+    // (each byte's high nibble first, a sum that wraps), exponential ones as
+    // FFmpeg does (the low nibble first, a sum that clips), and the file's
+    // text along. Read anywhere, as mpv reads after a seek.
+    void amigaSoundReadsAsAiff()
+    {
+        const auto be32 = [](quint32 v) {
+            QByteArray b(4, Qt::Uninitialized);
+            qToBigEndian<quint32>(v, b.data());
+            return b;
+        };
+        const auto be16 = [](quint16 v) {
+            QByteArray b(2, Qt::Uninitialized);
+            qToBigEndian<quint16>(v, b.data());
+            return b;
+        };
+        const auto chunk = [&](const char *id, const QByteArray &data) {
+            return QByteArray(id, 4) + be32(quint32(data.size())) + data + QByteArray(data.size() & 1, '\0');
+        };
+        // VHDR: samples played once, loop samples, a cycle's, the rate,
+        // octaves, the packing, the volume (20 bytes).
+        const auto vhdr = [&](quint16 rate, int packing) {
+            return chunk("VHDR", be32(0) + be32(0) + be32(32) + be16(rate) + QByteArray(1, '\1')
+                                     + QByteArray(1, char(packing)) + be32(0x10000));
+        };
+        const auto form = [&](const char *kind, const QByteArray &chunks) {
+            return QByteArray("FORM") + be32(quint32(4 + chunks.size())) + QByteArray(kind, 4) + chunks;
+        };
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        // The AIFF's samples: past FORM, COMM, the text and SSND's header.
+        const auto samplesOf = [](const QByteArray &aiff) {
+            const qsizetype at = aiff.indexOf("SSND");
+            return at < 0 ? QByteArray() : aiff.mid(at + 16, qFromBigEndian<quint32>(aiff.constData() + at + 4) - 8);
+        };
+
+        // Plain mono 8SVX at 8000 Hz, named: the samples as they are, an
+        // odd number of them padded, and the name along.
+        const QByteArray mono = QByteArray::fromHex("10f07f8000");
+        const QString plain = write(QStringLiteral("plain.8svx"),
+                                    form("8SVX", vhdr(8000, 0) + chunk("NAME", "tone") + chunk("BODY", mono)));
+        QVERIFY(amigasound::isAmigaSound(plain));
+        const QByteArray aiff = amigasound::aiffOf(plain);
+        QCOMPARE(aiff.left(4), QByteArray("FORM"));
+        QCOMPARE(qFromBigEndian<quint32>(aiff.constData() + 4), quint32(aiff.size() - 8));
+        QCOMPARE(aiff.mid(8, 4), QByteArray("AIFF"));
+        // COMM: 1 channel, 5 frames, 8 bits, 8000 as an 80-bit number.
+        QCOMPARE(aiff.mid(12, 26).toHex(), QByteArray("434f4d4d000000120001000000050008400bfa00000000000000"));
+        QCOMPARE(aiff.mid(38, 12), QByteArray("NAME\0\0\0\4tone", 12));
+        QCOMPARE(samplesOf(aiff), mono);
+        QCOMPARE(aiff.size() % 2, 0);
+        QCOMPARE(localstreams::routeFor(plain).url, amigasound::streamUrl(plain));
+
+        // Stereo (CHAN 6): left then right in the file, interleaved here.
+        const QString stereo = write(QStringLiteral("stereo.svx"),
+                                     form("8SVX", vhdr(22050, 0) + chunk("CHAN", be32(6))
+                                                      + chunk("BODY", QByteArray::fromHex("010203f1f2f3"))));
+        QCOMPARE(samplesOf(amigasound::aiffOf(stereo)), QByteArray::fromHex("01f102f203f3"));
+        // 16 bits (16SV): big-endian, a frame of two 16-bit samples.
+        const QString sixteen = write(QStringLiteral("deep.16sv"),
+                                      form("16SV", vhdr(44100, 0) + chunk("CHAN", be32(6))
+                                                       + chunk("BODY", QByteArray::fromHex("00017fff8000ffff"))));
+        QCOMPARE(samplesOf(amigasound::aiffOf(sixteen)), QByteArray::fromHex("00018000" "7fffffff"));
+        QCOMPARE(amigasound::aiffOf(sixteen).mid(20, 8).toHex(), QByteArray("0002000000020010"));
+
+        // Fibonacci deltas: a pad byte, the first value (5), then 9 (+1),
+        // A (+2), 7 (-1), 8 (0), the high nibble first: 6 8 7 7 (FFmpeg's
+        // low nibble first would give 7 8 8 7). From 127, F (+21) wraps.
+        const QString packed = write(QStringLiteral("packed.iff"),
+                                     form("8SVX", vhdr(8000, 1) + chunk("BODY", QByteArray::fromHex("00059a78"))));
+        QCOMPARE(samplesOf(amigasound::aiffOf(packed)), QByteArray::fromHex("06080707"));
+        const QString wraps = write(QStringLiteral("wraps.iff"),
+                                    form("8SVX", vhdr(8000, 1) + chunk("BODY", QByteArray::fromHex("007ff8"))));
+        QCOMPARE(samplesOf(amigasound::aiffOf(wraps)), QByteArray::fromHex("9494"));   // 127 + 21 = -108
+        // Two channels: each half has its own pad byte and first value.
+        const QString packedStereo = write(QStringLiteral("packed_stereo.8svx"),
+                                           form("8SVX", vhdr(8000, 1) + chunk("CHAN", be32(6))
+                                                            + chunk("BODY", QByteArray::fromHex("00059a" "00f09a"))));
+        QCOMPARE(samplesOf(amigasound::aiffOf(packedStereo)), QByteArray::fromHex("06f108f3"));
+        // Exponential: FFmpeg's way, the low nibble first, the sum clipped:
+        // from 127, F (+64) stays 127, then 0 (-128) is -1.
+        const QString exponential = write(QStringLiteral("exp.8svx"),
+                                          form("8SVX", vhdr(8000, 2) + chunk("BODY", QByteArray::fromHex("007f0f"))));
+        QCOMPARE(samplesOf(amigasound::aiffOf(exponential)), QByteArray::fromHex("7fff"));
+
+        // A long packed sound, read anywhere as after a seek, is the same as
+        // read from the start, also past the sums kept every 4 KB.
+        QByteArray steps(40000, Qt::Uninitialized);
+        for (int i = 0; i < steps.size(); ++i)
+            steps[i] = char(i % 2 ? 0x97 : 0x79);   // +1 -1, -1 +1: about the first value
+        const QString longPacked = write(QStringLiteral("long.8svx"),
+                                         form("8SVX", vhdr(8000, 1) + chunk("BODY", QByteArray("\0\0", 2) + steps)));
+        const QByteArray whole = amigasound::aiffOf(longPacked);
+        QCOMPARE(samplesOf(whole).size(), 80000);
+        for (const qint64 from : {qint64(0), qint64(54), qint64(8193 + 54), qint64(40001), qint64(79990 + 54)})
+            QCOMPARE(amigasound::aiffOf(longPacked, from, 64), whole.mid(from, 64));
+
+        // Not such a sound: left to FFmpeg as it is.
+        const QByteArray shortHeader = QByteArray(12, '\0') + be16(8000);   // a VHDR of 14 bytes
+        const QString notSound[] = {
+            write(QStringLiteral("maud.iff"), form("MAUD", chunk("MHDR", QByteArray(32, '\0')) + chunk("MDAT", mono))),
+            write(QStringLiteral("picture.iff"), form("ILBM", chunk("BMHD", QByteArray(20, '\0')) + chunk("BODY", mono))),
+            write(QStringLiteral("nobody.8svx"), form("8SVX", vhdr(8000, 0))),
+            write(QStringLiteral("norate.8svx"), form("8SVX", vhdr(0, 0) + chunk("BODY", mono))),
+            write(QStringLiteral("packing3.8svx"), form("8SVX", vhdr(8000, 3) + chunk("BODY", mono))),
+            // An 8SVX VHDR with no packing stated: FFmpeg plays none of it.
+            write(QStringLiteral("short.8svx"), form("8SVX", chunk("VHDR", shortHeader) + chunk("BODY", mono))),
+        };
+        for (const QString &path : notSound) {
+            QVERIFY2(!path.isEmpty() && !amigasound::isAmigaSound(path), qPrintable(path));
+            QVERIFY(amigasound::aiffOf(path).isEmpty());
+            QVERIFY(localstreams::routeFor(path).url.isEmpty());
+        }
+        // A 16SV with that short VHDR plays: FFmpeg reads no packing for it.
+        QVERIFY(amigasound::isAmigaSound(write(QStringLiteral("short.16sv"),
+                                               form("16SV", chunk("VHDR", shortHeader) + chunk("BODY", mono.left(4))))));
+        // Only by those names.
+        QVERIFY(localstreams::routeFor(write(QStringLiteral("plain.wav"), form("8SVX", vhdr(8000, 0) + chunk("BODY", mono))))
+                    .url.isEmpty());
+    }
+
+    // An Amiga sound plays with its clock running, and a skip lands where it
+    // was asked to. FFmpeg's IFF reader hands its whole BODY over as one
+    // piece: the clock stood at 0:00 while it played, and in a packed one a
+    // skip past the middle ended it (AmigaSound.h). Read as an AIFF
+    // (LocalStreams.h), it plays like any other sound. With sound, as people
+    // play it (ao=null keeps mpv's sound clock).
+    void amigaSoundClockRunsAndSkipsLand_data()
+    {
+        QTest::addColumn<int>("packing");
+        QTest::addColumn<QString>("name");
+        QTest::newRow("plain .8svx") << 0 << QStringLiteral("sound.8svx");
+        QTest::newRow("Fibonacci-packed .iff") << 1 << QStringLiteral("sound.iff");
+    }
+
+    void amigaSoundClockRunsAndSkipsLand()
+    {
+        QFETCH(int, packing);
+        QFETCH(QString, name);
+        // 6 s at 8000 Hz, mono: a ramp, or its steps packed (+1 +1, -1 -1).
+        constexpr int kRate = 8000;
+        constexpr int kSamples = 6 * kRate;
+        QByteArray body;
+        if (packing == 0) {
+            body.resize(kSamples);
+            for (int i = 0; i < kSamples; ++i)
+                body[i] = char((i * 4) % 200 - 100);
+        } else {
+            body = QByteArray("\0\0", 2);
+            for (int i = 0; i < kSamples / 2; ++i)
+                body += char(i % 32 < 16 ? 0x99 : 0x77);
+        }
+        QByteArray vhdr(20, '\0');
+        qToBigEndian<quint32>(kSamples, vhdr.data());
+        qToBigEndian<quint16>(kRate, vhdr.data() + 12);
+        vhdr[14] = 1;
+        vhdr[15] = char(packing);
+        qToBigEndian<quint32>(0x10000, vhdr.data() + 16);
+        QByteArray chunks = QByteArray("VHDR\0\0\0\x14", 8) + vhdr + QByteArray("BODY", 4);
+        chunks += QByteArray(4, '\0');
+        qToBigEndian<quint32>(quint32(body.size()), chunks.data() + chunks.size() - 4);
+        chunks += body;
+        QByteArray file = QByteArray("FORM", 4) + QByteArray(4, '\0') + QByteArray("8SVX", 4) + chunks;
+        qToBigEndian<quint32>(quint32(file.size() - 8), file.data() + 4);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(file), file.size());
+        }
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player.duration() - 6.0) < 0.01, kTimeoutMs);
+        // The clock runs with the sound (it stood at 0 to 0.5 s).
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 1.0, 3000);
+        QCOMPARE(ended.count(), 0);
+        // A skip past the middle lands there, and plays on from it.
+        player.seek(4.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(400);
+        QCOMPARE(ended.count(), 0);
+        QVERIFY2(player.position() > 4.5 && player.position() < 5.5, qPrintable(QString::number(player.position())));
+        QVERIFY(!player.getMpvProperty(QStringLiteral("eof-reached")).toBool());
+        // And one back.
+        player.seek(1.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(400);
+        QCOMPARE(ended.count(), 0);
+        QVERIFY2(player.position() > 1.0 && player.position() < 2.0, qPrintable(QString::number(player.position())));
+        player.stop();
+    }
+
+    // The films whose reader in FFmpeg can't find a place in them (MythTV's
+    // .nuv, Nintendo's .thp, Nullsoft's .nsv, security cameras' .dav) are
+    // read straight through, held whole (LocalStreams.h, isUnindexedFilm()),
+    // told by their first bytes as FFmpeg's readers tell them.
+    void unindexedFilmsAreReadStraight()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &head) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(head + QByteArray(64, '\x11')) != head.size() + 64)
+                return QString();
+            return path;
+        };
+        const QString films[] = {
+            write(QStringLiteral("show.nuv"), QByteArray("MythTVVideo", 12)),
+            write(QStringLiteral("old.NUV"), QByteArray("NuppelVideo", 12)),
+            write(QStringLiteral("scene.thp"), QByteArray("THP\0\0\x01\0\0", 8)),
+            write(QStringLiteral("radio.nsv"), QByteArray("NSVf")),
+            write(QStringLiteral("stream.nsv"), QByteArray("NSVs")),
+            write(QStringLiteral("camera.dav"), QByteArray("DHAV\xfd", 5)),
+            write(QStringLiteral("export.dav"), QByteArray("DAHUA")),
+        };
+        for (const QString &path : films) {
+            QVERIFY2(localstreams::isUnindexedFilm(path), qPrintable(path));
+            const localstreams::Route route = localstreams::routeFor(path);
+            QCOMPARE(route.url, realaudio1::linearStreamUrl(path));
+            QVERIFY(route.readWhole);
+            QVERIFY(route.holdAll);
+            QVERIFY(localstreams::mayBeReadStraight(path));
+        }
+        // Other bytes under those names, and those bytes under other names,
+        // go as they are.
+        const QString others[] = {
+            write(QStringLiteral("other.nuv"), QByteArray("MythTVVideX", 12)),
+            write(QStringLiteral("other.thp"), QByteArray("THQ\0", 4)),
+            write(QStringLiteral("other.nsv"), QByteArray("NSVx")),
+            write(QStringLiteral("other.dav"), QByteArray("DHAV\x01", 5)),
+            write(QStringLiteral("show.mp4"), QByteArray("MythTVVideo", 12)),
+        };
+        for (const QString &path : others) {
+            QVERIFY2(!localstreams::isUnindexedFilm(path), qPrintable(path));
+            QVERIFY(!localstreams::routeFor(path).readWhole);
+        }
+    }
+
+    // A Nullsoft film whose table of contents is empty, as a stream recorder
+    // leaves it: a skip landed nowhere near (to 6.4 s of a 6 s film for 3.5,
+    // then 11.7 s for 1.0) while it played on from where it was, on mpv 0.37
+    // and 0.41 alike. Read straight through, held whole, every skip lands.
+    void nullsoftFilmSkipsLand()
+    {
+        const QString path = media("nullsoft_6s.nsv");   // 6 s, VP8 and MP3
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.3, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        for (const double to : {3.5, 1.0, 4.0}) {
+            player.seek(to);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QTest::qWait(300);
+            QCOMPARE(ended.count(), 0);
+            QVERIFY2(player.position() > to - 0.1 && player.position() < to + 1.0,
+                     qPrintable(QStringLiteral("to %1 s, at %2 s").arg(to).arg(player.position())));
+        }
         player.stop();
     }
 

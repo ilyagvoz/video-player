@@ -131,7 +131,20 @@ LEVEL_LABEL = "vplevel"
 LEVEL_PROPERTY = "af-metadata/" + LEVEL_LABEL
 LEVEL_KEY = "lavfi.astats.Overall.Peak_level"
 LEVEL_FILTER = (f"af=@{LEVEL_LABEL}:lavfi=[astats=metadata=1:measure_perchannel=Peak_level"
-                ":measure_overall=Peak_level]")
+                ":measure_overall=Peak_level,"
+                "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Number_of_samples]")
+# The same filter's second part says how many samples of each channel the
+# piece of sound it last saw held, as the decoder handed it over (reset
+# after each): PIECE_KEY. mpv's clock on sound moves with these pieces, so
+# a decoder that hands over a long one leaves the clock standing still while
+# it plays: FFmpeg's Amiga IFF reader handed over a whole song as one piece,
+# and a person saw 0:00 to its end. This script's own LATE_FILTER cuts the
+# sound into LATE_BLOCK pieces with their own times after that, so mpv's
+# clock, as this script reads it, ran on: every Amiga sample passed with its
+# clock read to 96% (mpv 0.41, 17 December 2026). So the largest piece is
+# judged on its own: on an audio-only clip it may be no longer than
+# PIECE_MAX, or the clip's own block and BLOCK_LAG_SLACK (piece_problems).
+PIECE_KEY = "lavfi.astats.Overall.Number_of_samples"
 # Each channel's peak, as the same filter keeps it: lavfi.astats.N.Peak_level
 # for channel N (from 1, in the order of the sound's channel layout, FFmpeg's
 # and mpv's: FL FR FC LFE BL BR ... SL SR). A clip that lists "channel_peaks"
@@ -500,6 +513,32 @@ def channel_peaks(level):
     return [peaks[n] for n in sorted(peaks)]
 
 
+def piece_samples(level):
+    """The samples of each channel in the piece of sound that the decoder
+    handed over last, in a value of mpv's af-metadata/vplevel (PIECE_KEY),
+    or None if it holds none."""
+    try:
+        count = float(level.get(PIECE_KEY))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return count if count == count and 0 < count < float("inf") else None
+
+
+def piece_problems(r, clip):
+    """Why an audio-only clip's decoder handed over too long a piece of
+    sound at once (r["dec_piece"], in seconds; see PIECE_KEY): the player's
+    clock stands still while such a piece plays. The most is PIECE_MAX, or
+    the clip's own "block" and BLOCK_LAG_SLACK."""
+    piece = r.get("dec_piece")
+    if piece is None:
+        return []
+    most = max(PIECE_MAX, (clip.get("block") or 0.0) + BLOCK_LAG_SLACK)
+    if piece <= most:
+        return []
+    return [f"its sound decoder handed over {piece:.2f} s of sound in one piece (at most {most:.2f} s may "
+            "come at once): the player's clock stands still while such a piece plays, then jumps"]
+
+
 def channel_problems(r, clip):
     """Why a clip that lists each channel's level ("channel_peaks": [[name,
     dB], ...], in channel order) didn't play every channel as its own: too
@@ -637,6 +676,14 @@ BLOCK_LAG_SLACK = 0.1
 BLOCK_PLAYOUT_SLACK = 0.2
 
 
+# The longest piece of sound a decoder may hand over at once, in seconds,
+# on an audio-only clip with no "block" of its own (see PIECE_KEY): the
+# clock stands still through each piece, then jumps. TTA's 1.045 s frames
+# have their own (generate_clips.py, TTA_FRAME); of the other audio samples
+# none came near this.
+PIECE_MAX = 0.6
+
+
 def block_limits(clip):
     """How far an audio-only clip's position may fall behind real time
     (see held_time), and the most it may play out after its last position
@@ -697,6 +744,10 @@ class MpvIpc:
         # The highest time-pos mpv sent of itself (observe_property, see
         # play_one): every change, also while this script was held up.
         self.top_pos = None
+        # The most samples of each channel in one piece of sound that the
+        # decoder handed over (piece_samples), in any value of
+        # af-metadata/vplevel seen, sent of itself or read.
+        self.top_piece = None
         # The furthest time mpv's sound output was at (its observed
         # "audio-pts", see TRACK_TO_END), while it had one.
         self.top_audio_pts = None
@@ -849,6 +900,8 @@ class MpvIpc:
             if msg.get("name") == "duration" and isinstance(msg.get("data"), (int, float)) \
                     and not isinstance(msg.get("data"), bool):
                 self.top_duration = max(self.top_duration or 0.0, float(msg["data"]))
+            if msg.get("name") == LEVEL_PROPERTY:
+                self.note_level(msg.get("data"))
             if msg.get("name") == LATE_PROPERTY:
                 count = sample_count(msg.get("data"))
                 if count is not None and count != self.sound_count:
@@ -859,6 +912,13 @@ class MpvIpc:
         if msg["event"] == "end-file" and msg.get("reason") == "eof":
             self.eof_read = True
         self.events.append(msg)
+
+    def note_level(self, level):
+        """Keep the largest piece of sound in a value of
+        af-metadata/vplevel (see top_piece)."""
+        piece = piece_samples(level)
+        if piece is not None:
+            self.top_piece = max(self.top_piece or 0.0, piece)
 
     def _waited(self, seconds, answered=True):
         """Count one wait for an answer: an answered one, or the one in
@@ -1996,7 +2056,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     # since the file opened, read again until it is. A file
                     # whose sound starts quiet is heard once it gets loud;
                     # one that never does is read to its end.
-                    peak = sound_peak(ipc.get(LEVEL_PROPERTY))
+                    level = ipc.get(LEVEL_PROPERTY)
+                    ipc.note_level(level)
+                    peak = sound_peak(level)
                     if peak is not None:
                         r["sound_peak"] = max(peak, r.get("sound_peak", peak))
                 if want_audio and r["decoder_audio"] and r["start_at"] is not None \
@@ -2226,6 +2288,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     for prop in ("volume", "mute"):
                         if ipc.props.get(prop) is not None:
                             r[prop] = ipc.props[prop]
+                    try:
+                        rate = float((ipc.props.get("audio-params") or {}).get("samplerate"))
+                    except (TypeError, ValueError):
+                        rate = 0.0
+                    if ipc.top_piece is not None and rate > 0:
+                        r["dec_piece"] = round(ipc.top_piece / rate, 3)
                 if ipc.top_audio_pts is not None:
                     r["audio_pts_top"] = round(ipc.top_audio_pts, 3)
                 if want_video and ipc.top_pos is not None and ipc.top_pos > r["played"]:
@@ -2449,6 +2517,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             r["problems"] += lost or track_end_problems(r)
             sound_reach(r)
         r["problems"] += channel_problems(r, clip)
+        if not want_video:
+            r["problems"] += piece_problems(r, clip)
     if r.get("player_duration") is not None and r["player_duration"] > clip["duration"] + LENGTH_SLACK:
         r["problems"].append(
             f"the clip list says the file is {clip['duration']:g} s long, but its player says "
