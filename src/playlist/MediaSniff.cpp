@@ -341,7 +341,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                        "ps", "wmp"};
+                                        "ps", "wmp", "fxm"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -582,6 +582,14 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // Media Photo's pictures (JPEG XR) start "II" BC.
     if (suffix == QLatin1String("lsf") || suffix == QLatin1String("wmp"))
         return at(head, 0, "\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
+    // Flash Video under JavaFX's name (.fxm): "FLV", version 1, and a
+    // data offset past the 9-byte header that fits in 24 bits, as FFmpeg's
+    // flvdec.c probes it. Fuxoft's ZX Spectrum AY music starts "FXSM" and
+    // its load address (Fuxoft's own fxmasm.lua writes and checks it),
+    // and neither engine reads it.
+    if (suffix == QLatin1String("fxm"))
+        return at(head, 0, "FLV\x01") && head.size() >= 9 && head[5] == 0
+               && ((uchar(head[6]) << 16) | (uchar(head[7]) << 8) | uchar(head[8])) > 8;
     // An MPEG program stream under VLC's name (.ps): a pack header's start
     // code, 00 00 01 BA, then the MPEG-2 pack's marker bits ('01') or
     // MPEG-1's ('0010'), as FFmpeg's mpeg.c reads the pack. PostScript

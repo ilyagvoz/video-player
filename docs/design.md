@@ -369,7 +369,8 @@ Family Tree Maker's trees and Face The Music's songs (".ftm"), FL
 Studio's plugin states and ProTracker's modules (".fst"), IBM Spectrum
 LSF's job scripts and NetShow's streaming ASF (".lsf"), PostScript and
 MPEG program streams (".ps"), Windows Media Photo's pictures and Windows
-Media (".wmp"). There a folder's file is listed only where its first bytes are
+Media (".wmp"), Fuxoft's ZX Spectrum AY music, which neither engine reads,
+and Flash Video (".fxm"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
