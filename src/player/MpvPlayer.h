@@ -1,5 +1,4 @@
 #pragma once
-// CI trial (pull request 534): a changed line in a widely included header; reverted before merge.
 
 #include <QElapsedTimer>
 #include <QHash>
