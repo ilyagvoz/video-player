@@ -38,6 +38,20 @@ fi
 # Listing needs no window, so it uses Qt's offscreen platform.
 listing="$(QT_QPA_PLATFORM=offscreen "$program" -functions)"
 mapfile -t all < <(printf '%s\n' "$listing" | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)()$/\1/p')
+# VP_SHARD_ONLY="f1 f2 ...": share out only these of the program's functions
+# (a test that runs a few of a program's functions, in shares). Each must be
+# one of the program's: a name it doesn't have fails, as Qt Test would.
+if [ -n "${VP_SHARD_ONLY:-}" ]; then
+    only=()
+    for f in $VP_SHARD_ONLY; do
+        if ! printf '%s\n' "${all[@]}" | grep -qx -- "$f"; then
+            echo "qtest-shard: $program has no test function $f (VP_SHARD_ONLY)" >&2
+            exit 1
+        fi
+        only+=("$f")
+    done
+    all=("${only[@]}")
+fi
 if [ "${#all[@]}" -eq 0 ]; then
     echo "qtest-shard: $program listed no test functions:" >&2
     printf '%s\n' "$listing" >&2

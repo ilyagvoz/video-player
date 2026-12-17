@@ -137,7 +137,7 @@ the busy part lasted the tests' seconds over 12. Shares of even seconds and
 
 How the time is kept down, all inside the one job:
 
-- **CI tests run side by side** (`ctest -j 16`). Every test that opens a
+- **CI tests run side by side** (`ctest -j 28`, at most 16 of them busy). Every test that opens a
   window gets a virtual display of its own (`tests/tools/with-xvfb.sh`,
   `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
   error output and starts it once more before the test fails (when both
@@ -194,8 +194,28 @@ How the time is kept down, all inside the one job:
   CPU saved is time saved). Light tests that
   disturb no timing (`vp_light_tests`: scripts, headless checks,
   `tst_player`) start with the busy ones but don't hold back the quiet
-  tests at the end. One after another the tests take ~130 s; side by side
-  about 46 s.
+  tests at the end. Each busy test takes one "busy" place of the 16 that
+  `tests/ci-resources.json` gives ctest (its `RESOURCE_GROUPS`), and ctest
+  runs up to 28 tests in all: the script checks take no place, and run
+  beside the 16. `tst_player`'s shares still take a place each: beside 16
+  busy tests, on 3 cores (a slow runner) or 2, their long Ogg and
+  growing-file functions ran out of time (16 December 2026). The share
+  with `fitUsesTheFrameItGetsBackWhenItComes` starts first (`COST`), while
+  those shares, which mostly wait, hold 9 of the places: in the middle of
+  the run, 3 cores made it miss all three tries in 2 of 6 runs. The quiet tests at the end run in
+  shares too: `tst_seek` in five, `tst_seek_keys_without_system` in two.
+  `tst_launch` stays one test: as two shares side by side it failed its
+  hand-over of several files opened together once in 9 runs on 3 cores.
+  On 17 December 2026, against main on the same machine
+  (`taskset`, ctest's saved timings cleared before each run): 4 cores
+  119 s twice against main's 129 s twice; 3 cores 142-149 s in five runs
+  against main's 146-150 s in three; every test passing in all of them. A `ctest` run without the
+  resource file (`scripts/local/test.sh`) ignores the busy places.
+  One after another the tests take ~130 s; side by side about 46 s.
+  About a quarter of the tests' CPU on CI is Qt putting each test window
+  together again, in software, after every change to its widgets (a
+  window with an OpenGL widget in it is put together whole each time);
+  so the tests' time follows how many window tests there are.
 - **The clips play in eighteen lanes** (`tests/formats/play_lanes.py --lanes 18`;
   ten until file types batch 10, fourteen until batch 11, 16 December 2026),
   each on its own display, split so that each lane takes about as long;

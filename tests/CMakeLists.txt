@@ -47,6 +47,23 @@ endif()
 # tests/shard-seconds.txt), so together they still run every function.
 # 1 (the default) runs each as one process.
 set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
+# The timing tests at the end of the run (vp_quiet_tests, below) run in
+# shares too, so that their part, with most of the machine idle, ends
+# sooner: tst_seek, the longest of them (about 40 s of functions alone),
+# in five; tst_seek_keys_without_system (about 11 s) in two. In three and
+# one, its shares took 12-16 s there on 16 December 2026, and
+# tst_seek_keys_without_system 11-14 s, and the rest of the run waited for
+# them. tst_launch stays one test (below).
+if(VP_TEST_SHARDS GREATER 1)
+    set(vp_seek_shards 5)
+    if(VP_TEST_SHARDS GREATER 5)
+        set(vp_seek_shards ${VP_TEST_SHARDS})
+    endif()
+    set(vp_quiet_pair_shards 2)
+else()
+    set(vp_seek_shards 1)
+    set(vp_quiet_pair_shards 1)
+endif()
 # The height of the window of tst_window, tst_seek and tst_access on displays
 # of their own (VP_TEST_OWN_DISPLAY), at its usual width: ShortWindow.h.
 set(VP_TEST_WINDOW_HEIGHT 300 CACHE STRING "Test window height on own displays (0: usual size)")
@@ -697,12 +714,16 @@ if(VP_UI_TESTS)
             string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
         endif()
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
-            foreach(i RANGE 1 ${VP_TEST_SHARDS})
-                set(test "${name}_${i}of${VP_TEST_SHARDS}")
+            set(shards ${VP_TEST_SHARDS})
+            if(name STREQUAL "tst_seek")
+                set(shards ${vp_seek_shards})
+            endif()
+            foreach(i RANGE 1 ${shards})
+                set(test "${name}_${i}of${shards}")
                 add_test(NAME ${test}
                          COMMAND ${VP_DISPLAY_LAUNCHER}
                                  "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
-                                 ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
+                                 ${i} ${shards} $<TARGET_FILE:${name}>)
                 set_tests_properties(${test} PROPERTIES
                     ENVIRONMENT "${env}"
                     TIMEOUT 300 COST 100)
@@ -910,6 +931,9 @@ if(VP_UI_TESTS)
             set_tests_properties(${test} PROPERTIES
                 ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
                 TIMEOUT 120 COST 50)
+            if("fitUsesTheFrameItGetsBackWhenItComes" IN_LIST functions)
+                set(vp_openbox_late_frame_test ${test})
+            endif()
         endforeach()
     endif()
 
@@ -1022,12 +1046,28 @@ if(VP_UI_TESTS)
     # active in Qt alone (tests/KeysActive.h). It fails unless the keys took
     # that way. About 10 s, beside the other quiet tests.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_test(NAME tst_seek_keys_without_system
-                 COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_seek>
-                         heldKeyShowsPicturesThenLandsExactly singlePressIsExact timeShowsTheTargetAtOnce)
-        set_tests_properties(tst_seek_keys_without_system PROPERTIES
-            ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
-            TIMEOUT 300)
+        set(vp_keys_functions heldKeyShowsPicturesThenLandsExactly singlePressIsExact timeShowsTheTargetAtOnce)
+        if(vp_quiet_pair_shards GREATER 1)
+            # In shares, as the quiet tests at the end run (VP_TEST_SHARDS,
+            # above): the same three functions, each in one share.
+            list(JOIN vp_keys_functions " " vp_keys_only)
+            foreach(i RANGE 1 ${vp_quiet_pair_shards})
+                set(test "tst_seek_keys_without_system_${i}of${vp_quiet_pair_shards}")
+                add_test(NAME ${test}
+                         COMMAND ${VP_DISPLAY_LAUNCHER}
+                                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
+                                 ${i} ${vp_quiet_pair_shards} $<TARGET_FILE:tst_seek>)
+                set_tests_properties(${test} PROPERTIES
+                    ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1;VP_SHARD_ONLY=${vp_keys_only}"
+                    TIMEOUT 300)
+            endforeach()
+        else()
+            add_test(NAME tst_seek_keys_without_system
+                     COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_seek> ${vp_keys_functions})
+            set_tests_properties(tst_seek_keys_without_system PROPERTIES
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_TEST_KEYS_WITHOUT_SYSTEM=1"
+                TIMEOUT 300)
+        endif()
 
         # tst_access (Tab, Space and Return on the focused control, the
         # list's keys) the same way: the owner's Mac runs it so. About 8 s.
@@ -1185,9 +1225,13 @@ if(VP_UI_TESTS)
     target_compile_definitions(tst_launch PRIVATE
         VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}" VP_APP_PATH="$<TARGET_FILE:VideoPlayer>")
     add_test(NAME tst_launch COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_launch>)
+    set(vp_launch_tests tst_launch)
     # It starts four copies of the app at once, and the files they hand over
     # must join one list in name order. Beside the other tests (ctest -j on
     # CI's 2 cores) a hand-over once came too late for that, so it runs alone.
+    # It stays one test, though it ends the run with the other timing tests:
+    # as two shares side by side it failed that hand-over once in 9 runs on
+    # 3 cores (severalFilesOpenedTogetherJoinOneList, 16 December 2026).
     set_tests_properties(tst_launch PROPERTIES
         ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=120000"
         TIMEOUT 300)
@@ -1354,21 +1398,51 @@ else()
 endif()
 if(VP_UI_TESTS)
     if(VP_TEST_SHARDS GREATER 1)
-        foreach(i RANGE 1 ${VP_TEST_SHARDS})
-            list(APPEND vp_quiet_tests "tst_seek_${i}of${VP_TEST_SHARDS}")
+        foreach(i RANGE 1 ${vp_seek_shards})
+            list(APPEND vp_quiet_tests "tst_seek_${i}of${vp_seek_shards}")
         endforeach()
     else()
         list(APPEND vp_quiet_tests tst_seek)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        list(APPEND vp_quiet_tests tst_seek_keys_without_system)
+        if(vp_quiet_pair_shards GREATER 1)
+            foreach(i RANGE 1 ${vp_quiet_pair_shards})
+                list(APPEND vp_quiet_tests "tst_seek_keys_without_system_${i}of${vp_quiet_pair_shards}")
+            endforeach()
+        else()
+            list(APPEND vp_quiet_tests tst_seek_keys_without_system)
+        endif()
     endif()
-    list(APPEND vp_quiet_tests tst_launch)
+    list(APPEND vp_quiet_tests ${vp_launch_tests})
 endif()
 if(VP_TEST_OWN_DISPLAY)
     get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
     list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests} ${vp_light_tests_here})
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
+    # Each busy test takes one of the "busy" places that CI's ctest is given
+    # (tests/ci-resources.json, 16), the light tests none: they then run
+    # beside the 16 busy tests instead of taking their places (ci.yml). A
+    # ctest run without a resource file (scripts/local/test.sh) ignores this.
+    # tst_player's shares take a busy place too, though they don't hold back
+    # the timing tests: they wait on real reading, with QTest's time limit
+    # per program, and beside 16 busy tests on 3 cores (a slow runner) or 2
+    # their long Ogg and growing-file functions ran out of time (4 of 5 runs
+    # on 3 cores, 16 December 2026). Only the script checks run beside them.
+    set(vp_player_shares "")
+    foreach(test IN LISTS vp_light_tests_here)
+        if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")
+            list(APPEND vp_player_shares ${test})
+        endif()
+    endforeach()
+    set_tests_properties(${vp_busy_tests} ${vp_player_shares} PROPERTIES RESOURCE_GROUPS "busy:1")
+    # The share with fitUsesTheFrameItGetsBackWhenItComes starts first: it
+    # needs openbox's answer within a moment, and in the middle of the run,
+    # every place taken by a busy test, 3 cores (a slow runner) made it miss
+    # all three tries (2 of 6 runs here, 16 December 2026). At the start
+    # tst_player's shares, which mostly wait, hold 9 of the 16 places.
+    if(vp_openbox_late_frame_test)
+        set_tests_properties(${vp_openbox_late_frame_test} PROPERTIES COST 1000)
+    endif()
     # ctest starts the tests that others wait for first, the most waited-for
     # (deepest) first: the busy tests, which the timing tests wait for. The
     # light tests, which only the quit checks below wait for, would start
