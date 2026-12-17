@@ -1954,7 +1954,6 @@ def main():
                  "end-drain-slow-answers-quit": (["stand-in-end-drain=0.75", "stand-in-drain-seen", "stand-in-quit=3",
                                                   "stand-in-quit-answer-delay=1"], 30.0),
                  "early-eof-plays": (["stand-in-early-eof=0.2"], 30.0),
-                 "short-plays": (["stand-in-short=0.5,1"], 30.0),
                  "garble": (["stand-in-garble"], 30.0)}
         # Good players of a 3 s clip (SOUND_SECONDS): one that plays it all;
         # one that plays out its last 1.05 s answering nothing, as mpv does
@@ -2156,6 +2155,15 @@ def main():
         res["later-1s-stall-stop"] = play("later-1s-stall-stop", ["stand-in-stall=0,1", "stand-in-stop=0.4"])
         res["stop-slow-quit"] = play("stop-slow-quit", ["stand-in-stop=0.4", "stand-in-quit=0.8"])
         res["short-stop"] = play("short-stop", ["stand-in-short=0.5,0.4"])
+        # Its twin that plays the whole 1 s, on its own too: in the batch,
+        # on 2 cores in a whole ctest run, the event that says it started
+        # was read up to 0.16 s late, and its playing time came to 0.84 s
+        # against the 0.9 s it must reach. That line stays strict, with
+        # nothing added back for what the watch couldn't see of the start
+        # (start_unseen): that grows by just as much as a start counted
+        # too late takes off the playing time, so with it added, a fault
+        # that counts the start 0.12-0.15 s late passed (17 December 2026).
+        res["short-plays"] = play("short-plays", ["stand-in-short=0.5,1"])
         # Stood still while answering, then said the file ended: their
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
@@ -2751,19 +2759,14 @@ def main():
                not r["passed"] and any("ended too soon" in p for p in r["problems"])
                and r.get("quit_after_end", 0) >= 0.7, show(r))
 
-        # Its playing time is the 1 s it played less only what the watch
-        # couldn't see of its start: the event that says it started is
-        # timed from when the read that brought it returned, and a busy
-        # machine can hold the watch up before that (start_unseen, how long
-        # that read may have waited on it). Counted without that, 0.84 s
-        # came of a whole ctest run on 2 cores, the event read 0.16 s late.
+        # Played on its own, after the batch (see there): its playing time
+        # must reach 0.9 s by itself, so a start counted late fails it.
         r = res["short-plays"]
         expect("a player that shows no position, then says at 0.5 s that playback has started and the "
                "file ended, plays out the whole 1 s answering nothing, and quits, passes (mpv with a short "
                "song it queues whole)",
-               r["passed"] and r["played"] == 0.0
-               and r.get("playing_time", 0) + r.get("start_unseen", 0) >= 0.9 and r.get("plays") == 1,
-               show(r) + f", start unseen {r.get('start_unseen')}")
+               r["passed"] and r["played"] == 0.0 and r.get("playing_time", 0) >= 0.9
+               and r.get("plays") == 1, show(r) + f", start unseen {r.get('start_unseen')}")
 
         r = res["short-stop"]
         expect("... but one that plays out only 0.4 s fails: with no position seen, the playing time "
