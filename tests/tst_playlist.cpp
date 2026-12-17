@@ -1877,7 +1877,9 @@ private slots:
         // only it leaves out: a first block that runs past the file's end
         // (one block, not the whole file, is no proof); a block whose two
         // bytes after its size aren't the first block's; blocks whose
-        // sizes aren't whole 5.1 frames of 24 bits; zeros, whose sizes are 0.
+        // sizes aren't whole 5.1 frames of 24 bits; zeros, whose sizes are
+        // 0; and three good blocks with no fourth after them: the first four
+        // blocks are read, where the file has them.
         QVERIFY(write("cut.7z.302", QByteArray::fromHex("8ca08010") + part.left(4092)));
         const auto block = [](const char *header, int length) {
             return QByteArray::fromHex(header) + QByteArray(length, '\x5a');
@@ -1885,6 +1887,7 @@ private slots:
         QVERIFY(write("spliced.302", block("07088010", 1800) + block("07081234", 1800) + block("07088010", 1800)));
         QVERIFY(write("odd.302", block("07088010", 1800) + block("03e88010", 1000).repeated(3)));
         QVERIFY(write("zeros.302", QByteArray(4096, '\0')));
+        QVERIFY(write("frayed.302", block("07088010", 1800).repeated(3) + block("03e88010", 1000)));
         // A big region file, a big slide: looked inside at any size, and
         // left out. So is a big split part whose first bytes happen to make
         // a D-Cinema block's header (a size of 36000, 80 10), but whose
@@ -1940,7 +1943,7 @@ private slots:
                                  "bracket.stp", "Swatches.act", "books.rec", "data.cpk", "cube.amf",
                                  "file_contexts.fc", "pak01_dir.vpk", "r.0.0.mca", "slide.svs", "Prelude in C.musx",
                                  "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302",
-                                 "backup.7z.daud", "cut.7z.302", "spliced.302", "odd.302", "zeros.302",
+                                 "backup.7z.daud", "cut.7z.302", "spliced.302", "odd.302", "zeros.302", "frayed.302",
                                  "backup.7z.722", "Film.mkv.722", "notes.722"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
