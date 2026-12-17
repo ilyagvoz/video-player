@@ -71,7 +71,8 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// and 3D printers' models (.amf), Future Composer's and SELinux's file
 /// contexts or Fortran's submodules (.fc, .smod); Bluetooth mSBC
 /// (.msbc), as captures that keep their radio framing play nothing; and
-/// raw G.722 and the 722nd part of a split archive (.722).
+/// raw G.722 and the 722nd part of a split archive (.722); D-Cinema
+/// sound under its other name, which random bytes get too (.daud).
 /// Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
@@ -90,8 +91,8 @@ bool isProvedByItsHead(const QString &suffix);
 /// ACT's RIFF header with 0x84 at byte 256 (.act), an ADTS sync or ID3 tag
 /// (.adt), Topfield's "TFrc" or MPEG-TS packets (.rec), "FILM" and "FDSC"
 /// (.cpk), "AMF", "DMF" or ASYLUM's (.amf), "SMOD" or "FC14" (.fc, .smod),
-/// D-Cinema sound's first block header (.302: with the blocks after it,
-/// laterBlocksProveMedia()), and for raw G.722, which has no header (.722),
+/// D-Cinema sound's first block header (.302, .daud: with the blocks after
+/// it, laterBlocksProveMedia()), and for raw G.722, which has no header (.722),
 /// bytes that are all codes its encoders write, and no text (with the
 /// bytes further in, laterBlocksProveMedia()). True for any head under
 /// another name. Looks at no disk.
@@ -99,11 +100,11 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
 /// For a name whose media is told by more than its first bytes, the rest
 /// of what tells it, read from `file` (open, any position): D-Cinema
-/// sound (.302) is a chain of blocks, each after its size, and a split
-/// archive's part under that name has no head that could tell it, so the
-/// first few blocks' sizes are read, each past the one before. Raw G.722
-/// (.722) has no header at all, so its codes are read a quarter, half and
-/// three quarters of the way in too. True for any other name
+/// sound (.302, .daud) is a chain of blocks, each after its size, and a
+/// split archive's part or random bytes under those names have no head
+/// that could tell it, so the first few blocks' sizes are read, each past
+/// the one before. Raw G.722 (.722) has no header at all, so its codes are
+/// read in 31 more stretches too, evenly spread to its end. True for any other name
 /// (headProvesMedia() alone tells those), with no read.
 /// `suffix` is in lower case, without the dot. Not on the window's thread.
 bool laterBlocksProveMedia(const QString &suffix, QIODevice &file);

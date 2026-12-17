@@ -9,6 +9,7 @@
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 
+#include <QBuffer>
 #include <QDir>
 #include <QCryptographicHash>
 #include <QDirIterator>
@@ -1797,6 +1798,17 @@ private slots:
                 reel += char((i * 37 + block) & 0xff);
         }
         QVERIFY(write("reel2.302", reel));
+        // One block that is the whole file: a short reel is all of it.
+        QVERIFY(write("reel3.302", reel.left(4 + 1800)));
+        // D-Cinema sound under its other name, as FFmpeg writes it
+        // (tests/data/tone_quiet_start.daud: three blocks, its first 10 ms
+        // silent, all zero bytes), and a long one past 16 MB.
+        QFile daud(QStringLiteral(VP_TEST_DATA_DIR "/tone_quiet_start.daud"));
+        QVERIFY(daud.open(QIODevice::ReadOnly));
+        const QByteArray quietReel = daud.readAll();
+        QVERIFY(quietReel.size() == 43212);
+        QVERIFY(write("Quiet reel.daud", quietReel));
+        QVERIFY(write("Long reel.daud", quietReel.repeated(17 * 1024 * 1024 / quietReel.size() + 1)));
         // Other programs' files, and forms neither engine plays.
         QVERIFY(write("WONDERIN.imf", QByteArray::fromHex("4001") + QByteArray::fromHex("0000000020010500409c0000").repeated(40)));
         QVERIFY(write("Hello.ice", "module Demo\n{\n    interface Hello\n    {\n        void sayHello();\n    }\n}\n"));
@@ -1860,6 +1872,19 @@ private slots:
             c = char(seed >> 24);
         }
         QVERIFY(write("backup.7z.302", part));
+        QVERIFY(write("backup.7z.daud", part));
+        // Each part of the .302 guard (laterBlocksProveMedia()), by a file
+        // only it leaves out: a first block that runs past the file's end
+        // (one block, not the whole file, is no proof); a block whose two
+        // bytes after its size aren't the first block's; blocks whose
+        // sizes aren't whole 5.1 frames of 24 bits; zeros, whose sizes are 0.
+        QVERIFY(write("cut.7z.302", QByteArray::fromHex("8ca08010") + part.left(4092)));
+        const auto block = [](const char *header, int length) {
+            return QByteArray::fromHex(header) + QByteArray(length, '\x5a');
+        };
+        QVERIFY(write("spliced.302", block("07088010", 1800) + block("07081234", 1800) + block("07088010", 1800)));
+        QVERIFY(write("odd.302", block("07088010", 1800) + block("03e88010", 1000).repeated(3)));
+        QVERIFY(write("zeros.302", QByteArray(4096, '\0')));
         // A big region file, a big slide: looked inside at any size, and
         // left out. So is a big split part whose first bytes happen to make
         // a D-Cinema block's header (a size of 36000, 80 10), but whose
@@ -1874,6 +1899,7 @@ private slots:
         QVERIFY(writeBig("Long edit.pdv", padded(QByteArray("BMDT\x01\0\0\0", 8))));
         QVERIFY(writeBig("streets.sdx", padded(QByteArray::fromHex("53445849000100000000000000000000"))));
         QVERIFY(writeBig("Movie.7z.302", QByteArray::fromHex("8ca08010") + part));
+        QVERIFY(writeBig("Movie.7z.daud", QByteArray::fromHex("8ca08010") + part));
         // Raw G.722 has no header at all. A real call that starts quiet
         // (tests/data/tone_quiet_start.722: its silence is bytes past 0x7f
         // that a code page would read as letters) is kept, and so are the
@@ -1897,9 +1923,9 @@ private slots:
         const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM_MAP.mca", "BGM01.ads", "BGM01.svs",
                                    "BGM01.vpk", "call.722", "call.msbc", "capture.sbc",
                                    "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "intro.pdv", "kick.sdx",
-                                   "LOGO.cpk", "Long call.722", "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm",
-                                   "old.psm", "orpheus.imf", "Quiet call.722",
-                                   "Recording.rec", "reel2.302", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med",
+                                   "LOGO.cpk", "Long call.722", "Long reel.daud", "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm",
+                                   "old.psm", "orpheus.imf", "Quiet call.722", "Quiet reel.daud",
+                                   "Recording.rec", "reel2.302", "reel3.302", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med",
                                    "stamped.rec", "studio.dsm", "tagged.adt", "Track01.wsd", "tune.ams", "tune.dmf", "tune.dtm",
                                    "tune.fc", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm", "tune.psm", "tune.sfx",
                                    "tune.smod", "tune.stp", "tune.stx", "tune31.sfx", "velvet.ams", "voice.way",
@@ -1914,6 +1940,7 @@ private slots:
                                  "bracket.stp", "Swatches.act", "books.rec", "data.cpk", "cube.amf",
                                  "file_contexts.fc", "pak01_dir.vpk", "r.0.0.mca", "slide.svs", "Prelude in C.musx",
                                  "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302",
+                                 "backup.7z.daud", "cut.7z.302", "spliced.302", "odd.302", "zeros.302",
                                  "backup.7z.722", "Film.mkv.722", "notes.722"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
@@ -1923,17 +1950,83 @@ private slots:
         for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
                                  "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm", "act", "adt",
                                  "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
-                                 "sdx", "302", "722"}) {
+                                 "sdx", "302", "daud", "722"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
         for (const char *name : {"st26", "pt36", "qoa", "nist", "dfpwm", "at3", "dtsma", "mod", "mp3", "smk",
                                  "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod",
                                  "usm", "lvf", "cdxl", "h261", "h263", "svag", "xvag", "genh", "g729", "aptx",
-                                 "aptxhd", "ty", "ty+", "flm", "h26l", "tun", "daud", "sfx2", "unic", "gmc",
+                                 "aptxhd", "ty", "ty+", "flm", "h26l", "tun", "sfx2", "unic", "gmc",
                                  ""})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
+    }
+
+    // Raw G.722 (.722) has no header: it is told by the low band codes
+    // its encoders never write (0 to 3, a byte's low six bits), at most one
+    // byte in 256, in its head and 31 more stretches of 1468 bytes evenly
+    // spread to its end. A split archive's part that is a raw film's or a
+    // screenshot's bytes can fit in long flat stretches; read in fewer
+    // places, about one such part in 7 was listed and played as noise.
+    // Each stretch, the threshold and which bits are the code are pinned
+    // here: a guard that reads fewer stretches, allows twice as many codes
+    // or masks other bits lets one of these files through.
+    void g722IsToldByItsCodesThroughToItsEnd()
+    {
+        QFile tone(QStringLiteral(VP_TEST_DATA_DIR "/tone_quiet_start.722"));
+        QVERIFY(tone.open(QIODevice::ReadOnly));
+        const QByteArray call = tone.readAll();
+        constexpr int stretches = 32;
+        constexpr int stretch = media::kProvedNameSniffBytes;
+        QCOMPARE(stretch, 1468);
+        const QByteArray good = call.repeated(stretches * 4096 / call.size() + 1).left(stretches * 4096);
+        const auto later = [](const QByteArray &bytes) {
+            QBuffer buffer;
+            buffer.setData(bytes);
+            return buffer.open(QIODevice::ReadOnly) && media::laterBlocksProveMedia(QStringLiteral("722"), buffer);
+        };
+        QVERIFY(media::headProvesMedia(QStringLiteral("722"), good.left(stretch)));
+        QVERIFY(later(good));
+        // Bytes as random as an archive's in one stretch alone: left out,
+        // whichever stretch it is.
+        QByteArray noise(stretch, '\0');
+        quint32 seed = 722;
+        for (char &c : noise) {
+            seed = seed * 1664525u + 1013904223u;
+            c = char(seed >> 24);
+        }
+        QVERIFY(!media::headProvesMedia(QStringLiteral("722"), QByteArray(good).replace(0, stretch, noise).left(stretch)));
+        for (int i = 1; i < stretches; ++i) {
+            QByteArray bad = good;
+            bad.replace(qsizetype(good.size()) * i / stretches, stretch, noise);
+            QCOMPARE(bad.size(), good.size());
+            QVERIFY2(!later(bad), qPrintable(QStringLiteral("random bytes in stretch %1 of %2").arg(i).arg(stretches)));
+        }
+        // A call with a code it never writes in every 320 bytes (4 or 5 in
+        // a stretch: one in 256 allows 5) is kept, as a damaged byte or two
+        // may be; one with such a code in every 160 bytes (9 or 10) is not.
+        // The codes are 3 under high band codes 1 and 3 (43, C3): a guard
+        // that took the code from other bits than the low six, or counted
+        // 0 to 2 alone, would find none.
+        const auto damaged = [&](int every) {
+            QByteArray bytes = good;
+            for (qsizetype i = every / 2, n = 0; i < bytes.size(); i += every, ++n)
+                bytes[i] = n % 2 ? '\x43' : '\xc3';
+            return bytes;
+        };
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto look = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return media::OtherAppsLook::Unread;
+            f.close();
+            return media::lookForOtherApps(f.fileName());
+        };
+        QCOMPARE(look("call.722", good), media::OtherAppsLook::NotOtherApps);
+        QCOMPARE(look("worn call.722", damaged(320)), media::OtherAppsLook::NotOtherApps);
+        QCOMPARE(look("part.722", damaged(160)), media::OtherAppsLook::OtherApps);
     }
 
     // The start of other programs' files, against the media that share
