@@ -289,7 +289,7 @@ if(WIN32)
     # dev runs.
     add_custom_command(TARGET VideoPlayer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${PROJECT_SOURCE_DIR}/packaging/third-party/THIRD-PARTY-NOTICES-windows.txt"
+                "${VP_WINDOWS_NOTICES}"
                 "$<TARGET_FILE_DIR:VideoPlayer>/THIRD-PARTY-NOTICES.txt")
 endif()
 

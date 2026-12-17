@@ -14,6 +14,11 @@ Inputs, all beside this script:
 Outputs, committed so that a review sees exactly what ships:
   THIRD-PARTY-NOTICES-macos.txt    -> Video Player.app/Contents/Resources/
   THIRD-PARTY-NOTICES-windows.txt  -> the install folder
+  THIRD-PARTY-NOTICES-windows-own-engine.txt
+                                   -> the install folder instead, when the
+                                      build takes Video Player's own libmpv
+                                      (packaging/windows/build-libmpv.sh;
+                                      cmake/Mpv.cmake picks the file)
 Both are installed as THIRD-PARTY-NOTICES.txt (cmake/Packaging.cmake), and
 the app's Help menu opens them.
 
@@ -55,12 +60,21 @@ COMMON = {
     "MPL-2.0": "Mozilla Public License, version 2.0",
 }
 
+# Platform "windows-own": the Windows install with Video Player's own libmpv
+# (packaging/windows/build-libmpv.sh) in place of shinchiro's. Its engine is
+# the components marked "windows-own" (the Mac's engine, built for Windows,
+# plus zlib and ANGLE's headers); everything else is the Windows install's.
+OWN_SCRIPT = os.path.join(REPO, "packaging", "windows", "build-libmpv.sh")
+# Component id -> variables in packaging/windows/build-libmpv.sh whose values its version must name.
+OWN_VERSION_VARS = {"own-zlib": ["ZLIB_VER"], "own-angle-headers": ["ANGLE_COMMIT"]}
+
 QT_MODULES = {
     "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network and Qt D-Bus "
              "(frameworks in Contents/Frameworks) and their plug-ins (Contents/PlugIns)",
     "windows": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG and Qt Network "
                "(Qt6*.dll) and their plug-ins (plugins folder)",
 }
+QT_MODULES["windows-own"] = QT_MODULES["windows"]
 
 INTRO = {
     "macos": f"""
@@ -117,6 +131,36 @@ Qt version.
 """,
 }
 
+INTRO["windows-own"] = f"""
+Video Player for Windows includes software written by others. This file
+lists each part, its licence and where its source code can be had (part 1),
+then the copyright notices and licence texts of each part (part 2), and the
+full texts of the licences that several parts share (part 3).
+
+The video engine is one file in the install folder, libmpv-2.dll: Video
+Player's own build of mpv, built together with FFmpeg, libplacebo, libass
+and the other libraries listed under "Video engine", by the script
+packaging/windows/build-libmpv.sh of Video Player's own source code
+(cross-compiled on Linux with llvm-mingw). mpv is built with its "gpl"
+option on (GNU General Public License, version 2 or later). The library
+also contains FreeType, used under the FreeType License, and glad code
+under the Apache License 2.0, which the GPL version 3 allows and version 2
+does not, so this library as a whole is licensed under the GNU General
+Public License, version 3 or later. FFmpeg in it is built without its GPL
+parts (LGPL 2.1 or later).
+
+Each part of the video engine is built from the exact source release or
+git commit named below, checked by its SHA-256 checksum or git commit. The
+source of every part, exactly as built, is published beside each build of
+the engine (libmpv-windows-x64-<build>-sources.tar.xz). One change is made
+to FFmpeg, described under FFmpeg below.
+
+The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
+License, version 3. Qt's libraries are included unmodified, as separate DLLs
+in the install folder, so they can be replaced with other builds of the same
+Qt version.
+"""
+
 MICROSOFT_FILES = """
 Microsoft redistributable files, included under the terms by which
 Microsoft licenses them for distribution with applications: the Visual C++
@@ -136,6 +180,9 @@ GROUP_TITLES = {
                         "sounds (TimGM6mb.sf2)"},
     "windows-files": {"windows": "Other files in the install folder"},
 }
+for _titles in GROUP_TITLES.values():
+    if "windows" in _titles:
+        _titles["windows-own"] = _titles["windows"]
 
 MIDI_INTRO = """
 MIDI music files are played by a synthesizer compiled into the app,
@@ -178,9 +225,23 @@ def load():
     return comps, qt_main, qt
 
 
+def in_platform(c, platform):
+    """Whether component c is in the install of `platform`. "windows-own" has
+    its own engine and the Windows install's other parts."""
+    if platform == "windows-own" and c.get("group") != "engine":
+        return "windows" in c["platforms"] or platform in c["platforms"]
+    return platform in c["platforms"]
+
+
+def for_platform(c, platform):
+    """c with the fields it has for `platform` (its "for" entry) in place."""
+    over = c.get("for", {}).get(platform)
+    return {**c, **over} if over else c
+
+
 def render(platform, comps, qt_main, qt_parts):
-    mine = [c for c in comps if platform in c["platforms"]]
-    parts_here = [q for q in qt_parts if platform in q["platforms"]]
+    mine = [for_platform(c, platform) for c in comps if in_platform(c, platform)]
+    parts_here = [q for q in qt_parts if in_platform(q, platform)]
     out = []
     title = f"Video Player for {'macOS' if platform == 'macos' else 'Windows'}: third-party software notices"
     out += [RULE, title, RULE, INTRO[platform].strip("\n"), "", MIDI_INTRO.strip("\n"), ""]
@@ -268,6 +329,18 @@ def check_versions(comps):
             elif m.group(1) not in by_id[cid]["version"]:
                 problems.append(f"{cid}: build-libmpv.sh has {var}={m.group(1)}, "
                                 f"components.json says {by_id[cid]['version']!r}")
+    own = read(OWN_SCRIPT)
+    for cid, names in OWN_VERSION_VARS.items():
+        if cid not in by_id:
+            problems.append(f"components.json has no entry {cid!r} (named in OWN_VERSION_VARS)")
+            continue
+        for var in names:
+            m = re.search(rf"^{var}=(\S+)", own, re.M)
+            if not m:
+                problems.append(f"packaging/windows/build-libmpv.sh has no {var}")
+            elif m.group(1) not in by_id[cid]["version"]:
+                problems.append(f"{cid}: packaging/windows/build-libmpv.sh has {var}={m.group(1)}, "
+                                f"components.json says {by_id[cid]['version']!r}")
     ps1 = read(os.path.join(REPO, "scripts", "ci", "get-libmpv-windows.ps1"))
     m = re.search(r"^\$PinnedAsset\s*=\s*'([^']+)'", ps1, re.M)
     if not m or m.group(1) != WIN_LIBMPV_ASSET:
@@ -280,8 +353,9 @@ def main():
     check = "--check" in sys.argv[1:]
     comps, qt_main, qt_parts = load()
     problems = check_versions(comps)
-    for platform in ("macos", "windows"):
-        path = os.path.join(HERE, f"THIRD-PARTY-NOTICES-{platform}.txt")
+    for platform in ("macos", "windows", "windows-own"):
+        name = "windows-own-engine" if platform == "windows-own" else platform
+        path = os.path.join(HERE, f"THIRD-PARTY-NOTICES-{name}.txt")
         text = render(platform, comps, qt_main, qt_parts)
         if check:
             if not os.path.exists(path) or read(path) != text:

@@ -305,6 +305,13 @@ if(Python3_Interpreter_FOUND)
         add_test(NAME mac_build_script_guards
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/build_macos_guards_test.py")
         set_tests_properties(mac_build_script_guards PROPERTIES TIMEOUT 60)
+        # The pins of Video Player's own Windows libmpv
+        # (packaging/windows/build-libmpv.sh, built by hand on Linux, never
+        # in CI): every pin resolves, a Mac version bump without its commit
+        # stops that script, and the getter's own-engine pin is whole.
+        add_test(NAME windows_engine_pins
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows_engine_pins_test.py")
+        set_tests_properties(windows_engine_pins PROPERTIES TIMEOUT 60)
     endif()
     # Every FAIL line of the local build summaries (build-macos.sh,
     # build-windows.ps1) carries "why:" lines from the failed step's own

@@ -7,7 +7,8 @@
     "licence": "GPL-2.0-or-later (as built: gpl option on)",
     "source": "https://github.com/mpv-player/mpv (commit 97f1d50712d2f1256a6a99a5031a91ba9804e65b)",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -26,7 +27,8 @@
     "licence": "LGPL-2.1-or-later (built without --enable-gpl)",
     "source": "https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -35,7 +37,13 @@
     "common": [
       "LGPL-2.1"
     ],
-    "note": "Built with two changes. In configure, the check for libopenmpt no longer adds \"-lstdc++\" (macOS has no such library; libopenmpt's pkg-config file names Apple's C++ library instead); packaging/macos/build-libmpv.sh makes this change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files are in Video Player's source code."
+    "note": "Built with two changes. In configure, the check for libopenmpt no longer adds \"-lstdc++\" (macOS has no such library; libopenmpt's pkg-config file names Apple's C++ library instead); packaging/macos/build-libmpv.sh makes this change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files are in Video Player's source code.",
+    "for": {
+      "windows-own": {
+        "source": "https://github.com/FFmpeg/FFmpeg (tag n8.0, commit 140fd653aed8cad774f991ba083e2d01e86420c7), the same source as https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz",
+        "note": "Built with two changes. In configure, the check for libopenmpt no longer adds \"-lstdc++\" (the compiler's C++ library is libc++, which libopenmpt's pkg-config file names instead); packaging/windows/build-libmpv.sh makes this change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files are in Video Player's source code."
+      }
+    }
   },
   {
     "id": "libplacebo",
@@ -45,13 +53,19 @@
     "licence": "LGPL-2.1-or-later",
     "source": "https://code.videolan.org/videolan/libplacebo (tag v7.387.0)",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [],
     "common": [
       "LGPL-2.1"
-    ]
+    ],
+    "for": {
+      "windows-own": {
+        "source": "https://github.com/haasn/libplacebo (tag v7.387.0), the GitHub mirror of https://code.videolan.org/videolan/libplacebo"
+      }
+    }
   },
   {
     "id": "glad",
@@ -61,7 +75,8 @@
     "licence": "MIT AND Apache-2.0",
     "source": "https://github.com/Dav1dde/glad",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -79,7 +94,8 @@
     "licence": "MIT (chosen from MIT OR Apache-2.0 OR BSL-1.0)",
     "source": "https://github.com/fastfloat/fast_float",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -95,13 +111,19 @@
     "licence": "BSD-2-Clause",
     "source": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
       "dav1d/COPYING"
     ],
-    "common": []
+    "common": [],
+    "for": {
+      "windows-own": {
+        "source": "https://github.com/videolan/dav1d (tag 1.5.1, commit 42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa)"
+      }
+    }
   },
   {
     "id": "libopenmpt",
@@ -111,13 +133,19 @@
     "licence": "BSD-3-Clause",
     "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
       "libopenmpt/LICENSE"
     ],
-    "common": []
+    "common": [],
+    "for": {
+      "windows-own": {
+        "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.10, commit dc4ddcf682763d55c33dcf6c874a3153dea7b304)"
+      }
+    }
   },
   {
     "id": "libass",
@@ -127,7 +155,8 @@
     "licence": "ISC",
     "source": "https://github.com/libass/libass/releases/download/0.17.3/libass-0.17.3.tar.xz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -143,7 +172,8 @@
     "licence": "MIT (Old MIT)",
     "source": "https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -159,7 +189,8 @@
     "licence": "FTL (FreeType License)",
     "source": "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [
@@ -169,7 +200,12 @@
       "freetype/pcf-README"
     ],
     "common": [],
-    "note": "Portions of this software are copyright (C) 2024 The FreeType Project (https://freetype.org). All rights reserved."
+    "note": "Portions of this software are copyright (C) 2024 The FreeType Project (https://freetype.org). All rights reserved.",
+    "for": {
+      "windows-own": {
+        "source": "https://github.com/freetype/freetype (tag VER-2-13-3, commit 42608f77f20749dd6ddc9e0536788eaad70ea4b5)"
+      }
+    }
   },
   {
     "id": "fribidi",
@@ -179,12 +215,47 @@
     "licence": "LGPL-2.1-or-later",
     "source": "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz",
     "platforms": [
-      "macos"
+      "macos",
+      "windows-own"
     ],
     "group": "engine",
     "texts": [],
     "common": [
       "LGPL-2.1"
+    ]
+  },
+  {
+    "id": "own-zlib",
+    "name": "zlib",
+    "what": "Compression",
+    "version": "1.3.1",
+    "licence": "Zlib",
+    "source": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-zlib/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "own-angle-headers",
+    "name": "ANGLE (EGL and KHR headers only)",
+    "what": "OpenGL ES on Direct3D headers",
+    "version": "commit b81cd400f4feb1cee6e8e8916ecd52c0abf8152a",
+    "licence": "BSD-3-Clause; Khronos headers Apache-2.0",
+    "source": "https://github.com/google/angle (commit b81cd400f4feb1cee6e8e8916ecd52c0abf8152a)",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "win-angle-headers/LICENSE"
+    ],
+    "common": [
+      "Apache-2.0"
     ]
   },
   {

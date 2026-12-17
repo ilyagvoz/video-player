@@ -136,7 +136,11 @@ Get-ChildItem $dir | Format-Table Name, Length -AutoSize | Out-String | Write-Ho
 
 # --- third-party notices --------------------------------------------------------------
 $notices = Join-Path $dir 'THIRD-PARTY-NOTICES.txt'
-$expectedNotices = Join-Path $PSScriptRoot '..\third-party\THIRD-PARTY-NOTICES-windows.txt'
+# The notices of the engine the build took (VP_LIBMPV_ENGINE=own: Video
+# Player's own libmpv, packaging/windows/LIBMPV.md; cmake/Mpv.cmake picks the
+# same file by the package).
+$noticesName = if ($env:VP_LIBMPV_ENGINE -eq 'own') { 'THIRD-PARTY-NOTICES-windows-own-engine.txt' } else { 'THIRD-PARTY-NOTICES-windows.txt' }
+$expectedNotices = Join-Path $PSScriptRoot "..\third-party\$noticesName"
 if (-not (Test-Path $notices)) { throw "no THIRD-PARTY-NOTICES.txt after install" }
 if ((Get-FileHash $notices).Hash -ne (Get-FileHash $expectedNotices).Hash) {
     throw "the installed notices differ from $expectedNotices"

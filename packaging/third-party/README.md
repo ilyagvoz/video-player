@@ -14,9 +14,10 @@ Notices** on macOS and in the right-click menu on Windows
 | `qt-attributions.json`, `texts/qt/` | The third-party code inside the shipped Qt modules, imported from Qt's own `qt_attribution.json` files by `tools/import-qt.py` |
 | `texts/<part>/` | Licence and copyright files, verbatim from each project's sources |
 | `texts/common/` | Licences that several parts share (GNU GPL 2 and 3, LGPL 2.0, 2.1 and 3, Apache 2.0, MPL 2.0), once |
-| `make-notices.py` | Writes the two notices files from the above |
+| `THIRD-PARTY-NOTICES-windows-own-engine.txt` | Installed in its place when the Windows build takes Video Player's own libmpv ([`packaging/windows/LIBMPV.md`](../windows/LIBMPV.md); `cmake/Mpv.cmake` picks the file) |
+| `make-notices.py` | Writes the notices files from the above |
 
-The two notices files are generated but committed, so a review sees exactly
+The notices files are generated but committed, so a review sees exactly
 the text that ships. Don't edit them by hand: change the inputs and run
 
 ```sh
@@ -43,6 +44,11 @@ instrument sounds (TimGM6mb, `resources/soundfonts`) are listed under group
 - **A macOS library** (`build-libmpv.sh`): update its `version` and `source`
   in `components.json`; if its licence file changed, replace the file under
   `texts/<part>/` with the new release's.
+- **Video Player's own Windows libmpv** (`packaging/windows/build-libmpv.sh`):
+  its parts are the Mac's entries marked `windows-own` (with a `for`
+  entry where its source differs), plus `own-zlib` and `own-angle-headers`;
+  a Mac version bump moves both. `--check` also compares `ZLIB_VER` and
+  `ANGLE_COMMIT` there.
 - **Windows libmpv** (`get-libmpv-windows.ps1`): update `WIN_LIBMPV_ASSET`
   and `WIN_RECIPE` in `make-notices.py`. If the new build adds or drops
   libraries, update the `win-*` entries: the set is mpv's dependencies in

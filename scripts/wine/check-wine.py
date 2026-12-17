@@ -397,9 +397,13 @@ def phase_install(a):
         "missing: " + ", ".join(missing) if missing else f"{len(need)} checked")
 
     notices = os.path.join(inst_dir, "THIRD-PARTY-NOTICES.txt")
-    expected = os.path.join(REPO, "packaging", "third-party", "THIRD-PARTY-NOTICES-windows.txt")
+    # The notices of the engine the build took (build-and-test.sh --engine
+    # own sets VP_LIBMPV_ENGINE: Video Player's own libmpv).
+    own = os.environ.get("VP_LIBMPV_ENGINE") == "own"
+    name = "THIRD-PARTY-NOTICES-windows-own-engine.txt" if own else "THIRD-PARTY-NOTICES-windows.txt"
+    expected = os.path.join(REPO, "packaging", "third-party", name)
     same = os.path.isfile(notices) and open(notices, "rb").read() == open(expected, "rb").read()
-    log(same, "installed notices are the repository's Windows notices")
+    log(same, "installed notices are the repository's Windows notices" + (" for the own engine" if own else ""))
     rc, out, _ = run(["wine", exe, "--notices-path"], timeout=60)
     found = out.strip().splitlines()[-1].strip() if out.strip() else ""
     log(rc == 0 and found.lower() == (INSTALL_DIR_WIN + r"\THIRD-PARTY-NOTICES.txt").lower(),

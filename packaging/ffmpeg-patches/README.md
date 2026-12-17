@@ -6,11 +6,14 @@ here, in name order, to FFmpeg's release source (`apply.sh`). The patches'
 hash is part of FFmpeg's recipe id there, so a new or changed patch rebuilds
 FFmpeg and libmpv on the next Mac build.
 
-**Windows doesn't get them.** Its libmpv is a ready-made package
-(shinchiro's `mpv-dev`, `scripts/ci/get-libmpv-windows.ps1`) with FFmpeg
-linked inside, so a fix here reaches Windows only if Video Player builds its
-own Windows libmpv, or once FFmpeg itself has the fix and the package is
-moved to a build with it. Linux uses the distribution's FFmpeg.
+**Windows gets them only with its own engine.** The Windows build's default
+libmpv is a ready-made package (shinchiro's `mpv-dev`,
+`scripts/ci/get-libmpv-windows.ps1`) with FFmpeg linked inside, so a fix
+here doesn't reach it. Video Player's own Windows libmpv,
+`packaging/windows/build-libmpv.sh` (built on Linux, the same FFmpeg and the
+same `apply.sh`; [LIBMPV.md](../windows/LIBMPV.md)), has them: opt-in
+(`-Engine own`) until a build of it is published. Linux uses the
+distribution's FFmpeg.
 
 | Patch | Fixes | Source |
 |---|---|---|
@@ -31,7 +34,9 @@ back. GitHub runs it on every change to these files
 ## After an FFmpeg version bump
 
 Bump `FFMPEG_VER` and `FFMPEG_SHA256` in `build-libmpv.sh`, and the tag's
-commit in `check.sh`'s `FFMPEG_TAG`. Then run `bash tests/ffmpeg-patches/check.sh`:
+commit in `check.sh`'s `FFMPEG_TAG` and in `TAG_COMMIT` of
+`packaging/windows/build-libmpv.sh` (the Windows engine stops until it has
+it). Then run `bash tests/ffmpeg-patches/check.sh`:
 
 - a patch that no longer applies stops it: refresh the patch against the new
   source;

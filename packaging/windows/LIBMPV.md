@@ -1,0 +1,89 @@
+# Video Player's own libmpv for Windows
+
+`libmpv-2.dll` is the playback engine: mpv on top of FFmpeg. By default the
+Windows build takes a ready-made one, shinchiro's `mpv-dev` package
+(`scripts/ci/get-libmpv-windows.ps1`). Its FFmpeg lacks Video Player's own
+fixes (`packaging/ffmpeg-patches`), which the Mac build has carried since
+#533: on Windows, skips ahead in big Dahua camera exports (`.dav`) land late,
+freeze or play without sound. FFmpeg itself has no such fix (its master on
+17 December 2026 doesn't), so no ready-made package can have it.
+
+`build-libmpv.sh` here builds the engine ourselves, on Linux, by the Mac's
+recipe, with the fixes. Under Wine, in the installed app, 9 test skips by
+clicks on the seek bar in a 273 MB Dahua export all landed with it, three runs
+of three: two seconds after each skip the picture was within 0.12 s of where
+it should be, the sound with it. With shinchiro's engine in the same app the
+picture was 0.8 s behind on average (up to 2 s), and in one run 2 of the 9
+skips played without sound; driven through bare libmpv, 7 of 9 went wrong.
+
+## What it builds
+
+One self-contained `libmpv-2.dll` for 64-bit Windows 10 and 11 (it needs
+only Windows' own DLLs and the Universal C runtime), shaped like shinchiro's
+package so the build takes either: `libmpv-2.dll`, `libmpv.dll.a` (MinGW),
+`mpv.def` (MSVC's `lib.exe` makes `mpv.lib` from it), `include/mpv/`, plus
+`VIDEO-PLAYER-ENGINE.txt` (what is inside) and `licenses/`.
+
+| Part | Version | Licence |
+|---|---|---|
+| mpv | the Mac's commit (0.42.0-248-g97f1d5071), `gpl` option on | GPL-2.0-or-later |
+| FFmpeg | 8.0 with Video Player's patches, no `--enable-gpl`; d3d11va and dxva2 hardware decoding | LGPL-2.1-or-later |
+| libplacebo | 7.387.0, OpenGL only (with glad: MIT and Apache-2.0; fast_float: MIT) | LGPL-2.1-or-later |
+| dav1d (AV1) | 1.5.1 | BSD-2-Clause |
+| libopenmpt (tracker music) | 0.8.10 | BSD-3-Clause |
+| libass, HarfBuzz, FreeType, FriBidi (subtitles) | 0.17.3, 10.4.0, 2.13.3, 1.0.16 | ISC, MIT, FTL, LGPL-2.1-or-later |
+| zlib | 1.3.1 | Zlib |
+| ANGLE | EGL and KHR headers only | BSD-3-Clause, Apache-2.0 |
+
+As on the Mac, the glad code under Apache 2.0 makes the DLL as a whole GPL
+version 3 or later. The C++ runtime (libc++) and winpthreads of llvm-mingw
+are linked in, as in shinchiro's DLL. The app's third-party notices for an
+install with this engine are
+`packaging/third-party/THIRD-PARTY-NOTICES-windows-own-engine.txt`
+(`make-notices.py`, platform `windows-own`); CMake installs them in place of
+the shinchiro ones when the package has `VIDEO-PLAYER-ENGINE.txt`
+(`cmake/Mpv.cmake`). FFmpeg's and mpv's licences ask for the source beside
+the binary: the build writes `<package>-sources.tar.xz`, every source as
+built plus this recipe, which goes wherever the package goes.
+
+Compared with shinchiro's engine it leaves out about 20 rare decoders and 17
+rare formats (DVD folders, JPEG XL, AVS2/AVS3 broadcast video and others
+that came into FFmpeg after 8.0 or need extra libraries); none is among the
+app's test clips. It is 40 MB instead of 123 MB (12 MB packed instead of 32).
+
+## Pins
+
+Every source is pinned. The versions are the Mac's (`packaging/macos/build-libmpv.sh`),
+read from its script, so the two can't drift; `build-libmpv.sh` holds the
+commit of each version's release tag (sources from the projects' GitHub
+repositories) or uses the Mac's SHA-256 for the same release file. If the
+Mac moves a version, the Windows build stops until that version's commit is
+added to `TAG_COMMIT`. The compiler is the Wine check's llvm-mingw
+(`scripts/wine/build-and-test.sh`). The build is reproducible: the same
+sources give the same package, byte for byte, in any folder.
+
+## Building it
+
+On Linux x86-64 (Ubuntu 24.04), with meson, ninja, nasm, pkgconf, perl,
+python3, git, make, curl, xz, 7z and patch:
+
+```sh
+packaging/windows/build-libmpv.sh --out /tmp/libmpv-win
+```
+
+About 10 minutes on 4 cores. Not in GitHub Actions: that is twice the
+owner's 5-minute limit for a workflow run.
+
+## Using it
+
+Opt-in, until a build of it is published as a download. The default stays
+shinchiro's.
+
+- PC build: `build-windows.ps1 -Engine own -EngineArchive <package>.7z -EngineSha256 <its SHA-256>`
+  (or `get-libmpv-windows.ps1 -Engine own -Archive ... -Sha256 ...`).
+- Wine check: `scripts/wine/build-and-test.sh --engine own --engine-archive <package>.7z --engine-sha256 <its SHA-256>`.
+
+Once a package is published (a release download), its file name, address
+and SHA-256 go in `get-libmpv-windows.ps1`: `$OwnAsset`, `$OwnUrl` and
+`$OwnSha256`, all three together. Then `-Engine own` (and `--engine own`)
+needs nothing more. Making it the default is a later, separate change.
