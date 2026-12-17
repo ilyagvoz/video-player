@@ -137,6 +137,7 @@ ControlBar::ControlBar(QWidget *parent)
             emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
         m_seekDragged = false;
     });
+    connect(m_seek, &SeekSlider::wheelSteps, this, &ControlBar::seekStepsRequested);
     connect(m_seek, &QSlider::actionTriggered, this, [this](int action) {
         // A click beside the handle (SeekSlider moves it there first), a key
         // on the focused bar (Home, End, Page Up, Page Down), or a screen
@@ -336,7 +337,21 @@ void ControlBar::setPosition(double seconds)
         return;   // the user is scrubbing: don't fight the pointer
     m_position = std::isfinite(seconds) && seconds > 0 ? seconds : 0.0;
     const QSignalBlocker block(m_seek);
-    m_seek->setValue(int(std::min(m_position * 1000.0, 2.0e9)));
+    // At the end, all of the bar: mpv's last frame starts short of the
+    // length, by as much as a frame lasts (a tenth of a 0.4-s sound's bar).
+    m_seek->setValue(m_atEnd ? m_seek->maximum() : int(std::min(m_position * 1000.0, 2.0e9)));
+    updateTime();
+}
+
+void ControlBar::setAtEnd(bool atEnd)
+{
+    if (atEnd == m_atEnd)
+        return;
+    m_atEnd = atEnd;
+    if (!m_seek->isSliderDown()) {
+        const QSignalBlocker block(m_seek);
+        m_seek->setValue(m_atEnd ? m_seek->maximum() : int(std::min(m_position * 1000.0, 2.0e9)));
+    }
     updateTime();
 }
 
@@ -1011,8 +1026,15 @@ void ControlBar::updateTime()
     // Unknown, in a file that can't be seeked in: a length of 0 (raw video
     // streams, RealAudio), and the time played where the clock stands still.
     const QString unknown = QStringLiteral("\u2013:\u2013\u2013");
-    const QString played = m_clockRuns ? formatTime(m_position) : unknown;
-    const QString length = (!m_seekable && m_duration <= 0) ? unknown : formatTime(m_duration);
+    // A length under a second reads as one: "0:00" said there was nothing.
+    const double shownLength = m_duration > 0 && m_duration < 1 ? 1.0 : m_duration;
+    // Whole seconds played, never more than the length shows; at the end
+    // (setAtEnd()), all of it: "3:00 / 3:00", not "2:59 / 3:00".
+    const double shownPlayed = m_atEnd && shownLength > 0 ? shownLength
+                               : shownLength > 0      ? std::min(m_position, shownLength)
+                                                      : m_position;
+    const QString played = m_clockRuns ? formatTime(shownPlayed) : unknown;
+    const QString length = (!m_seekable && m_duration <= 0) ? unknown : formatTime(shownLength);
     m_time->setText(played + QStringLiteral(" / ") + length);
     // For a screen reader, words in place of the "–:––" of an unknown time.
     if (!m_clockRuns)

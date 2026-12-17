@@ -2,16 +2,20 @@
 
 #include "ui/JumpSlider.h"
 
+class QLabel;
+
 /// The seek bar: a horizontal slider over the file's length, in milliseconds.
 ///
 /// A click jumps straight to the clicked time (JumpSlider, which keeps the
-/// handle for dragging), hovering shows the time under the pointer, and the
-/// mouse wheel is left to the window (JumpSlider: it changes the volume).
+/// handle for dragging), and hovering or dragging shows the time under the
+/// pointer in a tip above the bar, clear of the time and the name below it.
+/// The mouse wheel over it moves through the file: wheelSteps().
 class SeekSlider : public JumpSlider
 {
     Q_OBJECT
 public:
     explicit SeekSlider(QWidget *parent = nullptr);
+    ~SeekSlider() override;
 
     /// False for a file that can't be seeked in: the bar still shows how far
     /// playback is (its played part in grey, no handle), but a click or a
@@ -25,11 +29,30 @@ public:
     void setSpokenTime(const QString &text) { m_spokenTime = text; }
     QString spokenTime() const { return m_spokenTime; }
 
+    /// The time tip shown while the pointer is over the bar (null until it
+    /// first shows).
+    QLabel *timeTip() const { return m_tip; }
+
+signals:
+    /// The wheel over the bar: this many steps forward (back if negative),
+    /// each one as far as a press of Right (Left).
+    void wheelSteps(int steps);
+
 protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private:
+    /// Shows `text` in the tip above the bar, its middle at the global `x`.
+    void showTip(const QString &text, int x);
+    void hideTip();
+
     bool m_seekable = true;
     QString m_spokenTime;
+    QLabel *m_tip = nullptr;
+    int m_wheelAccum = 0;   // wheel movement short of a whole step, in 1/8 degrees
 };

@@ -334,13 +334,55 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   also beside heavy CPU load, and within 1.35 s with mpv reading 150 MB of
   the file before it plays (`tst_player`
   `rawMotionJpegSeekWaitForTheFirstPictureEnds`).
+- **Raw MPEG-1 and MPEG-2 video** (.m1v, .m2v, .mpv: pictures one after
+  another with no container, FFmpeg's "mpegvideo", as DVD and broadcast
+  tools write them) says no length and has no times. FFmpeg times the
+  pictures as it reads them and seeks by reading on to the place, but
+  mpv's length is how far it has read, a second or so ahead of playback,
+  and a seek was cut to it: in a 30 s film Right went 1.7 s, not 5, and
+  Left didn't land where asked either (mpv 0.41 with FFmpeg 8.0); with
+  mpv 0.37 and FFmpeg 6.1 the length read 1.08 s more than the place
+  played, and three presses of Right in four did nothing at all. The player counts the pictures in the
+  background (`medialength::countMpegVideo`) the way FFmpeg times them:
+  its parser makes a packet of each picture, or of a field and the
+  picture after it, and gives each packet one frame, or more where its
+  first picture's coding extension repeats a field (3:2 pulldown) or a
+  frame, at the rate the last sequence header (and its extension) states.
+  This was checked against FFmpeg 6.1 and 8.0's own packet times on films
+  at 23.976, 25, 29.97, 50 and 120 a second, MPEG-1 and MPEG-2, with B
+  pictures, joined at three rates, cut off mid-picture, and with pulldown
+  flags, repeated frames and field pictures set in their headers; FFmpeg
+  9.1's parser and timing code read the same as 8.0's. (Right after a rate
+  changes, FFmpeg itself can time one group of pictures at the old rate,
+  as it ends its first look at the file: 7 ms in a joined test film.)
+  At a file's end it does as FFmpeg does too: bytes after the sequence
+  end code, like zeros a tool padded the file with, are one more picture's
+  time, and a sequence header cut off by the end is no header.
+  About 0.4 s a GB from the disk cache. Until the count is in, the length
+  is estimated from the rate mpv reads the file at, and seeks aren't cut
+  to it. A 30 s film now shows 30 s, and Right and Left go 5 s each way
+  (`tst_seek` `rawMpegVideoKeysSkipFiveSeconds`, `tst_player`
+  `rawMpegVideoShowsItsLengthAndSkips`).
+- **Other raw video streams FFmpeg seeks in** (MPEG-4 Part 2 as .m4v,
+  H.261, H.263, AV1 as .obu) have the same length, how far mpv has read.
+  They aren't counted: their length is estimated from the rate mpv reads
+  them at (mpv's count of the bytes it holds ahead includes its own
+  bookkeeping, so a film of very small pictures comes out short: 4 s for
+  a 10 s, 35 KB one), it grows if playback or a seek passes it, a later
+  measure doesn't make it shorter than the farthest place reached, and
+  seeks aren't cut to it (`tst_player` `rawMpeg4VideoSkipsPastWhatIsRead`).
+  Paused at an estimated end, Play plays on rather than starting the film
+  over. With no size or rate to estimate by, the length shown is
+  mpv's, still not one a seek is cut to.
+  Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
+  Raw H.264, HEVC and Dirac can't be seeked in (below).
 
 Each of these counts reads about the whole file, which on a slow drive (a
 network share, an old USB stick) takes as long as the drive takes to read
 it: at 10 MB/s, 14 s for a 2-hour MP3, 37 s for a 390 MB AVI, 10 s for a
 96 MB RealAudio file. The app's exit waits for a count still running, so
 each one stops when the player closes or the next file starts: it asks at
-every frame, chunk, packet or picture, every 64 KB across damage in an
+every frame, chunk, packet, picture or MPEG video start code, every 64 KB across damage in an
 MP3 and every 2 MB across a stretch with no picture in Motion JPEG. On
 such a drive the app then quits within half a second during any of them
 (it waited 6-34 s for these three before). `tst_player`'s

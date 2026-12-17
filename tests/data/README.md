@@ -252,6 +252,13 @@ ffmpeg -i tone.mp3 -i cover_sq.png -map 0 -map 1 -c copy -id3v2_version 3 \
 ffmpeg -i tone.m4a -i cover_43.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.m4a
 ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.flac
 
+# Raw MPEG-2 video, 1 s (tst_player and tst_seek join 30 copies into a
+# 30 s film), and raw MPEG-4 Part 2, 10 s: both say no length, and mpv's is
+# how far it has read (MediaLength.h, countMpegVideo(), rawWithNoLength())
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
+       -c:v mpeg2video -q:v 20 -g 25 -f mpeg2video mpeg2_160x90_1s.m2v
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=10" \
+       -c:v mpeg4 -q:v 31 -g 10 -f m4v mpeg4_160x90_10s.m4v
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
@@ -403,6 +410,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | avchd_160x90.mts | An AVCHD camcorder's clip as it is saved: MPEG-TS in 192-byte packets (a 4-byte time before each 0x47 sync byte), H.264 160x90 and AC-3 stereo, 1 s (24 KB). tst_playlist: a real clip under the .mts name that TypeScript's module sources share. `ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1" -c:v libx264 -preset veryslow -crf 45 -g 25 -pix_fmt yuv420p -c:a ac3 -b:a 64k -ac 2 -shortest -mpegts_m2ts_mode 1 -f mpegts -fflags +bitexact avchd_160x90.mts` |
 | film_vivo_8s.viv | a Vivo film, H.263 128x96 at 15 fps + G.723.1 sound with no times, 8 s: FFmpeg can't seek in it, and held to its sound it played slow; read through the app's stream that can't seek, with its pictures on their own clock (tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed, vivoFilmPlaysAsSoundAlone) |
 | nullsoft_6s.nsv | Nullsoft video (Winamp, SHOUTcast TV), VP8 160x90 at 25 fps + MP3 mono, 6 s, with an empty table of contents as a stream recorder leaves it: FFmpeg's own seek lands far off; read straight through, skips land (tst_player nullsoftFilmSkipsLand). Written by make_nullsoft_nsv.py, about 54 KB |
+| mpeg2_160x90_1s.m2v | raw MPEG-2 video (no container, no times), 160x90 at 25 pictures a second, 1 s, about 13 KB: joined 30 times over into a 30 s film, it shows 30 s once its pictures are counted, and Right and Left go 5 s each (tst_player rawMpegVideoShowsItsLengthAndSkips, tst_seek rawMpegVideoKeysSkipFiveSeconds); a count stops when the player closes (lengthScanStopsWithThePlayer) |
+| mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawMpeg4VideoSkipsPastWhatIsRead) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
 | noise_ra288_v4.ra | RealAudio's old format (".ra" 0xfd, version 4) with 28.8 sound, 5.76 s of hiss: its clock runs and its length shows, but it can't be seeked in; Play after its end plays it again (tst_player, tst_window). Made from nothing by make_noise_ra288.py, so no licence is owed. About 11 KB |
 | tone_ra144.ra, tone_ra144_piped.ra | RealAudio 14.4 sound alone in RealMedia, as FFmpeg writes it, 6 s: no length in its header, or (written to a pipe) an hour. Read with its times put right, it seeks and shows 6 s (tst_player) |

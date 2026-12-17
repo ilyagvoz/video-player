@@ -41,6 +41,7 @@
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QSurfaceFormat>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 
@@ -1106,6 +1107,48 @@ private slots:
         if (!m_active)
             VP_SKIP(kNotActive);
         tapsLandExactly(50, {5, 5, -5, 5, -5, -5, 5, 5}, 300);
+    }
+
+    // A raw MPEG-2 film (.m2v, .m1v: pictures with no container) states no
+    // length, and mpv's is how far it has read, a second or so ahead: the
+    // bar ended there, and a press of Right was cut to it (in a 30 s film,
+    // 1.7 s on instead of 5). Its pictures are counted now: the bar spans
+    // all 30 s, and Right and Left go 5 s each, the bar with the picture.
+    // 30 s: a 1 s film 30 times over, as films joined end to end.
+    void rawMpegVideoKeysSkipFiveSeconds()
+    {
+        if (m_measureOnly)
+            VP_SKIP("measuring");
+        closeFile();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile second(kData + QStringLiteral("/mpeg2_160x90_1s.m2v"));
+        QVERIFY(second.open(QIODevice::ReadOnly));
+        const QString path = dir.filePath(QStringLiteral("film.m2v"));
+        {
+            QFile film(path);
+            QVERIFY(film.open(QIODevice::WriteOnly));
+            QVERIFY(film.write(second.readAll().repeated(30)) > 0);
+        }
+        QVERIFY(openFile(path));
+        if (!m_active)
+            VP_SKIP(kNotActive);
+        // The count of its pictures takes a few ms, more on a busy machine:
+        // wait for it, but don't fail here, so the keys show what's wrong.
+        (void)QTest::qWaitFor([this] { return std::abs(m_window->player()->duration() - 30.0) < 0.001; }, 5000);
+        const Result right = keyPresses(QStringLiteral("Right (5 s), raw MPEG-2"), Qt::Key_Right, {}, 5, 2, 2, true);
+        report(right);
+        QCOMPARE(right.timeouts, 0);
+        QVERIFY2(std::abs(right.landErr) < 0.2, "5 s is 5 s");
+        QVERIFY2(right.barErr < 0.3, "the bar shows where the picture is");
+        const Result left = keyPresses(QStringLiteral("Left (5 s), raw MPEG-2"), Qt::Key_Left, {}, -5, 25, 2, true);
+        report(left);
+        QCOMPARE(left.timeouts, 0);
+        QVERIFY2(std::abs(left.landErr) < 0.2, "5 s back is 5 s");
+        QVERIFY2(left.barErr < 0.3, "the bar shows where the picture is");
+        QVERIFY2(std::abs(m_window->player()->duration() - 30.0) < 0.001,
+                 qPrintable(QString::number(m_window->player()->duration())));
+        QCOMPARE(m_bar->maximum(), 30000);
     }
 
     // Two quick taps leave an exact seek waiting behind a keyframe seek's

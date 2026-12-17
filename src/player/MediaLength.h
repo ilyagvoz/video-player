@@ -161,9 +161,33 @@ std::optional<double> countMotionJpeg(const QString &path, const std::function<b
 /// slow drive the 256 reads can take seconds.
 std::optional<double> estimateMotionJpeg(const QString &path, const std::function<bool()> &goOn = {});
 
-/// For tests: each count of a file's length (countMotionJpeg(),
+/// The length of a raw MPEG-1 or MPEG-2 video stream (.m1v, .m2v, .mpv:
+/// pictures one after another with no container, FFmpeg's "mpegvideo"),
+/// in seconds, as FFmpeg times its pictures (see the count). The stream
+/// says no length of its own, and mpv's is how far it has read, a second
+/// or so as it starts, so a skip past that was cut short. Counted: the
+/// whole file is read, which takes about 0.4 s a GB from the disk cache,
+/// as long as the disk takes to read it otherwise. Asks `goOn` at every
+/// start code (a picture's, a slice's, a header's) and every 64 KB read
+/// between them, and stops (nothing) when it says no. Call it off the GUI thread. Nothing if `path` doesn't
+/// start with a sequence header (within its first 64 KB), or states a
+/// frame rate FFmpeg doesn't know, or is only in the cloud.
+std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn = {});
+
+/// True for FFmpeg's raw video streams (mpv's file-format) that state no
+/// length and have no times of their own, but that FFmpeg seeks in by
+/// timing their pictures as it reads them: MPEG-4 Part 2 ("m4v"), H.261,
+/// H.263 and AV1 as OBUs ("obu"). mpv's length is then how far it has read,
+/// a second or so ahead of playback (mpv 0.37 and 0.41), so a seek cut to
+/// it fell short: the player estimates it from the bitrate instead
+/// (MpvPlayer). Raw MPEG-1/2 video ("mpegvideo") is counted
+/// (countMpegVideo()), raw Motion JPEG too (countMotionJpeg()); raw H.264,
+/// HEVC and Dirac can't be seeked in (seekingFor()).
+bool rawWithNoLength(const QString &format);
+
+/// For tests: each count of a file's length (countMotionJpeg(), countMpegVideo(),
 /// scanMpegAudio(), scanAvi(), scanCutShort(), ra144fix::soundSeconds()) waits this long
-/// at each step (a picture, a frame, a chunk, a packet), so a small file
+/// at each step (a picture, a frame, a chunk, a packet, a start code), so a small file
 /// counts as slowly as a big one on a slow drive. 0, the default, waits
 /// not at all.
 void setScanPauseForTests(int microseconds);
