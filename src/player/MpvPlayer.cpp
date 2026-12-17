@@ -1590,14 +1590,18 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     // end, and the file is counted again (rawVideoGrew()). Nor is where it
     // lands the end, if the count of what is written now comes first and
     // falls short of it (endSeek()): the recording goes on.
-    // So too in one seen to grow before (m_rawGrows), that has not grown
-    // again since its last count: mpv waits at the written edge for more,
-    // as a recording goes on. The window's Right is a keyframe seek and
-    // then an exact one to the same place: the count of what was written
-    // came between them, and the exact one, past it, was cut to it, then
-    // held there as the end; Play started the film again from 0:00.
+    // So too a seek asked for while one into the growing file still runs
+    // (mpv waiting at the written edge for more of it), with nothing more
+    // written since that count: the window's Right is a keyframe seek and
+    // then an exact one to the same place, and the count of what was
+    // written came between them. The exact one was cut to the count, then
+    // held there as the end, and Play started the film again from 0:00.
+    // Past the count of a file that hasn't grown, with no such seek
+    // running, a seek is cut to it as before: a recording that has
+    // stopped ends there (and Play, if more has been written by then,
+    // plays on: MainWindow::togglePlayPause(), lengthGrew()).
     m_seekIntoGrowingRaw = m_duration > 0 && seconds > m_duration && (m_rawVideoCounted || m_rawRecounting)
-                           && (rawVideoGrew() || m_rawGrows);
+                           && (rawVideoGrew() || (m_seekIntoGrowingRaw && m_seeking));
     if (m_seekIntoGrowingRaw)
         m_durationEstimated = true;   // not cut to the count (below)
     if (!m_seekSupport.canSeek) {
@@ -3200,7 +3204,6 @@ bool MpvPlayer::rawVideoGrew()
     qInfo("mpv: raw video grew from %lld to %lld bytes since its pictures were counted: counted again",
           static_cast<long long>(m_rawCountedBytes), static_cast<long long>(bytes));
     m_rawVideoCounted = false;
-    m_rawGrows = true;
     m_durationEstimated = true;
     m_estimatePassed = std::max(m_estimatePassed, m_position);
     m_rawRecounting = true;
@@ -4323,7 +4326,6 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_rawCountMs = 0;
         m_rawCountEnded.invalidate();
         m_seekIntoGrowingRaw = false;
-        m_rawGrows = false;
         // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
         // as mpv says it is how far it has read (1 s or so at the start).
         // None until its pictures are counted (countFramesIfNeeded()); its

@@ -9919,11 +9919,13 @@ private slots:
         QTest::addColumn<QString>("how");
         QTest::newRow("counted before the skip lands") << QStringLiteral("before");
         QTest::newRow("counted after the skip lands") << QStringLiteral("after");
-        // Counted again to the written edge first (a skip short of it),
-        // then a skip past it with nothing more written yet: the file is
-        // known to grow, so the skip isn't cut to the count, nor held at
-        // it (m_rawGrows). Before, it was cut to 21 s and held there.
-        QTest::newRow("counted to the written edge, then skipped past it") << QStringLiteral("edge");
+        // The same place asked for again while mpv still waits there for
+        // more of the file, once the count of what was written is in, as
+        // the window's Right does (a keyframe seek, then an exact one):
+        // still not cut to the count, nor held at it. Before, it was cut
+        // to 21 s and held there, in either order of the count and mpv's
+        // first report of the place.
+        QTest::newRow("asked for again while it waits for more") << QStringLiteral("again");
         // A skip past the count, then one further while the file is counted
         // again, as two presses of Right at once. The count comes in before
         // mpv says where the second goes, or after: seekTo()'s "or counted
@@ -9993,13 +9995,6 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY(player.isLengthEstimated());   // landed before the count
         } else {
-            if (how == QLatin1String("edge")) {
-                player.seekTo(*writtenSeconds - 1, true);   // past the count of 15 s: all 21 s counted
-                QTRY_VERIFY2_WITH_TIMEOUT(!player.isSeeking() && !player.isLengthEstimated()
-                                              && std::abs(player.duration() - *writtenSeconds) < 0.001,
-                                          qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
-                QVERIFY(endAt.isEmpty());
-            }
             if (how == QLatin1String("twice")) {
                 // Counted again from here, all 21 s written; the second
                 // skip is asked for before that count is in, as two
@@ -10010,7 +10005,14 @@ private slots:
             // The count is quick; mpv waits for more of the file at its end,
             // written 0.8 s later, as a recording goes on.
             player.seekTo(target, true);
-            QTimer::singleShot(800, &player, [&] { QVERIFY(append(3)); });
+            QTimer::singleShot(how == QLatin1String("again") ? 2000 : 800, &player, [&] { QVERIFY(append(3)); });
+            if (how == QLatin1String("again")) {
+                // The count of the 21 s written is in by now (a few ms); the
+                // skip still waits for the rest, written at 2 s.
+                QTest::qWait(600);
+                QVERIFY(player.isSeeking());
+                player.seekTo(target, true);
+            }
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         }
         // Not the end, held there.

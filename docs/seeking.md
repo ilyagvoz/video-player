@@ -430,11 +430,11 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   length an estimate, not a counted length that the place stands at,
   which the window would take for the end (`MainWindow::heldAtEnd()`:
   paused, the last file, within a quarter second of a length that counts
-  as final), and the file is counted again once it has grown. A file seen
-  to grow once is a recording: a seek past its count is neither cut to
-  it nor held there, also before more of it has been written (the
-  window's Right is a keyframe seek and then an exact one, and the count
-  came between them). Paused at a recording's written edge with a counted
+  as final), and the file is counted again once it has grown. A seek
+  asked for while one into the grown file still runs (mpv waiting there
+  for more of it) isn't cut to the count either: the window's Right is a
+  keyframe seek and then an exact one, and the count came between them.
+  Paused at a recording's written edge with a counted
   length, Play first looks at the file's size: grown, mpv reads on from
   there into what came since, and plays on (it had met the old end)
   (`tst_window` `pausedSkipPastARecordingsWrittenPartPlaysOn`,

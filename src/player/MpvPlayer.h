@@ -955,7 +955,6 @@ private:
     qint64 m_rawCountMs = 0;          // ... how long the last count took
     QElapsedTimer m_rawCountEnded;    // ... since it ended (rawVideoGrew() paces the next)
     bool m_seekIntoGrowingRaw = false;   // the last seek asked for went past it, in a file grown since (seekTo())
-    bool m_rawGrows = false;          // ... it has grown since a count, once at least: a recording
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;
