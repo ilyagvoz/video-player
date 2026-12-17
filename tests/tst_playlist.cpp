@@ -2332,6 +2332,115 @@ private slots:
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
     }
 
+    // The eighteenth group (17 December 2026): MPEG program streams, MP4,
+    // ASF, AVI and FLV under the names VLC (.mpeg1, .mpeg2, .mpeg4, .ps),
+    // Media Player Classic (.mpv4, .hdmov, .wmp), SMPlayer (.vfw) and
+    // freedesktop.org's MIME database (.fxm) give them; MPEG audio and M4A
+    // under the Apache web server's names (.mp2a, .m3a, .mp4a). PostScript
+    // is .ps too, and Windows Media Photo's pictures .wmp: a folder lists a
+    // .ps only where an MPEG pack header starts it, and a .wmp only where
+    // ASF's header object's GUID does; picked by hand, each is still tried.
+    void eighteenthGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"clip.mpeg1", "clip.MPEG2", "clip.mpeg4", "clip.ps", "Clip.PS", "clip.mpv4",
+                                 "clip.hdmov", "clip.wmp", "clip.vfw", "clip.fxm"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"song.mp2a", "Song.M3A", "song.mp4a"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const QByteArray asf("\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
+        // MPEG-2's pack header ('01' after the start code) and MPEG-1's ('0010').
+        const QByteArray pack2("\x00\x00\x01\xba\x44\x00\x04\x00\x04\x01", 10);
+        const QByteArray pack1("\x00\x00\x01\xba\x21\x00\x01\x00\x01\x80", 10);
+        const QByteArray page("%!PS-Adobe-3.0\n%%Pages: 1\n%%EndComments\n72 720 moveto (Hi) show showpage\n");
+        const QByteArray eps = QByteArray("\xc5\xd0\xd3\xc6\x1e\x00\x00\x00", 8) + QByteArray(200, '\0');
+        const QByteArray photo = QByteArray("II\xbc\x01\x08\x00\x00\x00", 8) + QByteArray(400, '\0');
+        QVERIFY(write("dvd.ps", pack2 + QByteArray(2048, '\x11')));
+        QVERIFY(write("vcd.ps", pack1 + QByteArray(2048, '\x11')));
+        QVERIFY(write("talk.wmp", asf + QByteArray(2048, '\x11')));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("clip.mpeg1", pack1 + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mpeg2", pack2 + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mpeg4", QByteArray("\0\0\0\x18" "ftypisom", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mpv4", QByteArray("\0\0\0\x18" "ftypisom", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.hdmov", QByteArray("\0\0\0\x18" "ftypisom", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.vfw", QByteArray("RIFF\0\x10\0\0AVI LIST", 16) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.fxm", QByteArray("FLV\x01\x05\0\0\0\x09", 9) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.mp2a", QByteArray("\xff\xfd\x94\x00", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.m3a", QByteArray("\xff\xfb\x90\x64", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.mp4a", QByteArray("\0\0\0\x18" "ftypM4A ", 12) + QByteArray(2048, '\x11')));
+        // Pages, pictures, and a pack header a byte out of place, with the
+        // wrong marker bits after it, or cut short; ASF's GUID cut short.
+        QVERIFY(write("Poster.ps", page));
+        QVERIFY(write("Logo.ps", eps));
+        QVERIFY(write("Snapshot.wmp", photo));
+        QVERIFY(write("Shifted.ps", QByteArray(1, '\0') + pack2 + QByteArray(2048, '\x11')));
+        QVERIFY(write("Marker.ps", QByteArray("\x00\x00\x01\xba\x80", 5) + QByteArray(2048, '\x11')));
+        QVERIFY(write("Cut.ps", pack2.left(4)));
+        QVERIFY(write("Cut.wmp", asf.left(15)));
+        const QStringList media = {"clip.fxm",  "clip.hdmov", "clip.mpeg1", "clip.mpeg2", "clip.mpeg4",
+                                   "clip.mpv4", "clip.vfw",   "dvd.ps",     "song.m3a",   "song.mp2a",
+                                   "song.mp4a", "talk.wmp",   "vcd.ps"};
+        // Which files, not their order (the biggest first, tested above).
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"Poster.ps", "Logo.ps", "Snapshot.wmp", "Shifted.ps", "Marker.ps", "Cut.ps", "Cut.wmp"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and the heads: each byte of the start code and of
+        // the GUID pinned, and the marker bits after the start code.
+        QVERIFY(media::isProvedByItsHead(QStringLiteral("ps")));
+        QVERIFY(media::isProvedByItsHead(QStringLiteral("wmp")));
+        QVERIFY(media::headProvesMedia(QStringLiteral("ps"), pack2));
+        QVERIFY(media::headProvesMedia(QStringLiteral("ps"), pack1));
+        QVERIFY(media::headProvesMedia(QStringLiteral("wmp"), asf));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ps"), {}));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ps"), page));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ps"), eps));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ps"), pack2.left(4)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("wmp"), {}));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("wmp"), photo));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("wmp"), pack2));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ps"), asf));
+        for (int i = 0; i < 4; ++i) {
+            QByteArray changed = pack2;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("ps"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char marker : {'\x00', '\x10', '\x30', '\x80', '\xc0'}) {
+            QByteArray changed = pack2;
+            changed[4] = marker;
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("ps"), changed), qPrintable(QString::number(uchar(marker))));
+        }
+        for (int i = 0; i < asf.size(); ++i) {
+            QByteArray changed = asf;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("wmp"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char *name : {"mpeg1", "mpeg2", "mpeg4", "mpv4", "hdmov", "vfw", "fxm", "mp2a", "m3a", "mp4a"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly
