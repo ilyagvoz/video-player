@@ -546,6 +546,15 @@ private:
     /// (demuxer-max-bytes), short of the file's end.
     bool readsNoFurther(const QVariantMap &cache) const;
     void countFramesIfNeeded(const QString &format);
+    /// Raw video's pictures counted (medialength::countRawVideo()), on a
+    /// counting thread: as it opens (countFramesIfNeeded()), and again once
+    /// the file has grown (rawVideoGrew()). The length is then that count.
+    static void countRawVideoLength(QPointer<MpvPlayer> self, const QString &path, const QString &format,
+                                    quint64 generation, std::shared_ptr<std::atomic<quint64>> live);
+    /// Whether a raw video whose pictures were counted is bigger now than
+    /// then (a recording still being written): its length is an estimate
+    /// again, until it is counted again. True while that count runs.
+    bool rawVideoGrew();
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
     /// the background.
@@ -930,6 +939,10 @@ private:
     bool m_motionJpegCounted = true;
     double m_durationOverride = -1;  // < 0: none, mpv's duration stands
     bool m_dictationCounted = false;  // m_durationOverride is a dictation's frames (countDictationLength())
+    bool m_rawVideoCounted = false;   // m_durationOverride is raw video's pictures counted (countRawVideoLength())
+    qint64 m_rawCountedBytes = 0;     // ... the file's size as they were counted
+    bool m_rawRecounting = false;     // ... counted again, as the file grew (rawVideoGrew())
+    QString m_rawVideoFormat;         // ... its format, as FFmpeg names it
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;

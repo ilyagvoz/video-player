@@ -413,6 +413,14 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   mpv's, still not one a seek is cut to. A count that can't be made (no
   clock in an MPEG-4 stream, MPEG-4's studio profile, a rate FFmpeg times
   nothing at) leaves the estimate.
+  A recording still being written as it opened, in any of these and in
+  raw MPEG-1/2: a seek past the counted length, or playback passing it,
+  looks at the file's size, and if it has grown since the count, the
+  length is an estimate again (the seek goes as far as asked, into what
+  came since, and playback makes it longer) until the file is counted
+  again (`tst_player` `rawVideoGrowsWithItsFile`). mpv, once it has seen
+  the file grow, waits a few seconds at its end for more of it ("File is
+  apparently being appended to").
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 

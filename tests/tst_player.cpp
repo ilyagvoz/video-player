@@ -9345,6 +9345,101 @@ private slots:
         QVERIFY2(std::abs(player.duration() - seconds) < 0.001, qPrintable(QString::number(player.duration(), 'f', 4)));
     }
 
+    // A raw video film still being written (a recording) as it opened: its
+    // pictures counted then are short of it once it has grown. A skip past
+    // that count goes as far as asked, into what came since, and playback
+    // runs on past it; either way it is counted again, and shows its whole
+    // length. Before, the count stood: the skip was cut to the old end, and
+    // the bar ended there while the film played on.
+    void rawVideoGrowsWithItsFile_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QString>("format");   // FFmpeg's name
+        QTest::addColumn<int>("times");        // joined end to end: half of them there as it opens
+        QTest::addColumn<bool>("byPlaying");   // or by a skip
+        const struct {
+            const char *name;
+            QString file, format;
+            int times;
+        } films[] = {
+            {"MPEG-2", QStringLiteral("mpeg2_160x90_1s.m2v"), QStringLiteral("mpegvideo"), 30},
+            // One film, cut at a picture half way through.
+            {"MPEG-4 Part 2", QStringLiteral("mpeg4_160x90_10s.m4v"), QStringLiteral("m4v"), 1},
+            {"H.261", QStringLiteral("h261_176x144_3s.h261"), QStringLiteral("h261"), 10},
+            {"H.263", QStringLiteral("h263p_128x96_15fps_3s.h263"), QStringLiteral("h263"), 10},
+            {"AV1", QStringLiteral("av1_64x36_3s.obu"), QStringLiteral("obu"), 10},
+        };
+        for (const auto &f : films) {
+            QTest::newRow(qPrintable(QStringLiteral("%1, a skip").arg(QLatin1String(f.name))))
+                << f.file << f.format << f.times << false;
+            QTest::newRow(qPrintable(QStringLiteral("%1, played").arg(QLatin1String(f.name))))
+                << f.file << f.format << f.times << true;
+        }
+    }
+
+    void rawVideoGrowsWithItsFile()
+    {
+        QFETCH(QString, file);
+        QFETCH(QString, format);
+        QFETCH(int, times);
+        QFETCH(bool, byPlaying);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray whole = picture(file.toUtf8().constData()).repeated(times);
+        const qsizetype cut = times > 1 ? whole.size() / times * (times / 2)
+                                        : whole.indexOf(QByteArray("\0\0\1\xb6", 4), whole.size() / 2);
+        QVERIFY(cut > 0 && cut < whole.size());
+        const QString path = dir.filePath(QStringLiteral("film.") + QFileInfo(file).suffix());
+        QVERIFY(writeFile(path, whole));
+        const std::optional<double> wholeSeconds = medialength::countRawVideo(format, path);
+        QVERIFY(writeFile(path, whole.left(cut)));
+        const std::optional<double> firstSeconds = medialength::countRawVideo(format, path);
+        QVERIFY(wholeSeconds && firstSeconds && *wholeSeconds - *firstSeconds > 3);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - *firstSeconds) < 0.001,
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        {
+            QFile grows(path);
+            QVERIFY(grows.open(QIODevice::Append));
+            QCOMPARE(grows.write(whole.mid(cut)), whole.size() - cut);
+        }
+        if (byPlaying) {
+            player.seekTo(*firstSeconds - 1, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            player.play();
+            QTRY_VERIFY2_WITH_TIMEOUT(player.shownPosition() > *firstSeconds + 1,
+                                      qPrintable(QString::number(player.shownPosition())), kTimeoutMs);
+            QCOMPARE(ended.count(), 0);
+            QVERIFY2(player.duration() >= player.shownPosition(),
+                     qPrintable(QStringLiteral("%1 s long at %2 s").arg(player.duration()).arg(player.shownPosition())));
+            player.pause();
+        } else {
+            // Right, from a second before the old end.
+            player.seekTo(*firstSeconds - 1, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            player.seekRelative(5, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.shownPosition() - (*firstSeconds + 4)) < 0.15,
+                     qPrintable(QStringLiteral("at %1 s, not %2 s").arg(player.shownPosition()).arg(*firstSeconds + 4)));
+            QCOMPARE(ended.count(), 0);
+        }
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - *wholeSeconds) < 0.001,
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        QVERIFY(!player.isLengthEstimated());
+        QCOMPARE(ended.count(), 0);
+        // (Not played to its new end here: mpv, having seen the file grow,
+        // waits seconds at its end for more of it, "File is apparently being
+        // appended to". Films that don't grow play to their counted end:
+        // rawVideoShowsItsLength.)
+    }
+
     // A raw MPEG-2 film shows its whole length once its pictures are counted
     // (mpv's own is how far it has read, about a second ahead), and a skip
     // of 5 s goes 5 s, forward and back, also past where mpv has read. Before,
