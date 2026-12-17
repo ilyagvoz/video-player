@@ -91,6 +91,12 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Player's name for it (.mpv2), Annodex's films (.axv: Ogg with a
         // Skeleton stream)
         "avf", "mpg4", "lsf", "mpv2", "axv",
+        // MPEG program streams, MP4, ASF, AVI and FLV under the names other
+        // players give them: VLC (.mpeg1, .mpeg2, .mpeg4, .ps), Media Player
+        // Classic (.mpv4, .hdmov, .wmp), SMPlayer (.vfw: Video for
+        // Windows), and freedesktop.org's MIME database (.fxm: JavaFX's
+        // name for FLV)
+        "mpeg1", "mpeg2", "mpeg4", "ps", "mpv4", "hdmov", "wmp", "vfw", "fxm",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -198,6 +204,9 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // FFmpeg's synthesizer plays), OggMod's modules (.oxm: XM, its
         // samples in Ogg Vorbis)
         "wvp", "mpega", "axa", "fap", "sbg", "oxm",
+        // MPEG audio and MP4 sound under the names the Apache web server's
+        // mime.types gives them (.mp2a, .m3a, .mp4a)
+        "mp2a", "m3a", "mp4a",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -280,7 +289,9 @@ QString baseName(const QString &path);
 // (comic books packed with ACE), .etx (Setext's text), .fmt (other
 // programs' format and report files), .ftm (FamiTracker's songs, which
 // neither engine reads, and Family Tree Maker's trees), .fst (FL Studio's
-// plugin states) and .lsf (IBM Spectrum LSF's job scripts, among others):
+// plugin states), .lsf (IBM Spectrum LSF's job scripts, among others), .ps
+// (PostScript's pages and Encapsulated PostScript's pictures) and .wmp
+// (Windows Media Photo's pictures, now JPEG XR):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -292,7 +303,8 @@ const QSet<QString> &sharedExtensions()
                                                          "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
                                                          "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf",
-                                                         "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf"};   // never destroyed, as above
+                                                         "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
+                                                         "ps", "wmp"};   // never destroyed, as above
     return set;
 }
 
@@ -317,17 +329,21 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // .302 is), IFF pictures (.iff: a Maya render in floating point passes
 // 16 MB), comic books (.cba: a book of scans is tens of megabytes) and
 // Family Tree Maker's trees (.ftm: a SQLite database, past 16 MB with a
-// family's photos in it; one of 91 MB is reported) and FL Studio's plugin
-// states (.fst: a sampler's state can hold its sounds): game sound, Playdate
-// video, samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds and
-// tracker songs under those names come a few files to a folder too.
+// family's photos in it; one of 91 MB is reported), FL Studio's plugin
+// states (.fst: a sampler's state can hold its sounds), PostScript (.ps: a
+// print job of pictures passes 16 MB) and Windows Media Photo's pictures
+// (.wmp: a camera's HDR photo can): game sound, Playdate video, samplers'
+// dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker songs, and
+// films saved under VLC's and Media Player Classic's names come a few
+// files to a folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
            || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv")
            || suffix == QLatin1String("sdx") || suffix == QLatin1String("302") || suffix == QLatin1String("daud")
            || suffix == QLatin1String("722") || suffix == QLatin1String("iff")
-           || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm") || suffix == QLatin1String("fst");
+           || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm") || suffix == QLatin1String("fst")
+           || suffix == QLatin1String("ps") || suffix == QLatin1String("wmp");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that
