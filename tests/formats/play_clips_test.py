@@ -2075,13 +2075,19 @@ def main():
         # is decoded; one whose sound so starts late and ends at 0.72 s, and
         # one whose sound track simply ends at 0.8 s (play_clips.py
         # TRACK_TO_END).
+        # They play after the batch below, four at a time: each case in the
+        # batch is a watch and a stand-in more on the same cores, and its
+        # timing cases have little room (the case after a quiet tail judged
+        # by the position, its reads due in the 0.07 s before its decoder
+        # reaches that tail, read it first at 0.69 s once on CI with these
+        # four in the batch).
         late_video = ["stand-in-pictures=25", "stand-in-sound-starts=0.25", "stand-in-lead=0.13"]
-        cases.update({"track-late-95-video": (late_video + ["stand-in-track-ends=0.95"], 30.0, "video", 1.0),
-                      "track-late-95-video-weak": (late_video + ["stand-in-track-ends=0.95", "gapless-audio=weak"],
-                                                   30.0, "video", 1.0),
-                      "track-late-72-video": (late_video + ["stand-in-track-ends=0.72"], 30.0, "video", 1.0),
-                      "track-ends-80-video": (["stand-in-pictures=25", "stand-in-lead=0.13",
-                                               "stand-in-track-ends=0.8"], 30.0, "video", 1.0)})
+        videos = {"track-late-95-video": (late_video + ["stand-in-track-ends=0.95"], 30.0, "video", 1.0),
+                  "track-late-95-video-weak": (late_video + ["stand-in-track-ends=0.95", "gapless-audio=weak"],
+                                               30.0, "video", 1.0),
+                  "track-late-72-video": (late_video + ["stand-in-track-ends=0.72"], 30.0, "video", 1.0),
+                  "track-ends-80-video": (["stand-in-pictures=25", "stand-in-lead=0.13",
+                                           "stand-in-track-ends=0.8"], 30.0, "video", 1.0)}
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2103,6 +2109,9 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
         res = {name: run.result() for name, run in runs.items()}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(videos)) as pool:
+            runs = {name: pool.submit(play, name, *case) for name, case in videos.items()}
+        res.update({name: run.result() for name, run in runs.items()})
         # The plain early stop plays on its own, afterwards, as the format
         # check plays every clip: one watch at a time in its process. Its
         # margin, 0.35 s against the 75% bar, is what a late look at the
