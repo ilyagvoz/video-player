@@ -84,7 +84,7 @@ bool mayGoThroughAStream(const QString &path)
     return wavfix::isWavFileName(path) || dssend::isDssFileName(path) || ra144fix::isRealMediaFileName(path)
            || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
-           || isIamfFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
+           || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
            || weakSuffix(path) != WeakSuffix::None;
 }
@@ -179,6 +179,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
     if (isIamfFileName(path))
         route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in raw IAMF
+    if (isVivoFileName(path) && isVivo(path)) {
+        route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in Vivo
+        route.picturesOwnClock = true;             // and its sound has no times
+    }
     if (containercrop::mayHaveCrop(path))
         route.crop = containercrop::cropOf(path);
     if (mkvstart::isMatroskaFileName(path)) {
@@ -426,6 +430,37 @@ bool isChainedOgg(const QString &path)
     // Another stream at the end than the one it started with: streams one after
     // another (an internet radio recording, each song a stream of its own).
     return last && !first.contains(*last);
+}
+
+bool isVivoFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("viv") || suffix == QLatin1String("vivo");
+}
+
+bool isVivo(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/vivo.c, vivo_probe()): a 0
+    // byte (packet type 0, sequence 0), the text's length in one or two
+    // bytes of 7 bits, then "\r\nVersion:Vivo/" and the version's digit.
+    const QByteArray head = file.read(19);
+    if (head.size() < 3 || head[0] != 0)
+        return false;
+    int at = 1;
+    quint8 c = quint8(head[at++]);
+    int length = c & 0x7F;
+    if (c & 0x80) {
+        c = quint8(head[at++]);
+        length = length << 7 | (c & 0x7F);
+    }
+    if ((c & 0x80) || length > 1024 || length < 21)
+        return false;
+    at += 2;   // "\r\n"
+    return head.size() >= at + 14 && head.mid(at, 13) == "Version:Vivo/" && head[at + 13] >= '0'
+           && head[at + 13] <= '2';
 }
 
 bool isPs2StreamFileName(const QString &path)
@@ -829,6 +864,8 @@ void OnLoad::run()
                         applyCrop(m_client, route.crop);
                     if (route.mkvStartAtZero)
                         mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
+                    if (route.picturesOwnClock)
+                        mpv_set_property_string(m_client, "file-local-options/video-sync", "desync");
                     if (route.ignoreTimes) {
                         mpv_set_property_string(m_client, "file-local-options/correct-pts", "no");
                         if (route.frameRate > 0)

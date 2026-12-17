@@ -83,6 +83,10 @@ struct Route {
     /// "on_preloaded" hook). Looked for only where mpv shows the sound split
     /// among tracks; empty otherwise.
     iamfmix::Layout iamf;
+    /// Show the pictures by their own times, not held to the sound's
+    /// (mpv's video-sync=desync): a Vivo film (isVivo()), whose sound has
+    /// no times.
+    bool picturesOwnClock = false;
 };
 
 /// How much of a file mpv holds with Route::holdAll: up to 512 MiB of what
@@ -225,6 +229,34 @@ double rawDiracFrameRate(const QByteArray &head);
 /// through the stream that reads a file as it is and can't seek
 /// (RealAudio1.h), and plays whole on every mpv. Reads its first chunks.
 bool isSoundOnlyRoq(const QString &path);
+
+/// Whether `path` is named as a Vivo film (VivoActive's web films of
+/// 1996-1998): .viv or .vivo.
+bool isVivoFileName(const QString &path);
+
+/// Whether the file at `path` is a Vivo film as FFmpeg's reader tells one
+/// (libavformat/vivo.c, vivo_probe()): a text packet first, type 0 and
+/// sequence 0, of 21 to 1024 bytes, that starts "\r\nVersion:Vivo/" and
+/// a version of 0 to 2. Reads the file's first 19 bytes.
+///
+/// That reader has no seek of its own, and FFmpeg's generic seek lands
+/// past a packet's header while the reader keeps the next header's type:
+/// it then reads picture bytes as headers ("vivo: unknown packet type")
+/// and stops. Yet mpv called the file seekable, and one press of the right
+/// arrow, or a click on the bar, ended the film at once (FFmpeg 6.1 to 8.0
+/// and master alike); and a newer mpv than 0.37 (Ubuntu 26.04's 0.41, the
+/// Windows and Mac builds' libmpv) seeks to the start as it turns a
+/// track on or off, which ended a film played as sound alone at once. So
+/// such a file goes through the stream that reads a file as it is and
+/// can't seek (RealAudio1.h): mpv seeks in it no more, nor does the app
+/// (MpvPlayer::canSeek()). And its sound (G.723.1, or Siren in version 2)
+/// has no times: mpv held each picture back to a sound clock it couldn't
+/// read, and the pictures ran at 0.7 of their speed until the sound ended
+/// (an 8 s film took 10 s, a 20 s one 26 s, mpv 0.37 and 0.41 alike). With
+/// the pictures on their own clock (Route::picturesOwnClock) both run at
+/// their own speed, side by side from the start, and the film takes its
+/// length.
+bool isVivo(const QString &path);
 
 /// Whether `path` is named as PlayStation 2 music or sound: .ss2 or .ads,
 /// the names FFmpeg's reader of Sony's "SShd"/"SSbd" streams ("ads") takes.

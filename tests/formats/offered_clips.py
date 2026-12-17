@@ -3847,9 +3847,14 @@ def wrap_cine(out, tmp, w=160, h=120, fps=25):
 # each other are one picture. Sound is 24-byte G.723.1 frames (30 ms), as
 # type-4 packets, each with the next number so that none joins the one
 # before; each picture's sound follows it.
-def wrap_vivo(out, tmp, fps=15, w=176, h=144):
+def wrap_vivo(out, tmp, fps=15, w=176, h=144, time_units=False):
     """{tmp}: FFmpeg's raw H.263 (QCIF); {out}: its G.723.1 frames (6.3
-    kbit/s), replaced by the .viv."""
+    kbit/s), replaced by the .viv. `time_units`: the frame rate stated
+    twice, also as "TimeUnitNumerator" (in thousandths) and
+    "TimeUnitDenominator" before "FPS", as FFmpeg prefers it: FFmpeg 6.1
+    (Ubuntu 24.04) misreads "FPS" and plays the pictures at 25 a second,
+    while every FFmpeg reads the time units right (tests/data's longer
+    Vivo film, which the tests time)."""
     with open(tmp, "rb") as f:
         h263 = f.read()
     with open(out, "rb") as f:
@@ -3863,7 +3868,9 @@ def wrap_vivo(out, tmp, fps=15, w=176, h=144):
     def coded(n):
         return bytes([n]) if n < 128 else bytes([0x80 | n >> 7, n & 0x7F])
     text = ("\r\nVersion:Vivo/1.00\r\nSystemVersion:VivoActive Producer 1.0\r\n"
-            f"Width:{w}\r\nHeight:{h}\r\nFPS:{fps}.000\r\nDuration:{len(pictures) * 1000 // fps}\r\n"
+            f"Width:{w}\r\nHeight:{h}\r\n"
+            + (f"TimeUnitNumerator:1000\r\nTimeUnitDenominator:{fps}\r\n" if time_units else "")
+            + f"FPS:{fps}.000\r\nDuration:{len(pictures) * 1000 // fps}\r\n"
             "SamplingFrequency:8000\r\n\r\n").encode()
     body = bytearray([0x00]) + coded(len(text)) + text
     sent = 0

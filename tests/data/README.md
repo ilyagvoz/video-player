@@ -280,6 +280,15 @@ cp /tmp/dss/off_dss.dss tests/data/dictation_lp.dss
 # and the same 126 frames recorded without the pause (DssEnd.h,
 # make_dss_paused.py): 3.02 s each, about 7 KB
 python3 tests/data/make_dss_paused.py tests/data
+# A Vivo film (.viv: VivoActive's web films), which FFmpeg can't write:
+# H.263 128x96 at 15 fps and G.723.1 sound, 8 s, put together by
+# tests/formats/offered_clips.py's wrap_vivo(), its frame rate stated in
+# time units too (FFmpeg 6.1 misreads "FPS"), about 37 KB
+ffmpeg -f lavfi -i "testsrc2=size=128x96:rate=15:duration=8" -c:v h263 -q:v 31 -an -f h263 /tmp/film.h263
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=8.05" -ac 1 -c:a g723_1 -b:a 6300 \
+       -f g723_1 film_vivo_8s.viv
+python3 -c "import runpy, sys; runpy.run_path('../formats/offered_clips.py')['wrap_vivo'](sys.argv[1], \
+        sys.argv[2], w=128, h=96, time_units=True)" film_vivo_8s.viv /tmp/film.h263
 # RealAudio 1.0 (".ra" 0xfd), which FFmpeg can't write: the frames of
 # tone_ra144.ra with the old header (make_tone_ra1.py), 6 s
 python3 make_tone_ra1.py tone_ra144.ra tone_ra144_v1.ra
@@ -389,6 +398,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
 | dv_1frame.dif | Raw DV, as a camcorder's tape is captured: one NTSC frame (720x480, 120,000 bytes), a flat colour. tst_playlist: a real DV clip under the .dif name that DIF spreadsheets share. `ffmpeg -f lavfi -i "color=c=0x3060a0:size=720x480:rate=30000/1001" -frames:v 1 -c:v dvvideo -pix_fmt yuv411p -an -f dv dv_1frame.dif` |
 | avchd_160x90.mts | An AVCHD camcorder's clip as it is saved: MPEG-TS in 192-byte packets (a 4-byte time before each 0x47 sync byte), H.264 160x90 and AC-3 stereo, 1 s (24 KB). tst_playlist: a real clip under the .mts name that TypeScript's module sources share. `ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1" -c:v libx264 -preset veryslow -crf 45 -g 25 -pix_fmt yuv420p -c:a ac3 -b:a 64k -ac 2 -shortest -mpegts_m2ts_mode 1 -f mpegts -fflags +bitexact avchd_160x90.mts` |
+| film_vivo_8s.viv | a Vivo film, H.263 128x96 at 15 fps + G.723.1 sound with no times, 8 s: FFmpeg can't seek in it, and held to its sound it played slow; read through the app's stream that can't seek, with its pictures on their own clock (tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed, vivoFilmPlaysAsSoundAlone) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
 | noise_ra288_v4.ra | RealAudio's old format (".ra" 0xfd, version 4) with 28.8 sound, 5.76 s of hiss: its clock runs and its length shows, but it can't be seeked in; Play after its end plays it again (tst_player, tst_window). Made from nothing by make_noise_ra288.py, so no licence is owed. About 11 KB |
 | tone_ra144.ra, tone_ra144_piped.ra | RealAudio 14.4 sound alone in RealMedia, as FFmpeg writes it, 6 s: no length in its header, or (written to a pipe) an hour. Read with its times put right, it seeks and shows 6 s (tst_player) |
