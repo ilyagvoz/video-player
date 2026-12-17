@@ -6632,9 +6632,10 @@ private slots:
 
         // Add Folder (the list's button) on the same folder: nothing new.
         m_window->addDropped({dir.filePath("Concert")});
-        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("All 2 files are in the playlist already"), 10000);
-        QVERIFY(!m_window->isReadingFolders());
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTest::qWait(200);   // nothing more comes
         QCOMPARE(names(m_window->playlist()), songs);
+        QCOMPARE(bar->message(), QStringLiteral("All 2 files are in the playlist already"));
 
         // The folder with one new file, on the video's "Add to playlist"
         // half: only that one joins.
