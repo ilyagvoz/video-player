@@ -1036,6 +1036,58 @@ and MP3 forms, and games' files are mostly Vorbis or MS ADPCM. CRI's AIX
 .lrv and DJI's .lrf proxies stay left out on purpose (docs/design.md):
 each sits beside its full video, which would then play twice.
 
+Added for the fifteenth group (17 December 2026): 10 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with
+a sample here. In Ubuntu 26.04 on 4 cores, in CI's 18 lanes, with and
+without this group, taking turns twice: the whole set (490 samples now,
+480 before) played in 79 s and 79 s with it and 78 s and 79 s without,
+and was made in 22 s and 22 s with it and 21 s and 23 s without, so the
+format check's room is unchanged within its noise. With the app's sound
+off (`aid=no`) every new sound sample fails, and with its picture off
+(`vid=no`) the new video; each one cut to half its length fails. Random bytes under each of the ten names
+play nothing in mpv. Each new sample also played to its end in the
+Windows build's pinned libmpv under Wine, the .cine film with its picture
+upright, as here. For the Mac, FFmpeg's n8.0 tag was read, not built: the
+readers and decoders the .cine and .mac samples use are the same in 8.0.1,
+which plays them here. The eight trackers play through libopenmpt: the
+loaders they use are the same in 0.8.4 (Ubuntu's, which plays them here)
+and 0.8.10 (the Mac's and Windows').
+
+| Video | |
+|---|---|
+| Phantom (.cine: Vision Research's high-speed cameras' films; raw 24-bit pictures, bottom row first, written byte by byte) | |
+
+| Audio-only | |
+|---|---|
+| Monkey's Audio under its first versions' name (.mac: version 3.86, as the .ape sample) | TCB Tracker (.tcb: Atari ST; written byte by byte) |
+| EasyTrax (.etx: DOS; written byte by byte) | Chuck Biscuits and Black Artist's modules (.cba: Atari Falcon; written byte by byte) |
+| CDFM Composer 670 (.c67: DOS; its sample channels, written byte by byte) | FM Tracker (.fmt: DOS; OPL, through libopenmpt's OPL emulator, written byte by byte) |
+| PumaTracker (.puma: Amiga; its built-in waveforms, written byte by byte) | Face The Music (.ftm: Amiga; written byte by byte) |
+| Graoumf Tracker (.gtk: Atari Falcon; written byte by byte) | |
+
+Five of these names are other programs' too (MacPaint's pictures .mac,
+comic books packed with ACE .cba, Setext's text .etx, other programs'
+format and report files .fmt, FamiTracker's songs .ftm, which neither
+engine reads): a folder lists such a file only where its first bytes are
+the media's, as FFmpeg's and libopenmpt's own readers check them
+(`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). A comic book of scans passes 16 MB, so .cba
+files are looked inside at any size. A Monkey's Audio rip of an album
+passes it too, and is taken at its name unread, as MacPaint's pictures
+are small. Each guard, broken alone, failed `tst_playlist`.
+
+Tried and left out: the game music that only libgme reads (.nsf, .spc,
+.vgm and the rest), as the Mac's and Windows' engines are built without
+it; .667 (Composer 667's songs), a name split archives' parts have too,
+with no first bytes to tell them; .amb (Ambisonics B-format WAV), whose
+four channels FFmpeg plays as plain sound, not decoded for speakers; raw
+PCM under names with no rate (.sw, .ub, .al and the like); .ims (Images
+Music System), which shares its name with IncrediMail's mail and has no
+tag to tell it; Karl Morton's .mus, two games' music under a name many
+programs use; the GT2 form of Graoumf Tracker, which is far larger to
+write; and the packed forms (.mo3, .xpk, .ppm, .mmcmp), which no free tool
+writes.
+
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
 and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,
