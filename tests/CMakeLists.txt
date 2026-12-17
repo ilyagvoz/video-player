@@ -415,7 +415,7 @@ if(Python3_Interpreter_FOUND)
     # slow) that then stops 0.05 s into an
     # audio file fails (the app stood in; it serves mpv's IPC on a Unix socket, so not on
     # Windows). About 60 s, almost all of it waits (16 cases at a time,
-    # play_clips_test.py BATCH_WATCHES, then 25 one at a time): started
+    # play_clips_test.py BATCH_WATCHES, then about 25 one at a time): started
     # among the first. In whole ctest runs on 2 cores it took 78-90 s (17
     # December 2026): its limit is 150 s, as a stop for a hang.
     if(NOT WIN32)
