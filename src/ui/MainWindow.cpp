@@ -838,8 +838,9 @@ void MainWindow::showKeyboardShortcuts()
     // What the mouse does over the video.
     row(tr("Click the video"), tr("Play/Pause"));
     row(tr("Double-click the video"), tr("Fullscreen"));
-    row(tr("Mouse wheel over the video"), tr("Volume"));
-    row(tr("Mouse wheel over the seek bar"), tr("Back / forward 5 seconds"));
+    // One row for the wheel: the list just fits a 1366x768 screen at 125 %
+    // in one column, and two would be wider than it.
+    row(tr("Mouse wheel"), tr("Volume; over the seek bar, back / forward 5 s"));
     // The playlist's own keys, while it has the keyboard (a click in it,
     // or Tab), from the table that drives them. Its heading row is marked,
     // so a column never ends on it.
