@@ -711,8 +711,10 @@ if(VP_UI_TESTS)
         # window of the tests that aren't about its size starts shorter, at
         # its usual width: half the pixels for Mesa's software OpenGL to
         # draw, for every frame and every change to the controls
-        # (ShortWindow.h). The window-size tests keep their sizes.
-        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access)$")
+        # (ShortWindow.h). The window-size tests keep their sizes. tst_big_folder,
+        # tst_open_files and tst_odd_names since 17 December 2026: 51.5 CPU-s
+        # to 37.7 for their five tests on 4 cores here.
+        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names)$")
             string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
         endif()
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")

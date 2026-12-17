@@ -21,6 +21,7 @@
 #include "DiskSyncs.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
+#include "ShortWindow.h"
 #include "SlowDrive.h"
 
 #include "playlist/MediaFiles.h"
@@ -1200,6 +1201,9 @@ private slots:
         // the clip's end, which it may not on a busy machine. A file that
         // can't play still fails at once.
         m_window->player()->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        // Shorter on Linux CI, at the same width: half the pixels to draw
+        // in software (ShortWindow.h).
+        shortwindow::apply(m_window.get());
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         auto *video = m_window->findChild<MpvVideoWidget *>();
