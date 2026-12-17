@@ -132,6 +132,8 @@ std::atomic<int> g_readDelayMs{0};
 std::atomic<int> g_fileLookDelayMs{0};
 // setPauseAfterDropForTests().
 std::atomic<int> g_pauseAfterDropMs{0};
+// setPauseAfterGrowthLookForTests().
+std::atomic<int> g_pauseAfterGrowthLookMs{0};
 // setDownloadStallForTests(); 0: kDownloadStallMs.
 std::atomic<int> g_downloadStallMs{0};
 // mpvtesthooks::setReadingWaitLimit().
@@ -802,6 +804,11 @@ void MpvPlayer::setFileLookDelayForTests(int ms)
 void MpvPlayer::setPauseAfterDropForTests(int ms)
 {
     g_pauseAfterDropMs = std::max(0, ms);
+}
+
+void MpvPlayer::setPauseAfterGrowthLookForTests(int ms)
+{
+    g_pauseAfterGrowthLookMs = std::max(0, ms);
 }
 
 void MpvPlayer::setDownloadStallForTests(int ms)
@@ -2439,6 +2446,7 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
         m_cutShortStated = -1;
         m_durationOverride = -1;
         m_cutGrowthTimer->stop();
+        noteEndMetBeforeWhole();
         limitReadAhead(false);
         m_cameWhole = true;
         readToTheEnd();
@@ -2526,6 +2534,7 @@ void MpvPlayer::applySoundGrowth(qint64 bytes, double seconds, double claimed, q
         qInfo("mpv: the file has grown and is whole now: its frames last %.1f s", seconds);
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
+        noteEndMetBeforeWhole();
         limitReadAhead(false);
         m_cameWhole = true;
         readToTheEnd();
@@ -2555,6 +2564,23 @@ void MpvPlayer::limitReadAhead(bool limit)
                    limit ? kGrowingReadAheadSeconds : m_cacheSeconds);
 }
 
+void MpvPlayer::noteEndMetBeforeWhole()
+{
+    // Whole now: whether mpv's reader had met an end by this moment, while
+    // it still read only a little ahead. Asked before its read-ahead is let
+    // go (limitReadAhead(), readToTheEnd()): from there it reads on to the
+    // file's own end, in a moment where the file is on a local disk. The
+    // look then asks whether mpv holds an old end (readOnIfMpvHeldAnOldEnd()),
+    // and an answer that came after that moment said yes for the file's own
+    // end: mpv read on again for nothing, a seek where the film plays, its
+    // picture and sound held a moment (on a busy computer: tst_player
+    // downloadInBurstsPlaysWholeAndReadsOnOnce, on GitHub's Linux check).
+    m_endMetBeforeWhole = getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                              .toMap()
+                              .value(QStringLiteral("eof"))
+                              .toBool();
+}
+
 void MpvPlayer::holdAtDownloadEdge(bool hold)
 {
     if (hold == m_edgeHeld)
@@ -2575,6 +2601,10 @@ void MpvPlayer::holdAtDownloadEdgeIfWritten(qint64 writtenMsAgo)
 
 void MpvPlayer::afterGrowthLook(qint64 bytes)
 {
+#ifdef VP_TEST_HOOKS
+    if (const int pause = g_pauseAfterGrowthLookMs.load())
+        QThread::msleep(pause);
+#endif
     // Looks that saw it grow, with none between that found it no bigger
     // for long: a download written every 2 s grows at every other look,
     // and still comes (growingmkv::kStillComingMs, as long as the reader
@@ -2776,6 +2806,13 @@ void MpvPlayer::readOnIfMpvHeldAnOldEnd(qint64 bytes)
     // seconds more have, or the download has stopped with less.
     if (m_waitingAtEdge && !whole && downloadStillComing() && !enoughCameAtEdge(bytes))
         return;
+    // Whole now, and mpv's reader had met no end as this look found it so
+    // (noteEndMetBeforeWhole()): it reads on to the file's own end, and an
+    // end it holds by the time mpv answers below is that one.
+    if (whole && !m_endMetBeforeWhole) {
+        m_readOnBytes = bytes;
+        return;
+    }
     readMpvProperty(QStringLiteral("demuxer-cache-state"), this,
                     [this, bytes, whole, generation = m_fileGeneration](const QVariant &value) {
         if (m_fileGeneration != generation || m_endLookKept || m_atEnd || bytes <= m_readOnBytes)
@@ -4127,6 +4164,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_grewClock.invalidate();
         m_pausedForCache = false;
         m_cameWhole = false;
+        m_endMetBeforeWhole = true;
         m_cutGrowthTimer->stop();
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;

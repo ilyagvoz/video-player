@@ -258,6 +258,13 @@ public:
     /// thread waits `ms`, as on a busy computer, while mpv's core runs on.
     /// 0 (the default) waits for nothing.
     static void setPauseAfterDropForTests(int ms);
+    /// Tests: once a look at a file still being written has taken in what
+    /// came (lookForCutGrowth(): its new length, or that it is whole now
+    /// and mpv may read on to its end), the window's thread waits `ms`
+    /// before it decides whether mpv reads on (afterGrowthLook()), as on a
+    /// busy computer, while mpv's reader runs on. 0 (the default) waits for
+    /// nothing.
+    static void setPauseAfterGrowthLookForTests(int ms);
     /// Tests: playback that has caught up with a file still being written
     /// waits at the end of what has come as long as the file has been seen
     /// to grow within `ms` (onDownloadEdge()). 0: as the app does (half a
@@ -277,7 +284,7 @@ public:
     /// included, and is read then: as on a busy computer, where the window
     /// can read mpv's log lines written before that end ahead of it.
     void holdStopEndsForTests(bool hold);
-    /// Test builds only: the eleven functions above (holdReadAnswersForTests()
+    /// Test builds only: the twelve functions above (holdReadAnswersForTests()
     /// to holdStopEndsForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
@@ -567,6 +574,10 @@ private:
     /// (readOnFromHere()). Only as far as the cache reads for any file once
     /// it is whole (not `limit`).
     void limitReadAhead(bool limit);
+    /// As a file still being written is found whole, before mpv may read on
+    /// to its end: whether mpv's reader had met an end by then, an old one
+    /// that mpv is to read on from (readOnIfMpvHeldAnOldEnd()).
+    void noteEndMetBeforeWhole();
     /// Before a seek to `target` in such a file: if mpv holds an end it
     /// read to, what mpv read ahead is let go with the seek (drop), so that
     /// the seek is one in the file, and mpv reads on from where it lands.
@@ -925,6 +936,7 @@ private:
     bool m_waitingForEnd = false;         // ... for the end of one that is whole now (isWaitingForDownloadEnd())
     bool m_pausedForCache = false;        // mpv's paused-for-cache, as last told (onPausedForCache())
     bool m_cameWhole = false;             // found cut short as it opened, and whole since: mpv's reader saw it grow
+    bool m_endMetBeforeWhole = true;      // ... and mpv's reader had met an end then (noteEndMetBeforeWhole())
     double m_cacheWaitReadAhead = -1;     // waiting for mpv's cache (onPausedForCache()): its read-ahead before; < 0: not
     qint64 m_edgeBytes = 0;               // the file's size, as far as known, when it began to wait
     qint64 m_grownTo = 0;                 // the biggest a look found the file (afterGrowthLook())

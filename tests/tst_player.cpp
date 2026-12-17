@@ -6214,6 +6214,20 @@ private slots:
     // was read ahead: the seek reads from where it lands). (Side by side,
     // as above.)
     //
+    // A read on is counted once: by its seek's playback-restart, not by
+    // the one mpv may say before it runs that seek. That one is the drop's
+    // own: mpv's decoders, started again, at once meet the end its reader
+    // had met (a read on drops what mpv read ahead, then seeks; MpvPlayer
+    // sendSeekAfterADrop()). Counted, one read on was two, now and then on
+    // a busy computer. And nothing is read on once the file is whole: the
+    // look that finds it so lets mpv read on to its end, which it does at
+    // once from a local disk, and on a busy computer the window asked mpv
+    // whether it held an old end only after that, took the file's own end
+    // for one, and read on again for nothing (MpvPlayer
+    // noteEndMetBeforeWhole(); GitHub's Linux check, 17 December 2026).
+    // That look's window waits here, as on such a computer
+    // (setPauseAfterGrowthLookForTests()), so it comes every time.
+    //
     // Under Wine it is left out, and says so (skipped), for the reason
     // seekIntoWhatCameSinceMpvReadPlaysOn is: the first part of each film
     // (78 to 80 KB) fits in mpv's own read buffer (128 KB), so mpv reads it
@@ -6235,6 +6249,7 @@ private slots:
             std::unique_ptr<MpvPlayer> player;
             std::unique_ptr<QSignalSpy> loaded, ended, incomplete;
             int readOns = 0;        // seeks that landed since the jump near the end of what was there
+            int readOnsWhole = 0;   // ... of them, once the file was whole
             int resyncs = 0;        // mpv's Matroska reader skipped on to the next cluster, no seek running
             double counted = 0;     // the length of what was there as it opened
             double furthest = 0;
@@ -6350,7 +6365,15 @@ private slots:
             // at the end of what had come, at once, as if the file had.
             QVERIFY2(growingmkv::dropWakes() > dropWakes, qPrintable(c.path));
             QVERIFY2(growingmkv::wakesLeft() == 0, qPrintable(QStringLiteral("%1: a wake still set").arg(c.path)));
-            connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(), [&c] { ++c.readOns; });
+            // A restart with a seek still running is the drop's own, said
+            // before mpv runs the seek (above): the seek's restart counts.
+            connect(c.player.get(), &MpvPlayer::playbackRestarted, c.player.get(), [&c] {
+                if (c.player->isSeeking())
+                    return;
+                ++c.readOns;
+                if (std::abs(c.player->duration() - kStated) < 0.5)
+                    ++c.readOnsWhole;
+            });
             connect(c.player.get(), &MpvPlayer::positionChanged, c.player.get(), [&c, &clock](double at) {
                 c.furthest = std::max(c.furthest, at);
                 const qint64 now = clock.elapsed();
@@ -6376,8 +6399,12 @@ private slots:
             QVERIFY(write(c, c.all.size() * 2 / 3 + c.dribbled, c.all.size() * 14 / 15));
         // Nothing more for longer than mpv's reader waits at the end of a
         // file that grows (2 s), also where the next look at the file had
-        // it read on (a second later at most); then the rest.
+        // it read on (a second later at most); then the rest. The look that
+        // finds it whole waits before it asks mpv whether to read on, as on
+        // a busy computer (above).
         QTest::qWait(4000);
+        MpvPlayer::setPauseAfterGrowthLookForTests(300);
+        const auto noPause = qScopeGuard([] { MpvPlayer::setPauseAfterGrowthLookForTests(0); });
         for (Case &c : cases)
             QVERIFY(write(c, c.all.size() * 14 / 15, c.all.size()));
         // Whole, mpv reads it as far ahead as any file: on to its end, long
@@ -6402,8 +6429,8 @@ private slots:
         }
         for (Case &c : cases) {
             QTRY_VERIFY2_WITH_TIMEOUT(!c.ended->isEmpty(), qPrintable(c.path), kTimeoutMs);
-            qInfo("%s: read on %d times; %d resyncs; played to %.2f; skipped %.2f s at most, at %.2f",
-                  qPrintable(c.path), c.readOns, c.resyncs, c.furthest, c.skipped, c.skippedAt);
+            qInfo("%s: read on %d times (%d once whole); %d resyncs; played to %.2f; skipped %.2f s at most, at %.2f",
+                  qPrintable(c.path), c.readOns, c.readOnsWhole, c.resyncs, c.furthest, c.skipped, c.skippedAt);
             QCOMPARE(c.ended->first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
             QVERIFY2(c.furthest > kStated - 0.5,
                      qPrintable(QStringLiteral("%1 played to %2").arg(c.path).arg(c.furthest)));
@@ -6412,6 +6439,8 @@ private slots:
             QVERIFY2(c.skipped < 0.5,
                      qPrintable(QStringLiteral("%1 skipped %2 s at %3").arg(c.path).arg(c.skipped).arg(c.skippedAt)));
             QVERIFY2(c.readOns <= 1, qPrintable(QStringLiteral("%1 read on %2 times").arg(c.path).arg(c.readOns)));
+            QVERIFY2(c.readOnsWhole == 0,
+                     qPrintable(QStringLiteral("%1 read on %2 times once whole").arg(c.path).arg(c.readOnsWhole)));
         }
     }
 
