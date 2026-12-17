@@ -232,7 +232,8 @@ struct Seeking {
 /// length is `seconds` (0 if unknown), and whose only sound, in a file
 /// without video, is in FFmpeg's codec `audioOnlyCodec` (empty for a file
 /// with video, or while unknown). Raw video streams (H.264, HEVC, Dirac,
-/// and MJPEG as FFmpeg guesses it, "jpeg_pipe"), Flash .swf and id's .roq game videos have no index and no
+/// and MJPEG as FFmpeg guesses it, "jpeg_pipe"; and VVC, "vvc"), Flash .swf,
+/// id's .roq game videos and Shorten sound (.shn) have no index and no
 /// timestamps to find a place by: FFmpeg can't seek in them, though mpv
 /// calls every local file seekable. Nor in RealAudio 1.0 (.ra: "rm" without
 /// a length, or RealAudio 14.4 sound alone), whose clock doesn't move

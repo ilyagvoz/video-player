@@ -1716,10 +1716,17 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
     // calls them seekable. The app reads them through its stream that can't
     // seek (LocalStreams.h, isVivo()); one read straight, under another
     // name, is held here.
+    // Raw VVC / H.266 (".266", ".h266", ".vvc": "vvc") is raw H.264's and
+    // HEVC's like: no index, no times, and the first skip ended the film.
+    // Shorten (.shn: "shn") has neither either: the first skip ended the
+    // song; nor can mpv find a place among what it has read, its packets
+    // have no times (mpv 0.41 with FFmpeg 8.0.1, and the Windows build's
+    // libmpv under Wine, 17 December 2026).
     static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
                                         QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
                                         QStringLiteral("swf"), QStringLiteral("roq"),
-                                        QStringLiteral("vivo")};
+                                        QStringLiteral("vivo"), QStringLiteral("vvc"),
+                                        QStringLiteral("shn")};
     Seeking s;
     if (kNoSeek.contains(format)) {
         s.canSeek = false;

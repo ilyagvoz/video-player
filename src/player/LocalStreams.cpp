@@ -1,5 +1,6 @@
 #include "LocalStreams.h"
 
+#include "player/AmigaSound.h"
 #include "player/DiskLooks.h"
 #include "player/DssEnd.h"
 #include "player/GrowingMatroska.h"
@@ -34,6 +35,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <iterator>
@@ -61,6 +63,9 @@ constexpr char kWholeFileReadahead[] = "86400";
 // (setDictationHoldForTests()), and routeFor() reads it off the window's
 // thread.
 std::mutex g_dictationHoldMutex;
+// The most of a Dahua export that is read whole (kDahuaWholeBytes), or the
+// tests' own (setDahuaWholeForTests()): read on the OnLoad thread.
+std::atomic<qint64> g_dahuaWholeBytes{0};
 QByteArray g_dictationHold;
 QByteArray g_dictationHoldBack;
 
@@ -82,10 +87,11 @@ WeakSuffix weakSuffix(const QString &path)
 bool mayGoThroughAStream(const QString &path)
 {
     return wavfix::isWavFileName(path) || dssend::isDssFileName(path) || ra144fix::isRealMediaFileName(path)
-           || isMotionJpegFileName(path)
+           || amigasound::isAmigaSoundFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
+           || isDahuaExportFileName(path)
            || weakSuffix(path) != WeakSuffix::None;
 }
 
@@ -102,6 +108,7 @@ constexpr StraightRead kStraightReads[] = {
     {isOggSoundFileName, isChainedOgg},    // FFmpeg's seek loses every stream after the first
     {isPs2StreamFileName, isPs2Stream},    // FFmpeg's seek reads on past the place, the start lost
     {isXwmaFileName, isXwma},              // FFmpeg's seek to the start lands on the second packet
+    {isUnindexedFilmFileName, isUnindexedFilm},   // FFmpeg's seek ends them, or lands nowhere near
 };
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -126,6 +133,11 @@ void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
 
 } // namespace
 
+void setDahuaWholeForTests(qint64 bytes)
+{
+    g_dahuaWholeBytes = bytes;
+}
+
 void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back)
 {
     const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
@@ -138,6 +150,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     Route route;
     if (wavfix::isWavFileName(path) && wavfix::checkFile(path).needed()) {
         route.url = wavfix::streamUrl(path);
+    } else if (amigasound::isAmigaSoundFileName(path) && amigasound::isAmigaSound(path)) {
+        // Read as an AIFF, a piece at a time with its time, so that the
+        // clock runs and skips land (AmigaSound.h).
+        route.url = amigasound::streamUrl(path);
     } else if (dssend::isDssFile(path)) {
         // Dictation: read straight through, never seeked in by FFmpeg (whose
         // seek in it up to 8.0 loses its time), and held whole by mpv, which
@@ -170,6 +186,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         // packets it holds instead. (With the sound stamped 0:00 mpv used
         // to read the whole file ahead, its 1 s ahead never reached.)
         route.readWhole = !route.url.isEmpty() || rmindex::lacksIndexFile(path);
+    } else if (isDahuaExportFileName(path) && isDahuaExport(path)) {
+        // Read whole ahead into mpv's cache, among which skips land, if it
+        // is small enough; a bigger one as it is (isDahuaExport()).
+        const qint64 most = g_dahuaWholeBytes.load() > 0 ? g_dahuaWholeBytes.load() : kDahuaWholeBytes;
+        route.readWhole = QFileInfo(path).size() <= most;
     }
     if (isMotionJpegFileName(path) && isRawMotionJpeg(path))
         route.lavfFormat = QStringLiteral("mjpeg");
@@ -493,6 +514,48 @@ bool isXwma(const QString &path)
     // As FFmpeg's reader tells it (libavformat/xwma.c, xwma_probe()).
     const QByteArray head = file.read(12);
     return head.size() == 12 && head.startsWith("RIFF") && head.mid(8, 4) == "XWMA";
+}
+
+bool isUnindexedFilmFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("nuv") || suffix == QLatin1String("thp") || suffix == QLatin1String("nsv");
+}
+
+bool isUnindexedFilm(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's readers tell them (their read_probe()), by the name each
+    // is offered by.
+    const QByteArray head = file.read(12);
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QLatin1String("nuv"))
+        return head == QByteArray("NuppelVideo", 12) || head == QByteArray("MythTVVideo", 12);
+    if (suffix == QLatin1String("thp"))
+        return head.startsWith(QByteArray("THP", 4));
+    if (suffix == QLatin1String("nsv"))
+        return head.startsWith("NSVf") || head.startsWith("NSVs");
+    return false;
+}
+
+bool isDahuaExportFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("dav"), Qt::CaseInsensitive) == 0;
+}
+
+bool isDahuaExport(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/dhav.c, dhav_probe()).
+    const QByteArray head = file.read(5);
+    if (head.startsWith("DAHUA"))
+        return true;
+    const auto type = head.size() > 4 ? quint8(head.at(4)) : 0;
+    return head.startsWith("DHAV") && (type == 0xf0 || type == 0xf1 || type == 0xfc || type == 0xfd);
 }
 
 bool isMotionJpegFileName(const QString &path)

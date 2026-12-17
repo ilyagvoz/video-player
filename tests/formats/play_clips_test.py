@@ -1357,6 +1357,29 @@ def check_channel_peaks():
            play_clips.channel_peaks({"lavfi.astats.2.Peak_level": "-17.8"}) == [])
 
 
+def check_pieces():
+    """The check of how much sound a decoder hands over at once (play_clips.py,
+    piece_problems): FFmpeg's Amiga IFF reader handed over a 3 s sample as one
+    piece, and the clock stood at 0:00 while it played; that fails, named. A
+    piece within PIECE_MAX passes, and so does one within a clip's own block
+    (TTA's 1.045 s frames); a clip with no measure is judged by none."""
+    whole = play_clips.piece_problems({"dec_piece": 3.0}, {})
+    expect("a 3 s sample handed over as one piece fails, named",
+           len(whole) == 1 and "3.00 s of sound in one piece" in whole[0], str(whole))
+    expect("... a piece within the most passes", play_clips.piece_problems({"dec_piece": 0.448}, {}) == [])
+    expect("... and so does one within the clip's own block",
+           play_clips.piece_problems({"dec_piece": 1.045}, {"block": 1.045}) == [])
+    expect("... but a piece longer than the block and its slack fails",
+           len(play_clips.piece_problems({"dec_piece": 1.5}, {"block": 1.045})) == 1)
+    expect("a clip with no piece measured is judged by none", play_clips.piece_problems({}, {}) == [])
+    expect("mpv's sample count is read from its own key",
+           play_clips.piece_samples({play_clips.PIECE_KEY: "24000.000000"}) == 24000.0)
+    expect("... and a level with none, or none at all, reads as none",
+           play_clips.piece_samples({}) is None and play_clips.piece_samples(None) is None
+           and play_clips.piece_samples({play_clips.PIECE_KEY: "nan"}) is None)
+    expect("the level filter measures the pieces", play_clips.PIECE_KEY.split(".")[-1] in play_clips.LEVEL_FILTER)
+
+
 def check_loud_start_peaks():
     """The xWMA samples' check (offered_clips.py, "loud_start"): each
     channel at its level passes; a player that lost the loud start (each
@@ -1856,6 +1879,7 @@ def main():
     check_pair_shot_after_end()
     check_late_controls()
     check_channel_peaks()
+    check_pieces()
     check_output_gain_peaks()
     check_loud_start_peaks()
     check_callers()

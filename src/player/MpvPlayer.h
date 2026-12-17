@@ -362,7 +362,8 @@ public slots:
     /// (mpv's keep-open). The seek bar keeps working there. Off by default.
     void setHoldAtEnd(bool hold);
     /// Video on (mpv's vid=auto) or off (vid=no), as the video surface
-    /// comes or goes (MainWindow). A file held at its end stays there.
+    /// comes or goes (MainWindow). A file held at its end stays there. A
+    /// Vivo film played with its picture off has no clock (clockRuns()).
     void setVideoOn(bool on);
 
 public:
@@ -962,6 +963,7 @@ private:
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
+    bool m_pictureOff = false;       // setVideoOn(false): files play as sound alone
     int m_readStraight = -1;         // readsStraightThrough(): 1 yes, 0 no, -1 not known yet
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;

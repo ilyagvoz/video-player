@@ -296,6 +296,12 @@ ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=8000:duration=8.05" -ac 1 -c:
        -f g723_1 film_vivo_8s.viv
 python3 -c "import runpy, sys; runpy.run_path('../formats/offered_clips.py')['wrap_vivo'](sys.argv[1], \
         sys.argv[2], w=128, h=96, time_units=True)" film_vivo_8s.viv /tmp/film.h263
+# A Dahua security camera's export (.dav), which FFmpeg can't write: H.264
+# with a key frame each second and an A-law tone (make_camera_dav.py), 2 s
+python3 -I make_camera_dav.py camera_2s.dav
+# Nullsoft video (.nsv), which FFmpeg can't write: VP8 and an MP3 tone,
+# packed as the format check's off_nsv is (make_nullsoft_nsv.py), 6 s
+python3 -I make_nullsoft_nsv.py nullsoft_6s.nsv
 # RealAudio 1.0 (".ra" 0xfd), which FFmpeg can't write: the frames of
 # tone_ra144.ra with the old header (make_tone_ra1.py), 6 s
 python3 make_tone_ra1.py tone_ra144.ra tone_ra144_v1.ra
@@ -406,6 +412,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | dv_1frame.dif | Raw DV, as a camcorder's tape is captured: one NTSC frame (720x480, 120,000 bytes), a flat colour. tst_playlist: a real DV clip under the .dif name that DIF spreadsheets share. `ffmpeg -f lavfi -i "color=c=0x3060a0:size=720x480:rate=30000/1001" -frames:v 1 -c:v dvvideo -pix_fmt yuv411p -an -f dv dv_1frame.dif` |
 | avchd_160x90.mts | An AVCHD camcorder's clip as it is saved: MPEG-TS in 192-byte packets (a 4-byte time before each 0x47 sync byte), H.264 160x90 and AC-3 stereo, 1 s (24 KB). tst_playlist: a real clip under the .mts name that TypeScript's module sources share. `ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1" -c:v libx264 -preset veryslow -crf 45 -g 25 -pix_fmt yuv420p -c:a ac3 -b:a 64k -ac 2 -shortest -mpegts_m2ts_mode 1 -f mpegts -fflags +bitexact avchd_160x90.mts` |
 | film_vivo_8s.viv | a Vivo film, H.263 128x96 at 15 fps + G.723.1 sound with no times, 8 s: FFmpeg can't seek in it, and held to its sound it played slow; read through the app's stream that can't seek, with its pictures on their own clock (tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed, vivoFilmPlaysAsSoundAlone) |
+| camera_2s.dav | A Dahua security camera's export, H.264 160x90 at 25 fps with a key frame each second + A-law 8 kHz, 2 s: tst_player repeats its packets, the camera's dates moved on, into exports of 30 s and 4 minutes (dahuaExportSkipsLand, dahuaExportBeyondWhatIsReadWholeStaysAsItIs). Written by make_camera_dav.py, about 30 KB |
+| nullsoft_6s.nsv | Nullsoft video (Winamp, SHOUTcast TV), VP8 160x90 at 25 fps + MP3 mono, 6 s, with an empty table of contents as a stream recorder leaves it: FFmpeg's own seek lands far off; read straight through, skips land (tst_player nullsoftFilmSkipsLand). Written by make_nullsoft_nsv.py, about 54 KB |
 | mpeg2_160x90_1s.m2v | raw MPEG-2 video (no container, no times), 160x90 at 25 pictures a second, 1 s, about 13 KB: joined 30 times over into a 30 s film, it shows 30 s once its pictures are counted, and Right and Left go 5 s each (tst_player rawMpegVideoShowsItsLengthAndSkips, tst_seek rawMpegVideoKeysSkipFiveSeconds); a count stops when the player closes (lengthScanStopsWithThePlayer) |
 | mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawMpeg4VideoSkipsPastWhatIsRead) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |

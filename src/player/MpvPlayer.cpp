@@ -1,6 +1,7 @@
 #include "MpvPlayer.h"
 #include "MpvPlayerTestHooks.h"
 
+#include "player/AmigaSound.h"
 #include "player/CloudFiles.h"
 #include "player/DiskLooks.h"
 #include "player/DssEnd.h"
@@ -697,11 +698,14 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     // older keep its time, and end it at its last frame, not with a burst
     // (DssEnd.h).
     const bool dss = dssend::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the six, and a file
+    // And Amiga IFF sound, read as an AIFF, so that its clock runs and
+    // skips land (AmigaSound.h).
+    const bool iff = amigasound::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the seven, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these six don't.
-    if (wav && rm && ra1 && ts && growing && dss) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these seven don't.
+    if (wav && rm && ra1 && ts && growing && dss && iff) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
@@ -710,7 +714,7 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
                  "some RealVideo files lose their sound on a skip, old RealAudio files may play nothing, "
                  "joined MPEG-TS files show the length of their last piece, and dictation (.dss) may end in "
-                 "a burst");
+                 "a burst, and Amiga sound's clock may stand still");
     // Where mpv itself says a file ended (EndPlace.h): without it, the place
     // the window last read counts (MPV_EVENT_END_FILE).
     m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
@@ -3640,6 +3644,12 @@ void MpvPlayer::updateSeeking()
         setDurationOverride(0);
         return;
     }
+    // A Vivo film's sound has no times (localstreams::isVivo()): its clock
+    // is its pictures' (Route::picturesOwnClock). Played as sound alone, the
+    // picture off, mpv's clock stood at 0:00 to the end (mpv 0.37 and 0.41):
+    // the time played is unknown, not 0:00. The length it states holds.
+    if (m_pictureOff && m_fileFormat == QLatin1String("vivo"))
+        now.clockRuns = false;
     if (now.canSeek == m_seekSupport.canSeek && now.clockRuns == m_seekSupport.clockRuns)
         return;
     m_seekSupport = now;
@@ -3935,6 +3945,8 @@ void MpvPlayer::setVideoOn(bool on)
     if (isAtEnd() && !m_seeking && !m_seekPending)
         m_endBySeek = true;
     setMpvProperty(QStringLiteral("vid"), on ? QStringLiteral("auto") : QStringLiteral("no"));
+    m_pictureOff = !on;
+    updateSeeking();
 }
 
 // --- events ----------------------------------------------------------------
