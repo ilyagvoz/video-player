@@ -1560,22 +1560,55 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
     return first;
 }
 
-void MainWindow::onScanFiles(const QStringList &files)
+void MainWindow::onScanFiles(const QStringList &found)
 {
-    if (!m_scan || sender() != m_scan->scan || files.isEmpty())
+    if (!m_scan || sender() != m_scan->scan || found.isEmpty())
         return;
     ScanJob &job = *m_scan;
     int firstRow = 0;
-    const bool firstFiles = job.added == 0;
-    startuptrace::mark("folder files found", QString::number(files.size()));
+    const bool firstFiles = job.added == 0 && job.skipped == 0;
+    startuptrace::mark("folder files found", QString::number(found.size()));
+    // Files in the list already are left out (a folder dropped on "Play
+    // now" whose files are listed), as runQuick() does for loose files: if
+    // the one the folder starts with is among them, it plays where it is,
+    // and only the new ones join the list.
+    QStringList files = found;
+    QPersistentModelIndex playThere;
+    if (job.request.skipListed) {
+        const QHash<QString, int> listed = listedRows();
+        QStringList fresh;
+        for (int i = 0; i < found.size(); ++i) {
+            const int row = listed.value(listedKey(found.at(i)), -1);
+            if (row < 0)
+                fresh.append(found.at(i));
+            else if (i == 0 && firstFiles)
+                playThere = QPersistentModelIndex(m_playlist->index(row));
+        }
+        job.skipped += int(found.size() - fresh.size());
+        files = fresh;
+    }
+    const bool playListed = playThere.isValid() && job.request.playNow;
+    if (files.isEmpty()) {
+        if (playListed) {
+            playRow(playThere.row());
+            job.playing = true;
+        }
+        if (firstFiles)
+            runQuickWaiting();
+        return;
+    }
     if (firstFiles) {
         // The first files: in place of the list, or where they were
         // dropped; the first one starts if nothing plays (or "Play now").
         // How many were added is said once all are read.
         const QPersistentModelIndex before = placeBefore(job.request);
         const int row = before.isValid() ? before.row() : -1;
-        firstRow = addFound(files, job.request.replace, row, job.request.playNow, false, &job.playing, true, 0,
-                            sortsIn(job.request));
+        firstRow = addFound(files, job.request.replace, row, job.request.playNow && !playThere.isValid(), false,
+                            &job.playing, !playThere.isValid(), 0, sortsIn(job.request));
+        if (playListed) {
+            playRow(playThere.row());
+            job.playing = true;
+        }
     } else {
         // The rest go right after what it added so far (where it was to go
         // if all of that was removed meanwhile).
@@ -1652,7 +1685,7 @@ void MainWindow::onScanFinished()
     const QStringList notMedia = job.scan->namedNotMedia();
     if (job.scan->leftOut().any())
         reportLeftOut(job.request.paths, job.scan->leftOut(), job.added, job.scan->askedOneFolder());
-    else if (job.added == 0)
+    else if (job.added == 0 && job.skipped == 0)
         reportNothingToPlay(job.request.paths, job.scan->askedOneFolder());
     else if (!notMedia.isEmpty())
         m_controls->showMessage(notMediaMessage(notMedia, job.playing ? 0 : job.added), 2 * ControlBar::kMessageMs,
