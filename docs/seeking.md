@@ -431,7 +431,7 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   growing as playback passes it), and seeks aren't cut to it
   (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA, TiVo's .ty and Autodesk's FLIC (`tst_player`
+  PVA and TiVo's .ty (`tst_player`
   `rawTrueHdSkipsPastWhatIsRead`). AMV films (cheap MP4 players') showed the
   same; their frames are counted, as an AVI's are. Not yet Adobe's
   Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,

@@ -2322,19 +2322,20 @@ bool lengthIsHowFarRead(const QString &format)
     // Sound with no index or length: Dolby TrueHD and MLP (.thd, .mlp),
     // aptX and aptX HD, SBC and mSBC (Bluetooth captures), AAC in LATM/LOAS,
     // Sony's MSF and Eurocom's MUSX (game music); and films: MTV and LVF
-    // (cheap players' and recorders'), TechnoTrend's PVA, TiVo's .ty,
-    // Autodesk's FLIC. 24 s samples showed 0.6 to 1.5 s as they opened and
+    // (cheap players' and recorders'), TechnoTrend's PVA, TiVo's .ty.
+    // 24 s samples showed 0.6 to 1.5 s as they opened and
     // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
     // FFmpeg 8.0.1, the seek sweep on main, 17 December 2026). With the
     // estimate every skip landed. Not Adobe's Filmstrip (.flm), the same so
     // far: a skip past what mpv had read ended it, where cut to that it
-    // lands short.
+    // lands short. Nor Autodesk's FLIC, the same too: its frames are
+    // counted (countFlic(), rawWithNoLength()), and this check comes first,
+    // so with it here a 30 s film showed about 1.6 s.
     static const QStringList kRead = {
         QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
         QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
-        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva"),  QStringLiteral("ty"),
-        QStringLiteral("flic")};
+        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva"),  QStringLiteral("ty")};
     return kRead.contains(format);
 }
 

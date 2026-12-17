@@ -9525,11 +9525,12 @@ private slots:
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         // The sound and films with no index or length that read the same,
         // not counted but estimated; not Filmstrip (a skip past what is read
-        // ended it), nor what has a length of its own.
+        // ended it), nor FLIC (counted: estimated first, it showed 1.6 s of
+        // 30), nor what has a length of its own.
         for (const char *format : {"truehd", "mlp", "aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva",
-                                   "ty", "flic"})
+                                   "ty"})
             QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
-        for (const char *format : {"filmstrip", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", ""})
+        for (const char *format : {"filmstrip", "flic", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", ""})
             QVERIFY2(!medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
     }
 
