@@ -1991,6 +1991,93 @@ private slots:
         QVERIFY(media::headProvesMedia(QStringLiteral("mp3"), "@startuml\n"));
     }
 
+    // The fifteenth group (17 December 2026): Phantom cameras' films
+    // (.cine), Monkey's Audio under its first name (.mac) and eight more
+    // trackers' songs. Five of those names are other programs' too:
+    // MacPaint's pictures (.mac), comic books packed with ACE (.cba: looked
+    // inside at any size, as a book of scans passes 16 MB), Setext's text
+    // (.etx), other programs' format and report files (.fmt) and
+    // FamiTracker's songs (.ftm, which neither engine reads). A folder lists
+    // those only where their first bytes are the media's, as libopenmpt and
+    // FFmpeg check them; picked by hand, each is still tried.
+    void fifteenthGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"take01.cine", "Shot 12.CINE"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"Album.mac", "tune.tcb", "tune.etx", "tune.CBA", "tune.c67", "tune.fmt",
+                                 "tune.puma", "tune.ftm", "tune.gtk"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        const auto padded = [](QByteArray head, qsizetype size = 2048) {
+            head += QByteArray(size - head.size(), '\x11');
+            return head;
+        };
+        // Media under each name, as the engines find it: Monkey's Audio
+        // 3.86 and 3.99 (and a whole album's rip, past 16 MB: taken at its
+        // name, unread), and each tracker's head.
+        QVERIFY(write("Song.mac", padded(QByteArray("MAC \x14\x0f", 6))));
+        QVERIFY(write("Newer.mac", padded(QByteArray("MAC \x96\x0f", 6))));
+        QVERIFY(writeBig("Album.mac", padded(QByteArray("MAC \x96\x0f", 6))));
+        QVERIFY(write("tune.cba", padded(QByteArray("CBA\xf9", 4) + QByteArray("tune").leftJustified(32, ' ') + "\x1a")));
+        QVERIFY(write("tune.etx", padded(QByteArray("EASYTRAX 1.0\x01\0", 14))));
+        QVERIFY(write("tune.fmt", padded(QByteArray("FMTracker\x01\x01", 11))));
+        QVERIFY(write("tune.ftm", padded(QByteArray("FTMN\x03\x04", 6))));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("take01.cine", padded(QByteArray("CI\x2c\0", 4))));
+        QVERIFY(write("tune.tcb", padded(QByteArray("AN COOL!", 8))));
+        QVERIFY(write("tune.c67", padded(QByteArray(2048, '\x07'))));
+        QVERIFY(write("tune.puma", padded(QByteArray("tune", 4))));
+        QVERIFY(write("tune.gtk", padded(QByteArray("GTK\x04", 4))));
+        // Other programs' files: a MacPaint picture (version 2), an old
+        // Monkey's Audio FFmpeg doesn't read (3.70), a comic book packed
+        // with ACE (and a big one), a Setext text, another program's format
+        // file, a FamiTracker song, and a CBA head with no 1A after its title.
+        QVERIFY(write("Portrait.mac", padded(QByteArray("\0\0\0\x02", 4) + QByteArray(300, '\xff'))));
+        QVERIFY(write("Old.mac", padded(QByteArray("MAC \x74\x0e", 6))));
+        const QByteArray ace = QByteArray::fromHex("3a6d3100000090") + "**ACE**" + QByteArray::fromHex("140a");
+        QVERIFY(write("Issue 1.cba", padded(ace)));
+        QVERIFY(writeBig("Annual.cba", padded(ace)));
+        QVERIFY(write("Notes.etx", "Title\n=====\n\n  A paragraph of Setext, with **bold** and ~italic~ words.\n"));
+        QVERIFY(write("report.fmt", "FORMAT REPORT\n  WIDTH 80\n  LINES 60\nEND\n"));
+        QVERIFY(write("Theme.ftm", padded(QByteArray("FamiTracker Module\x40\x04\0\0", 22))));
+        QVERIFY(write("frayed.cba", padded(QByteArray("CBA\xf9", 4) + QByteArray(40, ' '))));
+        const QStringList media = {"Album.mac", "Newer.mac", "Song.mac", "take01.cine", "tune.c67", "tune.cba",
+                                   "tune.etx", "tune.fmt", "tune.ftm", "tune.gtk", "tune.puma", "tune.tcb"};
+        QCOMPARE(relative(dir.path(), media::expandPaths({dir.path()})), media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        QCOMPARE(relative(dir.path(), scanned), media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"Portrait.mac", "Old.mac", "Issue 1.cba", "Annual.cba", "Notes.etx", "report.fmt",
+                                 "Theme.ftm", "frayed.cba"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and others' heads left alone.
+        for (const char *name : {"mac", "cba", "etx", "fmt", "ftm"}) {
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
+        }
+        for (const char *name : {"cine", "tcb", "c67", "puma", "gtk"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly

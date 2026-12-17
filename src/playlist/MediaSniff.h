@@ -95,8 +95,11 @@ bool isProvedByItsHead(const QString &suffix);
 /// it, laterBlocksProveMedia()), for raw G.722, which has no header (.722),
 /// bytes that are all codes its encoders write, and no text (with the
 /// bytes further in, laterBlocksProveMedia()), an IFF "FORM" of 8SVX, 16SV
-/// or MAUD (.iff, .svx), Psion's "ALawSoundFile**" header (.wve) and
-/// "MThd" (.smf). True for any head under another name. Looks at no disk.
+/// or MAUD (.iff, .svx), Psion's "ALawSoundFile**" header (.wve),
+/// "MThd" (.smf), "MAC " with a version from 3.80 to 3.99 (.mac), and the
+/// tracker songs' "CBA" F9 (.cba), "EASYTRAX 1.0" (.etx), "FMTracker"
+/// (.fmt) and "FTMN" version 3 (.ftm). True for any head under another
+/// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
 /// For a name whose media is told by more than its first bytes, the rest
