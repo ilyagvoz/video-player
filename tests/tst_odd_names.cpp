@@ -19,6 +19,7 @@
 
 #include "DragPoint.h"
 #include "OwnSettings.h"
+#include "ShortWindow.h"
 #include "ProcessWait.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -375,6 +376,9 @@ private slots:
     {
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        // Shorter on Linux CI, at the same width: half the pixels to draw
+        // in software (ShortWindow.h).
+        shortwindow::apply(m_window.get());
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         auto *video = m_window->findChild<MpvVideoWidget *>();

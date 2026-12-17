@@ -3441,7 +3441,7 @@ def unic_file():
 # MTV (.mtv: the films of cheap MP4 players, as their converters made them),
 # as FFmpeg's mtv.c reads it: "AMV", the file's size and its count of
 # frames, "MP3" and the sound's bit rate in kbps at 43, "565", 16 bits a
-# pixel, the picture's size and bytes; at 0x3C the count of 500-byte MP3
+# pixel, the picture's size and bytes; at 62 (0x3E) the count of 500-byte MP3
 # pieces before each picture (each after 12 bytes of padding); from 512 the
 # frames, each picture bottom row first. The frame rate is the bit rate / 4
 # / pieces: 128 kbps in one piece a frame is 32 frames a second. The MP3 is
@@ -3515,24 +3515,30 @@ def wrap_pva(out, tmp, fps=25, base=90000):
 # compression, the volume), NAME, CHAN (6: stereo, each channel's samples
 # whole, left then right), BODY. 8SVX is signed 8-bit, or Fibonacci-delta
 # packed (compression 1): each channel two bytes (a pad, the first value),
-# then a 4-bit step a sample from the table below (Deluxe Sound's packing).
+# then a 4-bit step a sample from the table below (Deluxe Sound's packing),
+# two to a byte, the high nibble first, as EA's 8SVX specification unpacks
+# them (D1Unpack: "high nybble then low nybble", in a byte that wraps) and
+# real files hold them. FFmpeg's 8svx.c reads each byte's low nibble first
+# (and clips where the specification wraps): it plays such files with a
+# small error, which the tone's slow steps keep small (28 dB SNR here).
 FIB_STEPS = [-34, -21, -13, -8, -5, -3, -2, -1, 0, 1, 2, 3, 5, 8, 13, 21]
 
 
 def _fib_delta(values):
-    """Signed 8-bit values packed by Fibonacci deltas, as FFmpeg's 8svx.c
-    unpacks them (each step clipped to 0..255 in its unsigned sum)."""
-    acc = (values[0] + 128) & 0xFF
+    """Signed 8-bit values packed by Fibonacci deltas, as the 8SVX
+    specification unpacks them. No step leaves -128..127, so the
+    specification's wrapping sum and FFmpeg's clipped one agree on it."""
+    acc = values[0]
     out = bytearray([0, values[0] & 0xFF])
     nibbles = []
     for v in values:
-        want = v + 128
-        k = min(range(16), key=lambda k: abs(min(255, max(0, acc + FIB_STEPS[k])) - want))
-        acc = min(255, max(0, acc + FIB_STEPS[k]))
+        k = min((k for k in range(16) if -128 <= acc + FIB_STEPS[k] <= 127),
+                key=lambda k: abs(acc + FIB_STEPS[k] - v))
+        acc += FIB_STEPS[k]
         nibbles.append(k)
     if len(nibbles) % 2:
         nibbles.append(8)                                    # a zero step
-    out += bytes(nibbles[i] | nibbles[i + 1] << 4 for i in range(0, len(nibbles), 2))
+    out += bytes(nibbles[i] << 4 | nibbles[i + 1] for i in range(0, len(nibbles), 2))
     return bytes(out)
 
 

@@ -13,6 +13,8 @@
 // window has half the pixels, and tst_window, tst_seek and tst_access took
 // a third less CPU (141 CPU-s to 93 CPU-s, each test run on its own), with
 // every function passing and running the same lines (a coverage build).
+// tst_big_folder, tst_open_files and tst_odd_names start short too (17
+// December 2026): 51.5 CPU-s to 37.7 for their five tests on CI.
 //
 // The width stays the first start's (WindowSizer::kDefaultSize): the
 // control bar lays itself out by its width alone (ControlBar::

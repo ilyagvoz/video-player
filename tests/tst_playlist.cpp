@@ -1859,6 +1859,15 @@ private slots:
         QVERIFY(write("teapot.svx", padded(QByteArray("PK\x03\x04\x14\0\0\0", 8))));
         QVERIFY(write("Holiday.wve", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Project version=\"3.1\">\n</Project>\n"));
         QVERIFY(write("odd.wve", padded(QByteArray("ALawSoundFile**\0\x0f\x10\0\0\x5d\xc0\0\0\0\x02", 26))));
+        // Each part of those two guards, by a file only it leaves out: an
+        // IFF LIST (not a FORM) of 8SVX properties; a .wve whose rest is
+        // Psion's but whose first 15 bytes are not "ALawSoundFile**"; one
+        // whose first 15 are, but whose zero and 0F 10 after them are not.
+        QVERIFY(write("props.iff", padded(QByteArray("LIST\0\0\x08\x00" "8SVXPROP", 16))));
+        QVERIFY(write("mulaw.wve", padded(QByteArray("uLawSoundFile**\0\x0f\x10\0\0\x5d\xc0\0\0\0\x01", 26)
+                                          + QByteArray(6, '\0'))));
+        QVERIFY(write("v2.wve", padded(QByteArray("ALawSoundFile**\0\x0e\x10\0\0\x5d\xc0\0\0\0\x01", 26)
+                                       + QByteArray(6, '\0'))));
         QVERIFY(write("formula.smf", padded(QByteArray::fromHex("d0cf11e0a1b11ae1"))));
         QVERIFY(write("books.rec", "%rec: Book\n%key: Id\n\nId: 1\nTitle: GNU Emacs Manual\n"));   // GNU recutils
         QVERIFY(write("short.rec", padded(QByteArray("\x47", 1), 200)));
@@ -1969,7 +1978,8 @@ private slots:
                                  "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302",
                                  "backup.7z.daud", "cut.7z.302", "spliced.302", "odd.302", "zeros.302", "frayed.302",
                                  "backup.7z.722", "Film.mkv.722", "notes.722",
-                                 "Boing.iff", "teapot.svx", "Holiday.wve", "formula.smf"}) {
+                                 "Boing.iff", "teapot.svx", "Holiday.wve", "formula.smf", "props.iff", "mulaw.wve",
+                                 "v2.wve"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }

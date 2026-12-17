@@ -7,6 +7,7 @@
 
 #include "HoldMpv.h"
 #include "OwnSettings.h"
+#include "ShortWindow.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvPlayerTestHooks.h"
 #include "player/MpvVideoWidget.h"
@@ -201,6 +202,9 @@ private slots:
         // As main.cpp sets it up.
         m_external = new ExternalOpen(m_window.get());
         qApp->installEventFilter(m_external);
+        // Shorter on Linux CI, at the same width: half the pixels to draw
+        // in software (ShortWindow.h).
+        shortwindow::apply(m_window.get());
         m_window->show();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         auto *video = m_window->findChild<MpvVideoWidget *>();
