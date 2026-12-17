@@ -365,8 +365,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
      alternated.
 
      mpv's sound output says where it is to the very end of the sound only
-     with `gapless-audio=no`, which the check sets (it changes only how one
-     file follows another, and the app plays one file per run here): by
+     with `gapless-audio=no`, which the check sets for videos alone: by
      default mpv stops saying it once the last sound is queued, 0.07-0.11 s
      before that has played. A good 1 s video whose sound starts 0.25 s
      after the picture and ends at 95% was then placed at 0.84-0.86 s, and
@@ -395,7 +394,16 @@ same scripts run on the owner's own computers (see "Run it yourself").
      muxer drops the late start and the lost packets, so those files really
      end early. The samples' lanes took 83.9 and 82.6 s on 4 cores against
      83.7 and 82.6 s before, and 133.1 and 133.9 s held to 2 against 133.8
-     and 133.4 s, runs alternated;
+     and 133.4 s, runs alternated. Songs (clips of kind "audio") don't get
+     the option: on a song it also moves when mpv says the file has ended,
+     from when its last sound is queued to when that has played out, and
+     what played is counted some 0.04 s further. With it for every clip,
+     songs cut to 64-74% of their sound passed the 75% bar in 36 of 240
+     plays, against 17 without it; with it for videos alone, 22 of 300
+     plays passed against 25 on main (12 of 270 each without the 2 s MP3
+     ones, which pass now and then either way), and every whole song
+     passed (MP3, FLAC, M4A, Ogg, WAV, 1 and 2 s; four runs on 4 cores and
+     two held to 2);
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
