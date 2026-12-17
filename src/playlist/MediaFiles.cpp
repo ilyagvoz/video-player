@@ -329,17 +329,21 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // .302 is), IFF pictures (.iff: a Maya render in floating point passes
 // 16 MB), comic books (.cba: a book of scans is tens of megabytes) and
 // Family Tree Maker's trees (.ftm: a SQLite database, past 16 MB with a
-// family's photos in it; one of 91 MB is reported) and FL Studio's plugin
-// states (.fst: a sampler's state can hold its sounds): game sound, Playdate
-// video, samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds and
-// tracker songs under those names come a few files to a folder too.
+// family's photos in it; one of 91 MB is reported), FL Studio's plugin
+// states (.fst: a sampler's state can hold its sounds), PostScript (.ps: a
+// print job of pictures passes 16 MB) and Windows Media Photo's pictures
+// (.wmp: a camera's HDR photo can): game sound, Playdate video, samplers'
+// dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker songs, and
+// films saved under VLC's and Media Player Classic's names come a few
+// files to a folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
            || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv")
            || suffix == QLatin1String("sdx") || suffix == QLatin1String("302") || suffix == QLatin1String("daud")
            || suffix == QLatin1String("722") || suffix == QLatin1String("iff")
-           || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm") || suffix == QLatin1String("fst");
+           || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm") || suffix == QLatin1String("fst")
+           || suffix == QLatin1String("ps") || suffix == QLatin1String("wmp");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

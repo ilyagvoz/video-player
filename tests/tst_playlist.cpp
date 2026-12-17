@@ -2358,6 +2358,10 @@ private slots:
             QFile f(dir.filePath(QLatin1String(name)));
             return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
         };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
         const QByteArray asf("\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
         // MPEG-2's pack header ('01' after the start code) and MPEG-1's ('0010').
         const QByteArray pack2("\x00\x00\x01\xba\x44\x00\x04\x00\x04\x01", 10);
@@ -2368,6 +2372,7 @@ private slots:
         QVERIFY(write("dvd.ps", pack2 + QByteArray(2048, '\x11')));
         QVERIFY(write("vcd.ps", pack1 + QByteArray(2048, '\x11')));
         QVERIFY(write("talk.wmp", asf + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Recording.ps", pack2 + QByteArray(2048, '\x11')));
         // Names no other program is known to use: listed at their name.
         QVERIFY(write("clip.mpeg1", pack1 + QByteArray(2048, '\x11')));
         QVERIFY(write("clip.mpeg2", pack2 + QByteArray(2048, '\x11')));
@@ -2384,13 +2389,16 @@ private slots:
         QVERIFY(write("Poster.ps", page));
         QVERIFY(write("Logo.ps", eps));
         QVERIFY(write("Snapshot.wmp", photo));
+        // Past 16 MB too: a print job of pictures, a camera's HDR photo.
+        QVERIFY(writeBig("Brochure.ps", page));
+        QVERIFY(writeBig("Sunset.wmp", photo));
         QVERIFY(write("Shifted.ps", QByteArray(1, '\0') + pack2 + QByteArray(2048, '\x11')));
         QVERIFY(write("Marker.ps", QByteArray("\x00\x00\x01\xba\x80", 5) + QByteArray(2048, '\x11')));
         QVERIFY(write("Cut.ps", pack2.left(4)));
         QVERIFY(write("Cut.wmp", asf.left(15)));
-        const QStringList media = {"clip.fxm",  "clip.hdmov", "clip.mpeg1", "clip.mpeg2", "clip.mpeg4",
-                                   "clip.mpv4", "clip.vfw",   "dvd.ps",     "song.m3a",   "song.mp2a",
-                                   "song.mp4a", "talk.wmp",   "vcd.ps"};
+        const QStringList media = {"Recording.ps", "clip.fxm",  "clip.hdmov", "clip.mpeg1", "clip.mpeg2",
+                                   "clip.mpeg4",   "clip.mpv4", "clip.vfw",   "dvd.ps",     "song.m3a",
+                                   "song.mp2a",    "song.mp4a", "talk.wmp",   "vcd.ps"};
         // Which files, not their order (the biggest first, tested above).
         QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
         expanded.sort();
@@ -2402,7 +2410,8 @@ private slots:
         QCOMPARE(scanned, media);
 
         // Picked by hand, each is still tried.
-        for (const char *name : {"Poster.ps", "Logo.ps", "Snapshot.wmp", "Shifted.ps", "Marker.ps", "Cut.ps", "Cut.wmp"}) {
+        for (const char *name : {"Poster.ps", "Logo.ps", "Snapshot.wmp", "Brochure.ps", "Sunset.wmp", "Shifted.ps",
+                                 "Marker.ps", "Cut.ps", "Cut.wmp"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
