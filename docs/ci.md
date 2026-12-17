@@ -319,7 +319,8 @@ How the time is kept down, all inside the one job:
   the 20 programs' resource code no longer misses ccache on every run.
 - **A change to the media file rules rebuilds 7 files, not 24.**
   `main` can't read a pull request's compiler cache, so after a merge it
-  compiles again whatever the change touched. `playlist/MediaFiles.h`
+  compiled again whatever the change touched (until the merged pull
+  request's cache came along as an artifact, under Caches). `playlist/MediaFiles.h`
   changed in four of the merges of 15 December 2026, and reached most of the
   window tests through `FolderScan.h` and `MainWindow.h`: 24 files to
   compile (40 misses and a 65 s build on `266d992`). `FolderScan.h` needs
@@ -368,6 +369,26 @@ How the time is kept down, all inside the one job:
   the first run on `main` after it compiled everything (a 96 s build on 14
   December 2026), and the runs after it found the cache again (10-25 s).
   Change that part only with the compiler flags it stands for.
+- **A merged pull request's compiler cache, for main** (artifact
+  `ccache-pr-<number>`, kept 7 days): GitHub's caches are scoped, and a run
+  on `main` reads only `main`'s, so the first run on `main` after a merge
+  compiled again all that the pull request changed, which the pull
+  request's own runs had just compiled (17 December 2026: a 70 s build
+  and 23 s of room after #527, 38 s and 56 s after #528; 5 s and 16 s on
+  a re-run). Artifacts have no such scope. Each run of a pull request from
+  this repository's own branches (not a fork's) writes every compiler cache
+  entry its build uses to a folder of its own (ccache's remote storage with
+  `CCACHE_RESHARE`), and uploads it, about 20 MB, uncompressed, since the
+  entries are. A run on `main`, or one started by hand on a branch, that
+  has no exact cache asks GitHub which pull request its commit came from
+  (`scripts/ci/fetch-pr-ccache.sh`) and reads that pull request's newest
+  artifact as ccache's read-only remote storage: ccache looks in `main`'s
+  restored cache first and there only for what it lacks, and copies each
+  hit into the local cache that the job then saves. ccache checks each entry
+  as it checks its own, so an entry that doesn't fit is a miss. Without a
+  pull request or an artifact (a commit made straight on `main`, an
+  artifact more than 7 days old) the build runs on `main`'s cache alone, as
+  before. The Build step's statistics show the remote storage's hits.
 
 ## Adding to a workflow
 
