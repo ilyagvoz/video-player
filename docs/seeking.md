@@ -198,7 +198,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   only those four header bytes put right; files whose figure is within 2 %
   open as before, and the file on disk is never changed.
 - **RealMedia with RealAudio 14.4 sound, as FFmpeg writes it** (videos,
-  and sound alone, .rm or .ra by FFmpeg's name):
+  and sound alone, .rm or .ra by FFmpeg's name; .rmvb, and .rv, .rvx and
+  .rax, the names freedesktop.org's MIME database gives RealMedia, go the
+  same way: a .rv film read as it is played silent and a quarter slow):
   FFmpeg's RealMedia writer stamps every 14.4 sound packet 0:00 (it gets
   the codec's frame length as 0; FFmpeg 6.1, and its code as of December
   2026). mpv then hears the sound stand still at the start: the picture
@@ -421,6 +423,19 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   again (`tst_player` `rawVideoGrowsWithItsFile`). mpv, once it has seen
   the file grow, waits a few seconds at its end for more of it ("File is
   apparently being appended to").
+  Sound and films that FFmpeg states no length for and reads with no
+  index show the same, how far mpv has read (24 s samples showed 0.6 to
+  1.5 s as they opened and about 4.4 s three seconds in, and Right then
+  went about 1.4 s). They aren't counted: their length is estimated from
+  the rate mpv reads them at, as above (about 17.5 s of 24 s, then
+  growing as playback passes it), and seeks aren't cut to it
+  (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
+  AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
+  PVA, TiVo's .ty and Autodesk's FLIC (`tst_player`
+  `rawTrueHdSkipsPastWhatIsRead`). AMV films (cheap MP4 players') showed the
+  same; their frames are counted, as an AVI's are. Not yet Adobe's
+  Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
+  as a skip past that ended it.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 

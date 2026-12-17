@@ -71,7 +71,8 @@ std::optional<double> soundSeconds(QIODevice &file, const std::function<bool()> 
 /// soundSeconds() on the file at `path`; nothing if it can't be read.
 std::optional<double> soundSecondsFile(const QString &path, const std::function<bool()> &goOn = {});
 
-/// True for the file names that may be RealMedia (.rm, .rmvb, .ra).
+/// True for the file names that may be RealMedia (.rm, .rmvb, .ra, and
+/// .rv, .rvx, .rax: the names freedesktop.org's MIME database gives it).
 bool isRealMediaFileName(const QString &path);
 
 /// check() on the file at `path`; no fix if it can't be read.
