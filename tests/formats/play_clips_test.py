@@ -467,6 +467,44 @@ early_eof = float(opts["stand-in-early-eof"]) if "stand-in-early-eof" in opts el
 SHORT = [float(t) for t in opts["stand-in-short"].split(",")] if "stand-in-short" in opts else None
 short_from = time.monotonic()
 pushed = None           # the last time-pos sent of itself
+# stand-in-counts: once the block decoded last (LATE) is observed, it says
+# each new count of samples decoded of itself, as mpv does at every step
+# of playback (play_clips.SOUND_COUNTS): the count late_level() gives, in
+# steps of 4 blocks (46 ms; mpv said 25 counts in the 1.41 s of a cut
+# MP3's sound), and to the block at the end of the file, so a position
+# that stands still (stand-in-hold) holds the count with it, as a song cut
+# off there does; and before it plays out the end of the file answering
+# nothing (stand-in-drain, stand-in-end-drain), the count at the end of
+# what it plays, as mpv has decoded that by then. (Said at every block,
+# with the position at every turn, they filled the socket while the watch
+# was held up 0.5 s, and the stand-in, whose send gives up after 10 ms,
+# took the watch to be gone; mpv's events wait, a property's latest value
+# only.) With
+# stand-in-counts=stop:AT it says none once the file has played to AT (a
+# player that stopped saying it); with stand-in-counts=fall:AT the count
+# starts again from 0 at AT (a filter chain started anew, as for a file
+# joined from pieces); with stand-in-counts=once:AT, and stand-in-short, it
+# says one count, of AT, as playback starts, and no more.
+COUNTS = opts.get("stand-in-counts")
+counted = None          # the last count said of itself
+
+
+def say_count(upto=None):
+    global counted
+    if COUNTS is None or LATE not in observed or started is None or PEAK == "none" \
+            or "stand-in-late-none" in opts or "stand-in-no-count" in opts:
+        return
+    played = position() if upto is None else upto
+    if COUNTS.startswith("stop:") and played >= float(COUNTS[5:]):
+        return
+    since = float(COUNTS[5:]) if COUNTS.startswith("fall:") and played >= float(COUNTS[5:]) else 0.0
+    to = min(played + LEAD, DURATION, TRACK_ENDS)
+    step = LATE_BLOCK if upto is not None or to >= min(DURATION, TRACK_ENDS) else 4 * LATE_BLOCK
+    count = int((to - since) * 44100) // step * step
+    if count != counted:
+        counted = count
+        send(json.dumps({"event": "property-change", "id": observed[LATE], "name": LATE,
+                         "data": dict(late_level() or {}, **{LATE_COUNT_KEY: f"{count:.6f}"})}).encode() + b"\n")
 
 
 def level():
@@ -534,6 +572,7 @@ def send(data):
 
 while True:
     check_hold()
+    say_count()
     if PICTURE and not restart_sent and started is not None and paused_at is None \
             and position() > 0:
         # The sound has started: said at once, as mpv does, whether or not
@@ -564,6 +603,9 @@ while True:
         # plays its sound out answering nothing, whether or not a request
         # is in flight.
         send(json.dumps({"event": "playback-restart"}).encode() + b"\n")
+        if COUNTS is not None and COUNTS.startswith("once:") and LATE in observed:
+            send(json.dumps({"event": "property-change", "id": observed[LATE], "name": LATE,
+                             "data": {LATE_COUNT_KEY: f"{int(float(COUNTS[5:]) * 44100):.6f}"}}).encode() + b"\n")
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
         print("End of the list: every file played to its end", flush=True)
         time.sleep(SHORT[1])
@@ -632,6 +674,7 @@ while True:
         # mpv's own order at the end of a file whose last sound is still
         # queued: it says the file ended, plays that sound out answering
         # nothing, then answers that the file is gone.
+        say_count(end)
         send(json.dumps({"event": "end-file", "reason": "eof"}).encode() + b"\n")
         print("End of the list: every file played to its end", flush=True)
         time.sleep(max(0.0, end - position()))
@@ -643,6 +686,7 @@ while True:
     if "stand-in-drain" in opts and started is not None \
             and (decoder_read or "stand-in-drain-unread" in opts) \
             and position() >= DURATION - float(opts["stand-in-drain"]):
+        say_count(end)
         time.sleep(max(0.0, end - position()))   # plays it out, answering nothing
         if "stand-in-drain-answer" in opts:
             # As mpv does: once its queue has played out, it answers, but
@@ -2045,6 +2089,48 @@ def main():
                                         SOUND_SECONDS),
                       "track-ends-97": (["stand-in-track-ends=2.91", "stand-in-lead=0.1"], 30.0, "audio",
                                         SOUND_SECONDS)})
+        # The samples decoded, said by the player of itself
+        # (stand-in-counts, play_clips.py SOUND_COUNTS): a song cut off at
+        # 70% of a 1 s file, and at 70% of a 2 s one, its position then
+        # standing still at the cut for 0.8 s while it answers at once (the
+        # app waits there to see whether the file still grows), and then
+        # saying it ended; the same as a control (generate_clips.py
+        # control_cut_song_*), which must fail so, and must not pass played
+        # whole, nor where its player says no count; and good players that
+        # say their counts: one that plays the file whole, two that play out
+        # its end answering nothing (mpv has decoded it by then), as mpv
+        # does a WavPack file's (with and without saying the end first), one
+        # like mpv with a TTA file's frames on a 3 s clip, one that stops
+        # saying its count at 0.3 s, once on its own and once before it
+        # plays out its last half answering nothing, and one whose count
+        # starts again from 0 at 0.5 s, once on its own and once from 0.3 s
+        # before it plays out its last half answering nothing (its last
+        # count, 0.7 s, then lies past the last position seen: only its
+        # fall tells that it is not all of the sound); and one that shows no
+        # position, as mpv with a short song it queues whole, and says one
+        # count, of 0.05 s, as playback starts, and no more.
+        # Played after the batch, all at once, so as to add no watch to it:
+        # in it, 14 more watches made its cases that are timed closely fail
+        # more often on 2 busy cores.
+        cut = ["stand-in-hold=0.7,0.8", "stand-in-counts"]
+        count_cases = {"cut-song": (cut, 30.0),
+                       "cut-song-2s": (["stand-in-hold=1.4,0.8", "stand-in-counts"], 30.0, "audio", 2.0),
+                       "control-cut-song": (cut, 30.0, "audio", 1.0, None, None, None, False, "ran_out"),
+                       "control-cut-song-whole": (["stand-in-counts"], 30.0, "audio", 1.0, None, None, None, False,
+                                                  "ran_out"),
+                       "control-cut-song-uncounted": (cut[:1], 30.0, "audio", 1.0, None, None, None, False, "ran_out"),
+                       "counts-plays": (["stand-in-counts"], 30.0),
+                       "counts-drain-answered": (["stand-in-drain=0.75", "stand-in-drain-answer", "stand-in-counts"],
+                                                 30.0),
+                       "counts-end-drain": (["stand-in-end-drain=0.75", "stand-in-counts"], 30.0),
+                       "counts-tta-frame-3s-clip": (tta_like + ["stand-in-counts"], 30.0, "audio", SOUND_SECONDS, tta),
+                       "counts-stop-saying": (["stand-in-counts=stop:0.3"], 30.0),
+                       "counts-stop-saying-drain": (["stand-in-drain=0.5", "stand-in-drain-answer",
+                                                     "stand-in-counts=stop:0.3"], 30.0),
+                       "counts-fall": (["stand-in-counts=fall:0.5"], 30.0),
+                       "counts-fall-drain": (["stand-in-drain=0.5", "stand-in-drain-answer",
+                                              "stand-in-counts=fall:0.3"], 30.0),
+                       "counts-once-short": (["stand-in-short=0.5,1", "stand-in-counts=once:0.05"], 30.0)}
         cases.update({"decoder-as-listed": (["stand-in-codec=dts"], 30.0, "audio", 1.0, None, None, "dts"),
                       "decoder-not-listed": (["stand-in-codec=pcm_s16le"], 30.0, "audio", 1.0, None, None, "dts")})
         # Seen at most a little under a quarter of the clip, then standing
@@ -2066,6 +2152,9 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
             runs = {name: pool.submit(play, name, *case) for name, case in cases.items()}
         res = {name: run.result() for name, run in runs.items()}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(count_cases)) as pool:
+            runs = {name: pool.submit(play, name, *case) for name, case in count_cases.items()}
+        res.update({name: run.result() for name, run in runs.items()})
         # The plain early stop plays on its own, afterwards, as the format
         # check plays every clip: one watch at a time in its process. Its
         # margin, 0.35 s against the 75% bar, is what a late look at the
@@ -2107,6 +2196,10 @@ def main():
         res["held-once-restart-drain"] = play_held("held-once-restart-drain", ["stand-in-picture=0.05"] + drain, plays=1)
         res["held-watch-drain"] = play_held("held-watch-drain", drain)
         res["held-watch-drain-unsaid"] = play_held("held-watch-drain-unsaid", drain + ["stand-in-no-observe"])
+        # The song cut off at 70%, and a good file played out from 0.25 s
+        # before its end, each saying its counts, the watch held up so.
+        res["held-watch-cut-song"] = play_held("held-watch-cut-song", cut)
+        res["held-watch-drain-counts"] = play_held("held-watch-drain-counts", drain + ["stand-in-counts"])
 
         class HeldOpenWatch(play_clips.MpvIpc):
             """The watch, held up `hold` s before its first request 0.4 s or
@@ -2159,6 +2252,48 @@ def main():
 
         r = res["plays"]
         expect("a file that plays to its end passes", r["passed"] and not r["warnings"], show(r))
+
+        ran_out = "its sound ran out at "
+        for name, what in (("cut-song", "a 1 s song cut off at 0.7 s"), ("cut-song-2s", "a 2 s song cut off at 1.4 s"),
+                           ("held-watch-cut-song", "... and the 1 s one with the watch held up 0.5 s")):
+            r = res[name]
+            expect(f"{what}, its position standing still there 0.8 s while it answers, then said to have ended, "
+                   "fails: its player said it decoded no more sound than that, short of the bar, though its playing "
+                   "time, which forgives a position that stands still, came to more",
+                   not r["passed"] and any(p.startswith(ran_out) for p in r["problems"])
+                   and r.get("sound_decoded") is not None and r["sound_decoded"] < BAR * r["duration"]
+                   and r.get("playing_time", 0.0) >= BAR * r["duration"], show(r) + f", sound decoded "
+                   f"{r.get('sound_decoded')} ({r.get('sound_counts')} counts said)")
+        r = res["control-cut-song"]
+        expect("the cut-song control (generate_clips.py control_cut_song_*) counts as passed when it fails so",
+               r["passed"] and any(ran_out in p for p in r["problems"]), show(r))
+        for name, what in (("control-cut-song-whole", "played whole"),
+                           ("control-cut-song-uncounted", "cut off, where its player says no count")):
+            r = res[name]
+            expect(f"... and doesn't, {what}", not r["passed"]
+                   and any("control did not fail as expected" in p for p in r["problems"]), show(r))
+        for name, what in (("counts-plays", "plays the file whole"),
+                           ("counts-drain-answered", "plays out its last 0.75 s answering nothing"),
+                           ("counts-end-drain", "says the file ended, then plays out its last 0.75 s answering nothing"),
+                           ("held-watch-drain-counts", "plays out its last 0.75 s, the watch held up 0.5 s"),
+                           ("counts-tta-frame-3s-clip", "plays a 3 s clip as mpv plays TTA's frames")):
+            r = res[name]
+            expect(f"a player that says its counts and {what} passes, judged by the sound it decoded in all",
+                   r["passed"] and r.get("sound_decoded") is not None
+                   and r["sound_decoded"] >= BAR * r["duration"], show(r)
+                   + f", sound decoded {r.get('sound_decoded')} ({r.get('sound_counts')} counts said)")
+        for name, what in (("counts-stop-saying", "stops saying its count at 0.3 s of the file"),
+                           ("counts-stop-saying-drain", "stops saying its count at 0.3 s and plays out its last "
+                                                        "half answering nothing"),
+                           ("counts-fall", "starts its count again from 0 at 0.5 s"),
+                           ("counts-fall-drain", "starts its count again from 0 at 0.3 s and plays out its last "
+                                                 "half answering nothing"),
+                           ("counts-once-short", "shows no position and says one count, of 0.05 s, as playback "
+                                                 "starts")):
+            r = res[name]
+            expect(f"... and one that {what} passes, its counts not judged",
+                   r["passed"] and r.get("sound_decoded") is None and r.get("sound_counts", 0) >= 1, show(r)
+                   + f", sound decoded {r.get('sound_decoded')} ({r.get('sound_counts')} counts said)")
 
         named = "the clip list says the file is"
         r = res["listed-half-plays"]
