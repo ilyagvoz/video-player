@@ -593,20 +593,48 @@ private:
         iovec remote{reinterpret_cast<void *>(sp), sizeof words};
         const ssize_t got = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
         for (ssize_t i = 0; i < got / ssize_t(sizeof(quintptr)); ++i) {
-            const int module = codeAt(words[i]);
-            if (module >= 0 && followsACall(words[i]))
+            const quintptr word = returnAddress(words[i]);
+            const int module = codeAt(word);
+            if (module >= 0 && followsACall(word))
                 return module;
         }
         return none;
     }
+    /// A word of the stack as a code address. On 64-bit Arm, code built
+    /// with return-address signing (Ubuntu's packages: pointer
+    /// authentication) keeps the signature in the address's top bits on
+    /// the stack; user addresses are 48 bits there, so the rest is the
+    /// signature (and the top byte, which the CPU ignores).
+    static quintptr returnAddress(quintptr word)
+    {
+#if defined(__aarch64__)
+        return word & ((quintptr(1) << 48) - 1);
+#else
+        return word;
+#endif
+    }
     /// Whether the code just before `address` is a call, as before a return
     /// address (x86-64: a direct call, or an indirect one through a
-    /// register or memory, ModRM's reg field 2). A word of the stack that
-    /// only happens to point into some library's code, a function's
-    /// address kept in a variable or left over, mostly isn't one.
+    /// register or memory, ModRM's reg field 2; 64-bit Arm: BL, or BLR and
+    /// its signed forms, BLRAA, BLRAB, BLRAAZ and BLRABZ). A word of the
+    /// stack that only happens to point into some library's code, a
+    /// function's address kept in a variable or left over, mostly isn't one.
     static bool followsACall(quintptr address)
     {
-#if defined(__x86_64__)
+#if defined(__aarch64__)
+        quint32 insn = 0;
+        iovec local{&insn, sizeof insn};
+        iovec remote{reinterpret_cast<void *>(address - sizeof insn), sizeof insn};
+        if ((address & 3) != 0 || ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) != ssize_t(sizeof insn))
+            return false;
+        if ((insn & 0xFC000000u) == 0x94000000u)
+            return true;   // BL
+        if ((insn & 0xFFFFFC1Fu) == 0xD63F0000u)
+            return true;   // BLR
+        if ((insn & 0xFEFFF800u) == 0xD63F0800u)
+            return true;   // BLRAA, BLRAB, BLRAAZ, BLRABZ
+        return false;
+#elif defined(__x86_64__)
         unsigned char code[7];
         iovec local{code, sizeof code};
         iovec remote{reinterpret_cast<void *>(address - sizeof code), sizeof code};
