@@ -572,6 +572,7 @@ try { Start-Transcript -Path $LogFile -Force | Out-Null } catch { }
 # request ends with it). A lock forced by an organisation's policy may still
 # lock the screen.
 $script:Awake = $false
+$script:EngineEnvWas = @{}   # the engine's environment before this run (step 5)
 try {
     if (-not ('VideoPlayerBuild.Power' -as [type])) {
         Add-Type -Namespace VideoPlayerBuild -Name Power -MemberDefinition `
@@ -979,7 +980,13 @@ Step "Qt $QtVersion ($QtArch)" {
 # --- 5. libmpv ------------------------------------------------------------------
 $MpvDir = Join-Path $Deps 'mpv'
 # The engine choice reaches the getter and the smoke test (which checks that
-# the installed notices are the engine's) through the environment.
+# the installed notices are the engine's) through the environment. In a
+# PowerShell window that environment outlasts the script, so the values from
+# before are put back at the end (see the summary): a later run with the
+# default engine must not be handed this run's archive and checksum.
+foreach ($n in 'VP_LIBMPV_ENGINE', 'VP_LIBMPV_ARCHIVE', 'MPV_DEV_SHA256') {
+    $script:EngineEnvWas[$n] = [Environment]::GetEnvironmentVariable($n)
+}
 $env:VP_LIBMPV_ENGINE = $Engine
 if ($EngineArchive) { $env:VP_LIBMPV_ARCHIVE = (Resolve-Path $EngineArchive).Path }
 if ($EngineSha256) { $env:MPV_DEV_SHA256 = $EngineSha256 }
@@ -1463,5 +1470,6 @@ if (-not $copyWhy) {
 try { Stop-Transcript | Out-Null } catch { }
 if ($null -ne $script:CtrlCWas) { try { [Console]::TreatControlCAsInput = $script:CtrlCWas } catch { } }
 if ($script:Awake) { try { [void][VideoPlayerBuild.Power]::SetThreadExecutionState([uint32]2147483648) } catch { } }   # ES_CONTINUOUS alone: sleep as usual again
+foreach ($n in $script:EngineEnvWas.Keys) { [Environment]::SetEnvironmentVariable($n, $script:EngineEnvWas[$n]) }   # $null removes it
 if ($Failed) { exit 1 } else { exit 0 }
 }
