@@ -129,6 +129,8 @@ tst_player ra144SoundAloneSkipsLand 1.30
 tst_player wavInTheStreamCanBeRenamedAndDeletedWhilePlaying 1.28
 tst_player cutShortFileInTheCloudIsNotLookedAt 1.27
 tst_player fileThatCantSeekPlaysOnThroughASeek 1.19
+tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed 3.90
+tst_player vivoFilmPlaysAsSoundAlone 2.90
 tst_player jumpAsPlayStartsCountsFromTheTarget 1.18
 tst_player motionJpegWrittenOnAsItIsCountedPlaysOn 1.17
 tst_player rawMotionJpegStillBeingWrittenGrows 1.17
