@@ -426,7 +426,19 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   size that falls short of where the seek lands, or of where playback
   has reached, doesn't make it shorter, and paused, a seek past what has
   been written isn't the film's end: Play plays on from there, not from
-  the start (`rawVideoSkippedPastWhatIsWritten`). Each count reads the
+  the start (`rawVideoSkippedPastWhatIsWritten`). Such a count leaves the
+  length an estimate, not a counted length that the place stands at,
+  which the window would take for the end (`MainWindow::heldAtEnd()`:
+  paused, the last file, within a quarter second of a length that counts
+  as final), and the file is counted again once it has grown. A file seen
+  to grow once is a recording: a seek past its count is neither cut to
+  it nor held there, also before more of it has been written (the
+  window's Right is a keyframe seek and then an exact one, and the count
+  came between them). Paused at a recording's written edge with a counted
+  length, Play first looks at the file's size: grown, mpv reads on from
+  there into what came since, and plays on (it had met the old end)
+  (`tst_window` `pausedSkipPastARecordingsWrittenPartPlaysOn`,
+  `pausedAtARecordingsWrittenEdgePlaysOn`). Each count reads the
   whole file, and watched close to where it is being written playback
   passes each count soon after it, so the next count waits until 4 times
   as long as the last one took has passed since it ended, 30 s at most
