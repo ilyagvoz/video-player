@@ -317,6 +317,11 @@ private:
     /// the one that would start is among them, it plays where it is.
     void addPaths(const QStringList &paths, bool replace, int insertRow = -1, bool playNow = false,
                   FolderScan::Order order = FolderScan::Order::AsGiven, bool skipListed = false);
+    /// "Play now": `paths` go right after the playing file, and the first
+    /// of them plays. `skipListed`: files in the list already are not
+    /// listed again; if the one to start is among them, it plays in its
+    /// row (many files: the first of them in the list, if none is new).
+    void playNowAfterCurrent(const QStringList &paths, FolderScan::Order order, bool skipListed);
     /// The row of `file` in the list (by its name: no look at the disk), or -1.
     int listedRow(const QString &file) const;
     /// The list's files, each with its row, to look many files up at once
