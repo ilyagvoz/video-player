@@ -323,6 +323,42 @@ END_LEAD = 0.15
 END_QUIET_READS = 2
 END_DENSE = 0.3
 END_READ_GAP = 0.01
+# An audio-only file must also hold the sound that it is judged to have
+# played: no more of it can play than its player decoded. A song cut off at
+# 70% of its length (an MP3 or WAV whose header still states the whole
+# length, as an interrupted download leaves it) plays to the cut, and then
+# its position stands still there, mpv answering at once, for up to 0.8 s
+# before the app says the file ended (the app counts a cut MP3's frames,
+# and looks whether the file still grows, as a download being written
+# does: src/player/MpvPlayer.h, lookForCutGrowth). Its playing time
+# forgave that standstill up to HOLD_ALLOWANCE (mpv's position on audio
+# trails what played by up to a block) and counted the time after the last
+# position read, so a 2 s MP3 cut to 64-72% came to more than the 75% bar
+# and passed, in one run of four on 4 cores (#513's review: 1.28 s of
+# sound, playing time 1.66 s, its position 0.64 s behind real time); with
+# #513's gapless-audio=no, whose end mpv says once the sound has played
+# out, a 1 s MP3 cut to 72% passed in 6 runs of 6.
+# So the watch has mpv say how many samples it has decoded, as the count
+# changes: it observes af-metadata/vplate, whose LATE_COUNT_KEY is the
+# samples of each channel decoded so far (LATE_FILTER), and mpv looks for
+# a change in it at every step of playback (mpv 0.37 and 0.41 alike,
+# player/command.c, MPV_EVENT_TICK). Said of itself, the count waits in the
+# socket until it is read, so a watch held up on a busy machine misses none
+# of it, as it can miss reads; the last one said before the end of the file
+# is all the sound that went through (MpvIpc.sound_count), and what never
+# went through can't have played. Over mpv's sample rate, or the
+# count read last if that is further, it is the sound decoded in all
+# (sound_decoded), and a file whose sound decoded in all is short of what
+# must play fails: its sound "ran out" (sound_short_problem), whatever its
+# playing time. It is judged only where the counts show the whole of it:
+# mpv said SOUND_COUNTS or more of them, each more than the one before (a
+# count that falls is a filter chain started anew, and the sound is more
+# than the last chain's), and the last is no less than the furthest
+# position seen, less TRACK_LEAD (the position never runs ahead of the
+# sound decoded, so a count short of it is one that mpv stopped saying). A
+# player that says no count of itself (the self-test's stand-in by
+# default) is judged by its playing time alone, as before.
+SOUND_COUNTS = 3
 # The sound must be heard from near the clip's start, too. A tracker song
 # read a few bytes out of step (a SoundFX 2.0 sample missing the 4 bytes
 # after its order list) loses its first note and starts with 0.84 s of
@@ -418,6 +454,16 @@ def late_level(level):
     except (AttributeError, TypeError, ValueError):
         flat = False
     return peak, flat
+
+
+def sample_count(level):
+    """The samples of each channel decoded so far, in a value of mpv's
+    af-metadata/vplate (LATE_COUNT_KEY), or None if it holds none."""
+    try:
+        count = float(level.get(LATE_COUNT_KEY))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return count if count == count and 0 <= count < float("inf") else None
 
 
 def decoded_to(level, params):
@@ -657,6 +703,13 @@ class MpvIpc:
         # The longest length of the file mpv said (its observed "duration",
         # see LENGTH_SLACK): mpv may first estimate it, and say more later.
         self.top_duration = None
+        # The samples of each channel decoded so far, as mpv last said them
+        # of itself (its observed af-metadata/vplate, see SOUND_COUNTS), how
+        # many different counts it said, and whether one was ever lower
+        # than the one before (its filter chain started anew).
+        self.sound_count = None
+        self.sound_counts = 0
+        self.sound_count_fell = False
         self.slowest = 0.0    # seconds, the longest wait for an answer
         self.stuck = 0.0      # seconds, every wait's time beyond ANSWER_FLOOR
         self.unanswered = 0.0 # seconds the last request waited, if never answered
@@ -796,6 +849,13 @@ class MpvIpc:
             if msg.get("name") == "duration" and isinstance(msg.get("data"), (int, float)) \
                     and not isinstance(msg.get("data"), bool):
                 self.top_duration = max(self.top_duration or 0.0, float(msg["data"]))
+            if msg.get("name") == LATE_PROPERTY:
+                count = sample_count(msg.get("data"))
+                if count is not None and count != self.sound_count:
+                    if self.sound_count is not None and count < self.sound_count:
+                        self.sound_count_fell = True
+                    self.sound_count = count
+                    self.sound_counts += 1
         if msg["event"] == "end-file" and msg.get("reason") == "eof":
             self.eof_read = True
         self.events.append(msg)
@@ -1628,6 +1688,44 @@ def track_end_problems(r):
             f"clip played on to {ran_to:.2f} s; its sound must reach {line:.2f} s{lost}"]
 
 
+def sound_decoded(r, ipc):
+    """The sound an audio-only file's player decoded in all, in seconds
+    (see SOUND_COUNTS): the last count mpv said of itself, over its sample
+    rate, or the count read last (dec_last) if that is further; None, and
+    not judged, unless mpv said SOUND_COUNTS or more counts, none of them
+    lower than the one before, and the last no less than the furthest
+    position seen, less TRACK_LEAD. Kept in `r` ("sound_decoded"), with
+    how many counts mpv said ("sound_counts") and, if one fell, that
+    ("sound_count_fell")."""
+    r["sound_counts"] = ipc.sound_counts
+    if ipc.sound_count_fell:
+        r["sound_count_fell"] = True
+    try:
+        rate = float((ipc.props.get("audio-params") or {}).get("samplerate"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if ipc.sound_count is None or ipc.sound_counts < SOUND_COUNTS or ipc.sound_count_fell or not rate > 0:
+        return None
+    said = ipc.sound_count / rate
+    if said < (r.get("played") or 0.0) - TRACK_LEAD:
+        return None
+    r["sound_decoded"] = round(max(said, r.get("dec_last") or 0.0), 3)
+    return r["sound_decoded"]
+
+
+def sound_short_problem(r, limit):
+    """Why an audio-only file can't have played `limit` seconds of itself
+    (None: it can, or that isn't known): its player decoded less sound
+    than that in all (sound_decoded, see SOUND_COUNTS). Starts "its sound
+    ran out"."""
+    decoded = r.get("sound_decoded")
+    if decoded is None or decoded >= limit:
+        return None
+    return (f"its sound ran out at {decoded:.2f} s of the {r['duration']:g} s clip: its player decoded "
+            f"no more than that (the samples it counted, to the end of the file), so it can't have "
+            f"played the {limit:.2f} s that must play (seen up to {r['played']:.2f} s)")
+
+
 def end_silence_problems(r):
     """Why a clip heard late can't be heard to its end (see SOUND_TO_END):
     after the last block heard, END_QUIET_READS or more reads to the end of
@@ -1815,6 +1913,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 # mute: their last values.
                 for n, prop in enumerate((LEVEL_PROPERTY, "volume", "mute"), 5):
                     ipc.command("observe_property", n, prop)
+                if not want_video:
+                    # The samples decoded so far, said by mpv of itself
+                    # as they change, to the end of the file: how much
+                    # sound there was to play (see SOUND_COUNTS).
+                    ipc.command("observe_property", 9, LATE_PROPERTY)
                 if want_video:
                     # Where the sound output is in the file, as it plays:
                     # past a gap in the sound, ahead of the samples decoded
@@ -2227,6 +2330,8 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                 last_sign = ended_at if ipc.unanswered > ANSWER_FLOOR else (ipc.last_answer or seen_at)
             r["after_last_position"] = round(max(0.0, last_sign - seen_at), 2)
             r["left_at_last_position"] = round(max(0.0, clip["duration"] - r["played"]), 2)
+        if want_audio and not want_video and ipc is not None:
+            sound_decoded(r, ipc)
     if window_asked is not None:
         # The app writes the file (atomically, by rename) before it quits.
         while not os.path.exists(window_png) and time.monotonic() - window_asked < 5:
@@ -2290,6 +2395,13 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                              + (" (mpv reported the end of the file)" if r["reached_end"] else ""))
     elif not r["reached_end"]:
         r["problems"].append(f"played only {r['played']:.2f} of {clip['duration']:.1f} s")
+    elif (short := sound_short_problem(r, limit)):
+        # mpv said the file ended, and had decoded less sound than must
+        # play, so no playing time can make up for it (see SOUND_COUNTS):
+        # judged before the time, which forgives a position standing still
+        # by up to a block, and a file that holds less never plays again
+        # for START_REPLAYS.
+        r["problems"].append(short)
     elif r.get("stuck", 0.0) > STALL_BUDGET:
         # The playing time counts real time, also the time mpv answered
         # nothing because its core was stuck, when it plays on only what it
@@ -2476,6 +2588,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             # the check that the sound is heard to near its end
             # (SOUND_TO_END), not by the one that it is heard late.
             r["passed"] = "its sound stopped before the end: " in text
+        elif clip["control"] == "ran_out":
+            # A song cut off short of the bar, its header stating the whole
+            # length: must be caught by the sound decoded in all
+            # (SOUND_COUNTS), not by its playing time, which forgave the
+            # standstill at the cut (it passed so in one run of four).
+            r["passed"] = "its sound ran out at " in text
         elif clip["control"] == "silent_start":
             # Silent at its start, then heard to its end: must be caught by
             # the check that the sound is heard from near its start

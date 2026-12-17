@@ -9,7 +9,7 @@ the clips describes each one for play_clips.py:
                 "video_codec", "audio_codec", "display_w", "display_h",
                 "duration", "note"}],
      "controls": [same fields + "control": "black"|"unplayable"|"silent"|"silent_late"|"silent_end"|"still"
-                  |"still_late"|"lost_late"],
+                  |"still_late"|"lost_late"|"silent_start"|"ran_out"],
      "skipped": [{"name", "reason"}]}
 
 A clip written byte by byte (offered_clips.py) may also list "file_peaks":
@@ -1413,14 +1413,43 @@ CLIPS = [
 # Controls: files that MUST fail, so every run also proves its checks can
 # fail on that machine. play_clips.py counts a control as passed only when it
 # fails for the expected reason ("black", "unplayable", "silent",
-# "silent_late", "silent_end", "silent_start", "still", "still_late" or
-# "lost_late").
+# "silent_late", "silent_end", "silent_start", "still", "still_late",
+# "lost_late" or "ran_out").
 # Where the late controls' pictures are lost (s, of their 2 s).
 LATE_LOSS_AT = 1.0
 # Where the silent-end control's tone stops (s, of its SOUND_SECONDS).
 SILENT_END_AT = 2.1
 # Where the silent-start control's tone begins (s, of its SOUND_SECONDS).
 SILENT_START_AT = 1.0
+
+
+# Songs cut off short of the 75% bar (cut_song): how much of each is left,
+# of its sound (WAV, cut on a whole sample) or of its bytes (MP3).
+CUT_SONGS = (("mp3", 2.0, 0.70), ("mp3", 1.0, 0.72), ("wav", 2.0, 0.64), ("wav", 1.0, 0.72))
+
+
+def cut_song(path, share):
+    """Keeps the first `share` of a sound file, as an interrupted download
+    or copy leaves it, its header still stating the whole length: of a
+    WAV's samples (on a whole sample frame, its RIFF and data sizes as
+    they were), of any other file's bytes."""
+    with open(path, "rb") as f:
+        data = f.read()
+    keep = len(data) * share
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        at, align = 12, None
+        while at + 8 <= len(data):
+            kind, size = data[at:at + 4], struct.unpack("<I", data[at + 4:at + 8])[0]
+            if kind == b"fmt ":
+                align = struct.unpack("<H", data[at + 20:at + 22])[0]
+            elif kind == b"data" and align:
+                keep = at + 8 + int(size // align * share) * align
+                break
+            at += 8 + size + size % 2
+        else:
+            raise ValueError(f"{path}: no fmt and data chunks")
+    with open(path, "wb") as f:
+        f.write(data[:int(keep)])
 
 
 def silent_start_wav(rate=44100):
@@ -1498,6 +1527,25 @@ CONTROLS = [
     dict(name="control_silent_start", dur=SOUND_SECONDS, file="control_silent_start.wav", container="WAV",
          ac="PCM 16-bit, silence for 1 s, then a tone", kind="audio", expect="silent_start",
          data=silent_start_wav),
+] + [
+    # Songs cut off short of the 75% bar, as an interrupted download leaves
+    # them: the header still states the whole length (the MP3's first frame,
+    # LAME's and FFmpeg's Info header, whose length mpv takes; the WAV's RIFF
+    # and data sizes, which FFmpeg holds to the file's size, so mpv says the
+    # cut WAV's own length). Each plays to its cut, where the cut MP3's
+    # position then stands still for up to 0.8 s before the app says the
+    # file ended. They must be caught by the sound decoded in all
+    # (play_clips.py, SOUND_COUNTS): judged by the playing time, which
+    # forgives a position standing still by up to a block, a 2 s MP3 cut to
+    # 64-72% passed in about one run in four, and, with #513's
+    # gapless-audio=no, a 1 s MP3 cut to 72% in 6 runs of 6.
+    dict(name=f"control_cut_song_{ext}_{dur:g}s", dur=dur, file=f"control_cut_song_{ext}_{dur:g}s.{ext}",
+         container=ext.upper() + f", cut off at {share:.0%} (its header states the whole length)", kind="audio",
+         ac="MP3" if ext == "mp3" else "PCM 16-bit", expect="ran_out",
+         steps=[["ffmpeg"] + asrc(rate=44100, dur=dur)
+                + (["-c:a", "libmp3lame", "-b:a", "128k"] if ext == "mp3" else ["-c:a", "pcm_s16le"]) + ["{out}"],
+                lambda out, tmp, share=share: cut_song(out, share)])
+    for ext, dur, share in CUT_SONGS
 ]
 
 
