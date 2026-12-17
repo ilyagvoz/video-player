@@ -8415,7 +8415,7 @@ private slots:
     void fileThatCantSeekPlaysOnThroughASeek()
     {
         using medialength::seekingFor;
-        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq"}) {
+        for (const char *format : {"h264", "hevc", "dirac", "jpeg_pipe", "swf", "roq", "vivo"}) {
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 0).canSeek, format);
             QVERIFY2(!seekingFor(QString::fromLatin1(format), 12.5).canSeek, format);   // an estimate
             QVERIFY2(seekingFor(QString::fromLatin1(format), 0).clockRuns, format);
@@ -8469,6 +8469,97 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && player.currentFile().endsWith(QLatin1String("clip_30s.mp4")),
                                  kTimeoutMs);
         QVERIFY(changed.count() >= 2);
+        player.stop();
+    }
+
+    // A Vivo film (.viv, .vivo: VivoActive's web films of 1996-1998, H.263
+    // and G.723.1 sound). FFmpeg can't seek in it, though mpv called it
+    // seekable: one seek ended it at once. And its sound has no times: mpv
+    // held the pictures back to it, and an 8 s film took 10 s. Read through
+    // the stream that can't seek, with the pictures on their own clock
+    // (LocalStreams.h, isVivo()), it plays at its own speed, and on
+    // through every way of seeking. With sound, as people play it (ao=null
+    // keeps mpv's sound clock).
+    void vivoFilmPlaysOnThroughASeekAtItsOwnSpeed()
+    {
+        const QString path = media("film_vivo_8s.viv");   // 8 s, 15 pictures a second
+        QVERIFY(localstreams::isVivoFileName(path));
+        QVERIFY(localstreams::isVivo(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.url, realaudio1::streamUrl(path));
+        QVERIFY(route.picturesOwnClock);
+        QVERIFY(!route.readWhole);
+        // Not by its name alone: other bytes so named go as they are.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString other = dir.filePath(QStringLiteral("other.viv"));
+        {
+            QFile f(other);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QVERIFY(f.write(QByteArray("\0\x15\r\nVersion:Vivo/9.00\r\n", 23)) == 23);   // version 9
+        }
+        QVERIFY(!localstreams::isVivo(other));
+        QVERIFY(localstreams::routeFor(other).url.isEmpty());
+        QVERIFY(!localstreams::isVivo(media("clip_30s.mp4")));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.5, kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("file-format")).toString(), QStringLiteral("vivo"));
+        QVERIFY(player.getMpvProperty(QStringLiteral("current-tracks/audio/codec")).toString()
+                == QLatin1String("g723_1"));
+        // At its own speed: 2.5 s of it in 2.5 s (held to its sound, 1.8 s).
+        QElapsedTimer clock;
+        clock.start();
+        const double from = player.position();
+        QTest::qWait(2500);
+        const double played = player.position() - from;
+        const double took = clock.elapsed() / 1000.0;
+        QVERIFY2(played > 0.85 * took && played < 1.15 * took,
+                 qPrintable(QStringLiteral("%1 s of the film in %2 s").arg(played).arg(took)));
+        // Every way of seeking leaves it playing on from where it was.
+        QTRY_VERIFY_WITH_TIMEOUT(!player.canSeek(), kTimeoutMs);
+        QVERIFY(player.clockRuns());
+        const double before = player.position();
+        player.seek(6);
+        player.seekRelative(2, true);
+        player.seekRelative(-1, true);
+        player.seekTo(0, false);
+        QVERIFY(!player.isSeeking());
+        QTest::qWait(500);
+        QCOMPARE(ended.count(), 0);
+        QVERIFY2(player.position() > before + 0.2 && player.position() < before + 1.5,
+                 qPrintable(QStringLiteral("%1 s, then %2 s").arg(before).arg(player.position())));
+        player.stop();
+    }
+
+    // Played as sound alone (on a computer with no OpenGL the window turns
+    // the picture off), a Vivo film plays too. A newer mpv than
+    // 0.37 seeks to the start as it turns a track off, and in a Vivo film
+    // that seek ended it at once, nothing heard (mpv 0.41 with FFmpeg 8.0.1;
+    // mpv 0.37 makes no such seek). Read through the stream that can't seek
+    // (LocalStreams.h, isVivo()), mpv makes none. Its sound has no times, so
+    // the player's clock says nothing: it must still play 2.5 s in.
+    void vivoFilmPlaysAsSoundAlone()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setVideoOn(false);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.load(media("film_vivo_8s.viv"));   // 8 s
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QVERIFY(!ended.wait(2500));
+        QVERIFY(!player.isAtEnd());
+        QVERIFY(!player.getMpvProperty(QStringLiteral("eof-reached")).toBool());
+        QVERIFY(!player.getMpvProperty(QStringLiteral("idle-active")).toBool());
         player.stop();
     }
 

@@ -3834,6 +3834,96 @@ def wrap_cine(out, tmp, w=160, h=120, fps=25):
         f.write(head + bitmap + bytes(setup) + struct.pack(f"<{len(offsets)}Q", *offsets) + bytes(body))
 
 
+# ---- the sixteenth group (17 December 2026) -------------------------------------
+
+# Vivo (.viv, .vivo: VivoActive's web films, 1996-1998), as FFmpeg's vivo.c
+# reads it: packets, each led by a byte of its type (high nibble) and a
+# sequence number (low), with 82 before that byte where a length follows
+# it (one or two 7-bit bytes). Type 0 is the text header: "\r\n", then
+# "Key:Value" lines, each ended by "\r\n" ("Version:Vivo/1.00" picks H.263
+# and G.723.1 at 8 kHz; "Duration" in milliseconds; "FPS"). A picture is
+# 128-byte type-1 packets and a last type-2 packet with its length, all
+# with the picture's number; packets of one type and number that follow
+# each other are one picture. Sound is 24-byte G.723.1 frames (30 ms), as
+# type-4 packets, each with the next number so that none joins the one
+# before; each picture's sound follows it.
+def wrap_vivo(out, tmp, fps=15, w=176, h=144, time_units=False):
+    """{tmp}: FFmpeg's raw H.263 (QCIF); {out}: its G.723.1 frames (6.3
+    kbit/s), replaced by the .viv. `time_units`: the frame rate stated
+    twice, also as "TimeUnitNumerator" (in thousandths) and
+    "TimeUnitDenominator" before "FPS", as FFmpeg prefers it: FFmpeg 6.1
+    (Ubuntu 24.04) misreads "FPS" and plays the pictures at 25 a second,
+    while every FFmpeg reads the time units right (tests/data's longer
+    Vivo film, which the tests time)."""
+    with open(tmp, "rb") as f:
+        h263 = f.read()
+    with open(out, "rb") as f:
+        g723 = f.read()
+    starts = [i for i in range(len(h263) - 2) if h263[i] == 0 and h263[i + 1] == 0 and h263[i + 2] & 0xFC == 0x80]
+    pictures = [h263[a:b] for a, b in zip(starts, starts[1:] + [len(h263)])]
+    frames = [g723[i:i + 24] for i in range(0, len(g723) - 23, 24)]
+    if not pictures or len(frames) * 0.03 < len(pictures) / fps:
+        raise ValueError("FFmpeg wrote no pictures, or too little sound")
+
+    def coded(n):
+        return bytes([n]) if n < 128 else bytes([0x80 | n >> 7, n & 0x7F])
+    text = ("\r\nVersion:Vivo/1.00\r\nSystemVersion:VivoActive Producer 1.0\r\n"
+            f"Width:{w}\r\nHeight:{h}\r\n"
+            + (f"TimeUnitNumerator:1000\r\nTimeUnitDenominator:{fps}\r\n" if time_units else "")
+            + f"FPS:{fps}.000\r\nDuration:{len(pictures) * 1000 // fps}\r\n"
+            "SamplingFrequency:8000\r\n\r\n").encode()
+    body = bytearray([0x00]) + coded(len(text)) + text
+    sent = 0
+    for k, picture in enumerate(pictures):
+        for at in range(0, len(picture), 128):
+            piece = picture[at:at + 128]
+            if at + 128 < len(picture):
+                body += bytes([0x10 | k & 15]) + piece
+            else:
+                body += bytes([0x82, 0x20 | k & 15]) + coded(len(piece)) + piece
+        while sent < len(frames) and sent * 0.03 < (k + 1) / fps:
+            body += bytes([0x40 | sent & 15]) + frames[sent]
+            sent += 1
+    for frame in frames[sent:]:
+        body += bytes([0x40 | sent & 15]) + frame
+        sent += 1
+    with open(out, "wb") as f:
+        f.write(bytes(body))
+
+
+# Digital Symphony (.dsym, Acorn Archimedes, 1990s), as libopenmpt's
+# Load_dsym.cpp reads it: its 8-byte mark, version 1, the channel, order and
+# track counts, the length of the text after the samples (24 bits); for
+# each of 63 samples a name length (80: no sample) and its length in words
+# (24 bits); the song's name after its length, 8 bytes of commands allowed
+# (all here); the orders (a packing byte, 0: none, then each channel's
+# track, 16 bits: one past the last is no track), the tracks (a packing
+# byte, then 64 rows of 4-byte cells: note in 6 bits, 13 is MOD's C-2;
+# sample in 6; command in 6, 0D a pattern break; value in 12), then each
+# sample's name, loop start and length (words), volume, finetune, packing
+# (2: signed 8-bit) and data. Speed 6 at 125 BPM: TRACKER_SECONDS.
+def dsym_file():
+    def u24(n):
+        return struct.pack("<I", n)[:3]
+    sample = SINE8 * 4
+    head = b"\x02\x01\x13\x13\x14\x12\x01\x0b" + bytes([1, 4]) + struct.pack("<HH", 1, 1) + u24(0)
+    samples = bytes([4]) + u24(len(sample) // 2) + bytes([0x80]) * 62
+    title = b"offered type test"
+    orders = bytes([0]) + struct.pack("<4H", 0, 1, 1, 1)               # channel 1 plays track 0
+    track = bytearray()
+    for row in range(64):
+        cell = bytearray(4)
+        if row < ROWS and row % 8 == 0:
+            cell[0] = (13 + NOTES[row // 8]) | 1 << 6                  # sample 1 (its low bits)
+        if row == ROWS - 1:
+            cell[1] |= (0x0D & 3) << 6                                 # 0D: pattern break, the song ends
+            cell[2] |= 0x0D >> 2
+        track += cell
+    smp = b"sine" + u24(0) + u24(len(sample) // 2) + bytes([64, 0, 2]) + sample
+    return (head + samples + bytes([len(title)]) + title + b"\xff" * 8 + orders
+            + bytes([0]) + bytes(track) + smp)
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -4134,6 +4224,36 @@ def offered(g):
         dict(name="off_cine", file="off_cine.cine", container="Phantom Cine (.cine: Vision Research's high-speed cameras; written byte by byte)",
              vc="raw BGR, 25 fps (bottom row first)", ac="(none)", size=(160, 120),
              steps=[["ffmpeg"] + v(160, 120) + ["-pix_fmt", "rgb24", "-an", "-f", "rawvideo", "{tmp}"], wrap_cine]),
+    ] + [
+        # Added 17 December 2026, the sixteenth group: names freedesktop.org's
+        # shared MIME database gives these kinds of film (shared-mime-info
+        # 2.4), and Vivo's own
+        dict(name="off_rv", file="off_rv.rv", container="RealMedia, named .rv (RealVideo)", vc="RealVideo 1 (rv10)",
+             ac="RealAudio 14.4", size=(320, 176),
+             args=v(320, 176) + a(8000, "mono") + ["-c:v", "rv10", "-b:v", "300k", "-c:a", "real_144", "-f", "rm"]),
+        dict(name="off_rvx", file="off_rvx.rvx", container="RealMedia, named .rvx (RealVideo)", vc="RealVideo 2 (rv20)",
+             ac="AC-3 (RealAudio's dnet), 48 kHz stereo", size=(320, 180),
+             args=v() + a() + ["-c:v", "rv20", "-b:v", "300k"] + AC3 + ["-f", "rm"]),
+        dict(name="off_3gpp2", file="off_3gpp2.3gpp2", container="3GPP2 (CDMA phones), named .3gpp2", vc="MPEG-4 Part 2",
+             ac="AAC mono", size=QCIF,
+             args=v(*QCIF, rate=15) + a(22050, "mono") + ["-c:v", "mpeg4", "-q:v", "6", "-c:a", "aac", "-b:a", "32k",
+                                                          "-f", "3g2"]),
+        dict(name="off_mjp2", file="off_mjp2.mjp2", container="Motion JPEG 2000, named .mjp2", vc="JPEG 2000",
+             ac="PCM 24-bit big-endian", size=(320, 180),
+             args=v() + a() + ["-c:v", "jpeg2000", "-pix_fmt", "yuv420p", "-c:a", "pcm_s24be", "-brand", "mjp2",
+                               "-f", "mov"]),
+        dict(name="off_viv", file="off_viv.viv", container="Vivo (.viv: VivoActive's web films; written byte by byte)",
+             vc="H.263, 176x144, 15 fps (12:11 pixels)", ac="G.723.1, 8 kHz mono", size=(192, 144),
+             steps=[["ffmpeg"] + v(*QCIF, rate=15) + ["-c:v", "h263", "-q:v", "6", "-an", "-f", "h263", "{tmp}"],
+                    ["ffmpeg"] + asrc(rate=8000, dur=1.05, layout="mono") + ["-c:a", "g723_1", "-b:a", "6300",
+                                                                             "-f", "g723_1", "{out}"],
+                    wrap_vivo]),
+        dict(name="off_vivo", file="off_vivo.vivo", container="Vivo, named .vivo (written byte by byte)",
+             vc="H.263, 176x144, 15 fps (12:11 pixels)", ac="G.723.1, 8 kHz mono", size=(192, 144),
+             steps=[["ffmpeg"] + v(*QCIF, rate=15) + ["-c:v", "h263", "-q:v", "10", "-an", "-f", "h263", "{tmp}"],
+                    ["ffmpeg"] + asrc(rate=8000, dur=1.05, layout="mono") + ["-c:a", "g723_1", "-b:a", "6300",
+                                                                             "-f", "g723_1", "{out}"],
+                    wrap_vivo]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -4553,6 +4673,18 @@ def offered(g):
              ac="tracker music (libopenmpt)", data=ftm_file),
         dict(name="off_gtk", dur=TRACKER_SECONDS, file="off_gtk.gtk", container="Graoumf Tracker module (.gtk, Atari Falcon)",
              ac="tracker music (libopenmpt)", data=gtk_file),
+    ] + [
+        # Added 17 December 2026, the sixteenth group
+        dict(name="off_rax", file="off_rax.rax", container="RealMedia, named .rax (RealAudio)",
+             ac="AC-3 (RealAudio's dnet), 44.1 kHz stereo", args=sound(44100) + AC3 + ["-f", "rm"]),
+        dict(name="off_aiffc", file="off_aiffc.aiffc", container="AIFF-C, named .aiffc", ac="A-law, 22.05 kHz mono",
+             args=sound(22050, "mono") + ["-c:a", "pcm_alaw", "-f", "aiff"]),
+        dict(name="off_mms", dur=SFX_SECONDS, file="off_mms.mms", container="MultiMedia Sound module (.mms, Amiga: SoundFX 2.0's later name)",
+             ac="tracker music (libopenmpt)", data=sfx2_file),
+        dict(name="off_fst", dur=TRACKER_SECONDS, file="off_fst.fst", container="ProTracker module, named .fst",
+             ac="tracker music (libopenmpt)", data=lambda: _mod(31, b"M.K.")),
+        dict(name="off_dsym", dur=TRACKER_SECONDS, file="off_dsym.dsym", container="Digital Symphony module (.dsym, Acorn Archimedes)",
+             ac="tracker music (libopenmpt)", data=dsym_file),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

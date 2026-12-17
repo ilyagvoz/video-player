@@ -1473,9 +1473,15 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
     // 0.42, a seek forward or back lands on the picture FFmpeg decodes at
     // that time, in 0.1 s through 150 MB, 1.2 s through 1.5 GB read from
     // the disk cache.
+    // Vivo films ("vivo": .viv, .vivo) end at once with any seek (FFmpeg 6.1
+    // to 8.0 and master: its reader has no seek of its own), though mpv
+    // calls them seekable. The app reads them through its stream that can't
+    // seek (LocalStreams.h, isVivo()); one read straight, under another
+    // name, is held here.
     static const QStringList kNoSeek = {QStringLiteral("h264"), QStringLiteral("hevc"),
                                         QStringLiteral("dirac"), QStringLiteral("jpeg_pipe"),
-                                        QStringLiteral("swf"), QStringLiteral("roq")};
+                                        QStringLiteral("swf"), QStringLiteral("roq"),
+                                        QStringLiteral("vivo")};
     Seeking s;
     if (kNoSeek.contains(format)) {
         s.canSeek = false;

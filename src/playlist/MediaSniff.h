@@ -72,8 +72,9 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// contexts or Fortran's submodules (.fc, .smod); Bluetooth mSBC
 /// (.msbc), as captures that keep their radio framing play nothing; and
 /// raw G.722 and the 722nd part of a split archive (.722); D-Cinema
-/// sound under its other name, which random bytes get too (.daud).
-/// Such a file is media only if its first bytes say so
+/// sound under its other name, which random bytes get too (.daud);
+/// ProTracker's modules under another name and FL Studio's plugin states
+/// (.fst). Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
 /// `suffix` is in lower case, without the dot.
@@ -98,8 +99,8 @@ bool isProvedByItsHead(const QString &suffix);
 /// or MAUD (.iff, .svx), Psion's "ALawSoundFile**" header (.wve),
 /// "MThd" (.smf), "MAC " with a version from 3.80 to 3.99 (.mac), and the
 /// tracker songs' "CBA" F9 (.cba), "EASYTRAX 1.0" (.etx), "FMTracker"
-/// (.fmt) and "FTMN" version 3 (.ftm). True for any head under another
-/// name. Looks at no disk.
+/// (.fmt), "FTMN" version 3 (.ftm), and ProTracker's or its kin's tag at
+/// 1080 after a song length of 1 to 128 at 950 (.fst). True for any head under another name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
 /// For a name whose media is told by more than its first bytes, the rest

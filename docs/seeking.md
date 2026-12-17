@@ -385,7 +385,9 @@ seekable: raw H.264 and HEVC streams (.h264, .264, .hevc), raw Dirac
 FFmpeg stamps on it ignored: `localstreams::isRawDirac`; a seek past its
 start ended playback on mpv 0.37 and on the Windows build's libmpv),
 MJPEG under another name than .mjpeg/.mjpg (FFmpeg's guess, "jpeg_pipe";
-see above for those two), Flash .swf and id's .roq game videos, and RealAudio 1.0 (.ra
+see above for those two), Flash .swf and id's .roq game videos, Vivo
+films (.viv, .vivo: VivoActive's web films of 1996-1998, which the app reads
+through its stream that can't seek, `localstreams::isVivo`; see below), and RealAudio 1.0 (.ra
 files that start ".ra" 0xfd: 14.4 sound with no packets, an older format
 than the RealMedia FFmpeg writes, with nothing to put right; and RealMedia
 with 14.4 sound alone that isn't read through the stream above). A seek there, even back to the start, ends playback: the
@@ -413,6 +415,12 @@ mpv answers any seek "Cannot seek in this stream". So a file read through
 that stream can't be seeked in, whatever its format says
 (`MpvPlayer::updateSeeking`): no seek bar to click, and Play after the end
 opens it again (`noise_ra288_v4.ra`, tst_player and tst_window).
+
+A Vivo film's sound (G.723.1) has no times either, so mpv's clock follows
+its pictures, and they are shown by their own times, not held to the sound
+(mpv's video-sync=desync, `localstreams::Route::picturesOwnClock`): held to
+a sound clock mpv couldn't read, they ran at 0.7 of their speed until the
+sound ended, and an 8 s film took 10 s (mpv 0.37 and 0.41).
 
 ## What stays slow
 
