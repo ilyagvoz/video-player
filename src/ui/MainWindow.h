@@ -322,6 +322,9 @@ private:
     /// listed again; if the one to start is among them, it plays in its
     /// row (many files: the first of them in the list, if none is new).
     void playNowAfterCurrent(const QStringList &paths, FolderScan::Order order, bool skipListed);
+    /// As playNowAfterCurrent(), with `paths` going in at `insertRow` (-1:
+    /// the end; a drop on "Play" once the list has finished).
+    void playNowAt(const QStringList &paths, int insertRow, FolderScan::Order order, bool skipListed);
     /// The row of `file` in the list (by its name: no look at the disk), or -1.
     int listedRow(const QString &file) const;
     /// The list's files, each with its row, to look many files up at once
