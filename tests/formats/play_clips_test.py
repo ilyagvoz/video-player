@@ -2094,10 +2094,8 @@ def main():
         # position alone (a player that doesn't say how much it decoded:
         # stand-in-no-count), and a 3 s file lost from 80% so; a 0.4 s file
         # whose last 8% is quiet, its decoder there already at 60%.
-        cases.update({"short-quiet-90-lead": (["stand-in-late-quiet=0.9", "stand-in-lead=0.23"], 30.0, "audio", 1.0),
-                      "short-quiet-90-lead-0.1": (["stand-in-late-quiet=0.9", "stand-in-lead=0.1"], 30.0, "audio",
-                                                  1.0),
-                      "short-lost-80": (["stand-in-late-quiet=0.8"], 30.0, "audio", 1.0),
+        # (The first two play on their own, after the batch.)
+        cases.update({"short-lost-80": (["stand-in-late-quiet=0.8"], 30.0, "audio", 1.0),
                       "short-lost-80-lead": (["stand-in-late-quiet=0.8", "stand-in-lead=0.23"], 30.0, "audio", 1.0),
                       "short-quiet-90-lead-no-count": (["stand-in-late-quiet=0.9", "stand-in-lead=0.23",
                                                         "stand-in-no-count"], 30.0, "audio", 1.0),
@@ -2164,6 +2162,15 @@ def main():
         # too late takes off the playing time, so with it added, a fault
         # that counts the start 0.12-0.15 s late passed (17 December 2026).
         res["short-plays"] = play("short-plays", ["stand-in-short=0.5,1"])
+        # The two good short quiet tails, their decoder ahead, on their own
+        # too: their silent end is placed at the middle of the last block
+        # heard and the first quiet one, as far apart as the watch's reads.
+        # In the batch, with 3 self-tests and 2 CPU hogs on 2 cores, two
+        # reads came 0.09 s apart across it, the middle fell at 0.865 s,
+        # before the 0.87 s line, and a good player failed (1 run in 30 on
+        # 17 December 2026; 0.88-0.90 s on the others).
+        for name, lead in (("short-quiet-90-lead", "0.23"), ("short-quiet-90-lead-0.1", "0.1")):
+            res[name] = play(name, ["stand-in-late-quiet=0.9", f"stand-in-lead={lead}"], 30.0, "audio", 1.0)
         # Stood still while answering, then said the file ended: their
         # playing time is short by far more than the plain stop's (above).
         for name, at, secs in (("hold-1.5s", 0.2, 1.5), ("hold-3s", 0.2, 3), ("early-hold-1s", 0.05, 1)):
