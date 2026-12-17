@@ -340,7 +340,8 @@ bool isProvedByItsHead(const QString &suffix)
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
-                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf"};
+                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
+                                        "ps", "wmp"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -577,8 +578,17 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // NetShow's streaming ASF under its own name (.lsf): ASF's header
     // object, its whole GUID, as FFmpeg's asfdec_f.c probes it. IBM
     // Spectrum LSF's job scripts are text.
-    if (suffix == QLatin1String("lsf"))
+    // Windows Media under Media Player Classic's name (.wmp) too: Windows
+    // Media Photo's pictures (JPEG XR) start "II" BC.
+    if (suffix == QLatin1String("lsf") || suffix == QLatin1String("wmp"))
         return at(head, 0, "\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
+    // An MPEG program stream under VLC's name (.ps): a pack header's start
+    // code, 00 00 01 BA, then the MPEG-2 pack's marker bits ('01') or
+    // MPEG-1's ('0010'), as FFmpeg's mpeg.c reads the pack. PostScript
+    // starts "%!", Encapsulated PostScript with a binary header C5 D0 D3 C6.
+    if (suffix == QLatin1String("ps"))
+        return at(head, 0, "\x00\x00\x01\xba", 4) && head.size() > 4
+               && ((uchar(head[4]) & 0xc0) == 0x40 || (uchar(head[4]) & 0xf0) == 0x20);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
