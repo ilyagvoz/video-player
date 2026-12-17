@@ -161,6 +161,47 @@ same scripts run on the owner's own computers (see "Run it yourself").
      hogs and six lanes, the most any audio file was stuck was 0.89 s, TTA;
      mpv's position can lag what it played by a whole block, 1 s on TTA,
      so it can't bound the time instead);
+   - an audio-only file **holds the sound it is judged to have played**:
+     no more of it can play than its player decoded. A song cut off short
+     of the bar, as an interrupted download leaves it (its header still
+     stating the whole length), plays to its cut, and a cut MP3's
+     position then stands still there for up to 0.8 s before the app says
+     the file ended. With that standstill forgiven up to 0.35 s, and the
+     time after the last position counted, a 2 s MP3 cut to 64-72% passed
+     in one run of four on 4 cores (1.28 s of sound, 1.66 s of playing
+     time). So mpv says, of itself, how many samples it has
+     decoded, each time the count changes (the third `astats` below,
+     observed: mpv looks for a change at every step of playback, 0.37 and
+     0.41 alike), and the last count before the end of the file is all
+     the sound that went through. A file whose sound in all is short of
+     its bar fails, its sound "ran out", whatever its playing time. It is
+     judged only where the counts show all of the sound: mpv said 3 or
+     more, each more than the one before, and the last is no less than
+     the furthest position seen, less 0.05 s (the position never runs
+     ahead of the sound decoded, so a count short of it is one that mpv
+     stopped saying). Otherwise the playing time alone judges it, as
+     before: 2 to 4 of the 241 audio-only samples in each run, all game
+     sound in ADPCM (Westwood's AUD, Konami's SVAG, Square's SVS, GENH),
+     whose position at the end runs ahead of the count mpv said last
+     (AUD: 2.886 s against 2.814 s of sound). Of those judged, the
+     nearest to its bar holds 24% more sound than the bar (that AUD, in
+     the runs where it is judged: 2.81 s of 3). The four cut songs among
+     the controls (below) must fail so. Measured in Ubuntu 26.04 Docker
+     on 17 December 2026, 18 lanes, against the check before it: the
+     songs 3 times on 4 cores and 3 times held to 2, and as often again
+     with a CPU hog on each core (stress-ng at 60%), 12 plays of each:
+
+     | Songs (a tone, 1 and 2 s) | Passed before | Pass now |
+     |---|---|---|
+     | MP3 and WAV cut to 64, 67, 70 and 72% (the WAV of its samples, the MP3 of its bytes; 16 files) | 3 plays of 192 (the 1 s MP3 cut to 72%) | none |
+     | MP3 and WAV cut to 74% (4 files) | 33 plays of 48 | 10 of 48: the 1 s MP3, which holds 0.755-0.759 s of sound when it passes |
+     | FLAC, M4A and Ogg cut to 64-74% (30 files) | none | none |
+     | Whole, the five types (10 files) | all | all |
+     | The samples and controls | all 480, the 9 controls fail | all 480, the 13 controls fail |
+
+     The lanes took 88.6 and 93.1 s on 4 cores, against 87.3 and 87.5 s
+     for the check before it, and 146.9 and 147.1 s held to 2, against
+     141.6 and 141.4 s, runs alternated (four more clips, the controls);
    - an audio decoder ran (when the file has sound): read when the file
      plays, or, if that read came too late (a short file mpv has queued
      whole by then, on a busy machine), from what mpv itself said as the
@@ -478,7 +519,7 @@ same scripts run on the owner's own computers (see "Run it yourself").
    quit within the clip's time limit fails for that, and one that quits more
    than 5 s after the end passes with a "slow to quit" warning.
 
-   Eight **controls** must fail every time: an all-black video (it must be
+   Thirteen **controls** must fail every time: an all-black video (it must be
    caught by the window check), a video of colour bars that never change
    (bright, with sound and the right shape: it must be caught by the check
    that the picture moves), two videos that move for their first half and
@@ -491,7 +532,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
    3 s WAV of a tone for 1 s, then silence (it must be caught by the check
    that the sound is still heard late, not by its peak), a 3 s WAV of a
    tone for 2.1 s, then silence (heard late, it must be caught by the check
-   that the sound is heard to near its end) and
+   that the sound is heard to near its end), a 3 s WAV silent for its
+   first second, then a tone (it must be caught by the check that the
+   sound is heard from near its start), four songs cut off short of 75%
+   as an interrupted download leaves them, a 2 s MP3 at 70% and a 1 s one
+   at 72%, a 2 s WAV at 64% and a 1 s one at 72% (they must be caught by
+   the check that a song holds the sound it is judged to have played) and
    a text file named `.mp4` (the app must report it can't play it). If a control passes, the run fails: the checks
    would not catch a real fault on that machine.
 4. **Report.** A Markdown table goes into the job summary and the

@@ -322,6 +322,7 @@ tst_window leftOutFileShowsWholeInTheFirstWindow 0.36
 tst_window fileDroppedOnARowStaysThere 0.35
 tst_window seekBarClickJumps 0.35
 tst_window filesInTheListAlreadyAreNotListedTwice 0.35
+tst_window dropOnPlayNowPlaysAListedFileWhereItIs 0.35
 tst_window rowMenuActsOnTheClickedFileWhenTheListChanges 0.34
 tst_window rowMenuRemoveSparesTheOthersOnceTheClickedFileIsGone 0.30
 tst_window narrowWindowKeepsTheMainControls 0.30

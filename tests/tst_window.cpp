@@ -1867,6 +1867,53 @@ private slots:
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
     }
 
+    // A file in the list already, dropped on "Play now": it plays where it
+    // is, as one opened from Explorer or Finder does, not as a second row.
+    // Of several dropped, the one the drop starts with (biggest first, as
+    // shipped) plays in its row if listed, and only the new ones join.
+    void dropOnPlayNowPlaysAListedFileWhereItIs()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name, qint64 extra) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile::copy(data("clip_30s.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(make("a small.mp4", 0) && make("b big.mp4", 3 << 20) && make("c middle.mp4", 1 << 20)
+                && make("d new.mp4", 1 << 19));
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        const auto dropNow = [&](const QStringList &files) {
+            QStringList paths;
+            for (const QString &file : files)
+                paths.append(dir.filePath(file));
+            drop(m_window.get(), paths, Qt::NoModifier, QPointF(m_window->width() / 4.0, m_window->height() / 2.0));
+        };
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({dir.filePath("a small.mp4"), dir.filePath("b big.mp4"), dir.filePath("c middle.mp4")});
+        const QStringList sorted = {"b big.mp4", "c middle.mp4", "a small.mp4"};
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), sorted, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("b big.mp4"), 10000);
+
+        // One in the list: it plays in its row, nothing is added.
+        dropNow({"a small.mp4"});
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("a small.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QTest::qWait(200);   // nothing more comes
+        QCOMPARE(names(m_window->playlist()), sorted);
+
+        // A listed one and a new, smaller one: the listed plays in its row,
+        // the new one joins the list once, in its place by size.
+        dropNow({"d new.mp4", "c middle.mp4"});
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("c middle.mp4"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"b big.mp4", "c middle.mp4", "d new.mp4", "a small.mp4"}), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
     void dropWithShiftReplaces()
     {
         m_window->openFiles({data("clip_30s.mp4")});

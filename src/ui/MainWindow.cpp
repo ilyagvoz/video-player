@@ -1116,7 +1116,12 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
     // (runQuick()). Too many to look at at once are read in the
     // background: those in the list are left out by their names, and if
     // that leaves none, the first of them in the list plays.
-    const bool skipListed = m_fillFromFolder && !m_exitOnEnd;
+    playNowAfterCurrent(paths, order, m_fillFromFolder && !m_exitOnEnd);
+}
+
+void MainWindow::playNowAfterCurrent(const QStringList &paths, FolderScan::Order order, bool skipListed)
+{
+    const int current = m_playlist->currentIndex();
     if (skipListed && paths.size() > kQuickItems) {
         const QHash<QString, int> listed = listedRows();
         QStringList fresh;
@@ -3391,8 +3396,10 @@ void MainWindow::dropEvent(QDropEvent *event)
     // started from.
     QTimer::singleShot(0, this, [this, paths, replace, playNow] {
         const FolderScan::Order order = FolderScan::Order::AsDrop;
+        // A file in the list already plays in its row, as one opened from
+        // outside does (openFromOutside()), not as a second row of it.
         if (playNow && !replace && m_playlist->currentIndex() >= 0)
-            addPaths(paths, false, m_playlist->currentIndex() + 1, true, order);
+            playNowAfterCurrent(paths, order, true);
         else
             addPaths(paths, replace, -1, false, order);
     });
