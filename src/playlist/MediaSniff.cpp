@@ -340,7 +340,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
-                                        "iff", "svx", "wve", "smf"};
+                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -548,6 +548,26 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // "MThd". StarMath's formulas (StarOffice) have heads of their own.
     if (suffix == QLatin1String("smf"))
         return at(head, 0, "MThd");
+    // Monkey's Audio (FFmpeg's ape.c): "MAC " and a version FFmpeg reads,
+    // 3.80 to 3.99. MacPaint's pictures have heads of their own.
+    if (suffix == QLatin1String("mac")) {
+        const unsigned version = byte(head, 4) | byte(head, 5) << 8;
+        return at(head, 0, "MAC ") && version >= 3800 && version <= 3990;
+    }
+    // Tracker songs, as libopenmpt checks them: Chuck Biscuits and Black
+    // Artist's "CBA", F9, then 1A after the title (comic books packed with
+    // ACE say "**ACE**"); EasyTrax's "EASYTRAX 1.0", 01 00 (Setext's text
+    // is text); FM Tracker's "FMTracker", 01 01; Face The Music's "FTMN"
+    // and version 3 (FamiTracker's songs say "FamiTracker Module", and
+    // neither engine reads them).
+    if (suffix == QLatin1String("cba"))
+        return at(head, 0, "CBA\xf9") && at(head, 36, "\x1a", 1);
+    if (suffix == QLatin1String("etx"))
+        return at(head, 0, "EASYTRAX 1.0\x01\0", 14);
+    if (suffix == QLatin1String("fmt"))
+        return at(head, 0, "FMTracker\x01\x01");
+    if (suffix == QLatin1String("ftm"))
+        return at(head, 0, "FTMN\x03", 5);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

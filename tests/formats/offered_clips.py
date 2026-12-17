@@ -3582,6 +3582,258 @@ def wrap_wve(out, tmp):
         f.write(b"ALawSoundFile**\0\x0f\x10" + struct.pack(">I", len(alaw)) + b"\0\0\0\x01" + bytes(6) + alaw)
 
 
+# ---- the fifteenth group (17 December 2026) -------------------------------------
+
+def _unsigned8(signed8):
+    return bytes((b + 128) & 0xFF for b in signed8)
+
+
+# TCB Tracker (.tcb, Atari ST, 1989: ModLand's and Fujiology's name for its
+# songs), as libopenmpt reads it: "AN COOL.", the pattern count (32 bits),
+# its tempo (speed 16 - tempo), 128 orders and their count; Amiga or PC
+# periods; 16 sample names of 8 bytes and 16 pitch-bend values; 512-byte
+# patterns of 2-byte cells (the note as octave and semitone, the sample and
+# the effect: D ends the pattern); then the size of the rest, the samples'
+# volumes and loop lengths (counted from their end), their offsets and
+# lengths, and unsigned 8-bit samples. Tempo 10: speed 6 at 125 BPM, so 25
+# rows last TRACKER_SECONDS.
+def tcb_file():
+    head = b"AN COOL." + struct.pack(">I", 1) + bytes([10, 0]) + bytes(128) + bytes([1, 0])
+    head += struct.pack(">H", 1)                                    # Amiga periods
+    head += b"sine    " + bytes(8) * 15 + bytes(32)
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                pattern += bytes([0x20 + NOTES[row // 8], 0x00])  # octave 2, sample 1, no effect
+            elif ch == 1 and row == ROWS - 1:
+                pattern += bytes([0, 0x0D])                       # end of the pattern, and of the song
+            else:
+                pattern += bytes(2)
+    sample = _unsigned8(SINE8 * 4)
+    volumes = bytes([127, 0]) + struct.pack(">H", len(sample) - len(SINE8)) + bytes(4) * 15   # loops all but its first cycle
+    places = struct.pack(">II", 4 + 64 + 128, len(sample)) + bytes(8) * 15                     # from the size's start
+    rest = volumes + places + sample
+    return head + bytes(pattern) + struct.pack(">I", len(rest)) + rest
+
+
+# EasyTrax (.etx, DOS, 1995), as libopenmpt reads it: "EASYTRAX 1.0", 01
+# 00, the tempo (BPM), the last pattern, and where the orders (1024, FF
+# ends them), the patterns, 128 sample headers and the samples are. Each
+# pattern is 64 rows of 4 cells (note, volume 0-127, sample, unused); note FF
+# on the first channel breaks the pattern after the row before. Samples are
+# unsigned 8-bit. Speed 6 at 125 BPM: 25 rows last TRACKER_SECONDS.
+def etx_file():
+    orders = bytes([0]) + b"\xff" * 1023
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                pattern += bytes([24 + NOTES[row // 8], 127, 0, 0])   # 24: middle C
+            elif ch == 0 and row == ROWS:
+                pattern += bytes([0xFF, 0, 0, 0])
+            else:
+                pattern += bytes(4)
+    sample = _unsigned8(SINE8 * 4)
+    smp = b"sine".ljust(13, b"\0") + struct.pack("<IIIIbbB", 0, len(sample), 0, 8363, 0, 0, 0)
+    empty = bytes(13) + struct.pack("<IIIIbbB", 0, 0, 0xFFFFFFFF, 8363, 0, 0, 0)
+    order_at = 32
+    pattern_at = order_at + len(orders)
+    samples_at = pattern_at + len(pattern)
+    data_at = samples_at + 128 * 32
+    head = b"EASYTRAX 1.0\x01\x00" + bytes([125, 0]) + struct.pack("<IIII", order_at, pattern_at, samples_at, data_at)
+    return head + orders + bytes(pattern) + smp + empty * 127 + sample
+
+
+# Chuck Biscuits and Black Artist's module (.cba, Atari Falcon, 1993: the
+# "Expoze" demo's), as libopenmpt reads it: "CBA", F9, the title, 1A, the
+# message's length, channels, last pattern, orders, samples, speed, tempo,
+# 32 pan positions and 255 orders; 48-byte sample headers (name, flags: 08
+# loops, volume, rate, length, loop); patterns of 64 rows of 5-byte cells
+# (sample, note: 49 is middle C, volume, MOD's effect plus one, its value);
+# then delta-coded 8-bit samples. Speed 6 at 125 BPM: TRACKER_SECONDS.
+def cba_file():
+    sample = SINE8 * 4
+    head = (b"CBA\xf9" + b"offered type test".ljust(32, b"\0") + b"\x1a" + struct.pack("<H", 0)
+            + bytes([4, 0, 1, 1, 6, 125]) + bytes([0, 127, 127, 0]) + bytes(28) + bytes([0]) + b"\xff" * 254)
+    smp = b"sine".ljust(32, b"\0") + struct.pack("<BBHIII", 0x08, 64, 8363, len(sample), 0, len(sample))
+    pattern = bytearray()
+    for row in range(64):
+        for ch in range(4):
+            if ch == 0 and row < ROWS and row % 8 == 0:
+                pattern += bytes([1, 49 + NOTES[row // 8], 0, 0, 0])
+            elif ch == 1 and row == ROWS - 1:
+                pattern += bytes([0, 0, 0, 0x0D + 1, 0])          # D00: pattern break, the song ends
+            else:
+                pattern += bytes(5)
+    deltas = bytes((sample[i] - (sample[i - 1] if i else 0)) & 0xFF for i in range(len(sample)))
+    return head + smp + bytes(pattern) + deltas
+
+
+# CDFM Composer 670 (.c67, DOS, 1994: demos' songs for the Gravis and
+# Sound Blaster), as libopenmpt reads it: no tag; the speed, the restart
+# order, 32 sample names (13 bytes, the last a zero), their lengths and
+# loops, 32 OPL instrument names and registers (left empty here), 256
+# orders; then 128 pattern offsets and lengths (every one must be sound,
+# so all point at the one pattern) and the patterns: commands 0-3 a note
+# on a sample channel (octave and note, sample and volume), 40 skips rows,
+# 60 ends the pattern after the row before. Then unsigned 8-bit samples.
+# The tempo is 143 BPM: speed 7 makes 25 rows last C67_SECONDS.
+C67_SPEED = 7
+C67_SECONDS = ROWS * C67_SPEED * 2.5 / 143
+
+
+def c67_file():
+    sample = _unsigned8(SINE8 * 4)
+    head = (bytes([C67_SPEED, 0]) + b"sine".ljust(13, b"\0") + bytes(13) * 31
+            + struct.pack("<IIII", 0, len(sample), 0, len(sample)) + bytes(16) * 31
+            + bytes(13) * 32 + bytes(11) * 32 + bytes([0]) + b"\xff" * 255)
+    pattern = bytearray()
+    for i, note in enumerate(NOTES):
+        pattern += bytes([0, 0x20 + note, 0x0F])                  # channel 0: middle C up, sample 1, full volume
+        pattern += bytes([0x40, 8 if i < 3 else 1])                # 8 rows on (row 25 after the last)
+    pattern += bytes([0x60])
+    places = struct.pack("<128I", *([0] * 128)) + struct.pack("<128I", *([len(pattern)] * 128))
+    return head + places + bytes(pattern) + sample
+
+
+# FM Tracker (.fmt, DOS, 1990s: Davey W Taylor's AdLib tracker), as
+# libopenmpt reads it: "FMTracker", 01 01, the tracker's and the song's
+# names, 8 channels each with a name and its OPL instrument (11 registers),
+# the last row, order and pattern; then the orders, each order's ticks a
+# row (1-8, at 18.2 a second), the patterns' numbers, and each pattern
+# channel by channel: 2-97 a note, 1 a cut, 0 nothing, 80 + n skips n more
+# rows. The instrument: carrier and modulator at the note's frequency,
+# held, the modulator almost silent, so it sounds near a sine. 2 ticks a
+# row: 27 rows last FMT_SECONDS.
+FMT_TICKS = 2
+FMT_ROWS = 27
+FMT_SECONDS = FMT_ROWS * FMT_TICKS / 18.2
+OPL_SINE = bytes([0x21, 0x21, 0x3F, 0x00, 0xF0, 0xF0, 0x0F, 0x0F, 0, 0, 0])
+
+
+def fmt_file():
+    head = (b"FMTracker\x01\x01" + b"FM Tracker".ljust(20, b"\0") + b"offered type test".ljust(32, b"\0")
+            + b"sine".ljust(8, b"\0") + OPL_SINE + bytes(19) * 7 + bytes([FMT_ROWS - 1, 0, 0]))
+    body = bytearray([0, FMT_TICKS, 0])                           # orders, ticks, pattern numbers
+    for i, note in enumerate(NOTES):                              # channel 0: a note every 8 rows
+        body += bytes([49 + note])                               # 49: middle C
+        body += bytes([0x80 | (6 if i < 3 else FMT_ROWS - 26)])  # 7 rows on (the rest after the last)
+    body += bytes([0x80 | (FMT_ROWS - 1)]) * 7                    # the other channels: nothing
+    return head + bytes(body)
+
+
+# PumaTracker (.puma, Amiga, 1990), as libopenmpt reads it: the song's
+# name, the last order, the pattern and instrument counts, 10 samples'
+# offsets and lengths (none here); each order's 4 channels (pattern,
+# instrument and note transpose) and speed; "patt" and each pattern's
+# 32 rows as 4-byte cells (note times 2, instrument, effect value, the
+# rows it lasts), "patt"; each instrument's "inst" volume script and
+# "insf" pitch script, "inst". The instrument plays Puma's first built-in
+# 32-byte waveform (looped) at volume 64 and holds it (the script jumps
+# back to its ramp). Speed 5 at 50 Hz: 32 rows last PUMA_SECONDS.
+PUMA_SPEED = 5
+PUMA_SECONDS = 32 * PUMA_SPEED / 50
+
+
+def puma_file():
+    order = bytes([0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]) + bytes([PUMA_SPEED, 0])   # channel 1 plays pattern 0
+    patterns = bytearray(b"patt")
+    for note in NOTES:
+        patterns += bytes([(49 + note) * 2, 1, 0, 8])            # 49: middle C; 8 rows each
+    patterns += b"patt" + bytes([0, 0, 0, 32]) + b"patt"            # pattern 1: silence
+    instrument = (b"inst" + bytes([0xC0, 10, 0, 0, 0xA0, 64, 64, 1, 0xB0, 4, 0, 0])
+                  + b"insf" + bytes([0xE0, 0, 0, 0]) + b"inst")
+    head = b"offered test" + struct.pack(">HHHH", 0, 2, 1, 0) + bytes(60)
+    return head + order + bytes(patterns) + instrument
+
+
+# Face The Music (.ftm, Amiga, 1990s), as libopenmpt reads it: "FTMN",
+# version 3, the sample count, measures, its timer (1777517 / timer BPM),
+# key, the channels playing, global volume, flags (01: samples inside),
+# ticks a row and rows a measure (96 / ticks), title, artist, effects; the
+# samples' names; then for each of 8 channels its usual gap (rows) and its
+# events (2 bytes: instrument and note, 13 is middle C; F0 sets the next
+# gap); then each sample's loop start and length (words) and its signed
+# 8-bit data. Timer 11109 is 160 BPM: 2 measures of 16 rows at 6 ticks
+# last FTM_SECONDS.
+FTM_TIMER = 11109
+FTM_SECONDS = 32 * 6 * 2.5 / (1777517.482 / FTM_TIMER)
+
+
+def ftm_file():
+    sample = SINE8 * 4
+    head = (b"FTMN" + bytes([3, 1]) + struct.pack(">HH", 2, FTM_TIMER) + bytes([0, 0xFF, 63, 0x01, 6, 16])
+            + b"offered type test".ljust(32, b"\0") + b"video player check".ljust(32, b"\0") + bytes(2))
+    events = bytes([0xF0, 0x00])                                  # no gap before the first note
+    for note in NOTES:
+        events += bytes([0x00, 0x40 | (13 + note)])               # instrument 1
+    channels = struct.pack(">HI", 7, len(events)) + events + struct.pack(">HI", 0, 0) * 7
+    return (head + b"sine".ljust(32, b"\0") + channels
+            + struct.pack(">HH", 0, len(sample) // 2) + sample)
+
+
+# Graoumf Tracker (.gtk, Atari Falcon, 1990s: the GT2 tracker's first
+# format), as libopenmpt reads it: "GTK", version 4, the song's name, a
+# comment, sample, row, channel and order counts, the restart order; 64-byte
+# sample headers (name, panning, bytes a sample, rate, length, loop,
+# volume, finetune); 256 orders (16 bits); patterns of 5-byte cells (note:
+# 48 is middle C, sample, effect, its value, volume); signed big-endian
+# samples. A 25-row pattern at speed 6 and 125 BPM: TRACKER_SECONDS.
+def gtk_file():
+    sample = SINE8 * 4
+    head = (b"GTK" + bytes([4]) + b"offered type test".ljust(32, b" ") + b" " * 160
+            + struct.pack(">HHHHH", 1, ROWS, 4, 1, 0))
+    smp = (b"sine".ljust(28, b" ") + bytes(14) + struct.pack(">hHH", -1, 1, 8363)
+           + struct.pack(">IIIHh", len(sample), 0, len(sample), 256, 0))
+    pattern = bytearray()
+    for row in range(ROWS):
+        for ch in range(4):
+            pattern += bytes([48 + NOTES[row // 8], 1, 0, 0, 255]) if ch == 0 and row % 8 == 0 else bytes(5)
+    return head + smp + bytes(512) + bytes(pattern) + sample
+
+
+# Vision Research's Phantom high-speed cameras' films (.cine), as FFmpeg's
+# cinedec.c reads them: "CI", the header's size (44), compression (0:
+# uncompressed), version 1, the frame count, where the bitmap header, the
+# SETUP block and the frames' offsets are, a trigger time; a Windows
+# BITMAPINFOHEADER (24 bits: BGR); the SETUP block ("ST" and its length at
+# 140, then the flip flag, the frame rate, the colour filter and bits a
+# pixel where Phantom's own files have them); the frames' offsets (64
+# bits); each frame its annotation's size (8: none) and its size, then BGR
+# rows, bottom row first, as Phantom's colour cameras save them.
+def wrap_cine(out, tmp, w=160, h=120, fps=25):
+    """{tmp}: FFmpeg's raw RGB24 pictures; {out}: the .cine."""
+    with open(tmp, "rb") as f:
+        raw = f.read()
+    size = w * h * 3
+    frames = [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+    if not frames:
+        raise ValueError("FFmpeg wrote no pictures")
+    setup_at = 44 + 40
+    setup = bytearray(6888)                                       # to the crop fields, the last FFmpeg reads
+    struct.pack_into("<HH", setup, 140, 0x5453, len(setup))
+    struct.pack_into("<I", setup, 760, 0)                         # bFlipV 0: bottom row first
+    struct.pack_into("<I", setup, 768, fps)                       # FrameRate
+    struct.pack_into("<I", setup, 808, 0)                         # CFA: none, colour already
+    struct.pack_into("<I", setup, 896, 8)                         # RealBPP
+    offsets_at = setup_at + len(setup)
+    first = offsets_at + 8 * len(frames)
+    head = (b"CI" + struct.pack("<HHH", 44, 0, 1)
+            + struct.pack("<iIiIIII", 0, len(frames), 0, len(frames), 44, setup_at, offsets_at) + bytes(8))
+    bitmap = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, size, 0, 0, 0, 0)
+    body, offsets = bytearray(), []
+    for frame in frames:
+        offsets.append(first + len(body))
+        bgr = bytearray(size)
+        for r in range(h):                                        # bottom row first, BGR
+            row = frame[(h - 1 - r) * w * 3:(h - r) * w * 3]
+            bgr[r * w * 3:(r + 1) * w * 3] = bytes(row[i + 2 - 2 * (i % 3)] for i in range(len(row)))
+        body += struct.pack("<II", 8, size) + bgr
+    with open(out, "wb") as f:
+        f.write(head + bitmap + bytes(setup) + struct.pack(f"<{len(offsets)}Q", *offsets) + bytes(body))
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -3877,6 +4129,11 @@ def offered(g):
                     ["ffmpeg"] + asrc(rate=44100, dur=1.1) + ["-c:a", "libmp3lame", "-b:a", "128k",
                                                              "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", "{out}"],
                     wrap_mtv]),
+    ] + [
+        # Added 17 December 2026, the fifteenth group
+        dict(name="off_cine", file="off_cine.cine", container="Phantom Cine (.cine: Vision Research's high-speed cameras; written byte by byte)",
+             vc="raw BGR, 25 fps (bottom row first)", ac="(none)", size=(160, 120),
+             steps=[["ffmpeg"] + v(160, 120) + ["-pix_fmt", "rgb24", "-an", "-f", "rawvideo", "{tmp}"], wrap_cine]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -4274,6 +4531,28 @@ def offered(g):
              steps=[["ffmpeg"] + sound(8000, "mono") + ["-c:a", "pcm_alaw", "-f", "alaw", "{tmp}"], wrap_wve]),
         dict(name="off_smf", dur=midi_seconds, file="off_smf.smf", container="Standard MIDI file, named .smf",
              ac="MIDI (the app's synthesizer)", sound_ends=midi_ends, data=midi),
+    ] + [
+        # Added 17 December 2026, the fifteenth group
+        dict(name="off_mac", file="off_mac.mac", container="Monkey's Audio under its first versions' name (.mac)",
+             ac="Monkey's Audio 3.86, 44.1 kHz stereo, lossless (written byte by byte)",
+             channel_peaks=TONE_PEAKS_STEREO, file_peaks=TONE_PEAKS_STEREO,
+             data=lambda: ape_file(g.SOUND_SECONDS)),
+        dict(name="off_tcb", dur=TRACKER_SECONDS, file="off_tcb.tcb", container="TCB Tracker module (.tcb, Atari ST)",
+             ac="tracker music (libopenmpt)", data=tcb_file),
+        dict(name="off_etx", dur=TRACKER_SECONDS, file="off_etx.etx", container="EasyTrax module (.etx, DOS)",
+             ac="tracker music (libopenmpt)", data=etx_file),
+        dict(name="off_cba", dur=TRACKER_SECONDS, file="off_cba.cba", container="Chuck Biscuits and Black Artist module (.cba, Atari Falcon)",
+             ac="tracker music (libopenmpt)", data=cba_file),
+        dict(name="off_c67", dur=C67_SECONDS, file="off_c67.c67", container="CDFM Composer 670 module (.c67, DOS)",
+             ac="tracker music (libopenmpt)", data=c67_file),
+        dict(name="off_fmt", dur=FMT_SECONDS, file="off_fmt.fmt", container="FM Tracker module (.fmt, DOS; OPL)",
+             ac="tracker music, OPL FM synthesis (libopenmpt)", data=fmt_file),
+        dict(name="off_puma", dur=PUMA_SECONDS, file="off_puma.puma", container="PumaTracker module (.puma, Amiga)",
+             ac="tracker music, a built-in waveform (libopenmpt)", data=puma_file),
+        dict(name="off_ftm", dur=FTM_SECONDS, file="off_ftm.ftm", container="Face The Music module (.ftm, Amiga)",
+             ac="tracker music (libopenmpt)", data=ftm_file),
+        dict(name="off_gtk", dur=TRACKER_SECONDS, file="off_gtk.gtk", container="Graoumf Tracker module (.gtk, Atari Falcon)",
+             ac="tracker music (libopenmpt)", data=gtk_file),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

@@ -362,7 +362,48 @@ same scripts run on the owner's own computers (see "Run it yourself").
 
      The lanes took 75-79 s on 4 cores, against 75-77 s for the check
      before it, and 134 and 134 s held to 2, against 137 and 137 s, runs
-     alternated;
+     alternated.
+
+     mpv's sound output says where it is to the very end of the sound only
+     with `gapless-audio=no`, which the check sets for videos alone: by
+     default mpv stops saying it once the last sound is queued, 0.07-0.11 s
+     before that has played. A good 1 s video whose sound starts 0.25 s
+     after the picture and ends at 95% was then placed at 0.84-0.86 s, and
+     failed every run in MP4/AAC, MKV/FLAC, MKV/Opus and MOV/ALAC. With it,
+     measured in Ubuntu 26.04 Docker on 17 December 2026, 18 lanes, two
+     runs on 4 cores and two held to 2, against videos of 8 kinds (MP4/AAC,
+     MKV/FLAC, MKV/Opus, MOV/ALAC, MPEG-TS/MP2, WebM/Vorbis, ASF/WMA,
+     Ogg/Vorbis; 1, 2 and 4 s):
+
+     | Files | Before | Now |
+     |---|---|---|
+     | 1 s videos whose sound starts 0.25 s late and ends at 95% (MP4/AAC, MKV/FLAC, MKV/Opus, MOV/ALAC) | fail, placed at 0.84-0.86 s | pass, placed at 0.91-0.95 s |
+     | 1 s videos that lost the packets from 35 to 75% of their sound, played to the end | pass with 0.004 s of room or more | pass with 0.086 s or more |
+     | Videos whose track ends at 60, 72 or 80%, or starts 0.25 s late and ends at 72% (96 per run) | all fail | all fail, but the 1 s ASF/WMA one that ends at 80%, on 4 cores |
+     | 1, 2 and 4 s ASF/WMA videos whose track ends at 70 or 75% | all fail | all fail |
+     | The 480 samples and controls | all pass | all pass |
+
+     mpv plays WMA's sound in ASF about 0.09 s after its time (its first
+     sound comes at 0.09 s), so that ASF video's "80%" sound is heard to
+     0.86-0.88 s of the 1 s clip, past the line on 4 cores; the one that
+     ends at 75%, heard to 0.78-0.84 s, fails. In the other kinds every
+     track that ends early was placed within 0.02 s after its end (80% at
+     0.80-0.82 s). The 1 s
+     MPEG-TS and WebM ones whose sound starts late, and WebM ones that lost
+     packets, fail by the silent-end rule above, as before; in Ogg the
+     muxer drops the late start and the lost packets, so those files really
+     end early. The samples' lanes took 83.9 and 82.6 s on 4 cores against
+     83.7 and 82.6 s before, and 133.1 and 133.9 s held to 2 against 133.8
+     and 133.4 s, runs alternated. Songs (clips of kind "audio") don't get
+     the option: on a song it also moves when mpv says the file has ended,
+     from when its last sound is queued to when that has played out, and
+     what played is counted some 0.04 s further. With it for every clip,
+     songs cut to 64-74% of their sound passed the 75% bar in 36 of 240
+     plays, against 17 without it; with it for videos alone, 22 of 300
+     plays passed against 25 on main (12 of 270 each without the 2 s MP3
+     ones, which pass now and then either way), and every whole song
+     passed (MP3, FLAC, M4A, Ogg, WAV, 1 and 2 s; four runs on 4 cores and
+     two held to 2);
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
@@ -1035,6 +1076,58 @@ and MP3 forms, and games' files are mostly Vorbis or MS ADPCM. CRI's AIX
 (.aix): it holds several layers of a song, and mpv plays only one. GoPro's
 .lrv and DJI's .lrf proxies stay left out on purpose (docs/design.md):
 each sits beside its full video, which would then play twice.
+
+Added for the fifteenth group (17 December 2026): 10 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with
+a sample here. In Ubuntu 26.04 on 4 cores, in CI's 18 lanes, with and
+without this group, taking turns twice: the whole set (490 samples now,
+480 before) played in 79 s and 79 s with it and 78 s and 79 s without,
+and was made in 22 s and 22 s with it and 21 s and 23 s without, so the
+format check's room is unchanged within its noise. With the app's sound
+off (`aid=no`) every new sound sample fails, and with its picture off
+(`vid=no`) the new video; each one cut to half its length fails. Random bytes under each of the ten names
+play nothing in mpv. Each new sample also played to its end in the
+Windows build's pinned libmpv under Wine, the .cine film with its picture
+upright, as here. For the Mac, FFmpeg's n8.0 tag was read, not built: the
+readers and decoders the .cine and .mac samples use are the same in 8.0.1,
+which plays them here. The eight trackers play through libopenmpt: the
+loaders they use are the same in 0.8.4 (Ubuntu's, which plays them here)
+and 0.8.10 (the Mac's and Windows').
+
+| Video | |
+|---|---|
+| Phantom (.cine: Vision Research's high-speed cameras' films; raw 24-bit pictures, bottom row first, written byte by byte) | |
+
+| Audio-only | |
+|---|---|
+| Monkey's Audio under its first versions' name (.mac: version 3.86, as the .ape sample) | TCB Tracker (.tcb: Atari ST; written byte by byte) |
+| EasyTrax (.etx: DOS; written byte by byte) | Chuck Biscuits and Black Artist's modules (.cba: Atari Falcon; written byte by byte) |
+| CDFM Composer 670 (.c67: DOS; its sample channels, written byte by byte) | FM Tracker (.fmt: DOS; OPL, through libopenmpt's OPL emulator, written byte by byte) |
+| PumaTracker (.puma: Amiga; its built-in waveforms, written byte by byte) | Face The Music (.ftm: Amiga; written byte by byte) |
+| Graoumf Tracker (.gtk: Atari Falcon; written byte by byte) | |
+
+Five of these names are other programs' too (MacPaint's pictures .mac,
+comic books packed with ACE .cba, Setext's text .etx, other programs'
+format and report files .fmt, FamiTracker's songs .ftm, which neither
+engine reads): a folder lists such a file only where its first bytes are
+the media's, as FFmpeg's and libopenmpt's own readers check them
+(`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). A comic book of scans passes 16 MB, so .cba
+files are looked inside at any size. A Monkey's Audio rip of an album
+passes it too, and is taken at its name unread, as MacPaint's pictures
+are small. Each guard, broken alone, failed `tst_playlist`.
+
+Tried and left out: the game music that only libgme reads (.nsf, .spc,
+.vgm and the rest), as the Mac's and Windows' engines are built without
+it; .667 (Composer 667's songs), a name split archives' parts have too,
+with no first bytes to tell them; .amb (Ambisonics B-format WAV), whose
+four channels FFmpeg plays as plain sound, not decoded for speakers; raw
+PCM under names with no rate (.sw, .ub, .al and the like); .ims (Images
+Music System), which shares its name with IncrediMail's mail and has no
+tag to tell it; Karl Morton's .mus, two games' music under a name many
+programs use; the GT2 form of Graoumf Tracker, which is far larger to
+write; and the packed forms (.mo3, .xpk, .ppm, .mmcmp), which no free tool
+writes.
 
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,

@@ -127,6 +127,14 @@ STRANGERS = {
     "teapot.svx": b"PK\x03\x04\x14\x00\x00\x00\x08\x00" + bytes(16) + b"manifest.xml" + bytes(300),
     "Holiday.wve": b'<?xml version="1.0" encoding="UTF-8"?>\n<Project version="3.1">\n  <Timeline/>\n</Project>\n',
     "formula.smf": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504),
+    # A MacPaint picture (.mac: version 2, then its patterns), a comic book
+    # packed with ACE (.cba), a Setext text (.etx), another program's format
+    # file (.fmt) and a FamiTracker song (.ftm), which neither engine reads.
+    "Portrait.mac": b"\x00\x00\x00\x02" + bytes([0xff, 0x00]) * 150 + bytes(212),
+    "Issue 1.cba": bytes.fromhex("3a6d3100000090") + b"**ACE**" + bytes([0x14, 0x0a]) + bytes(500),
+    "Notes.etx": b"Title\n=====\n\n  A paragraph of Setext, with **bold** and ~italic~ words.\n",
+    "report.fmt": b"FORMAT REPORT\n  WIDTH 80\n  LINES 60\nEND\n",
+    "Theme.ftm": b"FamiTracker Module" + bytes([0x40, 0x04, 0, 0]) + b"PARAMS" + bytes(400),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
