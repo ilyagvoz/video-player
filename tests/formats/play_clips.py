@@ -42,9 +42,9 @@ A clip passes when all of these hold:
     AUDIBLE_PEAK and is not one flat level (LATE_FILTER), so a copy whose
     sound is lost after its first moments fails,
   * its sound is heard to near its end: once heard late, it may not stand
-    silent or flat from before sound_end_at() (85% of the clip) to the end
-    of what played (end_silence_problems), so a copy whose sound is lost at
-    70% or 80% of it fails too,
+    silent or flat from before 87% of the clip, by the samples decoded
+    (SOUND_TO_END), to the end of what played (end_silence_problems), so a
+    copy whose sound is lost at 70% or 80% of it fails too,
   * for a surround sample that lists each channel's level (the IAMF 5.1
     ones, and the IAMF one whose base layer asks for an output gain): every
     channel reaches the output, each at its own level (channel_problems;
@@ -154,10 +154,17 @@ AUDIBLE_PEAK = -60.0
 # as loud.
 #
 # So a second measure follows the first in the same chain (LATE_FILTER):
-# astats again, its numbers started anew with each block the decoder gives
-# (reset=1), so af-metadata/vplate is the block decoded last: its peak, and
-# the largest step between two of its samples (Max_difference, 0 for a
-# flat level). From late_sound_at() on, the watch reads it every round
+# the sound cut into blocks of LATE_BLOCK samples (asetnsamples, which
+# changes no sample: 11.6 ms at 44.1 kHz, 64 ms at 8 kHz), then astats
+# again, its numbers started anew with each block (reset=1), so
+# af-metadata/vplate is the block decoded last: its peak, and the largest
+# step between two of its samples (Max_difference, 0 for a flat level).
+# A third astats before it, never started anew, says how many samples of
+# each channel were decoded up to the end of that block (LATE_COUNT_KEY):
+# over the rate (audio-params), where in the sound that block ends
+# (decoded_to), whatever position it was read at (see SOUND_TO_END). Each
+# writes its own keys into the same block's metadata, so one read has
+# all three. From late_sound_at() on, the watch reads it every round
 # until a block is heard (peak above AUDIBLE_PEAK, not flat); a clip whose
 # every block read from there was silent or flat fails: its sound "went
 # silent late". The decoder runs ahead of what plays, never behind, so a
@@ -171,9 +178,12 @@ AUDIBLE_PEAK = -60.0
 # heard there.
 LATE_LABEL = "vplate"
 LATE_PROPERTY = "af-metadata/" + LATE_LABEL
-LATE_FILTER = (f"@{LATE_LABEL}:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none"
-               ":measure_overall=Peak_level+Max_difference]")
+LATE_BLOCK = 512
+LATE_FILTER = (f"@{LATE_LABEL}:lavfi=[asetnsamples=n={LATE_BLOCK}:p=0,"
+               "astats=metadata=1:reset=0:measure_perchannel=none:measure_overall=Number_of_samples,"
+               "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level+Max_difference]")
 LATE_STEP_KEY = "lavfi.astats.Overall.Max_difference"
+LATE_COUNT_KEY = "lavfi.astats.Overall.Number_of_samples"
 # Where the late sound is judged from: this share of the clip (of a file
 # cut short, that share of what its own bar asks, as for the late picture
 # pair: move_pair). Copies zeroed from half their bytes on go silent near
@@ -196,28 +206,56 @@ LATE_UNMEASURED_FAIL = 3
 # its bytes) passed. So the watch reads the block decoded last on every
 # round to the end, and keeps the run of reads, after the last heard one,
 # that were all silent or flat: the sound's silent end. One that began
-# before sound_end_at() (SOUND_TO_END of the clip), with END_QUIET_READS
+# before SOUND_TO_END of the clip (end_line, below), with END_QUIET_READS
 # reads or more, fails: its sound "stopped before the end".
 #
-# The decoder runs ahead of what plays (0.02-0.12 s measured, Ubuntu 26.04,
-# 16 December 2026), so a silent end is seen a little before it begins: a
-# copy silenced from 80% shows one from 75-80% of its length (2, 3, 10 and
-# 60 s; 1 s: 70-75%), and the end of a fade to digital silence is seen up
-# to that lead before the file's end. Measured there, with every block read
-# from 60% to the end: of the 458 samples none had a silent end but the
-# MIDI ones, whose sound ends by design ("sound_ends", which moves the line
-# to the same time as for the rule above); good files with 8% of silence at
-# their end, or speech-like bursts, showed one from 86-91% of their length.
+# Where in the sound: by the samples decoded (decoded_to), not by the
+# position the block was read at. The decoder runs ahead of what plays, by
+# 0.10-0.14 s on 4 cores and up to 0.23 s on 2 busy ones (Ubuntu 26.04, 16
+# December 2026), so by the position a silent end shows that much before
+# it begins: a good 1 s file whose last 10% was quiet showed one from
+# about 70-80% of its length and failed, in 8 of 14 sound types. By the
+# samples, the last block heard began before the silent end and the first
+# quiet one after it at the end or later; it is judged at the middle of
+# the two (silent_end_from), so the reads, END_READ_GAP apart while the
+# decoder is within END_DENSE of the line (before or after it), place it
+# to within a few hundredths of a second. A decoder seen behind the
+# position read just before (dec_behind: a sound that starts after the
+# picture) moves it on by that much, taken only on reads that found new
+# sound decoded: once a sound track ends before the picture, the position
+# runs on while the count stands, and that gap is no delay (a video silent
+# from 75% whose track ended at 85% passed so, 16 December 2026). The
+# line, end_line, is SOUND_TO_END of the clip (of a file cut short, that
+# share of its own bar): 87%, where by the position it was 85% (#500).
+# Measured in Ubuntu 26.04 Docker, 16 December 2026, 18 lanes, on 4 cores
+# and held to 2, against where the sound of each planted file truly ends
+# (its last sample above AUDIBLE_PEAK, decoded by FFmpeg): the middle was
+# off by at most 0.031 s on 4 cores and 0.047 s on 2 (but for endings that
+# hover at AUDIBLE_PEAK, where "truly" is moot). Good 1 s files of 14
+# sound types quiet from 90% were placed from 0.888 s on, and copies lost
+# from 70-80% at 0.853 s at the latest (an Opus copy silenced from 75%,
+# whose sound its encoder carries to 83%): 87% lies between the two, 85%
+# did not (that Opus copy passed once on 2 cores). Every 1 and 3 s file
+# quiet from 90 or 92% passed, every copy silenced or turned down 60 dB
+# from 70-80% (1, 2, 3 and 10 s) failed. A 1 s file quiet from 88% lies at
+# the line: some of the 14 failed. Of the 458 samples none has a silent
+# end before 97% of its length but the MIDI ones, whose sound ends by
+# design ("sound_ends", which moves the line to the same time as for the
+# rule above).
+#
 # A file whose sound ends well before its end by design, a fade to silence
 # at 70% and then nothing, fails as a lost one does: nothing tells the two
-# apart; such a sample names its "sound_ends". A clip so short that the
-# lead is a large share of it is judged from END_LEAD before its end, if
-# that is earlier.
-SOUND_TO_END = 0.85
+# apart; such a sample names its "sound_ends". A player that doesn't say
+# how many samples it decoded (no LATE_COUNT_KEY) is judged by the
+# position, from sound_end_at() on: SOUND_TO_END of the clip, or END_LEAD
+# before its end if that is earlier.
+SOUND_TO_END = 0.87
 END_LEAD = 0.15
 # A silent end of fewer reads is not judged (one read can be the file's
 # last block, read as the file ends).
 END_QUIET_READS = 2
+END_DENSE = 0.3
+END_READ_GAP = 0.01
 # The sound must be heard from near the clip's start, too. A tracker song
 # read a few bytes out of step (a SoundFX 2.0 sample missing the 4 bytes
 # after its order list) loses its first note and starts with 0.84 s of
@@ -264,12 +302,12 @@ def late_sound_at(clip, bar):
     return at if at > 0 else None
 
 
-def sound_end_at(clip, bar):
+def sound_end_at(clip, bar, lead=END_LEAD):
     """Where, in seconds of the clip, a silent end may begin at the
-    earliest (SOUND_TO_END, END_LEAD, and the clip's "sound_ends"), for a
+    earliest (SOUND_TO_END, `lead`, and the clip's "sound_ends"), for a
     clip played to `bar` of its length; None if no end is judged."""
     length = clip["duration"] * min(1.0, bar / PLAYED_BAR)
-    at = min(length * SOUND_TO_END, length - END_LEAD)
+    at = min(length * SOUND_TO_END, length - lead)
     if clip.get("sound_ends") is not None:
         at = min(at, float(clip["sound_ends"]) - SOUND_END_SLACK)
     return at if at > 0 else None
@@ -296,6 +334,21 @@ def late_level(level):
     except (AttributeError, TypeError, ValueError):
         flat = False
     return peak, flat
+
+
+def decoded_to(level, params):
+    """Where the block that af-metadata/vplate measured last ends, in
+    seconds of the sound since its first sample (LATE_COUNT_KEY, the
+    samples of each channel decoded so far, over mpv's audio-params
+    samplerate), or None if either is missing."""
+    try:
+        count = float(level.get(LATE_COUNT_KEY))
+        rate = float(params.get("samplerate"))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not rate > 0 or count != count or count < 0:
+        return None
+    return count / rate
 
 
 def channel_peaks(level):
@@ -1310,6 +1363,61 @@ def check_length(clip, made):
                          "judges it by less, the same as a lower bar")
 
 
+def note_decoded(r, level, params, pos):
+    """decoded_to() of this read, kept to the millisecond, and how far the
+    decoder was seen behind the position read just before it (dec_behind,
+    the most; see SOUND_TO_END), or None. That gap is taken only on a read
+    that found new sound decoded since the one before: once a sound track
+    ends before the picture, the position runs on while the count stands,
+    and the gap would grow to the end of the file, pushing a silent end
+    found earlier past the line (a video silent from 75% whose track ends
+    at 85% would pass)."""
+    dec = decoded_to(level, params)
+    if dec is None:
+        return None
+    rate = float(params["samplerate"])
+    r["dec_block"] = round(LATE_BLOCK / rate, 4)
+    moved = dec > r.get("dec_last", -1.0)
+    r["dec_last"] = dec
+    behind = float(pos) - dec
+    if moved and behind > r.get("dec_behind", 0.0):
+        r["dec_behind"] = round(behind, 3)
+    return round(dec, 3)
+
+
+def read_sound_end(r, ipc, pos):
+    """One read, for a clip heard late, of the block decoded last (see
+    SOUND_TO_END): the run of silent or flat ones after the last heard,
+    by the position `pos` and by the time of the sound (note_decoded).
+    Returns that time, or None."""
+    level = ipc.get(LATE_PROPERTY)
+    peak, flat = late_level(level)
+    dec = note_decoded(r, level, ipc.props.get("audio-params"), pos)
+    if peak is not None and peak > AUDIBLE_PEAK and not flat:
+        r["late_last_heard"] = round(float(pos), 2)
+        r["late_last_heard_dec"] = dec
+        for key in ("end_quiet", "end_quiet_dec", "end_reads", "end_loudest", "end_flat"):
+            r.pop(key, None)
+    elif peak is not None:
+        if r.get("end_quiet") is None:
+            r["end_quiet"] = round(float(pos), 2)
+            r["end_quiet_dec"] = dec
+        r["end_reads"] = r.get("end_reads", 0) + 1
+        if r.get("end_loudest") is None or peak > r["end_loudest"]:
+            r["end_loudest"] = round(peak, 1)
+        if flat and peak > AUDIBLE_PEAK:
+            r["end_flat"] = r.get("end_flat", 0) + 1
+    return dec
+
+
+def past_end_line(r, dec):
+    """The block read, which ends at `dec` (note_decoded), began where a
+    silent end may begin (r["end_line"]) or later, in time of the sound."""
+    if dec is None or r.get("end_line") is None:
+        return False
+    return dec - r.get("dec_block", 0.0) + r.get("dec_behind", 0.0) >= r["end_line"]
+
+
 def heard(r, ipc):
     """The sound measured so far is loud enough (see AUDIBLE_PEAK), by what
     was read or what mpv said of itself."""
@@ -1333,9 +1441,15 @@ def late_silence_problems(r):
                 f"{LATE_PROPERTY} in {unmeasured} reads from {r['late_at']:.2f} s on), so it can't be told "
                 "that it was still heard"]
     if not reads:
-        r["late_unchecked"] = (f"no position at or after {r['late_at']:.2f} s was read while its sound "
-                               "played" + (f" ({unmeasured} read with no level: the file had ended)"
-                                           if unmeasured else ""))
+        past = r.get("late_past_line", 0)
+        if past:
+            r["late_unchecked"] = (f"each block read from {r['late_at']:.2f} s on was quiet and began at or "
+                                   f"after {r['end_line']:.2f} s of its sound, where a quiet ending may begin "
+                                   f"({past} reads)")
+        else:
+            r["late_unchecked"] = (f"no position at or after {r['late_at']:.2f} s was read while its sound "
+                                   "played" + (f" ({unmeasured} read with no level: the file had ended)"
+                                               if unmeasured else ""))
         return []
     loudest = r.get("late_loudest")
     if loudest == float("-inf"):
@@ -1370,18 +1484,40 @@ def start_silence_problems(r):
             f"{r['start_quiet']:.2f} s ({r['start_reads']} reads) {what}"
             + (f", first heard at {heard:.2f} s" if heard is not None else ", and never heard after")
             + f"; it must be heard by {r['start_at']:.2f} s"]
+def silent_end_from(r):
+    """Where the sound's silent end began, in seconds of the sound (see
+    SOUND_TO_END), or None if the player didn't say how much it decoded.
+    The last block heard began before it (heard_after), the first quiet
+    one after that began at it or after (silent_by): it is judged at the
+    middle of the two (silent_from), each moved on by dec_behind. Kept in
+    `r`, for the results."""
+    if r.get("end_quiet_dec") is None or r.get("late_last_heard_dec") is None or r.get("end_line") is None:
+        return None
+    shift, block = r.get("dec_behind", 0.0), r.get("dec_block", 0.0)
+    r["heard_after"] = round(r["late_last_heard_dec"] - block + shift, 3)
+    r["silent_by"] = round(r["end_quiet_dec"] - block + shift, 3)
+    r["silent_from"] = round((r["heard_after"] + r["silent_by"]) / 2, 3)
+    return r["silent_from"]
 
 
 def end_silence_problems(r):
     """Why a clip heard late can't be heard to its end (see SOUND_TO_END):
     after the last block heard, END_QUIET_READS or more reads to the end of
-    what played were all silent or flat, from before r["end_at"]. Starts
-    "its sound stopped before the end". Only for a clip heard late
-    (late_heard_at): one never heard there is late_silence_problems'."""
+    what played were all silent or flat, and that silent end began before
+    r["end_line"] of the sound (silent_end_from), or, with no time of the
+    sound, was read from before the position r["end_at"]. Starts "its sound
+    stopped before the end". Only for a clip heard late (late_heard_at):
+    one never heard there is late_silence_problems'."""
     if r.get("late_heard_at") is None or r.get("end_at") is None or r.get("end_quiet") is None:
         return []
     reads = r.get("end_reads", 0)
-    if reads < END_QUIET_READS or r["end_quiet"] >= r["end_at"]:
+    if reads < END_QUIET_READS:
+        return []
+    silent_from = silent_end_from(r)
+    if silent_from is not None:
+        if silent_from >= r["end_line"]:
+            return []
+    elif r["end_quiet"] >= r["end_at"]:
         return []
     loudest = r.get("end_loudest")
     if loudest == float("-inf"):
@@ -1390,10 +1526,14 @@ def end_silence_problems(r):
         what = f"its level stood flat, which can't be heard (no step between two samples; at {loudest:.1f} dB)"
     else:
         what = f"its loudest block was {loudest:.1f} dB, below the {AUDIBLE_PEAK:g} dB that can be heard"
-    return [f"its sound stopped before the end: last heard at {r['late_last_heard']:.2f} s, then from "
+    said = (f"its sound stopped before the end: last heard at {r['late_last_heard']:.2f} s, then from "
             f"{r['end_quiet']:.2f} s of the {r['duration']:g} s clip to the last position read "
-            f"({r['played']:.2f} s; {reads} reads) {what}; it must still be heard after "
-            f"{r['end_at']:.2f} s"]
+            f"({r['played']:.2f} s; {reads} reads) {what}")
+    if silent_from is not None:
+        return [said + f"; by the samples decoded, silent from about {silent_from:.2f} s of its sound (heard in "
+                f"a block from {r['heard_after']:.2f} s, quiet in one from {r['silent_by']:.2f} s); it must "
+                f"still be heard after {r['end_line']:.2f} s"]
+    return [said + f"; it must still be heard after {r['end_at']:.2f} s"]
 
 
 def silence_problems(r):
@@ -1475,8 +1615,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
          "exit_code": None, "played": 0.0, "decoder_video": None,
          "decoder_audio": None, "frame": None, "problems": [],
          "late_at": late_sound_at(clip, min_played), "end_at": sound_end_at(clip, min_played),
+         "end_line": sound_end_at(clip, min_played, lead=0.0),
          "start_at": sound_start_by(clip, min_played)}
-    for key in ("late_at", "end_at", "start_at"):
+    for key in ("late_at", "end_at", "end_line", "start_at"):
         if r[key] is not None:
             r[key] = round(r[key], 2)
     refused = clip.get("expect") == "refused"
@@ -1546,6 +1687,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     ipc.command("observe_property", n, prop)
             while True:
                 asked = time.monotonic()
+                end_dec = None   # this round's read_sound_end(), if any
                 if first_pos is None:
                     # Until a position is seen: this round may be the one
                     # that sees it, where the playing time starts (asked).
@@ -1637,32 +1779,30 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         and r.get("late_heard_at") is not None and isinstance(pos, (int, float)):
                     # Heard late: the block decoded last, every round to the
                     # end, for the sound's silent end (see SOUND_TO_END).
-                    peak, flat = late_level(ipc.get(LATE_PROPERTY))
-                    if peak is not None and peak > AUDIBLE_PEAK and not flat:
-                        r["late_last_heard"] = round(float(pos), 2)
-                        for key in ("end_quiet", "end_reads", "end_loudest", "end_flat"):
-                            r.pop(key, None)
-                    elif peak is not None:
-                        if r.get("end_quiet") is None:
-                            r["end_quiet"] = round(float(pos), 2)
-                        r["end_reads"] = r.get("end_reads", 0) + 1
-                        if r.get("end_loudest") is None or peak > r["end_loudest"]:
-                            r["end_loudest"] = round(peak, 1)
-                        if flat and peak > AUDIBLE_PEAK:
-                            r["end_flat"] = r.get("end_flat", 0) + 1
+                    end_dec = read_sound_end(r, ipc, pos)
                 elif want_audio and r["decoder_audio"] and r["late_at"] is not None \
                         and isinstance(pos, (int, float)) and pos >= r["late_at"]:
                     # The block of sound decoded last, from late_sound_at()
                     # on, until one is heard (see LATE_FILTER).
-                    peak, flat = late_level(ipc.get(LATE_PROPERTY))
+                    level = ipc.get(LATE_PROPERTY)
+                    peak, flat = late_level(level)
+                    dec = note_decoded(r, level, ipc.props.get("audio-params"), pos)
                     if peak is None:
                         # Unavailable: as when the file ended between this
                         # round's position and this read. Counted apart.
                         r["late_unmeasured"] = r.get("late_unmeasured", 0) + 1
+                    elif not (peak > AUDIBLE_PEAK and not flat) and past_end_line(r, dec):
+                        # A quiet block from where a quiet ending may
+                        # begin (end_line, see SOUND_TO_END): of a short
+                        # file the decoder can be there already. It says
+                        # nothing of the late sound: counted apart.
+                        r["late_past_line"] = r.get("late_past_line", 0) + 1
+                        peak = None
                     else:
                         r["late_reads"] = r.get("late_reads", 0) + 1
                     if peak is not None and peak > AUDIBLE_PEAK and not flat:
                         r["late_heard_at"] = r["late_last_heard"] = round(float(pos), 2)
+                        r["late_last_heard_dec"] = dec
                     elif peak is not None:
                         if r.get("late_quiet") is None:
                             r["late_quiet"] = round(float(pos), 2)
@@ -1781,7 +1921,21 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                         grab_screen(os.path.join(out_dir, "screens", name + ".jpg"), r)
                     paused += time.monotonic() - paused_at   # still paused until now
                     ipc.command("set_property", "pause", False)
-                time.sleep(0.03)
+                if end_dec is not None and r.get("end_line") is not None \
+                        and abs(end_dec - r["end_line"]) <= END_DENSE \
+                        and base_at is None and later_at is None and further is None:
+                    # Near where a quiet ending may begin: the block decoded
+                    # last, read again every END_READ_GAP in place of the
+                    # pause between rounds (see SOUND_TO_END). Not while a
+                    # frame of the late pair is due: on 2 busy cores the
+                    # reads held its second frame past the end of 1 s
+                    # videos (2 of 466 clips failed so in each of two runs).
+                    until = time.monotonic() + 0.03
+                    while time.monotonic() < until:
+                        time.sleep(END_READ_GAP)
+                        end_dec = read_sound_end(r, ipc, pos)
+                else:
+                    time.sleep(0.03)
         except IpcError as e:
             # Normal end: the app quit at the end of the file and closed the
             # connection. Anything before a connection is a problem, and so
