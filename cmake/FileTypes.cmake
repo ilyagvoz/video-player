@@ -23,7 +23,7 @@
 # tests/packaging/check_file_types.py keeps these lists, the dialog's and
 # the record of what played in step.
 #
-# MIDI music (.mid .midi .kar .rmi) holds notes, not sound: the app plays
+# MIDI music (.mid .midi .kar .rmi .smf) holds notes, not sound: the app plays
 # it with its own synthesizer (src/player/MidiStream.h). Tracker music
 # (.mod .xm .it .s3m .mptm .stm .669 .mtm .nst .wow .stk .m15 .umx .okt .ult
 # .far .ptm .digi .dbm .gdm .pt36 .st26 .ice .dsm .imf .med .psm .j2b .dmf
@@ -40,7 +40,8 @@ set(VP_VIDEO_EXTENSIONS
     tod tp trp ts tts vdr vob vp8 vp9 vro webm wm wmv wtv xvid y4m
     smk thp cpk rec 266 vvc h266
     usm lvf cdxl pdv h261 h263
-    ty ty+ flm h26l)
+    ty ty+ flm h26l
+    mtv pva)
 set(VP_AUDIO_EXTENSIONS
     3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
     awb bcstm bfstm brstm bwf caf dff dfpwm dsf dss dts dtshd eac3 ec3 f4a f4b
@@ -52,7 +53,8 @@ set(VP_AUDIO_EXTENSIONS
     act adt rtm amf fc fc13 fc14 smod symmod
     svag vpk xvag svs genh musx mca g729 aptx aptxhd
     tun way 302 daud sdx sfx2 stx unic gmc
-    mid midi kar rmi
+    8svx svx iff 16sv bw64 wve
+    mid midi kar rmi smf
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
     pt36 st26 ice dsm imf med psm j2b dmf mt2 mdl ams sfx stp dtm plm)
 set(VP_PLAYLIST_EXTENSIONS

@@ -91,10 +91,11 @@ bool isProvedByItsHead(const QString &suffix);
 /// (.adt), Topfield's "TFrc" or MPEG-TS packets (.rec), "FILM" and "FDSC"
 /// (.cpk), "AMF", "DMF" or ASYLUM's (.amf), "SMOD" or "FC14" (.fc, .smod),
 /// D-Cinema sound's first block header (.302: with the blocks after it,
-/// laterBlocksProveMedia()), and for raw G.722, which has no header (.722),
+/// laterBlocksProveMedia()), for raw G.722, which has no header (.722),
 /// bytes that are all codes its encoders write, and no text (with the
-/// bytes further in, laterBlocksProveMedia()). True for any head under
-/// another name. Looks at no disk.
+/// bytes further in, laterBlocksProveMedia()), an IFF "FORM" of 8SVX, 16SV
+/// or MAUD (.iff, .svx), Psion's "ALawSoundFile**" header (.wve) and
+/// "MThd" (.smf). True for any head under another name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
 /// For a name whose media is told by more than its first bytes, the rest

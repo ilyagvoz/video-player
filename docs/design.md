@@ -349,17 +349,19 @@ and forms and Scream Tracker Music Interface Kit's songs (".stx"), GPS
 programs' waypoint lists and Marble's visual novel voices (".way"), other
 programs' indexes and samplers' sample dumps (".sdx"), split archives'
 302nd parts and D-Cinema sound (".302"), split archives' 722nd parts and
-raw G.722 (".722"). There a folder's file is listed only where its first bytes are
+raw G.722 (".722"), Amiga's and Maya's pictures, voxel models and Amiga
+sound (".iff", ".svx"), Wondershare's video editing projects and Psion's
+voice notes (".wve"), StarMath's formulas and MIDI music (".smf"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302" and ".722", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".722" and ".iff", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
-spatial indexes, split archives' parts) can pass 16 MB, and whose media comes a few files to a folder:
+spatial indexes, split archives' parts, Maya's renders) can pass 16 MB, and whose media comes a few files to a folder:
 those are looked inside at any size. Picked by
 hand (opened, dropped, Open with), such a file is still tried. Raw G.722
 (".722") has no header at all, and FFmpeg takes any file by that name for

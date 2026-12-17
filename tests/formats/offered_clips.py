@@ -3436,6 +3436,146 @@ def unic_file():
     return head + bytes(pattern) + sample
 
 
+# ---- the fourteenth group (17 December 2026) ------------------------------------
+
+# MTV (.mtv: the films of cheap MP4 players, as their converters made them),
+# as FFmpeg's mtv.c reads it: "AMV", the file's size and its count of
+# frames, "MP3" and the sound's bit rate in kbps at 43, "565", 16 bits a
+# pixel, the picture's size and bytes; at 0x3C the count of 500-byte MP3
+# pieces before each picture (each after 12 bytes of padding); from 512 the
+# frames, each picture bottom row first. The frame rate is the bit rate / 4
+# / pieces: 128 kbps in one piece a frame is 32 frames a second. The MP3 is
+# 44.1 kHz.
+def wrap_mtv(out, tmp, w=160, h=120, kbps=128, pieces=1):
+    """{tmp}: FFmpeg's raw RGB565 (big-endian) pictures; {out}: its MP3
+    sound (44.1 kHz, kbps), replaced by the .mtv."""
+    with open(tmp, "rb") as f:
+        raw = f.read()
+    with open(out, "rb") as f:
+        mp3 = f.read()
+    size = w * h * 2
+    pictures = [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+    need = len(pictures) * pieces * 500
+    if not pictures or len(mp3) < need:
+        raise ValueError("FFmpeg wrote no pictures, or too little MP3")
+    body = bytearray()
+    for i, picture in enumerate(pictures):
+        for p in range(pieces):
+            at = (i * pieces + p) * 500
+            body += bytes(12) + mp3[at:at + 500]
+        body += b"".join(picture[r * w * 2:(r + 1) * w * 2] for r in reversed(range(h)))
+    head = (b"AMV" + struct.pack("<II", 512 + len(body), len(pictures)) + bytes(32) + b"MP3"
+            + struct.pack("<H", kbps) + b"565" + bytes([16]) + struct.pack("<HHH", w, h, size)
+            + bytes(4) + struct.pack("<H", pieces))
+    with open(out, "wb") as f:
+        f.write(head.ljust(512, b"\0") + bytes(body))
+
+
+# TechnoTrend's PVA (.pva: DVB cards' TV recordings, as their own and
+# ProgDVB's software saved them), as FFmpeg's pva.c reads it: packets of
+# "AV", the stream (1 video, 2 sound), a counter, 55, flags (10: a time
+# follows) and the payload's length (big-endian, at most 6136 bytes). Video
+# is MPEG-2 cut across packets, the first of each picture with its time (32
+# bits, 90 kHz); sound is MPEG Layer II in PES packets, one a packet, each
+# with its time.
+PVA_MAX_PAYLOAD = 0x17F8
+
+
+def wrap_pva(out, tmp, fps=25, base=90000):
+    """{tmp}: FFmpeg's raw MPEG-2 video (no B pictures); {out}: its MPEG
+    Layer II sound, replaced by the .pva."""
+    with open(tmp, "rb") as f:
+        pictures = _mpeg2_frames(f.read())
+    with open(out, "rb") as f:
+        sound = _mp2_frames(f.read())
+    if not pictures or not sound:
+        raise ValueError("FFmpeg wrote no MPEG-2 pictures or no Layer II frames")
+    items = []                                                   # (time, stream, has its time, payload)
+    for i, pic in enumerate(pictures):
+        pts = base + i * 90000 // fps
+        for k in range(0, len(pic), PVA_MAX_PAYLOAD - 4):
+            items.append((pts, 1, k == 0, (struct.pack(">I", pts) if k == 0 else b"") + pic[k:k + PVA_MAX_PAYLOAD - 4]))
+    for i, frame in enumerate(sound):
+        pts = base + i * 1152 * 90000 // 48000
+        pes = b"\x80\x80\x05" + _pes_pts(pts) + frame
+        items.append((pts, 2, False, b"\0\0\x01\xc0" + struct.pack(">H", len(pes)) + pes))
+    items.sort(key=lambda t: (t[0], t[1]))
+    counters, body = {1: 0, 2: 0}, bytearray()
+    for _, stream, timed, payload in items:
+        body += (b"AV" + bytes([stream, counters[stream] & 0xFF, 0x55, 0x10 if timed else 0])
+                 + struct.pack(">H", len(payload)) + payload)
+        counters[stream] += 1
+    with open(out, "wb") as f:
+        f.write(bytes(body))
+
+
+# Amiga IFF sound (.8svx, .svx, .iff, and .16sv for 16 bits), as FFmpeg's
+# iff.c reads it: FORM, 8SVX or 16SV, then chunks: VHDR (the samples played
+# once, the samples of the loop, a cycle's samples, the rate, octaves, the
+# compression, the volume), NAME, CHAN (6: stereo, each channel's samples
+# whole, left then right), BODY. 8SVX is signed 8-bit, or Fibonacci-delta
+# packed (compression 1): each channel two bytes (a pad, the first value),
+# then a 4-bit step a sample from the table below (Deluxe Sound's packing).
+FIB_STEPS = [-34, -21, -13, -8, -5, -3, -2, -1, 0, 1, 2, 3, 5, 8, 13, 21]
+
+
+def _fib_delta(values):
+    """Signed 8-bit values packed by Fibonacci deltas, as FFmpeg's 8svx.c
+    unpacks them (each step clipped to 0..255 in its unsigned sum)."""
+    acc = (values[0] + 128) & 0xFF
+    out = bytearray([0, values[0] & 0xFF])
+    nibbles = []
+    for v in values:
+        want = v + 128
+        k = min(range(16), key=lambda k: abs(min(255, max(0, acc + FIB_STEPS[k])) - want))
+        acc = min(255, max(0, acc + FIB_STEPS[k]))
+        nibbles.append(k)
+    if len(nibbles) % 2:
+        nibbles.append(8)                                    # a zero step
+    out += bytes(nibbles[i] | nibbles[i + 1] << 4 for i in range(0, len(nibbles), 2))
+    return bytes(out)
+
+
+def iff_sound(seconds, rate, tones, bits=8, packed=False):
+    chans = [_tone(rate, seconds, freq, amp) for freq, amp in tones]
+    if bits == 16:
+        body = b"".join(struct.pack(f">{len(c)}h", *c) for c in chans)
+    elif packed:
+        body = b"".join(_fib_delta([v >> 8 for v in c]) for c in chans)
+    else:
+        body = b"".join(bytes((v >> 8) & 0xFF for v in c) for c in chans)
+    vhdr = struct.pack(">IIIHBBI", len(chans[0]), 0, 32, rate, 1, 1 if packed else 0, 0x10000)
+    chunks = b"VHDR" + struct.pack(">I", len(vhdr)) + vhdr + b"NAME" + struct.pack(">I", 4) + b"sine"
+    if len(chans) == 2:
+        chunks += b"CHAN" + struct.pack(">II", 4, 6)
+    chunks += b"BODY" + struct.pack(">I", len(body)) + body + bytes(len(body) & 1)
+    return b"FORM" + struct.pack(">I", 4 + len(chunks)) + (b"16SV" if bits == 16 else b"8SVX") + chunks
+
+
+def wrap_bw64(out, tmp):
+    """{tmp}: FFmpeg's RF64 WAV (-rf64 always); {out}: the same as BW64
+    (ITU-R BS.2088: RF64's layout under its own name, as Dolby Atmos and
+    other ADM tools write it)."""
+    with open(tmp, "rb") as f:
+        data = bytearray(f.read())
+    if data[:4] != b"RF64" or data[12:16] != b"ds64":
+        raise ValueError("FFmpeg wrote no RF64 with a ds64 chunk")
+    data[:4] = b"BW64"
+    with open(out, "wb") as f:
+        f.write(bytes(data))
+
+
+# Psion's voice notes (.wve: Series 3 and 5 organisers' Record), as FFmpeg's
+# wvedec.c reads them: "ALawSoundFile**", a zero, 0F 10, the count of
+# samples (big-endian), 00 00 00 01 and six zeros, then A-law at 8 kHz mono.
+def wrap_wve(out, tmp):
+    """{tmp}: FFmpeg's raw A-law, 8 kHz mono; {out}: replaced by the .wve."""
+    with open(tmp, "rb") as f:
+        alaw = f.read()
+    with open(out, "wb") as f:
+        f.write(b"ALawSoundFile**\0\x0f\x10" + struct.pack(">I", len(alaw)) + b"\0\0\0\x01" + bytes(6) + alaw)
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -3718,6 +3858,19 @@ def offered(g):
              args=v(160, 120) + ["-pix_fmt", "rgba", "-an", "-f", "filmstrip"]),
         dict(name="off_h26l", file="off_h26l.h26l", container="raw H.264, named .h26l (its draft's name, the JM reference tools')",
              vc="H.264", ac="(none)", size=(320, 180), args=v() + X264 + ["-an", "-f", "h264"]),
+    ] + [
+        # Added 17 December 2026, the fourteenth group
+        dict(name="off_pva", file="off_pva.pva", container="TechnoTrend PVA (.pva: DVB cards' TV recordings; written byte by byte)",
+             vc="MPEG-2 (no B pictures)", ac="MPEG Layer II, 48 kHz stereo", size=(320, 180),
+             steps=[["ffmpeg"] + v() + MPEG2 + ["-bf", "0", "-g", "12", "-an", "-f", "mpeg2video", "{tmp}"],
+                    ["ffmpeg"] + a(48000) + ["-c:a", "mp2", "-b:a", "192k", "-f", "mp2", "{out}"],
+                    wrap_pva]),
+        dict(name="off_mtv", file="off_mtv.mtv", container="MTV (.mtv: cheap MP4 players' films; written byte by byte)",
+             vc="raw RGB565, 32 fps (bottom row first)", ac="MP3, 44.1 kHz stereo, 128 kbps", size=(160, 120),
+             steps=[["ffmpeg"] + vsrc(160, 120, rate=32, dur=1.0) + ["-pix_fmt", "rgb565be", "-an", "-f", "rawvideo", "{tmp}"],
+                    ["ffmpeg"] + asrc(rate=44100, dur=1.1) + ["-c:a", "libmp3lame", "-b:a", "128k",
+                                                             "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", "{out}"],
+                    wrap_mtv]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -4093,6 +4246,28 @@ def offered(g):
         dict(name="off_way", file="off_way.way", container="Marble WADY (.way: Japanese visual novels' voices and sound)",
              ac="Marble DPCM, 22 kHz stereo (encoded here)", channel_peaks=TONE_PEAKS_STEREO,
              file_peaks=TONE_PEAKS_STEREO, data=lambda: wady_file(g.SOUND_SECONDS)),
+    ] + [
+        # Added 17 December 2026, the fourteenth group
+        dict(name="off_8svx", file="off_8svx.8svx", container="Amiga IFF 8SVX (.8svx: Amiga samplers' and games' sounds)",
+             ac="PCM 8-bit, 22 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: iff_sound(g.SOUND_SECONDS, 22050, STEREO_TONES)),
+        dict(name="off_svx", file="off_svx.svx", container="Amiga IFF 8SVX, named .svx",
+             ac="PCM 8-bit, 16 kHz mono (written byte by byte)", channel_peaks=TONE_PEAKS_MONO,
+             file_peaks=TONE_PEAKS_MONO, data=lambda: iff_sound(g.SOUND_SECONDS, 16000, STEREO_TONES[:1])),
+        dict(name="off_iff", file="off_iff.iff", container="Amiga IFF 8SVX, named .iff",
+             ac="Fibonacci-delta 8-bit, 22 kHz mono (packed here)", channel_peaks=TONE_PEAKS_MONO,
+             file_peaks=TONE_PEAKS_MONO, data=lambda: iff_sound(g.SOUND_SECONDS, 22050, STEREO_TONES[:1], packed=True)),
+        dict(name="off_16sv", file="off_16sv.16sv", container="Amiga IFF 16SV (.16sv: 16-bit Amiga samples)",
+             ac="PCM 16-bit, 44.1 kHz stereo (written byte by byte)", channel_peaks=TONE_PEAKS_STEREO,
+             file_peaks=TONE_PEAKS_STEREO, data=lambda: iff_sound(g.SOUND_SECONDS, 44100, STEREO_TONES, bits=16)),
+        dict(name="off_bw64", file="off_bw64.bw64", container="BW64 (.bw64: Broadcast Wave 64, ITU-R BS.2088; Dolby Atmos and ADM tools)",
+             ac="PCM 24-bit, 48 kHz stereo",
+             steps=[["ffmpeg"] + sound(48000) + ["-c:a", "pcm_s24le", "-rf64", "always", "-f", "wav", "{tmp}"], wrap_bw64]),
+        dict(name="off_wve", file="off_wve.wve", container="Psion voice note (.wve: Series 3 and 5 organisers' Record)",
+             ac="A-law, 8 kHz mono",
+             steps=[["ffmpeg"] + sound(8000, "mono") + ["-c:a", "pcm_alaw", "-f", "alaw", "{tmp}"], wrap_wve]),
+        dict(name="off_smf", dur=midi_seconds, file="off_smf.smf", container="Standard MIDI file, named .smf",
+             ac="MIDI (the app's synthesizer)", sound_ends=midi_ends, data=midi),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

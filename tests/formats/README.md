@@ -948,6 +948,56 @@ start after mpv's probe has read ahead, so mpv starts each file 2 s in
 (a 3 s sample played nothing), and every sound-only SIFF file ends with a
 read error.
 
+Added for the fourteenth group (17 December 2026): 9 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with
+a sample here. In Ubuntu 26.04 on 4 cores, in CI's 18 lanes, with and
+without this group, taking turns twice: the whole set (480 samples now,
+471 before) played in 90 s and 88 s with it and 89 s and 88 s without,
+and was made in 29 s both times with it and 27 s and 31 s without, so the
+format check's room is unchanged within its noise. With the app's sound
+off (`aid=no`) every new sample fails, and with its picture off
+(`vid=no`) every new video; each one cut to half its length fails. Each
+new sample also played to its end in the Windows build's pinned libmpv
+under Wine. For the Mac, FFmpeg's n8.0 tag was read, not built: none of
+the readers and decoders these samples use differ from 8.0.1, which plays
+them here. MIDI as .smf plays through the app's own synthesizer, as .mid
+does.
+
+| Video | |
+|---|---|
+| MTV (.mtv: cheap MP4 players' films; raw RGB565 pictures, bottom row first, and MP3, written byte by byte) | TechnoTrend PVA (.pva: DVB cards' TV recordings; MPEG-2 and MPEG Layer II, written byte by byte) |
+
+| Audio-only | |
+|---|---|
+| Amiga IFF 8SVX under its three names: .8svx (8-bit stereo), .svx (8-bit mono), .iff (Fibonacci-delta packed, packed here); written byte by byte | Amiga IFF 16SV (.16sv: 16-bit stereo, written byte by byte) |
+| BW64 (.bw64: Broadcast Wave 64, ITU-R BS.2088, as Dolby Atmos and ADM tools write it; 24-bit) | Psion voice notes (.wve: Series 3 and 5 organisers; A-law, 8 kHz) |
+| Standard MIDI file named .smf | |
+
+Four of these names are other programs' too (Amiga's ILBM and Maya's
+pictures and other IFF forms .iff, voxel models .svx, Wondershare's video
+editing projects .wve, StarMath's formulas .smf): a folder lists such a
+file only where its first bytes are the media's, as FFmpeg's own readers
+check them (`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). FFmpeg shows an Amiga picture as a one-frame
+video, so without that check a folder of Amiga pictures would list them
+all. A Maya render in floating point can pass 16 MB, so .iff files are
+looked inside at any size, as .msf files are.
+
+Tried and left out: the PSP's homebrew films (.pmp: H.264 and MP3).
+FFmpeg's reader marks no frame as a key frame, and the Windows build's
+libmpv, decoding in hardware, drops every picture while it waits for one:
+under Wine the sample played its sound and showed nothing (Ubuntu's mpv,
+decoding in software, showed all 25 frames). Sierra's SOL (.sol: game sound). mpv reads all of a
+short file while it probes, then can't seek back to its start, so it
+starts 0.19 s in, with its DPCM out of step and loud. YouKu's KUX (.kux):
+FFmpeg skips 14 MB of the file's own header, then seeks to where the FLV
+header inside says, and what real files hold there couldn't be told from
+FFmpeg's code alone. Square Enix's SCD (.scd): FFmpeg reads only its PCM
+and MP3 forms, and games' files are mostly Vorbis or MS ADPCM. CRI's AIX
+(.aix): it holds several layers of a song, and mpv plays only one. GoPro's
+.lrv and DJI's .lrf proxies stay left out on purpose (docs/design.md):
+each sits beside its full video, which would then play twice.
+
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
 and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,

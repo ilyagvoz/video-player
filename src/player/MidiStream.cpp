@@ -381,7 +381,7 @@ QString soundFontFileName()
 bool isMidiFileName(const QString &path)
 {
     static const QSet<QString> suffixes{QStringLiteral("mid"), QStringLiteral("midi"),
-                                        QStringLiteral("kar"), QStringLiteral("rmi")};
+                                        QStringLiteral("kar"), QStringLiteral("rmi"), QStringLiteral("smf")};
     return suffixes.contains(QFileInfo(path).suffix().toLower());
 }
 
