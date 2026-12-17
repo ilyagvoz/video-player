@@ -236,6 +236,10 @@ S="sine=frequency=660:sample_rate=44100:duration=2"
 ffmpeg -f lavfi -i "$S" -c:a libmp3lame -b:a 32k -ac 1 tone.mp3
 ffmpeg -f lavfi -i "$S" -c:a flac -ac 1 -sample_fmt s16 tone.flac
 ffmpeg -f lavfi -i "$S" -c:a aac -b:a 24k -ac 1 -movflags +faststart tone.m4a
+# Raw G.722 with no header, as phone systems save calls, its first 0.5 s
+# silent (tst_playlist: a real one under .722, the name a split archive's
+# 722nd part has too)
+ffmpeg -f lavfi -i "$S,adelay=500" -ar 16000 -ac 1 -c:a g722 -f g722 tone_quiet_start.722
 ffmpeg -f lavfi -i "$C:size=300x300" -frames:v 1 cover_sq.png
 ffmpeg -f lavfi -i "$C:size=320x240" -frames:v 1 -q:v 2 cover_43.jpg
 ffmpeg -f lavfi -i "$C:size=500x500" -frames:v 1 -q:v 2 cover_big.jpg
@@ -372,6 +376,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clap_offcentre_320x240.mp4 | MP4 320x240 whose clean aperture is 160x120 at 120,90: off the centre (tst_container_crop, tst_player) |
 | pixelcrop_uneven_320x240.mkv | Matroska 320x240 with PixelCrop left 10, top 20, right 30, bottom 40: shows 280x180 |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
+| tone_quiet_start.722 | raw G.722 (no header), 16 kHz mono: 0.5 s of silence, then 2 s of the tone. A real one under the name a split archive's 722nd part has too (tst_playlist) |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |

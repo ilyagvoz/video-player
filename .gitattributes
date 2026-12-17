@@ -1,0 +1,3 @@
+# Raw G.722 has no zero bytes, so git would take a sample for text and,
+# with core.autocrlf (Git for Windows' default), change its line ends.
+tests/data/*.722 binary
