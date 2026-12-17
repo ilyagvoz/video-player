@@ -168,7 +168,8 @@ tst_player playsMidiFiles 0.44
 tst_player aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack 0.43
 tst_player emptySizeReadIsReadAgain 0.42
 tst_player realMediaWithNoIndexSkipsLand 0.66
-tst_player filmstripSkipIsCutToWhatIsRead 0.07
+tst_player filmstripSkipsLand 1.69
+tst_player filmstripLayoutIsRead 0.01
 tst_player amvFramesAreCounted 0.01
 tst_player longPs2AndXwmaSeekAsTheyLoadWaitForTheReading 4.20
 tst_player motionJpegCountStopsWithThePlayer 0.37

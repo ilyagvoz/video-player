@@ -9524,9 +9524,9 @@ private slots:
         for (const char *format : {"mpegvideo", "mjpeg", "h264", "hevc", "mpeg", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2", ""})
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         // The sound and films with no index or length that read the same,
-        // not counted but estimated; not Filmstrip (a skip past what is read
-        // ended it), nor FLIC (counted: estimated first, it showed 1.6 s of
-        // 30), nor what has a length of its own.
+        // not counted but estimated; not Filmstrip (read by mpv's reader of
+        // raw pictures, which knows its length), nor FLIC (counted: estimated
+        // first, it showed 1.6 s of 30), nor what has a length of its own.
         for (const char *format : {"truehd", "mlp", "aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva",
                                    "ty"})
             QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
@@ -10669,29 +10669,38 @@ private slots:
         mpvtesthooks::holdFormatAnswer(player, false);
     }
 
-    // Adobe's Filmstrip (.flm: raw RGBA pictures, then a 36-byte footer)
-    // says no length either, and mpv's is how far it has read, so a skip
-    // is cut to that: from 1 s, Right lands near 2.4 s, not 6 (the seek
-    // sweep on main, 17 December 2026). Not fixed as the streams above
-    // are: with its length estimated a skip past what mpv had read ended
-    // the film. Kept here as a known fault: once a skip lands where it
-    // was asked to, this test fails ("XPASS") and the expectation goes.
-    void filmstripSkipIsCutToWhatIsRead()
+    // Adobe's Filmstrip (.flm): raw RGBA pictures, each followed by its
+    // "leading" (blank rows), then a 36-byte footer that states the layout.
+    static QByteArray filmstrip(int w, int h, int rate, int pictures, int leading = 0, int packing = 0)
     {
-        const int w = 8, h = 8, rate = 15, pictures = 150;   // 10 s
         QByteArray file;
         for (int i = 0; i < pictures; ++i)
-            file += QByteArray(w * h * 4, char(i));
+            file += QByteArray(w * h * 4, char(i)) + QByteArray(w * leading * 4, char(0xFF));
         QByteArray footer(36, '\0');
         std::memcpy(footer.data(), "Rand", 4);
         qToBigEndian<quint32>(pictures, footer.data() + 4);
+        qToBigEndian<quint16>(packing, footer.data() + 8);
         qToBigEndian<quint16>(w, footer.data() + 12);
         qToBigEndian<quint16>(h, footer.data() + 14);
+        qToBigEndian<quint16>(leading, footer.data() + 16);
         qToBigEndian<quint16>(rate, footer.data() + 18);
+        return file + footer;
+    }
+
+    // FFmpeg's Filmstrip reader loses each picture's time and numbers them
+    // from 0 again after a seek: mpv's length was how far it had read, a
+    // skip was cut to that (from 1 s, Right landed near 2.4 s, not 6: the
+    // seek sweep on main, 17 December 2026), and a skip past it ran on to
+    // twice as far, past the end, which ended the film. Read by mpv's own
+    // reader of raw pictures (localstreams::filmstripOf()), its length is
+    // whole from the start, skips land, and it plays on to its end.
+    void filmstripSkipsLand()
+    {
+        const int w = 8, h = 8, rate = 15, pictures = 150;   // 10 s
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("strip.flm"));
-        QVERIFY(writeFile(path, file + footer));
+        QVERIFY(writeFile(path, filmstrip(w, h, rate, pictures)));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -10700,17 +10709,75 @@ private slots:
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
-                                  QStringLiteral("filmstrip"), kTimeoutMs);
         QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && player.duration() > 0, kTimeoutMs);
+        // Its whole length at once, not how far mpv has read.
+        QVERIFY2(std::abs(player.duration() - 10) < 0.01, qPrintable(QString::number(player.duration())));
         player.seekTo(1, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 1) < 0.15, qPrintable(QString::number(player.shownPosition())));
         player.seekRelative(5, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QCOMPARE(ended.count(), 0);
-        QEXPECT_FAIL("", "Filmstrip: a skip is cut to how far mpv has read (docs/seeking.md)", Abort);
         QVERIFY2(std::abs(player.shownPosition() - 6) < 0.15,
                  qPrintable(QStringLiteral("at %1 s, %2 s long").arg(player.shownPosition()).arg(player.duration())));
+        // The picture shown is the one there: each is filled with its number.
+        const QVariant frame = player.getMpvProperty(QStringLiteral("estimated-frame-number"));
+        QVERIFY2(std::abs(frame.toLongLong() - 90) <= 1, qPrintable(frame.toString()));
+        player.seekRelative(-5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 1) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        // Played from near the end, it plays on to its end, once.
+        player.seekTo(8.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 8.5) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        QCOMPARE(ended.count(), 0);
+        player.play();
+        QTRY_COMPARE_WITH_TIMEOUT(ended.count(), 1, kTimeoutMs);
+        QVERIFY2(player.shownPosition() > 9.8, qPrintable(QString::number(player.shownPosition())));
+        QVERIFY2(std::abs(player.duration() - 10) < 0.01, qPrintable(QString::number(player.duration())));
+    }
+
+    // The footer's layout, as mpv's reader of raw pictures is to read it;
+    // none where it is not a Filmstrip, or one that reader can't take.
+    void filmstripLayoutIsRead()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("strip.flm"));
+        QVERIFY(writeFile(path, filmstrip(8, 6, 24, 10, 2)));
+        QVERIFY(localstreams::isFilmstripFileName(path));
+        QVERIFY(localstreams::isFilmstripFileName(QStringLiteral("/a/B.FLM")));
+        QVERIFY(!localstreams::isFilmstripFileName(QStringLiteral("/a/b.flc")));
+        localstreams::Route::RawPictures layout = localstreams::filmstripOf(path);
+        QVERIFY(layout.isValid());
+        QCOMPARE(layout.width, 8);
+        QCOMPARE(layout.height, 6);
+        QCOMPARE(layout.rate, 24);
+        QCOMPARE(layout.pictureBytes, qint64(8 * (6 + 2) * 4));
+        // The route mpv opens it by.
+        QCOMPARE(localstreams::routeFor(path).rawPictures.pictureBytes, layout.pictureBytes);
+        QVERIFY(localstreams::routeFor(path).url.isEmpty());
+        struct Bad {
+            const char *why;
+            QByteArray bytes;
+        };
+        QByteArray noTag = filmstrip(8, 8, 15, 10);
+        noTag[noTag.size() - 36] = 'X';
+        const Bad bad[] = {
+            {"no footer", noTag},
+            {"another packing", filmstrip(8, 8, 15, 10, 0, 1)},
+            {"no pictures a second", filmstrip(8, 8, 0, 10)},
+            {"more than 1000 a second", filmstrip(8, 8, 1001, 10)},
+            {"wider than 8192", filmstrip(8193, 1, 15, 1)},
+            {"more pictures than it holds", filmstrip(8, 8, 15, 10).right(36 + 8 * 8 * 4 * 9)},
+            {"shorter than a footer", QByteArray("Rand")},
+        };
+        for (const Bad &b : bad) {
+            QVERIFY2(writeFile(path, b.bytes), b.why);
+            QVERIFY2(!localstreams::filmstripOf(path).isValid(), b.why);
+            QVERIFY2(!localstreams::routeFor(path).rawPictures.isValid(), b.why);
+        }
+        QVERIFY(!localstreams::filmstripOf(dir.filePath(QStringLiteral("none.flm"))).isValid());
     }
 
     // Raw Motion JPEG says no length: its pictures are counted, a picture's

@@ -2351,10 +2351,11 @@ bool lengthIsHowFarRead(const QString &format)
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
     // FFmpeg 8.0.1, the seek sweep on main, 17 December 2026). With the
     // estimate every skip landed. Not Adobe's Filmstrip (.flm), the same so
-    // far: a skip past what mpv had read ended it, where cut to that it
-    // lands short. Nor Autodesk's FLIC, the same too: its frames are
-    // counted (countFlic(), rawWithNoLength()), and this check comes first,
-    // so with it here a 30 s film showed about 1.6 s.
+    // far, where a skip past what mpv had read ended it: it is read by
+    // mpv's own reader of raw pictures, which knows its length
+    // (localstreams::filmstripOf()). Nor Autodesk's FLIC, the same too: its
+    // frames are counted (countFlic(), rawWithNoLength()), and this check
+    // comes first, so with it here a 30 s film showed about 1.6 s.
     static const QStringList kRead = {
         QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
         QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
