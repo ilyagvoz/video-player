@@ -98,6 +98,7 @@ tst_player saysWhenAnAviIsCutShort 3.42
 tst_player playingSeekHoldsBackTheOldPlace 3.31
 tst_player ra144VideoKeepsItsSoundAfterASkip 6.37
 tst_player rawTrueHdSkipsPastWhatIsRead 2.47
+tst_player aSkipAsAFileOpensWaitsForItsFormat 1.10
 tst_player headerIsNotReadOnTheWindowsThread 3.24
 tst_player heldJumpEndsWithTheFile 3.14
 tst_player seekAsAFileOpensLandsThere 2.97
