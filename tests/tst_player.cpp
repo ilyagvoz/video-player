@@ -9916,14 +9916,25 @@ private slots:
     // it that has been written by then.
     void rawVideoSkippedPastWhatIsWritten_data()
     {
-        QTest::addColumn<bool>("slowCount");
-        QTest::newRow("counted before the skip lands") << false;
-        QTest::newRow("counted after the skip lands") << true;
+        QTest::addColumn<QString>("how");
+        QTest::newRow("counted before the skip lands") << QStringLiteral("before");
+        QTest::newRow("counted after the skip lands") << QStringLiteral("after");
+        // Counted again to the written edge first (a skip short of it),
+        // then a skip past it with nothing more written yet: the file is
+        // known to grow, so the skip isn't cut to the count, nor held at
+        // it (m_rawGrows). Before, it was cut to 21 s and held there.
+        QTest::newRow("counted to the written edge, then skipped past it") << QStringLiteral("edge");
+        // A skip past the count, then one further while the file is counted
+        // again, as two presses of Right at once. The count comes in before
+        // mpv says where the second goes, or after: seekTo()'s "or counted
+        // again" arm matters only in the first order, which this can't
+        // choose (1 run in 3 here).
+        QTest::newRow("skipped again while counted again") << QStringLiteral("twice");
     }
 
     void rawVideoSkippedPastWhatIsWritten()
     {
-        QFETCH(bool, slowCount);
+        QFETCH(QString, how);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         // H.263+ at 15 a second, 3 s ten times over: 30 s, 15 s of it there
@@ -9969,7 +9980,7 @@ private slots:
         connect(&player, &MpvPlayer::durationChanged, &watch, lookForEnd);
         connect(&player, &MpvPlayer::positionChanged, &watch, lookForEnd);
         connect(&player, &MpvPlayer::seekingChanged, &watch, lookForEnd);
-        if (slowCount) {
+        if (how == QLatin1String("after")) {
             // The rest written the moment the count has taken the size of
             // what is written now, which then takes 1.3 s (315 pictures at
             // 4 ms), where the skip lands in a moment.
@@ -9982,6 +9993,20 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY(player.isLengthEstimated());   // landed before the count
         } else {
+            if (how == QLatin1String("edge")) {
+                player.seekTo(*writtenSeconds - 1, true);   // past the count of 15 s: all 21 s counted
+                QTRY_VERIFY2_WITH_TIMEOUT(!player.isSeeking() && !player.isLengthEstimated()
+                                              && std::abs(player.duration() - *writtenSeconds) < 0.001,
+                                          qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+                QVERIFY(endAt.isEmpty());
+            }
+            if (how == QLatin1String("twice")) {
+                // Counted again from here, all 21 s written; the second
+                // skip is asked for before that count is in, as two
+                // presses of Right at once.
+                player.seekTo(*firstSeconds + 2, true);
+                QVERIFY(player.isLengthEstimated());
+            }
             // The count is quick; mpv waits for more of the file at its end,
             // written 0.8 s later, as a recording goes on.
             player.seekTo(target, true);
