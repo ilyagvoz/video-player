@@ -117,11 +117,11 @@ def main():
         full = {"clips": main_clips + off, "controls": controls, "skipped": []}
         # Not the controls whose picture only the Linux format check follows:
         # colour bars that never change, and a picture that freezes or goes
-        # black halfway; nor the ones whose sound goes silent late or before
-        # the end, which only that check judges.
+        # black halfway; nor the ones whose sound starts late, goes silent
+        # late or stops before the end, which only that check judges.
         want = [c["name"] for c in main_clips + off + controls
                 if c.get("control") not in ("still", "still_late", "lost_late", "silent_late",
-                                                            "silent_end")]
+                                                            "silent_end", "silent_start")]
         played, results, text = run_play(cw, full, tmp)
         expect(played == want, f"with the offered samples, all {len(want)} clips play once, in order ({len(played)})")
         expect(all(r["ok"] for r in results), "no FAIL when every offered sample is there: "

@@ -256,6 +256,25 @@ END_LEAD = 0.15
 END_QUIET_READS = 2
 END_DENSE = 0.3
 END_READ_GAP = 0.01
+# The sound must be heard from near the clip's start, too. A tracker song
+# read a few bytes out of step (a SoundFX 2.0 sample missing the 4 bytes
+# after its order list) loses its first note and starts with 0.84 s of
+# silence, then plays to its end: its peak, the late rule and the end rule
+# all passed it. So from the start the watch reads the block decoded last
+# (LATE_FILTER) every round until one is heard, and keeps the last read
+# before it that was silent or flat. As the decoder runs ahead of what
+# plays, a silent block read at position p is from p or later: one read at
+# or after sound_start_by() (START_SOUND of the clip, at most
+# START_SOUND_MAX), with START_QUIET_READS such reads or more, means the
+# sound had not begun there, and fails: its sound "started late". A slow
+# first read can't fail a clip (a read is never earlier than what played),
+# nor can the short silence many decoders give first (encoder delay,
+# priming). A sample whose sound starts late by design names that time,
+# in seconds, as "sound_starts", and is judged from START_SOUND_MAX after
+# it.
+START_SOUND = 0.3
+START_SOUND_MAX = 0.5
+START_QUIET_READS = 2
 BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
                 "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no",
                 LEVEL_FILTER + "," + LATE_FILTER]
@@ -292,6 +311,17 @@ def sound_end_at(clip, bar, lead=END_LEAD):
     if clip.get("sound_ends") is not None:
         at = min(at, float(clip["sound_ends"]) - SOUND_END_SLACK)
     return at if at > 0 else None
+
+
+def sound_start_by(clip, bar):
+    """By when, in seconds of the clip, its sound must have begun
+    (START_SOUND, START_SOUND_MAX and the clip's "sound_starts"), for a
+    clip played to `bar` of its length; None if its start isn't judged."""
+    length = clip["duration"] * min(1.0, bar / PLAYED_BAR)
+    at = min(length * START_SOUND, START_SOUND_MAX)
+    if clip.get("sound_starts") is not None:
+        at = float(clip["sound_starts"]) + START_SOUND_MAX
+    return at if at < length else None
 
 
 def late_level(level):
@@ -871,6 +901,30 @@ def move_pair(duration, bar, shot_pos):
     return None, min(shot_pos + MOVE_GAP, end)
 
 
+def pair_shot_problem(what, reply, ended):
+    """The problem a frame of a late pair (or one after it) makes when its
+    screenshot's reply is not "success", or None. `ended`: by the time the
+    reply came, the file had ended (mpv's end-file read, nothing loaded, or
+    the app gone). The later frame of a 1 s clip is due at about 0.8 s, so a
+    busy machine whose round read 0.79 s and asked a moment later can find
+    the file over: the screenshot then fails, "error running command",
+    though nothing is wrong with the picture (CRI USM's sample on CI, 17
+    December 2026: the app said the list had played to its end before mpv
+    said the screenshot failed). Then the frame is missing, as when the
+    file ended before it was due, and the pair is said to be unchecked, not
+    failed (move_unchecked). While the file still plays, a failed
+    screenshot is a picture lost."""
+    if reply.get("error") == "success" or ended:
+        return None
+    return f"{what} screenshot failed: {reply.get('error')}"
+
+
+def file_ended(ipc):
+    """Whether the file has ended, read after a request that failed: mpv
+    said end-file (eof), it has nothing loaded, or the app is gone."""
+    return bool(ipc.eof_read or ipc.closed or ipc.get("idle-active") is True)
+
+
 def further_after(base_pos, last_pos, change):
     """After a late pair whose two frames are the same: the position (s of
     the clip) after which the next frame is taken, or None to take no more.
@@ -1409,6 +1463,27 @@ def late_silence_problems(r):
             f"{reads} reads) {what}"]
 
 
+def start_silence_problems(r):
+    """Why a clip whose sound is heard didn't start with it (see
+    START_SOUND): START_QUIET_READS or more reads before its sound was
+    first heard were silent or flat, the last of them from r["start_at"]
+    on. Starts "its sound started late"."""
+    if r.get("start_at") is None or r.get("start_quiet") is None:
+        return []
+    if r.get("start_reads", 0) < START_QUIET_READS or r["start_quiet"] < r["start_at"]:
+        return []
+    heard = r.get("start_heard_at")
+    loudest = r.get("start_loudest")
+    if loudest == float("-inf"):
+        what = "every sample was zero"
+    elif r.get("start_flat"):
+        what = f"its level stood flat, which can't be heard (no step between two samples; at {loudest:.1f} dB)"
+    else:
+        what = f"its loudest block was {loudest:.1f} dB, below the {AUDIBLE_PEAK:g} dB that can be heard"
+    return [f"its sound started late: from the start of the {r['duration']:g} s clip to "
+            f"{r['start_quiet']:.2f} s ({r['start_reads']} reads) {what}"
+            + (f", first heard at {heard:.2f} s" if heard is not None else ", and never heard after")
+            + f"; it must be heard by {r['start_at']:.2f} s"]
 def silent_end_from(r):
     """Where the sound's silent end began, in seconds of the sound (see
     SOUND_TO_END), or None if the player didn't say how much it decoded.
@@ -1540,8 +1615,9 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
          "exit_code": None, "played": 0.0, "decoder_video": None,
          "decoder_audio": None, "frame": None, "problems": [],
          "late_at": late_sound_at(clip, min_played), "end_at": sound_end_at(clip, min_played),
-         "end_line": sound_end_at(clip, min_played, lead=0.0)}
-    for key in ("late_at", "end_at", "end_line"):
+         "end_line": sound_end_at(clip, min_played, lead=0.0),
+         "start_at": sound_start_by(clip, min_played)}
+    for key in ("late_at", "end_at", "end_line", "start_at"):
         if r[key] is not None:
             r[key] = round(r[key], 2)
     refused = clip.get("expect") == "refused"
@@ -1685,6 +1761,20 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     peak = sound_peak(ipc.get(LEVEL_PROPERTY))
                     if peak is not None:
                         r["sound_peak"] = max(peak, r.get("sound_peak", peak))
+                if want_audio and r["decoder_audio"] and r["start_at"] is not None \
+                        and r.get("start_heard_at") is None and isinstance(pos, (int, float)):
+                    # The block of sound decoded last, from the start until
+                    # one is heard (see START_SOUND).
+                    peak, flat = late_level(ipc.get(LATE_PROPERTY))
+                    if peak is not None and peak > AUDIBLE_PEAK and not flat:
+                        r["start_heard_at"] = round(float(pos), 2)
+                    elif peak is not None:
+                        r["start_quiet"] = round(float(pos), 2)
+                        r["start_reads"] = r.get("start_reads", 0) + 1
+                        if r.get("start_loudest") is None or peak > r["start_loudest"]:
+                            r["start_loudest"] = round(peak, 1)
+                        if flat and peak > AUDIBLE_PEAK:
+                            r["start_flat"] = r.get("start_flat", 0) + 1
                 if want_audio and r["decoder_audio"] and r["late_at"] is not None \
                         and r.get("late_heard_at") is not None and isinstance(pos, (int, float)):
                     # Heard late: the block decoded last, every round to the
@@ -1734,7 +1824,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     r["base_pos"] = base_pos if isinstance(base_pos, (int, float)) else float(pos)
                     reply = ipc.command("screenshot-to-file", base_frame, "video")
                     if reply.get("error") != "success":
-                        r["problems"].append(f"late screenshot failed: {reply.get('error')}")
+                        problem = pair_shot_problem("late", reply, file_ended(ipc))
+                        if problem:
+                            r["problems"].append(problem)
+                        else:
+                            r["pair_shot_after_end"] = "late"
                     paused += time.monotonic() - paused_at
                     ipc.command("set_property", "pause", False)
                     later_at = r["base_pos"] + LATE_GAP
@@ -1748,7 +1842,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     r["later_pos"] = ipc.get("time-pos")
                     reply = ipc.command("screenshot-to-file", later_frame, "video")
                     if reply.get("error") != "success":
-                        r["problems"].append(f"second screenshot failed: {reply.get('error')}")
+                        problem = pair_shot_problem("second", reply, file_ended(ipc))
+                        if problem:
+                            r["problems"].append(problem)
+                        else:
+                            r["pair_shot_after_end"] = "second"
                     elif r.get("base_pos") is not None and os.path.exists(base_frame):
                         # A late pair whose two frames are the same may show
                         # one picture repeated (see LATE_GAP): then frames
@@ -1768,7 +1866,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     reply = ipc.command("screenshot-to-file", further_frame, "video")
                     r["further_frames"] = r.get("further_frames", 0) + 1
                     if reply.get("error") != "success":
-                        r["problems"].append(f"further screenshot failed: {reply.get('error')}")
+                        # Ended first: the verdict of the last frame taken.
+                        problem = pair_shot_problem("further", reply, file_ended(ipc))
+                        if problem:
+                            r["problems"].append(problem)
+                        else:
+                            r["pair_shot_after_end"] = "further"
                         further = None
                     else:
                         further = further_after(r["base_pos"], r["further_pos"],
@@ -2092,6 +2195,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         silent = silence_problems(r)
         r["problems"] += silent
         if not silent:
+            r["problems"] += start_silence_problems(r)
             r["problems"] += late_silence_problems(r)
             r["problems"] += end_silence_problems(r)
         r["problems"] += channel_problems(r, clip)
@@ -2234,6 +2338,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
             # the check that the sound is heard to near its end
             # (SOUND_TO_END), not by the one that it is heard late.
             r["passed"] = "its sound stopped before the end: " in text
+        elif clip["control"] == "silent_start":
+            # Silent at its start, then heard to its end: must be caught by
+            # the check that the sound is heard from near its start
+            # (START_SOUND), not by its level or the later rules.
+            r["passed"] = "its sound started late: " in text
         elif clip["control"] == "still_late":
             # Must be caught by the late pair of frames (move_pair): its
             # first half moves, so an early pair sees it move.

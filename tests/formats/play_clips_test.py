@@ -337,6 +337,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -1561,6 +1562,98 @@ def check_sound_end():
            late + 0.2 <= stop <= at - 0.3 and str(stop) in " ".join(c["args"]), f"{late}, {stop}, {at}")
 
 
+def check_pair_shot_after_end():
+    """A frame of the late pair whose screenshot fails once the file has
+    ended (play_clips.py pair_shot_problem, file_ended): unchecked, not a
+    failure; while the file plays, a failure. With no player."""
+    shot = play_clips.pair_shot_problem
+    failed = {"error": "error running command"}
+    got = {"second, ended": shot("second", failed, True), "second, playing": shot("second", failed, False),
+           "late, ended": shot("late", failed, True), "further, playing": shot("further", failed, False),
+           "second, success": shot("second", {"error": "success"}, False)}
+    want = {"second, ended": None, "second, playing": "second screenshot failed: error running command",
+            "late, ended": None, "further, playing": "further screenshot failed: error running command",
+            "second, success": None}
+    expect("a late pair's screenshot that fails after the file ended is no problem (the pair is unchecked); "
+           "one that fails while it plays is", got == want, repr(got))
+
+    class Ipc:
+        def __init__(self, eof_read=False, closed=False, idle=None):
+            self.eof_read, self.closed, self.idle, self.asked = eof_read, closed, idle, []
+
+        def get(self, name):
+            self.asked.append(name)
+            return self.idle if name == "idle-active" else None
+    ended = play_clips.file_ended
+    got = {"end-file read": ended(Ipc(eof_read=True)), "app gone": ended(Ipc(closed=True)),
+           "idle": ended(Ipc(idle=True)), "playing": ended(Ipc(idle=False)),
+           "no answer": ended(Ipc(idle=None))}
+    want = {"end-file read": True, "app gone": True, "idle": True, "playing": False, "no answer": False}
+    expect("the file counts as ended once mpv said end-file, the app is gone, or nothing is loaded",
+           got == want, repr(got))
+
+
+def check_sound_start():
+    """By when the sound must have begun (play_clips.py sound_start_by), and
+    how a late start is judged (start_silence_problems), with no player."""
+    by = play_clips.sound_start_by
+    got = {"3 s": by({"duration": 3.0}, PLAYED_BAR), "1 s": by({"duration": 1.0}, PLAYED_BAR),
+           "60 s": by({"duration": 60.0}, PLAYED_BAR), "0.4 s": by({"duration": 0.4}, PLAYED_BAR),
+           "2 s cut short (bar 30%)": by({"duration": 2.0}, 0.3),
+           "3 s, its sound starts at 1 s": by({"duration": 3.0, "sound_starts": 1.0}, PLAYED_BAR),
+           "1 s, its sound starts at 0.8 s": by({"duration": 1.0, "sound_starts": 0.8}, PLAYED_BAR)}
+    want = {"3 s": 0.5, "1 s": 0.3, "60 s": 0.5, "0.4 s": 0.12, "2 s cut short (bar 30%)": 0.24,
+            "3 s, its sound starts at 1 s": 1.5, "1 s, its sound starts at 0.8 s": None}
+    expect("the sound must have begun by 30% of the clip, 0.5 s at most (0.3 s of 1, 0.5 s of 3 and of 60), "
+           "of a file cut short by that share of its own bar, and of one whose sound starts late by design "
+           "0.5 s after that start (none if that is past its end)",
+           all((got[k] is None) == (want[k] is None) and (want[k] is None or abs(got[k] - want[k]) < 1e-9)
+               for k in want), repr(got))
+    base = {"start_at": 0.5, "duration": 3.0, "start_heard_at": 0.77, "start_loudest": float("-inf")}
+    cases = {"silent to 0.73 s, 23 reads": {"start_quiet": 0.73, "start_reads": 23},
+             "silent to 0.73 s, one read": {"start_quiet": 0.73, "start_reads": 1},
+             "silent to 0.3 s, 8 reads": {"start_quiet": 0.3, "start_reads": 8, "start_heard_at": 0.34},
+             "silent to 0.5 s, 3 reads": {"start_quiet": 0.5, "start_reads": 3},
+             "flat to 0.9 s": {"start_quiet": 0.9, "start_reads": 9, "start_loudest": -0.2, "start_flat": 9},
+             "-65 dB to 0.9 s": {"start_quiet": 0.9, "start_reads": 9, "start_loudest": -65.0},
+             "silent to 2.9 s, never heard after": {"start_quiet": 2.9, "start_reads": 40, "start_heard_at": None},
+             "heard at the first read": {"start_heard_at": 0.02},
+             "not judged": {"start_at": None, "start_quiet": 0.9, "start_reads": 9}}
+    verdicts = {}
+    for name, extra in cases.items():
+        problems = play_clips.start_silence_problems(dict(base, **extra))
+        verdicts[name] = problems[0][:28] if problems else None
+    late = "its sound started late: from"
+    expect("silence read from 0.5 s on (the bound) before the sound is first heard, in two reads or more, "
+           "fails; one read, silence only before the bound, a clip heard at its first read and one whose "
+           "start isn't judged don't",
+           verdicts == {"silent to 0.73 s, 23 reads": late, "silent to 0.73 s, one read": None,
+                        "silent to 0.3 s, 8 reads": None, "silent to 0.5 s, 3 reads": late,
+                        "flat to 0.9 s": late, "-65 dB to 0.9 s": late,
+                        "silent to 2.9 s, never heard after": late, "heard at the first read": None,
+                        "not judged": None}, repr(verdicts))
+    flat = play_clips.start_silence_problems(dict(base, start_quiet=0.9, start_reads=9, start_loudest=-0.2,
+                                                  start_flat=9))
+    faint = play_clips.start_silence_problems(dict(base, start_quiet=0.9, start_reads=9, start_loudest=-65.0))
+    zero = play_clips.start_silence_problems(dict(base, start_quiet=0.73, start_reads=23))
+    expect("... a flat one as flat, a faint one by its level, zeros as zeros, with when it was first heard",
+           "stood flat" in flat[0] and "-65.0 dB, below" in faint[0] and "every sample was zero" in zero[0]
+           and "first heard at 0.77 s" in zero[0] and "heard by 0.50 s" in zero[0], f"{flat}; {faint}; {zero}")
+    c = next(c for c in generate_clips.CONTROLS if c.get("expect") == "silent_start")
+    e = generate_clips.manifest_entry(c, 0)
+    bar = play_clips.clip_bar(e, PLAYED_BAR)
+    at, start = play_clips.sound_start_by(e, bar), generate_clips.SILENT_START_AT
+    late, end = play_clips.late_sound_at(e, bar), play_clips.sound_end_at(e, bar)
+    wav = c["data"]()
+    rate = struct.unpack("<I", wav[24:28])[0]
+    frames = wav[44:]
+    first = next(i for i in range(0, len(frames), 4) if frames[i:i + 4] != bytes(4)) // 4
+    expect(f"the silent-start control's tone begins at {start:g} s of {e['duration']:g}: well after its "
+           f"start is judged ({at:g} s), and well before its sound is judged late ({late:g} s) and at its "
+           f"end ({end:g} s), so only the rule for its start fails it",
+           at + 0.3 <= start <= late - 0.3 and abs(first / rate - start) < 0.001, f"{at}, {first / rate}, {late}")
+
+
 def check_late_controls():
     """The two controls whose pictures are lost late (generate_clips.py,
     control_freezes_late and control_black_late) guard the late pair of
@@ -1591,6 +1684,8 @@ def main():
     check_move_pair()
     check_late_sound()
     check_sound_end()
+    check_sound_start()
+    check_pair_shot_after_end()
     check_late_controls()
     check_channel_peaks()
     check_output_gain_peaks()
@@ -1816,7 +1911,7 @@ def main():
         cases.update({"silent": (["stand-in-peak=-inf"], 30.0),
                       "quiet": (["stand-in-peak=-65"], 30.0),
                       "level-unsaid": (["stand-in-peak=none"], 30.0),
-                      "starts-quiet": (["stand-in-peak-from=0.5"], 30.0),
+                      "starts-quiet": (["stand-in-peak-from=0.2"], 30.0),
                       "muted": (["stand-in-muted"], 30.0),
                       "volume-0": (["stand-in-volume=0"], 30.0),
                       "volume-50": (["stand-in-volume=50"], 30.0),
@@ -1873,6 +1968,20 @@ def main():
                                                    None, None, False, "silent_end"),
                       "control-silent-late-at-end": (["stand-in-late-quiet=2.1"], 30.0, "audio", SOUND_SECONDS,
                                                      None, None, None, False, "silent_late")})
+        # Sound that starts late (play_clips.py START_SOUND), in a 3 s
+        # file: silent for its first 0.84 s (a tracker song read out of
+        # step), silent only for its first 0.2 s (a decoder's
+        # priming), silent to 1 s by design ("sound_starts"); and the
+        # control (generate_clips.py control_silent_start), silent at its
+        # start, or heard from it.
+        cases.update({"start-silent-0.84": (["stand-in-late-quiet=0,0.84"], 30.0, "audio", SOUND_SECONDS),
+                      "start-silent-0.2": (["stand-in-late-quiet=0,0.2"], 30.0, "audio", SOUND_SECONDS),
+                      "start-silent-by-design": (["stand-in-late-quiet=0,1.0"], 30.0, "audio", SOUND_SECONDS,
+                                                 None, None, None, False, None, {"sound_starts": 1.0}),
+                      "control-silent-start": (["stand-in-late-quiet=0,1.0"], 30.0, "audio", SOUND_SECONDS, None,
+                                               None, None, False, "silent_start"),
+                      "control-silent-start-heard": ([], 30.0, "audio", SOUND_SECONDS, None, None, None, False,
+                                                     "silent_start")})
         # Short files, judged by the time of the sound (the samples
         # decoded, play_clips.py decoded_to), not by the position, which
         # the decoder runs ahead of: a 1 s file with a quiet last 10%, its
@@ -2158,8 +2267,9 @@ def main():
         expect("... and one whose level is never measured fails, saying so",
                only_silence(r, "never measured"), show(r))
         r = res["starts-quiet"]
-        expect("a player whose sound is silent for its first 0.5 s, then loud, passes: the level is read "
-               "again until it is loud (mpv says it of itself only once)",
+        expect("a player whose sound is silent for its first 0.2 s, then loud, passes: the level is read "
+               "again until it is loud (mpv says it of itself only once); 0.2 s is within the 0.3 s of this "
+               "1 s clip that its sound may take to begin (START_SOUND)",
                r["passed"] and r.get("sound_peak") == -18.1, show(r) + f", peak {r.get('sound_peak')}")
         r = res["muted"]
         expect("a player that plays the file muted fails: its sound is silent",
@@ -2295,6 +2405,22 @@ def main():
                "the other rule's",
                not r["passed"] and r["problems"][0].startswith("control did not fail as expected (silent_late)")
                and "its sound stopped before the end" in r["problems"][0], show(r))
+        r = res["start-silent-0.84"]
+        expect("a 3 s file silent for its first 0.84 s, then heard to its end, fails: its sound started late",
+               only_silence(r, "its sound started late: ") and r.get("start_heard_at") is not None, show(r))
+        r = res["start-silent-0.2"]
+        expect("... but one silent only for its first 0.2 s (a decoder's priming) passes",
+               r["passed"], show(r))
+        r = res["start-silent-by-design"]
+        expect("a 3 s file silent to 1 s by design (\"sound_starts\": 1.0) passes",
+               r["passed"] and r.get("start_at") == 1.5, show(r))
+        r = res["control-silent-start"]
+        expect("the silent-start control passes as a control (fails as expected) when its sound starts late",
+               r["passed"] and r.get("control") == "silent_start", show(r))
+        r = res["control-silent-start-heard"]
+        expect("... but not when its sound is heard from its start",
+               not r["passed"] and "control did not fail as expected (silent_start): it passed" in r["problems"],
+               show(r))
 
         r = res["decoder-as-listed"]
         expect("a file whose sound must go to one decoder (audio_decoder) passes when that decoder plays it",

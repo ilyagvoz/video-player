@@ -25,6 +25,23 @@ unsigned byte(const QByteArray &head, qsizetype i)
     return i < head.size() ? unsigned(static_cast<unsigned char>(head.at(i))) : 0u;
 }
 
+// D-Cinema sound's block at `offset` (FFmpeg's dauddec.c): its size,
+// big-endian, then two bytes (FFmpeg's muxer writes 80 10), then that many
+// bytes of 24-bit 5.1 PCM: a whole number of 18-byte frames. The block's
+// size, or 0 if the four bytes there aren't such a header (or, with
+// `mark` not 0, their last two aren't `mark`, the first block's).
+int daudBlockAt(const QByteArray &head, qsizetype offset, unsigned mark)
+{
+    if (head.size() < offset + 4)
+        return 0;
+    const int length = int((byte(head, offset) << 8) | byte(head, offset + 1));
+    if (length == 0 || length % 18 != 0)
+        return 0;
+    if (mark && ((byte(head, offset + 2) << 8) | byte(head, offset + 3)) != mark)
+        return 0;
+    return length;
+}
+
 // ISO base media (MP4, MOV, M4A, 3GP): its first box is "ftyp", naming
 // the file's brand. HEIC and AVIF photos are built the same way, and only
 // their brand tells them from a video. QuickTime files from before "ftyp"
@@ -278,7 +295,7 @@ bool isProvedByItsHead(const QString &suffix)
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
-                                        "musx", "pdv"};
+                                        "musx", "pdv", "stx", "way", "sdx", "302"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -444,9 +461,59 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // programs' .pdv files (most start "BMDT") have heads of their own.
     if (suffix == QLatin1String("pdv"))
         return at(head, 0, "Playdate VID");
+    // Scream Tracker Music Interface Kit (libopenmpt's Load_stm.cpp): S3M's
+    // "SCRM" at 60. Other programs' .stx files (templates, tax forms, mail)
+    // don't have it.
+    if (suffix == QLatin1String("stx"))
+        return at(head, 60, "SCRM");
+    // Marble's WADY (FFmpeg's wady.c): "WADY", a zero, a scale, one or two
+    // channels. GPS programs' waypoint lists (.way) are text.
+    if (suffix == QLatin1String("way"))
+        return at(head, 0, "WADY") && head.size() >= 8 && byte(head, 4) == 0 && byte(head, 5) != 0
+               && (byte(head, 6) == 1 || byte(head, 6) == 2) && byte(head, 7) == 0;
+    // Sample Dump eXchange (FFmpeg's sdxdec.c): "SDX:". Other programs'
+    // .sdx files (indexes, sandboxes, documents) have heads of their own.
+    if (suffix == QLatin1String("sdx"))
+        return at(head, 0, "SDX:");
+    // D-Cinema sound (FFmpeg's dauddec.c, which takes any file by this
+    // name): blocks of 24-bit 5.1 PCM, each after its size (big-endian) and
+    // two more bytes. The first block's size here; the blocks after it,
+    // past the first bytes, laterBlocksProveMedia().
+    if (suffix == QLatin1String("302"))
+        return daudBlockAt(head, 0, 0) > 0;
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
+}
+
+bool laterBlocksProveMedia(const QString &suffix, QIODevice &file)
+{
+    // D-Cinema sound (.302): a chain of blocks from the start, each size a
+    // whole number of 5.1 frames of 24 bits (18 bytes), each pair of bytes
+    // after it the same as the first block's. A part of a split archive
+    // named .302 (the 302nd piece that 7-Zip, HJSplit and the like cut a
+    // download into) has no head of its own: by chance its first size may
+    // fit (1 in 18), but not the next ones. The first few blocks, or all
+    // of a shorter file, are read: one seek and 4 bytes each.
+    if (suffix != QLatin1String("302"))
+        return true;
+    const qint64 size = file.size();
+    qint64 pos = 0;
+    int blocks = 0;
+    unsigned mark = 0;
+    while (blocks < 4 && pos + 4 <= size) {
+        if (!file.seek(pos))
+            return false;
+        const QByteArray header = file.read(4);
+        const int length = daudBlockAt(header, 0, blocks ? mark : 0);
+        if (length <= 0)
+            return false;
+        mark = (byte(header, 2) << 8) | byte(header, 3);
+        pos += 4 + length;
+        ++blocks;
+    }
+    // Two blocks or more; or one, the whole file.
+    return blocks >= 2 || (blocks == 1 && pos == size);
 }
 
 OtherAppsLook lookForOtherApps(const QString &path)
@@ -464,7 +531,8 @@ OtherAppsLook lookForOtherApps(const QString &path)
     if (head.isEmpty())
         return OtherAppsLook::Unread;   // nothing to tell by (or a read that failed)
     if (proved)
-        return headProvesMedia(suffix, head) ? OtherAppsLook::NotOtherApps : OtherAppsLook::OtherApps;
+        return headProvesMedia(suffix, head) && laterBlocksProveMedia(suffix, file) ? OtherAppsLook::NotOtherApps
+                                                                                   : OtherAppsLook::OtherApps;
     return looksLikeOtherAppsHead(head) ? OtherAppsLook::OtherApps : OtherAppsLook::NotOtherApps;
 }
 

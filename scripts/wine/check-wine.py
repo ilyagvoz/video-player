@@ -853,9 +853,9 @@ def offered_names():
 # Controls only the Linux format check's moving-picture test can fail
 # (generate_clips.py, CONTROLS).
 MOVING_PICTURE_CONTROLS = ("still", "still_late", "lost_late")
-# ... and those only its tests that the sound is still heard late, and to
-# near its end, can fail.
-LINUX_ONLY_CONTROLS = MOVING_PICTURE_CONTROLS + ("silent_late", "silent_end")
+# ... and those only its tests that the sound is heard from near its start,
+# still heard late, and to near its end, can fail.
+LINUX_ONLY_CONTROLS = MOVING_PICTURE_CONTROLS + ("silent_late", "silent_end", "silent_start")
 
 
 def clips_to_play(manifest, offered, only=None, no_offered=False):

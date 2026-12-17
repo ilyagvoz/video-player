@@ -308,6 +308,27 @@ same scripts run on the owner's own computers (see "Run it yourself").
      before 97% of its length but MIDI (by design). The lanes took
      85-88 s against 83-86 s for the check before it, runs alternated
      (4 cores), and 148-168 s against 149-160 s held to 2 cores;
+   - its sound **is heard from near its start**: a tracker song read a few
+     bytes out of step (the first SoundFX 2.0 sample, missing the 4 bytes
+     after its order list) lost its first note and began with 0.84 s of
+     silence, then played to its end, and every rule above passed it. So
+     from the start the check reads the block decoded last on every round
+     until one is heard, and keeps the last read before it that was
+     silent or flat. As a block read at a position is from there or later,
+     silence read at or after 30% of the clip (`START_SOUND`; 0.5 s at
+     most, `START_SOUND_MAX`; of a file cut short, that share of its own
+     bar), in two reads or more, means the sound had not begun there: the
+     clip fails, its sound "started late". A slow first read can't fail a
+     clip, nor can a decoder's short silence before its first sound. A
+     clip whose sound starts late by design names that time
+     (`sound_starts`) and is judged from 0.5 s after it. The control
+     `control_silent_start` (silence for 1 s of 3, then a tone) must fail
+     so. Measured in Ubuntu 26.04 Docker on 17 December 2026, 18 lanes:
+     of the 471 samples, every one with sound was heard at its first read
+     but that SoundFX 2.0 sample as first made, which failed (silent to
+     0.73 s, first heard at 0.77 s); made right, it is heard from its
+     start. The lanes took 84.2 and 79.5 s against 79.2 and 77.6 s for
+     the check before it on the 458 samples of the day, runs alternated;
    - for the IAMF 5.1 samples, **every channel plays as itself**: each
      channel holds its own tone at its own level (front left -14 dB, front
      right -18, centre -22, LFE -26, left surround -30, right surround
@@ -356,9 +377,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      ends that much sooner, by its own share to play: it stays at the frame
      judged first and 0.3 s later. So does a clip too short for a late pair
      after that frame. A one-frame file is left out. If the file ends before
-     the second frame is due (a busy machine that saw the clip late), the
-     clip gets a "not seen to move" warning, not a failure, unless the
-     late first frame is black or flat;
+     the second frame is due (a busy machine that saw the clip late), or
+     ends between the look that found it due and the screenshot (the
+     screenshot then fails once the player has said the file ended, as
+     the CRI USM sample's did once on CI), the clip gets a "not seen to
+     move" warning, not a failure, unless the late first frame is black or
+     flat. A screenshot that fails while the file still plays fails;
    - for the subtitle clip, mpv must be showing its subtitle line.
 
    A **damaged or unplayable file** (cut off before its index, a
@@ -862,6 +886,60 @@ sample played its sound there with no picture, and a real recording would
 lose its first seconds of picture. Ubisoft's APM (.apm): Linux plays the
 sample right, but the Windows build's libmpv played it about 13 dB low,
 rising over the clip and 0.3 s short, and the cause wasn't found.
+
+Added for the thirteenth group (17 December 2026): 13 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. In Ubuntu 26.04 Docker with 18 lanes on 4 cores, runs
+alternated, the 471 clips and 9 controls played in 84.2 and 79.5 s,
+against 79.2 and 77.6 s for the 458 clips and 8 controls before them, and
+making every clip took 25.9 and 24.5 s against 26.2 and 22.4 s. With the app's sound off (`aid=no`) every new
+sample with sound fails, and with its picture off (`vid=no`) every new
+video; each one cut to half its length fails. Each new sample also played
+to its end in the Windows build's pinned libmpv under Wine. For the Mac,
+FFmpeg's n8.0 tag was read, not built: none of the readers and decoders
+these samples use differ from 8.0.1, which plays them here; nor do the
+Mac's and Windows' libopenmpt 0.8.10 loaders for the four trackers differ
+from Ubuntu's 0.8.4 but in UNIC's size check, which the sample passes.
+
+| Video | |
+|---|---|
+| TiVo recordings (.ty, and .ty+ for one in parts: Series 2 stand-alone box, MPEG-2 and MP2, written byte by byte around FFmpeg's) | Adobe Filmstrip (.flm: Premiere's and After Effects' frame exports, raw RGBA) |
+| Raw H.264 under its draft's name (.h26l: the JM reference tools') | |
+
+| Audio-only | |
+|---|---|
+| High Voltage Software's ALP (.tun: their games' music; IMA ADPCM) | Marble's WADY (.way: Japanese visual novels' voices and sound; its DPCM, encoded here) |
+| D-Cinema sound under its two names (.302, .daud: SMPTE 302M, 24-bit, 96 kHz 5.1) | Sample Dump eXchange (.sdx: samplers' sounds from a MIDI sample dump; written byte by byte) |
+| Tracker music written byte by byte: SoundFX 2.0 (.sfx2: Amiga), Scream Tracker Music Interface Kit (.stx: DOS), UNIC Tracker (.unic: Amiga), Game Music Creator (.gmc: Amiga) | |
+
+Four of these names are other programs' too (templates and forms .stx,
+GPS waypoint lists .way, indexes .sdx, and the 302nd part of a split
+archive .302): a folder lists such a file only where its first bytes are
+the media's, as FFmpeg's and libopenmpt's own readers check them
+(`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`). A split archive's part has no head of its
+own, and FFmpeg takes any file named .302 as D-Cinema sound (it played
+4 MB of random bytes as loud white noise), so a .302 must be a chain of
+blocks: each block's size a whole number of 5.1 frames of 24 bits, the
+next block where the size says, its first four blocks checked
+(`media::laterBlocksProveMedia()`). A map's spatial index (.sdx) and a
+split archive's part can pass 16 MB, so .sdx and .302 files are looked
+inside at any size, as .msf files are. The SoundFX 2.0 sample first left
+out the 4 bytes after its order list, which libopenmpt skips: it played
+late and lost its first note, and the format check passed it. Made
+right, it plays its four notes in time, as the SoundFX sample does, and
+the check now fails a sound that starts late (above).
+
+Tried and left out: Xbox film scenes (.xmv). FFmpeg's reader takes the film's
+length, in milliseconds, as the sound track's count of 64-sample blocks:
+at 44.1 kHz a 1 s sample showed as 1.45 s long, and the format check
+failed it for ending early. Argonaut's CVG (.cvg: PlayStation game sound):
+FFmpeg's reader scores only 26 of 100 on a file's first bytes, and mpv,
+probing, takes the sample for AMR-NB and plays noise for 47 s. Beam
+Software's SIFF sound (.son): FFmpeg's reader can't seek back to the
+start after mpv's probe has read ahead, so mpv starts each file 2 s in
+(a 3 s sample played nothing), and every sound-only SIFF file ends with a
+read error.
 
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,

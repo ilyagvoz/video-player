@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QString>
 
+class QIODevice;
+
 /// Telling a video or song by what is inside it, for files whose names
 /// don't say: no extension ("clip", saved from a chat app or a phone
 /// backup), one the app doesn't know ("Show.S01E02", "AVSEQ01.DAT"), or a
@@ -86,9 +88,20 @@ bool isProvedByItsHead(const QString &suffix);
 /// trackers' names ("MMD0" for .med, "DMDL" for .mdl, "STP3" for .stp...),
 /// ACT's RIFF header with 0x84 at byte 256 (.act), an ADTS sync or ID3 tag
 /// (.adt), Topfield's "TFrc" or MPEG-TS packets (.rec), "FILM" and "FDSC"
-/// (.cpk), "AMF", "DMF" or ASYLUM's (.amf), "SMOD" or "FC14" (.fc, .smod).
-/// True for any head under another name. Looks at no disk.
+/// (.cpk), "AMF", "DMF" or ASYLUM's (.amf), "SMOD" or "FC14" (.fc, .smod),
+/// and D-Cinema sound's first block header (.302: with the blocks after it,
+/// laterBlocksProveMedia()). True for any head under another name. Looks
+/// at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
+
+/// For a name whose media is told by more than its first bytes, the rest
+/// of what tells it, read from `file` (open, any position): D-Cinema
+/// sound (.302) is a chain of blocks, each after its size, and a split
+/// archive's part under that name has no head that could tell it, so the
+/// first few blocks' sizes are read, each past the one before. True for
+/// any other name (headProvesMedia() alone tells those), with no read.
+/// `suffix` is in lower case, without the dot. Not on the window's thread.
+bool laterBlocksProveMedia(const QString &suffix, QIODevice &file);
 
 /// looksLikeOtherAppsHead() of the first kOtherAppsSniffBytes of the file at
 /// `path`: one read. Under a name its media proves by its first bytes
