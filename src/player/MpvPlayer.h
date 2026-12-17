@@ -557,6 +557,10 @@ private:
     /// Whether mpv reads no further as it holds all it may ahead
     /// (demuxer-max-bytes), short of the file's end.
     bool readsNoFurther(const QVariantMap &cache) const;
+    /// mpv's answer to the file-format read (checkLength()): what can be
+    /// seeked in and how, and the length counted or estimated where mpv's
+    /// own is wrong (countFramesIfNeeded()).
+    void applyFileFormat(const QString &format);
     void countFramesIfNeeded(const QString &format);
     /// Raw video's pictures counted (medialength::countRawVideo()), on a
     /// counting thread: as it opens (countFramesIfNeeded()), and again once
@@ -858,6 +862,10 @@ private:
     // (seekTo()), and goes with the first playback-restart, or after
     // kFirstPictureWaitMaxMs (m_firstPictureWait).
     bool m_seekWaitsForFirstPicture = false;
+    // A seek past the length mpv has said waits, as the pending one, for
+    // mpv's answer to the read of the file's format (seekTo(),
+    // applyFileFormat()).
+    bool m_seekWaitsForFormat = false;
     // An exact seek landed while paused on sound alone (no picture, or a
     // still one like a cover), and nothing has played since. mpv's time-pos
     // there reads short of where the seek went by the sound output's buffer
@@ -993,6 +1001,7 @@ private:
     double m_heldDuration = -1;      // a length of over a day that waits for that answer (< 0: none)
     double m_lengthReadNow = -1;     // mpv's length as readLengthNow() read it for this file (< 0: none)
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
+    bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
