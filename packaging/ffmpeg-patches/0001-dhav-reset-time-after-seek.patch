@@ -1,0 +1,51 @@
+Subject: [PATCH] avformat/dhav: start each stream's time anew after a seek
+
+Dahua .dav files carry each packet's time as a whole second (the date
+field) plus a 16-bit millisecond counter. get_pts() adds the counter's
+difference to the stream's last pts while the second stays the same, and
+wraps a negative difference by 65535.
+
+When dhav_read_seek() turns a seek down, seek.c's generic search reads
+ahead, then moves the read position back to an index entry with
+avio_seek() and sets s->io_repositioned, without resetting the demuxer.
+Each stream's last_time still belongs to the last packet the search read,
+so the first packet after the seek in that same second, with a lower
+counter, gets a pts 65.535 s late. In mpv a skip ahead past what was
+read, to a time between two I-frames, then lands up to a minute late, or
+without sound.
+
+Reset last_time on s->io_repositioned, as dhav_read_seek() does on its own
+seeks (and as oggdec.c and av1dec.c reset their state on that flag).
+
+Source: written for Video Player (not from upstream FFmpeg), against
+FFmpeg 8.0 (n8.0). dhav.c's packet and seek code is the same in FFmpeg
+9.1 and in master as of 17 December 2026, so it applies there unchanged.
+Checked by tests/ffmpeg-patches/check.sh in Video Player's source code.
+---
+diff --git a/libavformat/dhav.c b/libavformat/dhav.c
+index 21c9c53..79c8c94 100644
+--- a/libavformat/dhav.c
++++ b/libavformat/dhav.c
+@@ -374,6 +374,22 @@ static int dhav_read_packet(AVFormatContext *s, AVPacket *pkt)
+     DHAVContext *dhav = s->priv_data;
+     int size, ret, stream_index;
+ 
++    /* A seek moved the read position: seek.c's generic search does so when
++     * dhav_read_seek turns the seek down (as it does for every backward seek
++     * to a time past the last index entry), and leaves each stream's last
++     * time as the packet it read last. The next packet in that same second,
++     * with a lower 16-bit timestamp, then makes get_pts' difference wrap, and
++     * its pts lands 65.535 s late. Start each stream's time anew, as
++     * dhav_read_seek does, and as oggdec.c and av1dec.c reset on the flag. */
++    if (s->io_repositioned) {
++        for (int n = 0; n < s->nb_streams; n++) {
++            DHAVStream *const dst = s->streams[n]->priv_data;
++            if (dst)
++                dst->last_time = AV_NOPTS_VALUE;
++        }
++        s->io_repositioned = 0;
++    }
++
+ retry:
+     while ((ret = read_chunk(s)) == 0)
+         ;
