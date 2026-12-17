@@ -361,6 +361,9 @@ for i, a in enumerate(args):
     if a == "--mpv-option" and i + 1 < len(args):
         k, _, v = args[i + 1].partition("=")
         opts[k] = v
+# The gapless-audio it was played with (mpv's default is weak), for the case
+# that checks songs don't get the videos' gapless-audio=no.
+print("stand-in gapless-audio=" + opts.get("gapless-audio", "weak"), flush=True)
 DURATION = float(opts.get("stand-in-duration", 1.0))   # the clip's length
 # What mpv says the file's length is (its "duration"): the clip's length,
 # or stand-in-length=SECONDS; with stand-in-no-length, none, as mpv says
@@ -406,7 +409,7 @@ SOUND_STARTS = float(opts.get("stand-in-sound-starts", 0))
 # SOUND_STARTS; before that, and once the sound has ended, none. As mpv
 # 0.41 does by default (gapless-audio=weak), it says none from when the last
 # sound has been decoded (LEAD before the end of the sound track) while
-# that still plays out; with gapless-audio=no (play_clips.BASE_OPTIONS),
+# that still plays out; with gapless-audio=no (play_clips.VIDEO_OPTIONS),
 # only once it has played out (see play_clips.TRACK_TO_END).
 SOUND_OUT_TO = TRACK_ENDS if opts.get("gapless-audio") == "no" else TRACK_ENDS - LEAD
 LATE_QUIET = [float(t) for t in opts["stand-in-late-quiet"].split(",")] if "stand-in-late-quiet" in opts else None
@@ -1769,6 +1772,17 @@ def main():
             f.write(b"fLaC")   # never read: the stand-in plays nothing
         play_clips.APP_ENV["VP_SETTINGS_DIR"] = os.path.join(out, "app-settings")
 
+        def stand_in_gapless(name):
+            # The gapless-audio the stand-in said it was played with, in
+            # the case's log; None if it said none.
+            path = os.path.join(out, "logs", name + ".log")
+            if not os.path.exists(path):
+                return None
+            with open(path, encoding="utf-8", errors="replace") as f:
+                said = [line.partition("=")[2] for line in f.read().splitlines()
+                        if line.startswith("stand-in gapless-audio=")]
+            return said[0] if said else None
+
         def play(name, options, timeout=30.0, kind="audio", duration=1.0, block=None, listed=None, decoder=None,
                  whole=False, control=None, extra=None):
             # listed: the clip's length in the list, if not the file's (duration);
@@ -2493,7 +2507,7 @@ def main():
                "no), though the count, moved on by the gap it sees, falls short of 0.87 s",
                not track_end(r) and r.get("audio_pts_top") is not None and r["audio_pts_top"] >= 0.9
                and r.get("dec_last") is not None and r["dec_last"] + r.get("dec_behind", 0.0) < 0.87
-               and "gapless-audio=no" in play_clips.BASE_OPTIONS, show(r))
+               and stand_in_gapless("track-late-95-video") == "no", show(r))
         r = res["track-late-95-video-weak"]
         expect("... but with mpv's default gapless-audio, whose sound output stops saying where it is once its "
                "last sound is decoded, the same video fails: why the check plays with gapless-audio=no",
@@ -2505,6 +2519,22 @@ def main():
         expect("... and so does one whose sound track simply ends at 0.8 s: its sound output, said to its end, "
                "goes no further",
                len(track_end(r)) == 1 and r.get("sound_reach") is not None and r["sound_reach"] < 0.83, show(r))
+        # gapless-audio=no is for videos alone (play_clips.VIDEO_OPTIONS): on
+        # a song it also moves when mpv says the file ended, and cut-off
+        # songs then pass the 75% bar about twice as often.
+        said = {name: stand_in_gapless(name) for name in res}
+        songs = [name for name, r in res.items() if r["kind"] == "audio" and said[name] is not None]
+        given = [name for name in songs if said[name] == "no"]
+        expect("songs play with mpv's default gapless-audio, not the videos' gapless-audio=no: with it mpv says "
+               "a song ended once its last sound has played, so a cut-off song's sound counts some 0.04 s more",
+               len(songs) >= 20 and not given and said.get("track-ends-97") == "weak"
+               and "gapless-audio=no" not in play_clips.BASE_OPTIONS,
+               f"{len(songs)} songs, {len(given)} played with gapless-audio=no: {given[:5]}")
+        own = [name for name, r in res.items() if r["kind"] == "video" and said[name] is not None
+               and name != "track-late-95-video-weak"]
+        expect("... and every video plays with it",
+               len(own) >= 4 and all(said[name] == "no" for name in own),
+               str({name: said[name] for name in own}))
         r = res["control-silent-end"]
         expect("the silent-end control passes as a control (fails as expected) when its sound stops before the end",
                r["passed"] and r.get("control") == "silent_end", show(r))

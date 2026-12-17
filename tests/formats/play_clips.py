@@ -92,13 +92,14 @@ IS_WINDOWS = os.name == "nt"
 #                       mpv reports the end of an audio file while 0.4 s of it
 #                       is still queued, and the app then quits, so the
 #                       measured position stops short of the end
-#   gapless-audio=no    mpv's sound output says where it is (audio-pts, see
+#   gapless-audio=no    videos only (VIDEO_OPTIONS, below): mpv's sound
+#                       output says where it is (audio-pts, see
 #                       TRACK_TO_END) to the end of the sound: by default
 #                       (weak) mpv stops saying it once the last sound is
 #                       decoded and queued, with 0.07-0.11 s of it still to
 #                       play, so a 1 s video's sound seemed to end that much
-#                       too soon. It changes only how one file follows
-#                       another, and the app plays one file per run here
+#                       too soon. It also moves when mpv says a file has
+#                       ended, so songs don't get it (see VIDEO_OPTIONS)
 #   ao-null-outburst    mpv's null output writes in bursts of 256 samples by
 #                       default; a 0.05 s buffer of an 8 kHz file is only 400
 #                       samples, and then mpv drops about 0.45 s of a 1 s
@@ -287,7 +288,7 @@ LATE_UNMEASURED_FAIL = 3
 # has the same line as the rule above.
 #
 # The sound output says where it is to the end of the sound only with
-# gapless-audio=no (BASE_OPTIONS). By default mpv stops saying it once the
+# gapless-audio=no (VIDEO_OPTIONS). By default mpv stops saying it once the
 # last sound is decoded and queued, 0.07-0.11 s before that has played,
 # and the count, moved on by dec_behind, places a sound that starts after
 # the picture about 0.1 s short (the gap is read against a decoder that
@@ -341,10 +342,26 @@ END_READ_GAP = 0.01
 START_SOUND = 0.3
 START_SOUND_MAX = 0.5
 START_QUIET_READS = 2
-BASE_OPTIONS = ["ao=null", "gapless-audio=no", "ao-null-buffer=0.05", "ao-null-outburst=64",
-                "audio-buffer=0",
+BASE_OPTIONS = ["ao=null", "ao-null-buffer=0.05", "ao-null-outburst=64", "audio-buffer=0",
                 "screenshot-format=jpg", "screenshot-jpeg-quality=90", "screenshot-jpeg-source-chroma=no",
                 LEVEL_FILTER + "," + LATE_FILTER]
+# And for videos alone (clip kind "video"; songs and pictures don't get it):
+# gapless-audio=no, so the sound output says where it is to the end of the
+# sound (TRACK_TO_END, which only videos are judged by). On a song it also
+# moves when mpv says the file has ended: from when its last sound is
+# queued to when that has played out, and what played is counted up to
+# then, some 0.04 s more. Songs cut to 64-74% of their sound then passed
+# the 75% bar about twice as often: 36 of 240 plays against 17 (MP3, FLAC,
+# M4A, Ogg and WAV, 1 and 2 s; a 1 s WAV holding 0.70 s passed 3 of 10),
+# and 14 of 240 with it for videos only (Ubuntu 26.04 Docker, 18 lanes, 4
+# and 2 cores, 17 December 2026). An extra --mpv-option of the caller's
+# comes after these, and so wins.
+VIDEO_OPTIONS = ["gapless-audio=no"]
+
+
+def mpv_options(clip):
+    """The mpv options a clip is played with, before the caller's own."""
+    return BASE_OPTIONS + (VIDEO_OPTIONS if clip["kind"] == "video" else [])
 
 
 def sound_peak(level):
@@ -1704,7 +1721,7 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
         os.remove(ipc_path)
 
     cmd = [app, "--exit-on-end", "--test-hooks", "--mpv-option", f"input-ipc-server={ipc_path}"]
-    for o in BASE_OPTIONS:
+    for o in mpv_options(clip):
         cmd += ["--mpv-option", o]
     for o in extra_opts:
         cmd += ["--mpv-option", o]
