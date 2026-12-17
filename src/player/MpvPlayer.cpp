@@ -137,6 +137,8 @@ std::atomic<int> g_pauseAfterDropMs{0};
 std::atomic<int> g_pauseAfterGrowthLookMs{0};
 // setDownloadStallForTests(); 0: kDownloadStallMs.
 std::atomic<int> g_downloadStallMs{0};
+// setRawLookBytesForTests(); < 0: kRawLookBytes.
+std::atomic<qint64> g_rawLookBytes{-1};
 // mpvtesthooks::setReadingWaitLimit().
 std::atomic<int> g_readingWaitMaxMs{0};
 // mpvtesthooks::setPauseBeforeDrop().
@@ -267,6 +269,23 @@ constexpr double kMpvCachePauseWaitSeconds = 1;
 // Read on from there, playback has moved on this far from where it waited
 // once it says it waits no more (applyTimePos()).
 constexpr double kPlaysOnFromEdgeSeconds = 0.25;
+
+// How many of the newest bytes of a raw video recording still being
+// written rawWrittenSeconds() looks at for the pictures written since its
+// count. 2 MB: a dozen pictures or more of 4K at 50 Mbit/s, read in a
+// millisecond or two from the disk cache, where the recording has just
+// put them.
+constexpr qint64 kRawLookBytes = 2 * 1024 * 1024;
+
+// kRawLookBytes, or a test's (setRawLookBytesForTests()).
+qint64 rawLookBytes()
+{
+#ifdef VP_TEST_HOOKS
+    if (const qint64 bytes = g_rawLookBytes.load(); bytes >= 0)
+        return bytes;
+#endif
+    return kRawLookBytes;
+}
 
 // kDownloadStallMs, or a test's (setDownloadStallForTests()).
 int downloadStallMs()
@@ -822,6 +841,11 @@ void MpvPlayer::setPauseAfterGrowthLookForTests(int ms)
 void MpvPlayer::setDownloadStallForTests(int ms)
 {
     g_downloadStallMs = std::max(0, ms);
+}
+
+void MpvPlayer::setRawLookBytesForTests(qint64 bytes)
+{
+    g_rawLookBytes = bytes;
 }
 
 bool MpvPlayer::watchesCutGrowthForTests() const
@@ -2077,7 +2101,16 @@ void MpvPlayer::endSeek(bool landed)
         // at 4 s, the bar ended at 4 s with the picture at 8 s.
         // So too a raw video's count of what was written as a seek past it
         // was asked for (m_seekIntoGrowingRaw), where that count came first.
-        if (landed && (m_durationEstimated || m_seekIntoGrowingRaw)) {
+        // And a raw video's count that the seek landed past, though the
+        // file hadn't grown when it was asked for: it has grown since (a
+        // recording still being written), and mpv found the new pictures.
+        // A skip cut to the count (seekTo()) landed on the first picture
+        // written after it, 27 ms past it at 15 a second: the bar was
+        // shorter than the place shown (tst_player
+        // rawVideoSkipsStopAtWhatIsWritten, about 1 run in 100 on a busy
+        // computer, where mpv took its next read after the file grew).
+        const bool pastRawCount = m_rawVideoCounted && m_duration > 0 && pos > m_duration;
+        if (landed && (m_durationEstimated || m_seekIntoGrowingRaw || pastRawCount)) {
             // A count of what was written came in before the skip landed,
             // short of where it landed (or kept the length an estimate for
             // that: countRawVideoLength()): the recording has gone on past
@@ -2089,13 +2122,15 @@ void MpvPlayer::endSeek(bool landed)
             // December). Counted again, at a pace, if the file has grown
             // since that count took its size.
             const bool pastCount
-                = m_seekIntoGrowingRaw && m_rawVideoCounted && (m_durationEstimated || pos > m_duration);
+                = (m_seekIntoGrowingRaw && m_rawVideoCounted && m_durationEstimated) || pastRawCount;
             m_estimatePassed = std::max(m_estimatePassed, pos);
             if (m_duration > 0 && pos > m_duration)
                 setDurationOverride(pos);
             if (pastCount) {
-                rawVideoGrew();
-                m_durationEstimated = true;
+                // (Not grown, mpv can't have found a picture past the
+                // count: the count stands.)
+                if (rawVideoGrew() || m_seekIntoGrowingRaw)
+                    m_durationEstimated = true;
             }
         }
     }
@@ -3245,11 +3280,12 @@ void MpvPlayer::countRawVideoLength(QPointer<MpvPlayer> self, const QString &pat
     QElapsedTimer took;
     took.start();
     const qint64 bytes = QFileInfo(path).size();
+    double perPicture = 0;
     const std::optional<double> seconds
-        = medialength::countRawVideo(format, path, [&] { return live->load() == generation; });
+        = medialength::countRawVideo(format, path, [&] { return live->load() == generation; }, &perPicture);
     if (!seconds)
         sayIfStopped(path, live->load(), generation);   // not counted: the estimate from its bitrate stands
-    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, seconds, bytes,
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, seconds, bytes, perPicture,
                                                              ms = took.elapsed()] {
         if (!self || self->m_fileGeneration != generation)
             return;
@@ -3265,6 +3301,7 @@ void MpvPlayer::countRawVideoLength(QPointer<MpvPlayer> self, const QString &pat
         self->m_rawVideoCounted = true;
         self->m_rawCountedBytes = bytes;
         self->m_rawCountSeconds = *seconds;
+        self->m_rawPerPicture = perPicture;
         // Counted again as playback passed the last count: the place it
         // has reached is in the film, if this count fell short of it. Then
         // the recording has gone on past what this count read (a skip past
@@ -3289,7 +3326,7 @@ bool MpvPlayer::lengthGrew()
     return true;
 }
 
-double MpvPlayer::rawWrittenSeconds() const
+double MpvPlayer::rawWrittenSeconds()
 {
     // The count, and as much again as the bytes written since it hold, at
     // the rate of those it counted: a look at the file's size, nothing
@@ -3300,8 +3337,43 @@ double MpvPlayer::rawWrittenSeconds() const
     // (tst_player rawVideoSkipInACheaperPartNeverGoesBack).
     double seconds = m_rawCountSeconds;
     const qint64 bytes = QFileInfo(m_currentFile).size();
-    if (m_rawCountedBytes > 0 && bytes > m_rawCountedBytes)
-        seconds = m_rawCountSeconds * static_cast<double>(bytes) / static_cast<double>(m_rawCountedBytes);
+    if (m_rawCountedBytes > 0 && bytes > m_rawCountedBytes) {
+        const double scaled
+            = m_rawCountSeconds * static_cast<double>(bytes) / static_cast<double>(m_rawCountedBytes);
+        seconds = scaled;
+        // A newer part that takes more bytes a second (a moving scene after
+        // a still one, a better quality) is shorter than its bytes say at
+        // the counted rate: a 4-hour recording of 1 GB at a low rate, 6 s
+        // more written at a high one, read 61 s more, and quick Rights went
+        // 24 s past what was written while it was counted again (3.3 s a
+        // count, the next 3 s after it). The picture stood still, and the
+        // bar kept that length (the separate check of 17 December). So the
+        // pictures that start in the newest bytes are counted, each lasting
+        // as long as the last ones counted: all those written since,
+        // where they fit in the look (kRawLookBytes, read in a millisecond
+        // or two), else the newest, at their rate, and no more than the
+        // size says (an older part of what came since may take fewer bytes
+        // a second). Looked at once for each size of the file.
+        const qint64 look = rawLookBytes();
+        if (m_rawPerPicture > 0 && look > 0) {
+            if (m_rawLook.countedBytes != m_rawCountedBytes || m_rawLook.bytes != bytes) {
+                m_rawLook.countedBytes = m_rawCountedBytes;
+                m_rawLook.bytes = bytes;
+                m_rawLook.from = std::max(m_rawCountedBytes, bytes - look);
+                m_rawLook.pictures
+                    = medialength::countRawPictureStarts(m_rawVideoFormat, m_currentFile, m_rawLook.from, bytes);
+            }
+            if (m_rawLook.pictures) {
+                const bool all = m_rawLook.from == m_rawCountedBytes;
+                const double pictures
+                    = all ? static_cast<double>(*m_rawLook.pictures)
+                          : static_cast<double>(*m_rawLook.pictures) * static_cast<double>(bytes - m_rawCountedBytes)
+                                / static_cast<double>(bytes - m_rawLook.from);
+                const double looked = m_rawCountSeconds + pictures * m_rawPerPicture;
+                seconds = all ? looked : std::min(looked, scaled);
+            }
+        }
+    }
     return std::max(seconds, m_estimatePassed);
 }
 
@@ -4441,6 +4513,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_rawVideoCounted = false;
         m_rawCountedBytes = 0;
         m_rawCountSeconds = 0;
+        m_rawPerPicture = 0;
+        m_rawLook = {};
         m_rawRecounting = false;
         m_rawCountMs = 0;
         m_rawCountEnded.invalidate();

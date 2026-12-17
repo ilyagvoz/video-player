@@ -285,6 +285,11 @@ public:
     /// to grow within `ms` (onDownloadEdge()). 0: as the app does (half a
     /// minute).
     static void setDownloadStallForTests(int ms);
+    /// Tests: how many of the newest bytes of a raw video recording still
+    /// being written are looked at for the pictures it got since its count
+    /// (rawWrittenSeconds()). 0: none, its size alone, as for AV1 and FLIC,
+    /// which have no look. < 0: as the app does (kRawLookBytes).
+    static void setRawLookBytesForTests(qint64 bytes);
     /// Tests: a file found cut short is looked at for growth (lookForCutGrowth()):
     /// the next look is due or runs.
     bool watchesCutGrowthForTests() const;
@@ -302,7 +307,7 @@ public:
     /// Tests: a raw video film whose pictures are being counted again, as
     /// it grew (rawVideoGrew()): the count runs, or waits its turn.
     bool countsRawVideoAgainForTests() const;
-    /// Test builds only: the thirteen functions above (holdReadAnswersForTests()
+    /// Test builds only: the fourteen functions above (holdReadAnswersForTests()
     /// to countsRawVideoAgainForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
@@ -572,10 +577,11 @@ private:
     /// again, until it is counted again. True while that count runs.
     bool rawVideoGrew();
     /// Seconds of a raw video whose pictures were counted that are written
-    /// now: the count, and on from it as much as the bytes written since
-    /// hold, at the rate of those it counted (a look at the size). A seek
-    /// goes no further (seekTo()).
-    double rawWrittenSeconds() const;
+    /// now: the count, and on from it the pictures that start in the bytes
+    /// written since (a look at the newest of them, kRawLookBytes at most),
+    /// or as much as those bytes hold at the rate of those it counted. A
+    /// seek goes no further (seekTo()).
+    double rawWrittenSeconds();
     /// A Matroska or MP4 file cut short (an interrupted download): its
     /// length is what is there (medialength::scanCutShort()), looked at in
     /// the background.
@@ -967,6 +973,15 @@ private:
     bool m_rawVideoCounted = false;   // m_durationOverride is raw video's pictures counted (countRawVideoLength())
     qint64 m_rawCountedBytes = 0;     // ... the file's size as they were counted
     double m_rawCountSeconds = 0;     // ... and the seconds that count read
+    double m_rawPerPicture = 0;       // ... and how long each of its last pictures lasts (0: not known)
+    // The last look at the pictures written since that count
+    // (rawWrittenSeconds()): for the file's size then, from that count.
+    struct RawLook {
+        qint64 countedBytes = -1;
+        qint64 bytes = -1;
+        qint64 from = 0;
+        std::optional<qint64> pictures;
+    } m_rawLook;
     bool m_rawRecounting = false;     // ... counted again, as the file grew (rawVideoGrew())
     QString m_rawVideoFormat;         // ... its format, as FFmpeg names it
     qint64 m_rawCountMs = 0;          // ... how long the last count took
