@@ -2183,6 +2183,14 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // estimated from the bitrate meanwhile, an estimate that grows if
     // playback or a seek passes it (startLengthEstimate()).
     const bool rawVideo = format == QLatin1String("mpegvideo") || medialength::rawWithNoLength(format);
+    // Sound and films with no index or length the same way (raw TrueHD,
+    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA, TiVo, FLIC): mpv's
+    // length is how far it has read, and Right went 1.4 s, not 5. Not
+    // counted: estimated from the bitrate, which a seek isn't cut to.
+    if (medialength::lengthIsHowFarRead(format)) {
+        startLengthEstimate(-1);
+        return;
+    }
     if (!mpegAudio && !avi && !ra144 && !motionJpeg && !rawVideo)
         return;
     if (motionJpeg) {
@@ -3705,7 +3713,8 @@ void MpvPlayer::updateSeeking()
 
 bool MpvPlayer::rawStreamLength() const
 {
-    return m_fileFormat == QLatin1String("mpegvideo") || medialength::rawWithNoLength(m_fileFormat);
+    return m_fileFormat == QLatin1String("mpegvideo") || medialength::rawWithNoLength(m_fileFormat)
+           || medialength::lengthIsHowFarRead(m_fileFormat);
 }
 
 void MpvPlayer::estimateLengthFromBitrate()

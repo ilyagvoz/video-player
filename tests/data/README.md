@@ -271,6 +271,10 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=3" \
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30000/1001:duration=3" \
        -c:v libaom-av1 -cpu-used 8 -crf 63 \
        -bsf:v av1_metadata=tick_rate=30000/1001:num_ticks_per_picture=1 -f obu av1_64x36_2997_3s.obu
+# Raw Dolby TrueHD and MLP, 1 s of silence each (tst_player joins 10 copies
+# into a 10 s song): they say no length either (lengthIsHowFarRead())
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s.thd
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a mlp -strict -2 -f mlp silence_1s.mlp
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
@@ -430,6 +434,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: it shows 10 s once its pictures are counted, and a skip past what mpv has read goes as far as asked (tst_player rawVideoShowsItsLength, rawMpeg4VideoSkipsPastWhatIsRead); a count stops when the player closes (lengthScanStopsWithThePlayer) |
 | h261_176x144_3s.h261, h263p_128x96_15fps_3s.h263, av1_64x36_3s.obu | raw H.261 (QCIF, 29.97 a second, 31 KB), H.263+ (128x96 with a custom clock of 15 a second, 12 KB) and AV1 as OBUs (64x36, 25 a second, no timing info, 2 KB), 3 s each: joined 10 times over, they show their length once their pictures are counted (30.03, 29.97 and 30 s, as FFmpeg times them), play to that end, and Right goes 5 s (tst_player rawVideoShowsItsLength); counts stop when the player closes (lengthScanStopsWithThePlayer); the AV1 one also cut short and joined (av1ObusAreTimed) |
 | av1_64x36_2997_3s.obu | AV1 as OBUs, 64x36, 90 frames with 29.97 a second stated in its sequence header's timing info, 2.4 KB: 3.003 s, alone and joined after a film with none (tst_player av1ObusAreTimed) |
+| silence_1s.thd, silence_1s.mlp | raw Dolby TrueHD and MLP, 48 kHz mono silence, 1 s, about 16 KB each: joined 10 times over into a 10 s song, its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawTrueHdSkipsPastWhatIsRead) |
+| mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawMpeg4VideoSkipsPastWhatIsRead) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
 | noise_ra288_v4.ra | RealAudio's old format (".ra" 0xfd, version 4) with 28.8 sound, 5.76 s of hiss: its clock runs and its length shows, but it can't be seeked in; Play after its end plays it again (tst_player, tst_window). Made from nothing by make_noise_ra288.py, so no licence is owed. About 11 KB |
 | tone_ra144.ra, tone_ra144_piped.ra | RealAudio 14.4 sound alone in RealMedia, as FFmpeg writes it, 6 s: no length in its header, or (written to a pipe) an hour. Read with its times put right, it seeks and shows 6 s (tst_player) |

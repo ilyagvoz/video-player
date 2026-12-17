@@ -348,7 +348,11 @@ int streamOpen(void *, char *uri, mpv_stream_cb_info *info)
 bool isRealMediaFileName(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QLatin1String("rm") || suffix == QLatin1String("rmvb") || suffix == QLatin1String("ra");
+    // .rv, .rvx and .rax: RealVideo's and RealAudio's names in
+    // freedesktop.org's MIME database, offered since 17 December 2026; the
+    // same RealMedia inside (MediaFiles.cpp).
+    return suffix == QLatin1String("rm") || suffix == QLatin1String("rmvb") || suffix == QLatin1String("ra")
+           || suffix == QLatin1String("rv") || suffix == QLatin1String("rvx") || suffix == QLatin1String("rax");
 }
 
 Fix checkFile(const QString &path)

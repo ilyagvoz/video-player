@@ -96,7 +96,8 @@ tst_player playFromHeldJumpFollowsMpv 3.59
 tst_player longChainedOggSeeksBackToItsStart 3.44
 tst_player saysWhenAnAviIsCutShort 3.42
 tst_player playingSeekHoldsBackTheOldPlace 3.31
-tst_player ra144VideoKeepsItsSoundAfterASkip 3.29
+tst_player ra144VideoKeepsItsSoundAfterASkip 6.37
+tst_player rawTrueHdSkipsPastWhatIsRead 2.47
 tst_player headerIsNotReadOnTheWindowsThread 3.24
 tst_player heldJumpEndsWithTheFile 3.14
 tst_player seekAsAFileOpensLandsThere 2.97
@@ -165,7 +166,9 @@ tst_player seekRightAfterSwitchUsesTheNewLength 0.45
 tst_player playsMidiFiles 0.44
 tst_player aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack 0.43
 tst_player emptySizeReadIsReadAgain 0.42
-tst_player realMediaWithNoIndexSkipsLand 0.42
+tst_player realMediaWithNoIndexSkipsLand 0.66
+tst_player filmstripSkipIsCutToWhatIsRead 0.07
+tst_player amvFramesAreCounted 0.01
 tst_player longPs2AndXwmaSeekAsTheyLoadWaitForTheReading 4.20
 tst_player motionJpegCountStopsWithThePlayer 0.37
 tst_player saysWhenAnMp4HasNoIndex 0.36
