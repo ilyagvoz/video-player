@@ -22,6 +22,11 @@ open practically any video or audio format.
 | macOS (for the .dmg) | built from source for macOS 13+ by `packaging/macos/build-libmpv.sh`: one self-contained `libmpv.2.dylib` for Apple Silicon | `-DMPV_DIR=<out>/universal` |
 | Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
+The Mac's FFmpeg carries Video Player's own fixes, applied by
+`build-libmpv.sh` ([packaging/ffmpeg-patches](packaging/ffmpeg-patches/README.md):
+what each fixes, and how to check them after an FFmpeg bump). The Windows
+package is ready-made, so they don't reach it; Linux uses the system's FFmpeg.
+
 The Windows package is pinned to one build and checked by its SHA-256, so
 every build uses exactly the same DLL and a changed or tampered download
 stops the build. Both values are at the top of

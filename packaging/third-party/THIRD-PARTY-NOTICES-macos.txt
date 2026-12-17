@@ -49,11 +49,15 @@ Video engine (Contents/Frameworks/libmpv.2.dylib)
     What:    Audio and video decoding
     Licence: LGPL-2.1-or-later (built without --enable-gpl)
     Source:  https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz
-    Note:    Built with one change: in configure, the check for libopenmpt no
+    Note:    Built with two changes. In configure, the check for libopenmpt no
              longer adds "-lstdc++" (macOS has no such library; libopenmpt's
-             pkg-config file names Apple's C++ library instead). The change is
-             made by packaging/macos/build-libmpv.sh in Video Player's source
-             code.
+             pkg-config file names Apple's C++ library instead);
+             packaging/macos/build-libmpv.sh makes this change. In
+             libavformat/dhav.c, the reader of Dahua .dav files starts each
+             stream's time anew after a seek, so a skip lands at the right
+             time; the change is
+             packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch.
+             Both files are in Video Player's source code.
 
   3. libplacebo 7.387.0 (commit 275f7dea27924cdd34ab2e6c20e448b6bc4fab65)
     What:    Video rendering
@@ -459,10 +463,13 @@ General Public License, version 2.1. Full texts in part 3.
 FFmpeg 8.0
 ------------------------------------------------------------------------------
 
-Built with one change: in configure, the check for libopenmpt no longer adds
+Built with two changes. In configure, the check for libopenmpt no longer adds
 "-lstdc++" (macOS has no such library; libopenmpt's pkg-config file names
-Apple's C++ library instead). The change is made by packaging/macos/build-
-libmpv.sh in Video Player's source code.
+Apple's C++ library instead); packaging/macos/build-libmpv.sh makes this
+change. In libavformat/dhav.c, the reader of Dahua .dav files starts each
+stream's time anew after a seek, so a skip lands at the right time; the change
+is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files
+are in Video Player's source code.
 
 # License
 

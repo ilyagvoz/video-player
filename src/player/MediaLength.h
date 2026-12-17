@@ -174,20 +174,55 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
 /// frame rate FFmpeg doesn't know, or is only in the cloud.
 std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn = {});
 
+/// The length of a raw MPEG-4 Part 2 video stream (.m4v, FFmpeg's "m4v"),
+/// in seconds, as FFmpeg times it: such a stream states each picture's
+/// time (from its VOL header's clock), so from the first picture's time to
+/// the end of the last one shown. Reads the start codes of the whole file,
+/// as countMpegVideo() does, asking `goOn` at each; nothing if told to
+/// stop, if it states no clock, or if it is in the studio profile.
+std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The length of a raw H.261 video stream (FFmpeg's "h261"), as FFmpeg
+/// times it: its pictures at 30000/1001 a second (H.261 states no rate).
+/// Reads every byte (a picture's start isn't aligned to one), asking
+/// `goOn` at each picture and every 64 KB. Nothing if no picture starts in
+/// it.
+std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The length of a raw H.263 video stream (FFmpeg's "h263"), as FFmpeg
+/// times it: its pictures at the rate its first picture headers state
+/// (30000/1001, or an H.263+ custom picture clock), the first ones at 25 a
+/// second. Reads every byte, asking `goOn` at each picture and every 64 KB.
+/// Nothing if no picture starts in it, or it states a rate FFmpeg times
+/// nothing at (1000 a second or more).
+std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The length of a raw AV1 stream as low-overhead OBUs (.obu, FFmpeg's
+/// "obu"), as FFmpeg times it: a frame for each temporal unit, at the rate
+/// its sequence header's timing info states, or 25 a second. Reads each
+/// OBU's header and skips the rest, asking `goOn` at each.
+std::optional<double> countAv1Obu(const QString &path, const std::function<bool()> &goOn = {});
+
+/// The count above that fits mpv's file-format for the file: "mpegvideo"
+/// (countMpegVideo()), "m4v", "h261", "h263" or "obu". Nothing for others.
+std::optional<double> countRawVideo(const QString &format, const QString &path,
+                                    const std::function<bool()> &goOn = {});
+
 /// True for FFmpeg's raw video streams (mpv's file-format) that state no
 /// length and have no times of their own, but that FFmpeg seeks in by
 /// timing their pictures as it reads them: MPEG-4 Part 2 ("m4v"), H.261,
 /// H.263 and AV1 as OBUs ("obu"). mpv's length is then how far it has read,
 /// a second or so ahead of playback (mpv 0.37 and 0.41), so a seek cut to
-/// it fell short: the player estimates it from the bitrate instead
-/// (MpvPlayer). Raw MPEG-1/2 video ("mpegvideo") is counted
-/// (countMpegVideo()), raw Motion JPEG too (countMotionJpeg()); raw H.264,
-/// HEVC and Dirac can't be seeked in (seekingFor()).
+/// it fell short: the player counts their length as FFmpeg times them
+/// (countRawVideo()), estimating it from the bitrate meanwhile (MpvPlayer).
+/// Raw MPEG-1/2 video ("mpegvideo") is counted too (countMpegVideo()), raw
+/// Motion JPEG too (countMotionJpeg()); raw H.264, HEVC and Dirac can't be
+/// seeked in (seekingFor()).
 bool rawWithNoLength(const QString &format);
 
-/// For tests: each count of a file's length (countMotionJpeg(), countMpegVideo(),
+/// For tests: each count of a file's length (countMotionJpeg(), countRawVideo(),
 /// scanMpegAudio(), scanAvi(), scanCutShort(), ra144fix::soundSeconds()) waits this long
-/// at each step (a picture, a frame, a chunk, a packet, a start code), so a small file
+/// at each step (a picture, a frame, a chunk, a packet, a start code, an OBU), so a small file
 /// counts as slowly as a big one on a slow drive. 0, the default, waits
 /// not at all.
 void setScanPauseForTests(int microseconds);
