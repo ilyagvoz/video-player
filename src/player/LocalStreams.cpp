@@ -91,7 +91,7 @@ bool mayGoThroughAStream(const QString &path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
-           || isDahuaExportFileName(path)
+           || isDahuaExportFileName(path) || isFilmstripFileName(path)
            || weakSuffix(path) != WeakSuffix::None;
 }
 
@@ -216,6 +216,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     }
     if (isRawDiracFileName(path))
         route.ignoreTimes = isRawDirac(path, &route.frameRate);
+    // Adobe's Filmstrip: read by mpv's reader of raw pictures, which times
+    // them right and seeks by bytes (filmstripOf()).
+    if (isFilmstripFileName(path))
+        route.rawPictures = filmstripOf(path);
     // MPEG-TS joined from pieces whose clocks start again: their times
     // moved to follow on, for one clock, the whole length and seeks that
     // land (TsJoins.h).
@@ -451,6 +455,44 @@ bool isChainedOgg(const QString &path)
     // Another stream at the end than the one it started with: streams one after
     // another (an internet radio recording, each song a stream of its own).
     return last && !first.contains(*last);
+}
+
+bool isFilmstripFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("flm"), Qt::CaseInsensitive) == 0;
+}
+
+Route::RawPictures filmstripOf(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return {};
+    const qint64 size = file.size();
+    if (size < 36 || !file.seek(size - 36))
+        return {};
+    const QByteArray footer = file.read(36);
+    if (footer.size() != 36 || !footer.startsWith("Rand"))
+        return {};
+    const auto u16 = [&](int at) { return int(quint8(footer[at])) << 8 | quint8(footer[at + 1]); };
+    const quint32 pictures = quint32(u16(4)) << 16 | quint32(u16(6));
+    // Packing 0 (FFmpeg reads no other); 2 bytes FFmpeg skips; the width,
+    // height, leading and pictures a second.
+    if (u16(8) != 0)
+        return {};
+    Route::RawPictures layout;
+    layout.width = u16(12);
+    layout.height = u16(14);
+    const int leading = u16(16);
+    layout.rate = u16(18);
+    layout.pictureBytes = qint64(layout.width) * (layout.height + leading) * 4;
+    // What mpv's reader takes (demux/demux_raw.c): up to 8192 by 8192, up
+    // to 1000 pictures a second, a picture of up to 8192 x 8192 x 4 bytes.
+    constexpr qint64 kMostBytes = 8192LL * 8192 * 4;
+    if (layout.width < 1 || layout.width > 8192 || layout.height < 1 || layout.height > 8192 || layout.rate < 1
+        || layout.rate > 1000 || layout.pictureBytes > kMostBytes || pictures == 0
+        || qint64(pictures - 1) * layout.pictureBytes + qint64(layout.width) * layout.height * 4 > size - 36)
+        return {};
+    return layout;
 }
 
 bool isVivoFileName(const QString &path)
@@ -929,6 +971,19 @@ void OnLoad::run()
                         mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
                     if (route.picturesOwnClock)
                         mpv_set_property_string(m_client, "file-local-options/video-sync", "desync");
+                    if (route.rawPictures.isValid()) {
+                        const Route::RawPictures &raw = route.rawPictures;
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-rawvideo-w",
+                                                QByteArray::number(raw.width).constData());
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-rawvideo-h",
+                                                QByteArray::number(raw.height).constData());
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-rawvideo-fps",
+                                                QByteArray::number(raw.rate).constData());
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-rawvideo-mp-format", "rgba");
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-rawvideo-size",
+                                                QByteArray::number(raw.pictureBytes).constData());
+                        mpv_set_property_string(m_client, "file-local-options/demuxer", "rawvideo");
+                    }
                     if (route.ignoreTimes) {
                         mpv_set_property_string(m_client, "file-local-options/correct-pts", "no");
                         if (route.frameRate > 0)

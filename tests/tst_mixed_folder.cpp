@@ -413,6 +413,62 @@ private slots:
         QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(watch.otherSizes.join(QStringLiteral(", "))));
     }
 
+    // Flash Video under JavaFX's name (.fxm) with each version of FLV's
+    // header that FFmpeg reads (0 to 4: every encoder writes 1) is listed
+    // from a folder and plays; a ZX Spectrum AY tune under the same name,
+    // and a header version FFmpeg refuses, are left out
+    // (media::headProvesMedia()), so the list never stops on them.
+    void flashVideoOfEachVersionInAFolderPlays()
+    {
+        const QString folder = m_dir.path() + QStringLiteral("/Flash");
+        QVERIFY(QDir().mkpath(folder));
+        QFile sample(data(QStringLiteral("flv_160x90.flv")));
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        const QByteArray flv = sample.readAll();
+        QVERIFY(flv.startsWith(QByteArray("FLV\x01", 4)));
+        const auto make = [&](const QString &name, const QByteArray &bytes) {
+            return writeFile(folder + QLatin1Char('/') + name, bytes);
+        };
+        QStringList all;
+        for (const int version : {0, 1, 2, 3, 4, 5}) {
+            QByteArray bytes = flv;
+            bytes[3] = char(version);
+            const QString name = QStringLiteral("Version %1.fxm").arg(version);
+            QVERIFY(make(name, bytes));
+            if (version < 5)
+                all.append(name);
+        }
+        // An AY tune as Fuxoft's fxmasm.lua writes it: "FXSM", the load
+        // address less 6, the three voices' addresses, their data.
+        QVERIFY(make(QStringLiteral("Axel F.fxm"),
+                     QByteArray("FXSM\x00\x80\x06\x80\x40\x80\x80\x80", 12) + QByteArray(1800, '\x84')));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        QObject scope;
+        QStringList ranToEnd;
+        connect(player, &MpvPlayer::endOfFile, &scope, [&](MpvPlayer::EndReason reason, const QString &path) {
+            if (reason == MpvPlayer::EndReason::Eof)
+                ranToEnd.append(QFileInfo(path).fileName());
+        });
+        Watch watch(m_window.get());
+        m_window->openFiles({folder});
+
+        // All the same size: in name order.
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && QFileInfo(loaded.last().first().toString()).fileName()
+                                     == all.last(), 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 10000);
+        QTest::qWait(300);
+        watch.look();
+        QCOMPARE(names(loaded), all);
+        QCOMPARE(ranToEnd, all.mid(0, all.size() - 1));
+        QVERIFY2(failed.isEmpty(), qPrintable(names(failed).join(QStringLiteral(", "))));
+        QCOMPARE(m_window->playlist()->count(), all.size());
+        QVERIFY2(watch.dialogs.isEmpty(), qPrintable(watch.dialogs.join(QStringLiteral(", "))));
+    }
+
     // Nothing in the folder can be played: each file is tried once, the
     // player stops with a note, and nothing more happens.
     void everyFileBadStopsWithANote()

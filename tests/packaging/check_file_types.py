@@ -176,6 +176,12 @@ ENGINES_CANT_PLAY = {}
 # .mpeg2 .ps, MP4 as .mpeg4 .mpv4 .hdmov, ASF as .wmp, AVI as .vfw, FLV as
 # .fxm, MPEG audio as .mp2a .m3a and M4A as .mp4a, played to the end under
 # Wine and by Ubuntu 26.04's libmpv.
+# Later the same day: FLIC under Media Player Classic's name (.flic), its
+# sample and 30 s copies (Animator and Animator Pro FLIC) played to the end
+# by the Windows build's pinned libmpv under Wine, exact seeks landing,
+# and decoded to the end, every frame, by the Mac pins' FFmpeg 8.0 with
+# the app's patches, built on Linux; the app plays its sample in Ubuntu
+# 26.04.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -199,6 +205,7 @@ PLAYED_ON_BOTH = set("""
     rv rvx 3gpp2 mjp2 viv vivo rax aiffc mms fst dsym
     avf mpg4 lsf mpv2 axv wvp mpega axa fap sbg oxm
     mpeg1 mpeg2 ps mpeg4 mpv4 hdmov wmp vfw fxm mp2a m3a mp4a
+    flic
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

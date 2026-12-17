@@ -35,8 +35,8 @@
 # name.
 set(VP_VIDEO_EXTENSIONS
     264 265 360 3g2 3gp 3gp2 3gpp amv asf av1 avc avi bik dav dif divx drc dv
-    dvr-ms evo f4v flc fli flv gvi gxf h264 h265 hevc insv ismv ivf k3g m1v m2p
-    m2t m2ts m2v m4v mj2 mjpeg mjpg mk3d mkv moov mov mp2v mp4 mp4v mpe mpeg mpg
+    dvr-ms evo f4v flc fli flic flv gvi gxf h264 h265 hevc insv ismv ivf k3g m1v
+    m2p m2t m2ts m2v m4v mj2 mjpeg mjpg mk3d mkv moov mov mp2v mp4 mp4v mpe mpeg mpg
     mpv mqv mts mxf nsv nut nuv obu ogm ogv ogx qt rm rmvb roq ser skm ssif svi
     tod tp trp ts tts vdr vob vp8 vp9 vro webm wm wmv wtv xvid y4m
     smk thp cpk rec 266 vvc h266

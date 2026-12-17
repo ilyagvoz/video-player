@@ -56,8 +56,9 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         "ogx", "dif", "xvid", "gvi", "ismv", "wm", "moov", "mqv", "k3g", "skm",
         // Motion JPEG 2000 (archives, digital cinema masters); Linux VDR
         // recordings (MPEG-2 PES); Blu-ray 3D's .ssif (MPEG-TS); Autodesk
-        // FLIC animation (.fli, .flc: DOS games' and 3D Studio's)
-        "mj2", "vdr", "ssif", "fli", "flc",
+        // FLIC animation (.fli, .flc: DOS games' and 3D Studio's; .flic:
+        // Media Player Classic's name for either)
+        "mj2", "vdr", "ssif", "fli", "flc", "flic",
         // amateur astronomers' planetary cameras' SER sequences (.ser),
         // MythTV and NuppelVideo recordings (.nuv), raw H.264 under its
         // codec's own name (.avc)
