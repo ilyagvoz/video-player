@@ -2079,10 +2079,25 @@ private slots:
     // packet for a header and ran off the end, which ended the file. The
     // player has mpv read such a file whole and find the place among the
     // packets it holds (RealMediaIndex.h). Paused, exact: the picture must
-    // show the place asked for.
+    // show the place asked for. The same under .rvx, a RealVideo name
+    // offered since 17 December 2026, which at first wasn't read so.
+    void realMediaWithNoIndexSkipsLand_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow(".rm") << QString();
+        QTest::newRow(".rvx") << QStringLiteral("film.rvx");
+    }
+
     void realMediaWithNoIndexSkipsLand()
     {
-        const QString film = media("rv10_ac3_piped.rm");
+        QFETCH(QString, name);
+        QTemporaryDir named;
+        QVERIFY(named.isValid());
+        QString film = media("rv10_ac3_piped.rm");
+        if (!name.isEmpty()) {
+            QVERIFY(QFile::copy(film, named.filePath(name)));
+            film = named.filePath(name);
+        }
         QVERIFY(rmindex::lacksIndexFile(film));
         QVERIFY(!ra144fix::checkFile(film).needed());   // read as it is
 
@@ -3445,13 +3460,28 @@ private slots:
     // files are, a skip from the start to 5 s could land near 6.8 s. The sound
     // goes to a file (mpv's ao=pcm), as fast as mpv decodes: after a skip
     // to 5 s it must be the last 3 s, each second's tone in place, in step
-    // with the picture.
+    // with the picture. The same under .rv, RealVideo's name in
+    // freedesktop.org's MIME database: offered, but at first not read as
+    // RealMedia, it played silent and slow, and lost its sound for good at
+    // a skip (the seek sweep on main, 17 December 2026).
+    void ra144VideoKeepsItsSoundAfterASkip_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow(".rm") << QString();
+        QTest::newRow(".rv") << QStringLiteral("film.rv");
+    }
+
     void ra144VideoKeepsItsSoundAfterASkip()
     {
+        QFETCH(QString, name);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString out = dir.filePath(QStringLiteral("heard.raw"));
-        const QString film = media("rv10_ra144_piped.rm");
+        QString film = media("rv10_ra144_piped.rm");
+        if (!name.isEmpty()) {
+            QVERIFY(QFile::copy(film, dir.filePath(name)));
+            film = dir.filePath(name);
+        }
         QVERIFY(ra144fix::checkFile(film).needed());
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -4036,6 +4066,9 @@ private slots:
         QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("/a/MOVIE.RM")));
         QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("b.rmvb")));
         QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("c.ra")));
+        QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("e.RV")));
+        QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("f.rvx")));
+        QVERIFY(ra144fix::isRealMediaFileName(QStringLiteral("g.rax")));
         QVERIFY(!ra144fix::isRealMediaFileName(QStringLiteral("d.mp4")));
     }
 
@@ -5184,6 +5217,49 @@ private slots:
         asked = 0;
         QVERIFY(!medialength::scanMpegAudio(path, [&] { return ++asked < all; }));
         QCOMPARE(asked, all);
+    }
+
+    // AMV, as FFmpeg and cheap MP4 players write it: AVI's layout, every
+    // list's and the file's size left 0, the main header named `amvh`
+    // (microseconds a frame first), the streams' headers empty, and no
+    // padding after a chunk of an odd size. FFmpeg states no length for it,
+    // and mpv's was how far it had read (1.3 s of a 24 s film as it opened,
+    // and Right went 1.4 s): its frames are counted, as an AVI's.
+    void amvFramesAreCounted()
+    {
+        const auto le32 = [](quint32 v) {
+            QByteArray b(4, '\0');
+            qToLittleEndian(v, b.data());
+            return b;
+        };
+        const auto chunk = [&](const char *id, const QByteArray &body) { return QByteArray(id, 4) + le32(body.size()) + body; };
+        const auto list = [&](const char *type, const QByteArray &body) {
+            return QByteArray("LIST", 4) + le32(0) + QByteArray(type, 4) + body;
+        };
+        QByteArray amvh = le32(66667) + QByteArray(52, '\0');   // 15 frames a second
+        QByteArray movi;
+        for (int i = 0; i < 45; ++i)   // 3 s: odd-sized pictures, and sound after each
+            movi += chunk("00dc", QByteArray(301 + 2 * (i % 3), 'p')) + chunk("01wb", QByteArray(735, 's'));
+        const QByteArray file = QByteArray("RIFF", 4) + le32(0) + QByteArray("AMV ", 4)
+                                + list("hdrl", chunk("amvh", amvh) + list("strl", chunk("strh", QByteArray(56, '\0'))
+                                                                                    + chunk("strf", QByteArray(36, '\0')))
+                                                   + list("strl", chunk("strh", QByteArray(48, '\0'))
+                                                                      + chunk("strf", QByteArray(20, '\0'))))
+                                + list("movi", movi) + QByteArray("AMV_END_", 8);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("player.amv"));
+        QVERIFY(writeFile(path, file));
+        const std::optional<double> counted = medialength::scanAvi(path);
+        QVERIFY(counted);
+        QVERIFY2(std::abs(*counted - 3.0) < 0.001, qPrintable(QString::number(*counted)));
+        // Named AMV but an AVI's form inside: read as an AVI (no frame
+        // rate here, so no count).
+        QByteArray avi = file;
+        avi.replace(8, 4, "AVI ");
+        const QString other = dir.filePath(QStringLiteral("other.amv"));
+        QVERIFY(writeFile(other, avi));
+        QVERIFY(!medialength::scanAvi(other));
     }
 
     // An AVI written to a pipe never gets its header filled in: it claims
@@ -9447,6 +9523,14 @@ private slots:
             QVERIFY2(medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         for (const char *format : {"mpegvideo", "mjpeg", "h264", "hevc", "mpeg", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2", ""})
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
+        // The sound and films with no index or length that read the same,
+        // not counted but estimated; not Filmstrip (a skip past what is read
+        // ended it), nor what has a length of its own.
+        for (const char *format : {"truehd", "mlp", "aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva",
+                                   "ty", "flic"})
+            QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
+        for (const char *format : {"filmstrip", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", ""})
+            QVERIFY2(!medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
     }
 
     // Raw MPEG-4 Part 2 video (.m4v) states each picture's time: the lengths
@@ -10135,6 +10219,102 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.shownPosition() - 3) < 0.15, qPrintable(QString::number(player.shownPosition())));
         QCOMPARE(ended.count(), 0);
+    }
+
+    // Raw Dolby TrueHD (.thd) and MLP (.mlp) also say no length, and mpv's
+    // is how far it has read: a 24 s song showed 4.4 s as it opened, and a
+    // skip ahead was cut to that (the seek sweep on main, 17 December
+    // 2026). Their length is estimated from their bitrate (they aren't
+    // counted: medialength::lengthIsHowFarRead()), and a skip goes as far
+    // as asked. 10 s of silence, 1 s of it joined
+    // ten times over (FFmpeg times such a stream by its frames alone).
+    void rawTrueHdSkipsPastWhatIsRead_data()
+    {
+        QTest::addColumn<QString>("piece");
+        QTest::newRow("TrueHD") << QStringLiteral("silence_1s.thd");
+        QTest::newRow("MLP") << QStringLiteral("silence_1s.mlp");
+    }
+
+    void rawTrueHdSkipsPastWhatIsRead()
+    {
+        QFETCH(QString, piece);
+        const QByteArray second = picture(qPrintable(piece));
+        QVERIFY(!second.isEmpty());
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song.") + QFileInfo(piece).suffix());
+        QVERIFY(writeFile(path, second.repeated(10)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() > 0, qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        player.seekTo(1, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 1) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        player.seekRelative(5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 6) < 0.15,
+                 qPrintable(QStringLiteral("at %1 s, %2 s long").arg(player.shownPosition()).arg(player.duration())));
+        player.seekRelative(2, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 8) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() >= player.shownPosition(),
+                                  qPrintable(QStringLiteral("%1 s long, at %2 s").arg(player.duration()).arg(player.shownPosition())),
+                                  kTimeoutMs);
+        player.seekRelative(-5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 3) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        QCOMPARE(ended.count(), 0);
+    }
+
+    // Adobe's Filmstrip (.flm: raw RGBA pictures, then a 36-byte footer)
+    // says no length either, and mpv's is how far it has read, so a skip
+    // is cut to that: from 1 s, Right lands near 2.4 s, not 6 (the seek
+    // sweep on main, 17 December 2026). Not fixed as the streams above
+    // are: with its length estimated a skip past what mpv had read ended
+    // the film. Kept here as a known fault: once a skip lands where it
+    // was asked to, this test fails ("XPASS") and the expectation goes.
+    void filmstripSkipIsCutToWhatIsRead()
+    {
+        const int w = 8, h = 8, rate = 15, pictures = 150;   // 10 s
+        QByteArray file;
+        for (int i = 0; i < pictures; ++i)
+            file += QByteArray(w * h * 4, char(i));
+        QByteArray footer(36, '\0');
+        std::memcpy(footer.data(), "Rand", 4);
+        qToBigEndian<quint32>(pictures, footer.data() + 4);
+        qToBigEndian<quint16>(w, footer.data() + 12);
+        qToBigEndian<quint16>(h, footer.data() + 14);
+        qToBigEndian<quint16>(rate, footer.data() + 18);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("strip.flm"));
+        QVERIFY(writeFile(path, file + footer));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(),
+                                  QStringLiteral("filmstrip"), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && player.duration() > 0, kTimeoutMs);
+        player.seekTo(1, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.seekRelative(5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QCOMPARE(ended.count(), 0);
+        QEXPECT_FAIL("", "Filmstrip: a skip is cut to how far mpv has read (docs/seeking.md)", Abort);
+        QVERIFY2(std::abs(player.shownPosition() - 6) < 0.15,
+                 qPrintable(QStringLiteral("at %1 s, %2 s long").arg(player.shownPosition()).arg(player.duration())));
     }
 
     // Raw Motion JPEG says no length: its pictures are counted, a picture's

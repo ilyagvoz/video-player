@@ -4418,6 +4418,34 @@ def offered(g):
              steps=[["ffmpeg"] + v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2",
                                              "-f", "ogg", "{tmp}"],
                     wrap_annodex]),
+    ] + [
+        # Added 17 December 2026, the eighteenth group: names other players'
+        # and lists' type lists give formats the app plays: VLC's (.mpeg1,
+        # .mpeg2, .mpeg4, .ps), Media Player Classic's (.mpv4, .hdmov, .wmp),
+        # SMPlayer's (.vfw) and freedesktop.org's shared MIME database
+        # (.fxm: JavaFX's name for FLV)
+        dict(name="off_mpeg1", file="off_mpeg1.mpeg1", container="MPEG-1 system stream, named .mpeg1", vc="MPEG-1",
+             ac="MPEG Layer II", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "mpeg1video", "-q:v", "6"] + MP2 + ["-f", "mpeg"]),
+        dict(name="off_mpeg2", file="off_mpeg2.mpeg2", container="MPEG-2 program stream, named .mpeg2", vc="MPEG-2",
+             ac="AC-3", size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
+        dict(name="off_ps", file="off_ps.ps", container="MPEG-2 program stream, named .ps", vc="MPEG-2",
+             ac="MPEG Layer II", size=(320, 180), args=v() + a() + MPEG2 + MP2 + ["-f", "vob"]),
+        dict(name="off_mpeg4", file="off_mpeg4.mpeg4", container="MP4, named .mpeg4", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "mp4"]),
+        dict(name="off_mpv4", file="off_mpv4.mpv4", container="MP4, named .mpv4", vc="MPEG-4 Part 2", ac="AAC",
+             size=(320, 180), args=v() + a() + ["-c:v", "mpeg4", "-q:v", "6"] + AAC + ["-f", "mp4"]),
+        dict(name="off_hdmov", file="off_hdmov.hdmov", container="MP4, named .hdmov", vc="H.264", ac="AC-3",
+             size=(320, 180), args=v() + a() + X264 + AC3 + ["-f", "mp4"]),
+        dict(name="off_wmp", file="off_wmp.wmp", container="Windows Media (ASF), named .wmp",
+             vc="Windows Media Video 8 (WMV2)", ac="WMA 2", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "wmv2", "-b:v", "400k", "-c:a", "wmav2", "-b:a", "64k", "-f", "asf"]),
+        dict(name="off_vfw", file="off_vfw.vfw", container="AVI (Video for Windows), named .vfw",
+             vc="Cinepak, 160x120, 15 a second", ac="PCM 8-bit, 22.05 kHz mono", size=(160, 120),
+             args=v(160, 120, rate=15) + a(22050, "mono") + ["-c:v", "cinepak", "-c:a", "pcm_u8", "-f", "avi"]),
+        dict(name="off_fxm", file="off_fxm.fxm", container="Flash Video (FLV), named .fxm (JavaFX's name)",
+             vc="Sorenson Spark (FLV1)", ac="MP3", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "flv", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k", "-f", "flv"]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -4868,6 +4896,16 @@ def offered(g):
              ac="tracker music (libopenmpt)",
              steps=[oxm_sine, ["ffmpeg", "-f", "s8", "-ar", "8363", "-ac", "1", "-i", "{tmp}", "-c:a", "libvorbis",
                                "-q:a", "6", "-f", "ogg", "{out}"], wrap_oxm]),
+    ] + [
+        # Added 17 December 2026, the eighteenth group: MPEG audio and MP4
+        # sound under the names the Apache web server's mime.types gives
+        # them (.mp2a, .m3a, .mp4a)
+        dict(name="off_mp2a", file="off_mp2a.mp2a", container="MPEG Layer II, named .mp2a", ac="MP2, 48 kHz stereo",
+             args=sound() + ["-c:a", "mp2", "-b:a", "192k", "-f", "mp2"]),
+        dict(name="off_m3a", file="off_m3a.m3a", container="MP3, named .m3a", ac="MP3, 44.1 kHz stereo",
+             args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+        dict(name="off_mp4a", file="off_mp4a.mp4a", container="MP4 sound (M4A), named .mp4a", ac="AAC",
+             args=sound() + ["-c:a", "aac", "-b:a", "128k", "-f", "ipod"]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

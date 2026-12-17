@@ -232,6 +232,14 @@ std::optional<double> countRawVideo(const QString &format, const QString &path,
 /// seeked in (seekingFor()).
 bool rawWithNoLength(const QString &format);
 
+/// True for the sound and films (mpv's file-format) that FFmpeg states no
+/// length for and reads with no index, so that mpv's length is how far it
+/// has read, as in rawWithNoLength()'s streams, but that aren't counted:
+/// raw TrueHD, MLP, aptX, SBC and LOAS; MSF, MUSX, MTV, LVF, PVA, TiVo and
+/// FLIC (the list in MediaLength.cpp). The player estimates their length
+/// from the bitrate, and a seek isn't cut to it (MpvPlayer).
+bool lengthIsHowFarRead(const QString &format);
+
 /// For tests: each count of a file's length (countMotionJpeg(), countRawVideo(),
 /// scanMpegAudio(), scanAvi(), scanCutShort(), ra144fix::soundSeconds()) waits this long
 /// at each step (a picture, a frame, a chunk, a packet, a start code, an OBU), so a small file
