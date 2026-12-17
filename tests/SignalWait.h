@@ -26,6 +26,7 @@
 #include <QTest>
 #include <QTimer>
 
+#include <algorithm>
 #include <functional>
 #include <vector>
 
@@ -55,25 +56,33 @@ public:
     }
 
     /// Waits at most `ms`, by the clock, for `done()`; returns it. Spins no
-    /// event loop when it is true already (as QTest::qWaitFor).
+    /// event loop when it is true already (as QTest::qWaitFor). Read again
+    /// once the event that woke it has been handled in full: a state true
+    /// only while a signal is sent, and changed again before the event
+    /// ends, keeps the wait going, as a QTRY loop would.
     bool wait(const std::function<bool()> &done, int ms)
     {
         if (done())
             return true;
-        QEventLoop loop;
+        const QDeadlineTimer until(ms, Qt::PreciseTimer);
         m_done = done;
-        m_loop = &loop;
-        QTimer poll;
-        poll.setInterval(kPollMs);
-        QObject::connect(&poll, &QTimer::timeout, &loop, [this] { check(); });
-        poll.start();
-        QTimer deadline;
-        deadline.setSingleShot(true);
-        deadline.setTimerType(Qt::PreciseTimer);
-        QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
-        deadline.start(ms);
-        loop.exec();
-        m_loop = nullptr;
+        while (!until.hasExpired()) {
+            QEventLoop loop;
+            m_loop = &loop;
+            QTimer poll;
+            poll.setInterval(kPollMs);
+            QObject::connect(&poll, &QTimer::timeout, &loop, [this] { check(); });
+            poll.start();
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            deadline.setTimerType(Qt::PreciseTimer);
+            QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+            deadline.start(std::max<qint64>(1, until.remainingTime()));
+            loop.exec();
+            m_loop = nullptr;
+            if (done())
+                break;
+        }
         m_done = nullptr;
         return done();
     }
