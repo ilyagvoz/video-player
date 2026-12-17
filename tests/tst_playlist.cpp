@@ -2256,6 +2256,82 @@ private slots:
         QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), head("10CH").left(1083)));
     }
 
+    // The seventeenth group (17 December 2026): AVI, MP4 and ASF under the
+    // names freedesktop.org's MIME database and Debian's /etc/mime.types
+    // give them (.avf, .mpg4, .lsf), raw MPEG-2 video under Windows Media
+    // Player's name (.mpv2), Annodex's Ogg (.axv, .axa), WavPack and MP3
+    // under those lists' names (.wvp, .mpega), Ensoniq PARIS (.fap),
+    // SBaGen's sequences (.sbg) and OggMod's modules (.oxm). IBM Spectrum
+    // LSF's job scripts are .lsf too: a folder lists an .lsf only where
+    // ASF's header object's GUID starts it; picked by hand, each is still
+    // tried.
+    void seventeenthGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"clip.avf", "Clip.MPG4", "talk.lsf", "Talk.LSF", "film.mpv2", "film.axv"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"song.wvp", "Song.MPEGA", "song.axa", "take.fap", "relax.sbg", "tune.oxm"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const QByteArray asf("\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
+        const QByteArray job("#!/bin/bash\n#BSUB -J render\n#BSUB -n 4\n\n./render --frames 1-240\n");
+        QVERIFY(write("talk.lsf", asf + QByteArray(2048, '\x11')));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("clip.avf", QByteArray("RIFF\0\x10\0\0AVI LIST", 16) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mpg4", QByteArray("\0\0\0\x18" "ftypisom", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.mpv2", QByteArray("\0\0\x01\xb3", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.axv", QByteArray("OggS\0\x02", 6) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.axa", QByteArray("OggS\0\x02", 6) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.wvp", QByteArray("wvpk", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.mpega", QByteArray("\xff\xfb\x90\x64", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("take.fap", QByteArray("fap \0\0\0\0\x01\0\0\0", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("relax.sbg", QByteArray("-SE\ntone: 300+8/50\noff: -\nNOW tone\n+00:00:03 == off\n")));
+        QVERIFY(write("tune.oxm", QByteArray("Extended Module: ") + QByteArray(2048, '\x11')));
+        // A job script, and ASF's GUID a byte out of place or cut short.
+        QVERIFY(write("render.lsf", job));
+        QVERIFY(write("Shifted.lsf", QByteArray(1, '\0') + asf + QByteArray(2048, '\x11')));
+        QVERIFY(write("Cut.lsf", asf.left(15)));
+        const QStringList media = {"clip.avf", "clip.mpg4", "film.axv", "film.mpv2", "relax.sbg", "song.axa",
+                                   "song.mpega", "song.wvp", "take.fap", "talk.lsf", "tune.oxm"};
+        // Which files, not their order (the biggest first, tested above).
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"render.lsf", "Shifted.lsf", "Cut.lsf"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and the head, each byte of the GUID pinned.
+        QVERIFY(media::isProvedByItsHead(QStringLiteral("lsf")));
+        QVERIFY(media::headProvesMedia(QStringLiteral("lsf"), asf));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("lsf"), {}));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("lsf"), job));
+        for (int i = 0; i < asf.size(); ++i) {
+            QByteArray changed = asf;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("lsf"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char *name : {"avf", "mpg4", "mpv2", "axv", "axa", "wvp", "mpega", "fap", "sbg", "oxm"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly

@@ -358,7 +358,8 @@ ACE and Chuck Biscuits and Black Artist's songs (".cba"), Setext's text and
 EasyTrax's songs (".etx"), other programs' format and report files and FM
 Tracker's songs (".fmt"), FamiTracker's songs, which neither engine reads,
 Family Tree Maker's trees and Face The Music's songs (".ftm"), FL
-Studio's plugin states and ProTracker's modules (".fst"). There a folder's file is listed only where its first bytes are
+Studio's plugin states and ProTracker's modules (".fst"), IBM Spectrum
+LSF's job scripts and NetShow's streaming ASF (".lsf"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB

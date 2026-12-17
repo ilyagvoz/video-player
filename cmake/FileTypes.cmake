@@ -28,7 +28,8 @@
 # (.mod .xm .it .s3m .mptm .stm .669 .mtm .nst .wow .stk .m15 .umx .okt .ult
 # .far .ptm .digi .dbm .gdm .pt36 .st26 .ice .dsm .imf .med .psm .j2b .dmf
 # .mt2 .mdl .ams .sfx .stp .dtm .plm .rtm .amf .fc .fc13 .fc14 .smod .symmod
-# .sfx2 .stx .unic .gmc .tcb .etx .cba .c67 .fmt .puma .ftm .gtk .mms .fst .dsym)
+# .sfx2 .stx .unic .gmc .tcb .etx .cba .c67 .fmt .puma .ftm .gtk .mms .fst .dsym
+# .oxm)
 # plays through libopenmpt on both systems.
 # Playlists (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they
 # name.
@@ -43,7 +44,8 @@ set(VP_VIDEO_EXTENSIONS
     ty ty+ flm h26l
     mtv pva
     cine
-    rv rvx 3gpp2 mjp2 viv vivo)
+    rv rvx 3gpp2 mjp2 viv vivo
+    avf mpg4 lsf mpv2 axv)
 set(VP_AUDIO_EXTENSIONS
     3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
     awb bcstm bfstm brstm bwf caf dff dfpwm dsf dss dts dtshd eac3 ec3 f4a f4b
@@ -58,6 +60,7 @@ set(VP_AUDIO_EXTENSIONS
     8svx svx iff 16sv bw64 wve
     mac tcb etx cba c67 fmt puma ftm gtk
     rax aiffc mms fst dsym
+    wvp mpega axa fap sbg oxm
     mid midi kar rmi smf
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
     pt36 st26 ice dsm imf med psm j2b dmf mt2 mdl ams sfx stp dtm plm)

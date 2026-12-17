@@ -167,6 +167,11 @@ ENGINES_CANT_PLAY = {}
 # 3GPP2 as .3gpp2, Motion JPEG 2000 as .mjp2, AIFF-C as .aiffc, Vivo films
 # (.viv .vivo) and three more trackers (.mms .fst .dsym), played to the end
 # under Wine and by Ubuntu 26.04's libmpv.
+# The seventeenth group, on 17 December 2026: AVI as .avf, MP4 as .mpg4,
+# ASF as .lsf, raw MPEG-2 video as .mpv2, Annodex's Ogg (.axv .axa),
+# WavPack as .wvp, MP3 as .mpega, Ensoniq PARIS (.fap), SBaGen's sequences
+# (.sbg) and OggMod's modules (.oxm), played to the end under Wine and by
+# Ubuntu 26.04's libmpv.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -188,6 +193,7 @@ PLAYED_ON_BOTH = set("""
     mtv pva 8svx svx iff 16sv bw64 wve smf
     cine mac tcb etx cba c67 fmt puma ftm gtk
     rv rvx 3gpp2 mjp2 viv vivo rax aiffc mms fst dsym
+    avf mpg4 lsf mpv2 axv wvp mpega axa fap sbg oxm
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

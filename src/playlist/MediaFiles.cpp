@@ -85,6 +85,12 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // (.rv, .rvx), 3GPP2 and Motion JPEG 2000 under theirs (.3gpp2,
         // .mjp2), VivoActive's web films (.viv, .vivo: H.263 and G.723.1)
         "rv", "rvx", "3gpp2", "mjp2", "viv", "vivo",
+        // AVI, MP4 and ASF under the names freedesktop.org's MIME database
+        // and Debian's /etc/mime.types give them (.avf, .mpg4, .lsf:
+        // NetShow's streaming ASF), raw MPEG-2 video under Windows Media
+        // Player's name for it (.mpv2), Annodex's films (.axv: Ogg with a
+        // Skeleton stream)
+        "avf", "mpg4", "lsf", "mpv2", "axv",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -185,6 +191,13 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // modules under libopenmpt's other name for them (.fst), Digital
         // Symphony (.dsym: Acorn Archimedes)
         "rax", "aiffc", "mms", "fst", "dsym",
+        // WavPack and MP3 under the names freedesktop.org's MIME database
+        // and Debian's /etc/mime.types give them (.wvp, .mpega), Annodex's
+        // sound (.axa: Ogg with a Skeleton stream), Ensoniq PARIS's sound
+        // files (.fap), SBaGen's binaural-beat sequences (.sbg: text that
+        // FFmpeg's synthesizer plays), OggMod's modules (.oxm: XM, its
+        // samples in Ogg Vorbis)
+        "wvp", "mpega", "axa", "fap", "sbg", "oxm",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
@@ -266,8 +279,8 @@ QString baseName(const QString &path);
 // projects), .smf (StarMath's formulas), .mac (MacPaint's pictures), .cba
 // (comic books packed with ACE), .etx (Setext's text), .fmt (other
 // programs' format and report files), .ftm (FamiTracker's songs, which
-// neither engine reads, and Family Tree Maker's trees) and .fst (FL Studio's
-// plugin states):
+// neither engine reads, and Family Tree Maker's trees), .fst (FL Studio's
+// plugin states) and .lsf (IBM Spectrum LSF's job scripts, among others):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -279,7 +292,7 @@ const QSet<QString> &sharedExtensions()
                                                          "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
                                                          "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf",
-                                                         "mac", "cba", "etx", "fmt", "ftm", "fst"};   // never destroyed, as above
+                                                         "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf"};   // never destroyed, as above
     return set;
 }
 
