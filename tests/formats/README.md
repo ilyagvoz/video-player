@@ -1349,6 +1349,15 @@ the whole check, each broken alone, failed `tst_playlist`; the name's
 places, and the whole check, failed `app_others_files_folder` too, whose
 folder now holds an AY tune.
 
+Later still: the check takes every FLV header version FFmpeg reads, 0 to 4
+(every encoder writes 1; FFmpeg's flvdec.c probe, the same in 6.1, 8.0 and
+its master, refuses 5 and up), and, as that probe does, wants more than 100
+bytes past the data offset within the 10 MB mpv probes (a 109-byte file of
+header and padding FFmpeg refuses, a 110-byte one it opens). `tst_mixed_folder`
+plays a folder of a 0.5 s FLV under .fxm with versions 0 to 4, skipping an AY
+tune and version 5; with the old check it listed version 1 alone. Each part
+of the check, broken alone, failed `tst_playlist`.
+
 Not taken from those lists: .dat (SMPlayer's and Kodi's: a Video CD's
 track is looked inside already, not offered by name, above); .aob (DVD-Audio:
 FFmpeg reads its MLP, but takes its plain PCM for MLP); .mxg (MxPEG: FFmpeg's
@@ -1357,11 +1366,33 @@ camera's clock); .rpl (ARMovie: FFmpeg decodes only two of its video codecs,
 not the Moving Lines most films hold); .xa (Maxis XA: no free encoder);
 .dsm, .dsv, .dsa (DirectShow Media: no FFmpeg reader); VLC's .txd (game
 textures), .xesc, .crf, .amrec, .vp6 and .m5p, which no reader names.
-Tried and left out: Media Player Classic's .flic, FLIC under a third name:
-FFmpeg's FLIC reader has no seek and no length, so mpv guesses the length
-from the first frames (4 s for a 30 s film) and a skip lands far off (5 s
-on from 3 s landed at 5 s). The .fli and .flc it already offers do the same
-(their 1 s samples here never seek); that is for a fix of its own.
+Left out of this group at first: Media Player Classic's .flic, FLIC
+under a third name. FFmpeg's FLIC reader has no seek and no length, so
+mpv guessed the length from the first frames (4 s for a 30 s film) and a
+skip landed far off (5 s on from 3 s landed at 5 s), as it did in the
+.fli and .flc films the app already offered. The player now counts a FLIC
+film's frames for its length (`docs/seeking.md`), so .fli, .flc and .flic
+films show their whole length and every skip lands; .flic is offered
+since (below).
+
+Added later on 17 December 2026: Media Player Classic's .flic, offered
+(Open dialog, folder reading, "Open with" on Windows and Mac) with a
+sample here: an Animator Pro FLIC (256 colours, 25 a second), written
+byte by byte as the .flc one is. In Ubuntu 26.04 (FFmpeg 8.0.1, mpv
+0.41) the sample plays to its end in the app. 30 s copies under the name
+(one with an Animator .fli inside, one with an Animator Pro .flc) were
+counted at 30 s each in the app; in the .flc one, paused at 3, 6, 20 and
+27 s, Right and Left landed at 8, 1, 25 and 22 s, to the frame, and played
+from 28 s it ran to its end and the folder's next film followed. The
+Windows build's pinned libmpv under Wine played the sample and both copies
+to their end, its exact seeks landing; the Mac pins' FFmpeg 8.0, with the
+app's patches and built on Linux, decoded every frame of each with no
+error. Random bytes under the name open in neither engine. The name taken
+out of the Open dialog's list failed `tst_playlist` and the installers'
+check (`installer_file_types`); taken out of the installers' list or
+`PLAYED_ON_BOTH`, it failed that check; the sample taken out failed the
+offered types' count (`generate_clips.py --check-offered`). `tst_player`
+`flicShowsItsLength` has a .flic row.
 
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this

@@ -9925,20 +9925,24 @@ private slots:
     // there. FFmpeg's FLIC reader states no length and keeps no place but
     // its first picture's: mpv's length was how far it had read (about 1 s
     // as it opened, 4.1 s at 3 s in), and a skip was cut to it, so Right at
-    // 3 s landed at 5 s.
+    // 3 s landed at 5 s. Under Media Player Classic's name for either
+    // (.flic) the same.
     void flicShowsItsLength_data()
     {
         QTest::addColumn<bool>("fli");
-        QTest::newRow(".fli, 10 a second") << true;
-        QTest::newRow(".flc, 25 a second") << false;
+        QTest::addColumn<QString>("name");
+        QTest::newRow(".fli, 10 a second") << true << QStringLiteral("film.fli");
+        QTest::newRow(".flc, 25 a second") << false << QStringLiteral("film.flc");
+        QTest::newRow(".flic, 25 a second") << false << QStringLiteral("film.flic");
     }
 
     void flicShowsItsLength()
     {
         QFETCH(bool, fli);
+        QFETCH(QString, name);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString path = dir.filePath(fli ? QStringLiteral("film.fli") : QStringLiteral("film.flc"));
+        const QString path = dir.filePath(name);
         QVERIFY(writeFile(path, fli ? flicFile(true, 300, 7) : flicFile(false, 750, 40)));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);

@@ -4270,6 +4270,12 @@ def offered(g):
         dict(name="off_flc", file="off_flc.flc", container="Autodesk FLIC animation (.flc, Animator Pro, 3D Studio)",
              vc="FLIC, 256 colours, 25 a second (written byte by byte)", ac="(none)", size=(320, 180),
              data=lambda: flic_file("flc")),
+        # Added 17 December 2026: Media Player Classic's name for a FLIC
+        # animation, here an Animator Pro one, timed by the frames counted
+        # since #537 (src/player/MediaLength.cpp, countFlic())
+        dict(name="off_flic", file="off_flic.flic", container="Autodesk FLIC animation (.flic, Media Player Classic's name)",
+             vc="FLIC, 256 colours, 25 a second (written byte by byte)", ac="(none)", size=(320, 180),
+             data=lambda: flic_file("flc")),
         # Added 16 December 2026: astronomy cameras, MythTV recordings, raw H.264 as .avc
         dict(name="off_ser", file="off_ser.ser", container="SER (astronomy cameras: SharpCap, FireCapture)",
              vc="uncompressed RGB, 160x120, 25 a second (written byte by byte)", ac="(none)", size=(160, 120),
