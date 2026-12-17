@@ -1092,7 +1092,8 @@ private slots:
         // one and plays on to the end, and the exact seek that follows went
         // only once the window read that landing, after mpv had reached the
         // end. Here the window reads nothing until mpv is at the end.
-        m_window->togglePlayPause();
+        // (Back from an end it played to, it plays on from there:
+        // seekBackFromTheListsEndPlays.)
         QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && !player->isSeeking(), 5000);
         QTest::qWait(300);   // a press of its own, not a held key
         player->seek(20);
@@ -1347,7 +1348,8 @@ private slots:
 
     // The last song plays to its end, where mpv pauses it by itself (its
     // keep-open-pause), with no Pause of the window's: the window's own last
-    // word was Play. Moved back from there, Space plays. The window goes by
+    // word was Play. Moved back from there, it plays, and Space pauses and
+    // plays as ever. The window goes by
     // the pause it asked for only until mpv says what pause is after all it
     // was asked (MpvPlayer::isPauseAsked()); kept longer, Space would ask
     // for the pause mpv already has, and the song would stay paused.
@@ -1364,13 +1366,21 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->isPaused(), 10000);
         QVERIFY2(player->isPauseAsked(), "held paused at the list's end: the window still goes by its Play");
         setSpeed(player, 1);
+        // Back from an end it played to, it plays on from there
+        // (seekBackFromTheListsEndPlays), and Space pauses it there: the
+        // window asks for the pause mpv doesn't have, not the play it has.
         QTest::keyClick(m_window.get(), Qt::Key_Left);   // -5 s
-        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && !player->isAtEnd() && player->position() < 1.5,
-                                  qPrintable(QStringLiteral("back from the end: at %1 s").arg(player->position())),
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && !player->isAtEnd() && !player->isPaused(),
+                                  qPrintable(QStringLiteral("back from the end: at %1 s, paused %2")
+                                                 .arg(player->position())
+                                                 .arg(player->isPaused())),
                                   5000);
-        QVERIFY(player->isPaused());
+        QVERIFY(player->position() < 2.5);
+        QTest::keyClick(m_window.get(), Qt::Key_Space);   // Pause
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
+        const double pausedAt = player->position();
         QTest::keyClick(m_window.get(), Qt::Key_Space);   // Play
-        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && player->position() > 1.5,
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && player->position() > pausedAt + 0.3,
                                   qPrintable(QStringLiteral("Space after a move back from the list's end: "
                                                             "paused %1, at %2 s")
                                                  .arg(player->isPaused())
@@ -5114,6 +5124,250 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // Muted, the app was quit and opened again: still muted (the walk of 17
+    // December came back to sound, only the level kept). Unmuted, it comes
+    // back unmuted, also after an unmute by turning the volume up.
+    void muteIsRemembered()
+    {
+        const auto loud = qScopeGuard([&] {
+            if (m_window->player()->isMuteAsked())
+                m_window->toggleMute();
+            m_window->setVolumeLevel(100);
+        });
+        m_window->setVolumeLevel(40);
+        QTest::keyClick(m_window.get(), Qt::Key_M);
+        QTRY_VERIFY(m_window->player()->isMuted());
+        m_window.reset();
+        init();
+        auto *button = m_window->findChild<QAbstractButton *>(QStringLiteral("MuteButton"));
+        QVERIFY(button);
+        QTRY_VERIFY(m_window->player()->isMuted());
+        QCOMPARE(button->accessibleName(), QStringLiteral("Unmute"));
+        QCOMPARE(m_window->player()->volume(), 40.0);
+        // Unmuted by a louder level: so it comes back.
+        m_window->setVolumeLevel(45);
+        QTRY_VERIFY(!m_window->player()->isMuted());
+        m_window.reset();
+        init();
+        QTest::qWait(50);
+        QVERIFY(!m_window->player()->isMuted());
+        QVERIFY(!m_window->player()->isMuteAsked());
+    }
+
+    // Played to its end, a film waits on its last frame, which mpv starts a
+    // frame short of the length (29.97 s of 30.0): the time read "0:29 /
+    // 0:30" and the bar stopped short (the walk of 17 December). At the end
+    // it reads the whole length, the bar full; short of the end it counts
+    // whole seconds as ever, never ahead.
+    void timeAtTheEndReadsTheWholeLength()
+    {
+        // A sound shorter than a second: "0:00 / 0:01", and all of it at the
+        // end, not "0:00 / 0:00".
+        {
+            ControlBar bar;
+            auto *label = bar.findChild<QLabel *>(QStringLiteral("TimeLabel"));
+            QVERIFY(label);
+            bar.setDuration(0.4);
+            bar.setPosition(0.36);
+            QCOMPARE(label->text(), QStringLiteral("0:00 / 0:01"));
+            bar.setAtEnd(true);
+            QCOMPARE(label->text(), QStringLiteral("0:01 / 0:01"));
+        }
+        MpvPlayer *player = m_window->player();
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(time && seek);
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        player->pause();
+        player->seek(29.4);
+        QTRY_VERIFY2_WITH_TIMEOUT(player->isPaused() && !player->isSeeking() && !player->isAtEnd()
+                                      && std::abs(player->position() - 29.4) < 0.1,
+                                  qPrintable(QStringLiteral("at %1 s of %2").arg(player->position()).arg(player->duration())),
+                                  5000);
+        QTRY_COMPARE(time->text(), QStringLiteral("0:29 / 0:30"));   // not ahead
+        QVERIFY(player->position() < player->duration());
+        m_window->togglePlayPause();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 5000);
+        QVERIFY(player->position() < 30.0);   // the last frame starts short of the length
+        QTRY_COMPARE(time->text(), QStringLiteral("0:30 / 0:30"));
+        QCOMPARE(seek->value(), seek->maximum());
+        // Back from the end: whole seconds again.
+        player->seek(10.5);
+        QTRY_COMPARE_WITH_TIMEOUT(time->text(), QStringLiteral("0:10 / 0:30"), 5000);
+        QVERIFY(seek->value() < seek->maximum());
+    }
+
+    // The list's last file played to its end and waits on its last frame.
+    // A click on the seek bar, or Left, took the picture back but left it
+    // paused until Space (the walk of 17 December): it plays from there, as
+    // a seek in a playing file does. Paused by the person and then taken to
+    // the end, a seek back stays paused, as any paused seek does.
+    void seekBackFromTheListsEndPlays()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *seek = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        const auto toTheEnd = [&] {
+            player->seek(29.3);
+            QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->isPaused(), 5000);
+            QVERIFY(player->playedToEnd());
+        };
+        toTheEnd();
+        m_window->showControls();
+        QTest::mouseClick(seek, Qt::LeftButton, {}, QPoint(seek->width() / 2, seek->height() / 2));
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && !player->isAtEnd(),
+                                  qPrintable(QStringLiteral("a click back from the end: %1 at %2 s")
+                                                 .arg(player->isPaused() ? "paused" : "playing")
+                                                 .arg(player->position())),
+                                  3000);
+        QVERIFY(player->position() > 12 && player->position() < 20);
+
+        toTheEnd();
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && player->position() > 24 && player->position() < 27,
+                                  qPrintable(QStringLiteral("Left at the end: %1 at %2 s")
+                                                 .arg(player->isPaused() ? "paused" : "playing")
+                                                 .arg(player->position())),
+                                  3000);
+
+        // Paused by the person, then to the end: back stays paused.
+        player->pause();
+        player->seek(40);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && !player->isSeeking(), 5000);
+        QVERIFY(!player->playedToEnd());
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && !player->isSeeking(), 5000);
+        QTest::qWait(200);
+        QVERIFY(player->isPaused());
+    }
+
+    // The time under the pointer, over the seek bar or dragging its handle,
+    // shows above the bar, over the picture: as a tooltip it sat below the
+    // pointer, right over the bar's own time and the name of what plays
+    // (the walk of 17 December).
+    void seekBarTimeTipLeavesTheTimeAndNameClear()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setDuration(180);
+        bar->setSeekable(true);
+        bar->setPosition(20);
+        bar->setNowPlaying(QStringLiteral("A film.mp4"), QStringLiteral("A film.mp4"));
+        auto *seek = bar->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        auto *time = bar->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        auto *name = bar->findChild<QLabel *>(QStringLiteral("NowPlayingLabel"));
+        QVERIFY(seek && time && name);
+        QTRY_VERIFY(time->isVisible() && name->isVisible());
+        QWindow *window = host.windowHandle();
+        QVERIFY(window);
+        const auto tip = [] () -> QLabel * {
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                auto *label = qobject_cast<QLabel *>(w);
+                if (label && label->isVisible() && w->windowType() == Qt::ToolTip)
+                    return label;
+            }
+            return nullptr;
+        };
+        const auto globalRect = [](const QWidget *w) { return QRect(w->mapToGlobal(QPoint(0, 0)), w->size()); };
+        const auto clear = [&](const char *when) {
+            QLabel *shown = tip();
+            QVERIFY2(shown, when);
+            const QRect at = shown->frameGeometry();
+            QVERIFY2(!at.intersects(globalRect(time)) && !at.intersects(globalRect(name)),
+                     qPrintable(QStringLiteral("%1: the tip '%2' at %3,%4 %5x%6 covers the time or the name")
+                                    .arg(when, shown->text()).arg(at.x()).arg(at.y()).arg(at.width()).arg(at.height())));
+            QVERIFY2(at.bottom() < globalRect(seek).top(), when);
+        };
+        // Over the time, and further right over the name.
+        for (const int x : {seek->width() / 8, seek->width() / 3, seek->width() * 2 / 3}) {
+            const QPoint hand = seek->mapTo(&host, QPoint(x, seek->height() / 2));
+            QTest::mouseMove(window, hand);
+            QTRY_VERIFY(tip());
+            clear("hovering");
+            QCOMPARE(tip()->text(), ControlBar::formatTime(qobject_cast<JumpSlider *>(seek)->valueAt(x) / 1000.0));
+        }
+        // Dragging the handle.
+        QPoint hand = seek->mapTo(&host, QPoint(seek->width() / 6, seek->height() / 2));
+        QTest::mousePress(window, Qt::LeftButton, {}, hand);
+        hand.rx() += 40;
+        QTest::mouseMove(window, hand);
+        QVERIFY(seek->isSliderDown());
+        clear("dragging");
+        QTest::mouseRelease(window, Qt::LeftButton, {}, hand);
+        // Gone with the pointer off the bar, and with the bar.
+        QTest::mouseMove(window, QPoint(500, 20));
+        QTRY_VERIFY(!tip());
+        QTest::mouseMove(window, hand);
+        QTRY_VERIFY(tip());
+        host.hide();
+        QTRY_VERIFY(!tip());
+    }
+
+    // The wheel over the seek bar moves through the file, 5 s a notch as
+    // Left and Right: forward away from you (also with macOS's natural
+    // scrolling) and to the right sideways; a trackpad's small steps add
+    // up to whole ones. The owner asked for "scrolling through video
+    // forward and back"; the bar passed the wheel on to the volume.
+    void wheelOverTheSeekBarSteps()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        auto *seek = bar->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        QSignalSpy steps(bar, &ControlBar::seekStepsRequested);
+        const auto wheel = [&](QPoint angle, bool inverted, Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+            const QPointF at(seek->width() / 2.0, seek->height() / 2.0);
+            QWheelEvent e(at, seek->mapToGlobal(at), QPoint(), angle, Qt::NoButton, Qt::NoModifier, phase,
+                          inverted);
+            QSpontaneKeyEvent::setSpontaneous(&e);
+            QApplication::instance()->notify(seek, &e);
+            return e.isAccepted();
+        };
+        // Nothing loaded: nothing to step through, and not the volume either.
+        QVERIFY(wheel({0, 120}, false));
+        QVERIFY(steps.isEmpty());
+
+        bar->setDuration(180);
+        bar->setSeekable(true);
+        const auto took = [&](int expected) {
+            QCOMPARE(steps.size(), 1);
+            QCOMPARE(steps.takeFirst().first().toInt(), expected);
+        };
+        wheel({0, 120}, false);    // away from you: forward
+        took(1);
+        wheel({0, -240}, false);   // towards you, two notches at once
+        took(-2);
+        wheel({0, -120}, true);    // away from you, natural scrolling
+        took(1);
+        wheel({-120, 0}, false);   // to the right: forward
+        took(1);
+        wheel({120, 10}, true);    // to the left, mostly: back, whatever the scrolling
+        took(-1);
+        for (int i = 0; i < 3; ++i)
+            wheel({0, 40}, false);   // a trackpad: small steps add up
+        took(1);
+        wheel({0, 60}, false);     // half a notch ahead...
+        wheel({0, -60}, false);    // ...then the other way: counts from there
+        QVERIFY(steps.isEmpty());
+        wheel({0, -60}, false);
+        took(-1);
+        // A trackpad's glide after the fingers lift moves nothing.
+        wheel({0, 120}, false, Qt::ScrollMomentum);
+        wheel({0, 120}, false, Qt::ScrollMomentum);
+        QVERIFY(steps.isEmpty());
+    }
+
     // The wheel over the video turns the volume up when moved away from you,
     // as on the volume slider, also with macOS's natural scrolling, where Qt
     // reports the same movement with its sign turned round ("inverted").
@@ -5139,9 +5393,10 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
-    // The wheel over the volume slider, the seek bar and a narrow window's
-    // volume pop-up turns the volume as over the video, 5 % a notch, and
-    // says the level. The walk of 11 December found the slider taking it
+    // The wheel over the volume slider and a narrow window's volume pop-up
+    // turns the volume as over the video, 5 % a notch, and says the level;
+    // over the seek bar it moves through the film instead (the owner's
+    // "scrolling through video forward and back", 17 December). The walk of 11 December found the slider taking it
     // itself: 10 % a notch, the level unsaid, unlike everywhere else.
     void wheelOverTheControlsTurnsTheVolumeAsOverTheVideo()
     {
@@ -5168,13 +5423,18 @@ private slots:
         systemWheel(volume, -120);
         QCOMPARE(volume->value(), 45);
         QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
-        // Over the seek bar too, and the film stays where it is.
-        const int at = seek->value();
+        // Not over the seek bar: there the wheel moves through the film, as
+        // Left and Right do (wheelOverTheSeekBarSteps), and the volume stays.
         systemWheel(seek, -120);
-        QCOMPARE(volume->value(), 40);
-        QCOMPARE(seek->value(), at);
-        QTest::qWait(100);
-        QVERIFY(std::abs(player->position() - 15) < 0.5);
+        QCOMPARE(volume->value(), 45);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 10) < 0.5,
+                                  qPrintable(QStringLiteral("wheel back over the seek bar: at %1 s")
+                                                 .arg(player->position())),
+                                  5000);
+        systemWheel(seek, 120);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 15) < 0.5, 5000);
+        QCOMPARE(volume->value(), 45);
+        QVERIFY(player->isPaused());
 
         // A window too narrow for the slider: the pop-up's upright slider.
         // (Its size is remembered: the next test's window gets the old one.)
@@ -5193,9 +5453,9 @@ private slots:
         QTRY_VERIFY(popup->isVisible());
         QCursor::setPos(upright->mapToGlobal(upright->rect().center()));
         systemWheel(upright, 120);
-        QCOMPARE(upright->value(), 45);
-        QTRY_COMPARE(player->volume(), 45.0);
-        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 45 %"));
+        QCOMPARE(upright->value(), 50);
+        QTRY_COMPARE(player->volume(), 50.0);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Volume 50 %"));
         m_window->setVolumeLevel(100);
     }
 

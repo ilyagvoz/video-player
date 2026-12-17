@@ -311,7 +311,7 @@ tst_window draggingSeveralFilesAboveThePlayingOne 0.58
 tst_window keyboardShortcutsListTakesTheKeys 0.57
 tst_window clearWhileStartingThenDropPlays 0.56
 tst_window draggingThePlayingFileKeepsItPlaying 0.56
-tst_window wheelOverTheControlsTurnsTheVolumeAsOverTheVideo 0.54
+tst_window wheelOverTheControlsTurnsTheVolumeAsOverTheVideo 0.65
 tst_window dropWhilePlayingAppends 0.50
 tst_window hintsNeverStartALineWithADot 0.50
 tst_window dropSaysWhichFilesAreNotMedia 0.46
@@ -358,6 +358,11 @@ tst_window playingRowStaysOrangeWhenSelected 0.17
 tst_window droppedFilesPlayInNameOrder 0.16
 tst_window heldSliderStaysWholeOnANarrowingBar 0.16
 tst_window volumeIsRemembered 0.15
+tst_window muteIsRemembered 0.50
+tst_window timeAtTheEndReadsTheWholeLength 0.95
+tst_window seekBackFromTheListsEndPlays 2.12
+tst_window seekBarTimeTipLeavesTheTimeAndNameClear 0.20
+tst_window wheelOverTheSeekBarSteps 0.25
 tst_window dropFromAnotherAppTakesTheKeyboardOffTheOpenButton 0.15
 tst_window dropOfFilesAndAFolderIsTheSameInAnyOrder 0.14
 tst_window sliderDragsLastThroughMessages 0.13

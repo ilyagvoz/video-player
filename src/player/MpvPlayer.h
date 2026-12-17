@@ -101,6 +101,9 @@ public:
     /// frame (only with setHoldAtEnd(true); mpv's eof-reached), or, paused,
     /// a seek to its end landed there (m_endBySeek).
     bool isAtEnd() const { return m_atEnd || m_endBySeek; }
+    /// At its end as isAtEnd() is, by playing there (mpv's eof-reached, and
+    /// its hold paused it), not by a seek that landed there while paused.
+    bool playedToEnd() const { return m_atEnd; }
     /// Playback has caught up with a file still being written (a download,
     /// a copy), seen to grow, and waits at the end of what has come, for
     /// more: not at its end (onDownloadEdge()). Read on from there, until
