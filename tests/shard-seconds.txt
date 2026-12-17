@@ -279,6 +279,7 @@ tst_window systemMediaKeysPlayPauseAndSkip 1.43
 tst_window clearingThePlaylistCanBeUndone 1.39
 tst_window droppedFilesTakeTheirPlaceByName 1.38
 tst_window dropFromAnotherAppTakesTheKeyboard 1.85
+tst_window folderDroppedOnPlayNowListsOnlyItsNewFiles 1.30
 tst_window mediaKeysPlayPauseAndSkip 1.27
 tst_window aPlayPressedAsAPausedSongEndsIsKept 1.20
 tst_window mediaPlayAndPausePressedTwiceAtOnce 1.06

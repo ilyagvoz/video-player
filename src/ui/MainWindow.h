@@ -361,7 +361,8 @@ private:
         FolderScan::Order order = FolderScan::Order::AsGiven;
         bool replace = false;
         bool playNow = false;
-        // Files in the list already are left out (opened again from outside).
+        // Files in the list already are left out (opened again from outside,
+        // or dropped on "Play now", loose or in a folder: onScanFiles()).
         bool skipListed = false;
         QPersistentModelIndex before;   // insert before this entry; none: at the end
         // Files added at the same place after it, while it was still to
@@ -429,7 +430,7 @@ private:
     /// that ran out goes on, files held back play, the black of an open
     /// from outside ends.
     void afterReading();
-    void onScanFiles(const QStringList &files);
+    void onScanFiles(const QStringList &found);
     /// Files of the folder being read that are dragged away from the rest
     /// of it no longer mark where the rest goes.
     void onRowsAboutToMove(const QList<int> &rows);
@@ -616,6 +617,7 @@ private:
         FolderScan *scan = nullptr;
         AddRequest request;
         int added = 0;               // files added so far
+        int skipped = 0;             // files found in the list already, left out (AddRequest::skipListed)
         bool playing = false;        // its first file was started
         // The last files it added, newest last: the next go after the
         // newest still there. One dragged away from the others is
