@@ -10106,6 +10106,75 @@ private slots:
         QCOMPARE(ended.count(), 0);
     }
 
+    // A skip as a file opens, past the length mpv has said, before mpv has
+    // said the file's format (a moment later, up to half a second on a busy
+    // computer: MpvPlayer::checkLength()). In raw TrueHD that length is how
+    // far mpv has read (0.1 s of a 10 s song), and the format says it is
+    // to be estimated, not cut to: a skip to 1 s in that moment was cut to
+    // 0.1 s (CI, 17 December 2026, rawTrueHdSkipsPastWhatIsRead once in
+    // many runs). The skip waits for the format, then goes as any skip
+    // does: here as far as asked in a 5-minute song (1:00, and Right after
+    // it, 1:05), and to its end in a 2 s FLAC, held there. A skip within
+    // the length heard waits for nothing.
+    void aSkipAsAFileOpensWaitsForItsFormat_data()
+    {
+        QTest::addColumn<QString>("piece");    // a second joined 300 times over, or the file itself
+        QTest::addColumn<double>("target");
+        QTest::addColumn<double>("lands");
+        QTest::addColumn<bool>("waits");
+        QTest::newRow("TrueHD, past what is read") << QStringLiteral("silence_1s.thd") << 60.0 << 65.0 << true;
+        QTest::newRow("FLAC, past its end") << QStringLiteral("tone.flac") << 5.0 << 2.0 << true;
+        QTest::newRow("FLAC, within its length") << QStringLiteral("tone.flac") << 1.0 << 1.0 << false;
+    }
+
+    void aSkipAsAFileOpensWaitsForItsFormat()
+    {
+        QFETCH(QString, piece);
+        QFETCH(double, target);
+        QFETCH(double, lands);
+        QFETCH(bool, waits);
+        QString path = media(qPrintable(piece));
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        if (piece.endsWith(QLatin1String(".thd"))) {
+            path = dir.filePath(QStringLiteral("song.thd"));   // 5 minutes, 5 MB: far more than mpv reads as it opens
+            QVERIFY(writeFile(path, picture(qPrintable(piece)).repeated(300)));
+        }
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        mpvtesthooks::holdFormatAnswer(player, true);
+        player.setHoldAtEnd(true);   // as the window has it for the last file
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // mpv's length heard, its format not yet.
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
+        const double heard = player.duration();
+        if (waits)
+            QVERIFY2(heard < target, qPrintable(QString::number(heard)));
+        else
+            QVERIFY2(heard > target, qPrintable(QString::number(heard)));
+        player.seekTo(target, true);
+        if (waits) {
+            QTest::qWait(200);
+            QVERIFY(player.isSeeking());
+            // Another skip meanwhile counts from where the first one goes.
+            player.seekRelative(5, true);
+            QTest::qWait(100);
+            QVERIFY(player.isSeeking());
+            mpvtesthooks::holdFormatAnswer(player, false);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - lands) < 0.15,
+                 qPrintable(QStringLiteral("at %1 s, %2 s long (%3 s as it opened)")
+                                .arg(player.shownPosition()).arg(player.duration()).arg(heard)));
+        if (!waits)
+            QVERIFY(mpvtesthooks::formatAnswerHeld(player));   // it went without the format
+        mpvtesthooks::holdFormatAnswer(player, false);
+    }
+
     // Adobe's Filmstrip (.flm: raw RGBA pictures, then a 36-byte footer)
     // says no length either, and mpv's is how far it has read, so a skip
     // is cut to that: from 1 s, Right lands near 2.4 s, not 6 (the seek

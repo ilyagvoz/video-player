@@ -20,6 +20,14 @@ namespace mpvtesthooks {
 void holdPauseBack(MpvPlayer &player, bool hold);
 bool pauseBackHeld(const MpvPlayer &player);
 
+/// While held, mpv's answer to the read of a file's format, asked as the
+/// file loads (MpvPlayer::checkLength()), waits here until the hold ends:
+/// as on a busy computer, where mpv's core answers it up to half a second
+/// after it has said the file's length. formatAnswerHeld() says whether an
+/// answer waits. One of the last file's is dropped once another has loaded.
+void holdFormatAnswer(MpvPlayer &player, bool hold);
+bool formatAnswerHeld(const MpvPlayer &player);
+
 /// The longest a seek waits for mpv's reading (MpvPlayer::seekTo(),
 /// kReadingWaitMaxMs), for all players; 0: as the app has it.
 void setReadingWaitLimit(int ms);
