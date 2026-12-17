@@ -23,7 +23,11 @@ files and mpv log lines as mpv does and checks:
     (a file whose first picture comes late starts past 0) to the first end
     of its picture; one that reaches its end at half its length fails, as
     does a log with no end; a one-frame file isn't timed;
-  - a passing file's WAV is removed, a failing one's kept.
+  - a passing file's WAV is removed, a failing one's kept;
+  - a control counts as caught only when every problem found is its own
+    kind: a cut-off song (ran_out) by its sound's length, the silent one
+    by its level, the black one by its picture; one played whole, caught
+    for another reason too, or with no rule here, fails.
 """
 
 import importlib.util
@@ -153,6 +157,32 @@ def main():
         os.remove(wav)
         p = cw.sound_problems({}, song, wav, True)
         expect(len(p) == 1 and "no sound" in p[0], f"no WAV at all fails: {p}")
+
+        # The cut-off songs (generate_clips.py, CUT_SONGS: a 1 s or 2 s MP3
+        # or WAV cut at 64-72%, its header stating the whole length) are
+        # controls: caught by their sound's length alone, they pass; played
+        # whole, or caught for another reason too, they fail.
+        for secs, dur in ((1.41, 2.0), (0.73, 1.0), (1.28, 2.0), (0.72, 1.0)):
+            p, _ = judge({"name": "control_cut_song", "duration": dur}, secs, -21.5)
+            expect(cw.control_caught("ran_out", p),
+                   f"a {dur:g} s cut-off song that plays {secs} s is caught, as it must be: {p}")
+        p, _ = judge({"name": "control_cut_song", "duration": 2.0}, 2.0, -21.5)
+        expect(p == [] and not cw.control_caught("ran_out", p),
+               f"... but one that plays whole isn't: the control fails: {p}")
+        p, _ = judge({"name": "control_cut_song", "duration": 2.0}, 1.4, None)
+        expect(len(p) == 2 and not cw.control_caught("ran_out", p),
+               f"... nor one that is short and silent too (not the reason it must fail for): {p}")
+        expect(not cw.control_caught("ran_out", ["only 0.70 s of the video played, less than 75% of 1 s"]),
+               "... nor one whose picture, not its sound, ran short")
+        expect(not cw.control_caught("ran_out", ["exit code 1", "only 0.70 s of sound played, less than 75% of 1 s"]),
+               "... nor one the app also failed on")
+        expect(cw.control_caught("silent", ["its sound is silent: peak -inf dB, not above -60 dB"])
+               and not cw.control_caught("silent", ["only 0.70 s of sound played, less than 75% of 1 s"]),
+               "the silent control is still caught by its level alone")
+        expect(cw.control_caught("black", ["window shows a black or flat picture ({})"])
+               and not cw.control_caught("black", []), "the black one by its picture alone, and not when it plays clean")
+        expect(not cw.control_caught("some_new_control", ["anything"]) and not cw.control_caught("some_new_control", []),
+               "a control this check has no rule for never counts as caught")
 
     # mpv's log lines (-v), as the app writes them under Wine: a 1 s MPEG-TS
     # cut from the middle of a stream, whose first picture is at 0.5 s, and
