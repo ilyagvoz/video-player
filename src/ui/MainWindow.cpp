@@ -1858,7 +1858,9 @@ void MainWindow::sayAdded(int added, int skipped, const QString &name)
         const QString n = locale.toString(skipped);
         text = skipped == 1 ? tr("Added %1 · 1 was in the playlist already").arg(what)
                             : tr("Added %1 · %2 were in the playlist already").arg(what, n);
-        shortText = tr("Added %1 · %2 listed already").arg(what, n);
+        // As short as it reads: "3 added, 1 already listed".
+        shortText = added == 1 && !name.isEmpty() ? tr("%1 added, %2 already listed").arg(name, n)
+                                                  : tr("%1 added, %2 already listed").arg(locale.toString(added), n);
     }
     m_controls->showMessage(text, ControlBar::kMessageMs, name, shortText);
 }
