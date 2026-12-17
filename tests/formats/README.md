@@ -1129,6 +1129,56 @@ programs use; the GT2 form of Graoumf Tracker, which is far larger to
 write; and the packed forms (.mo3, .xpk, .ppm, .mmcmp), which no free tool
 writes.
 
+Added for the sixteenth group (17 December 2026): 11 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with
+a sample here. Six are the names freedesktop.org's shared MIME database
+(shared-mime-info 2.4, which Linux file managers go by) gives formats the
+app already played under other names (.rv .rvx .rax .3gpp2 .mjp2
+.aiffc); five are formats of their own. In Ubuntu 26.04 on 4 cores, in
+CI's 18 lanes, with and without this group, taking turns twice: the whole
+set (501 samples now, 490 before, and the 9 controls) played in 94 s and
+99 s with it and 96 s and 95 s without, and was made in 26 s and 29 s
+with it and 26 s and 27 s without, so the format check's room is about
+the same. With the app's
+sound off (`aid=no`) every new sample fails, and with its picture off
+(`vid=no`) every new video; each one cut to half its length fails. Random
+bytes under each of the eleven names play nothing in mpv. Each new sample
+also played to its end in the Windows build's pinned libmpv under Wine.
+For the Mac, FFmpeg's n8.0 tag was read, not built: its RealMedia, Vivo,
+MP4 and AIFF readers are the same in 8.0.1, which plays them here. The
+three trackers play through libopenmpt, whose loaders for them are the
+same in 0.8.4 (Ubuntu's, which plays them here) and 0.8.10 (the Mac's and
+Windows').
+
+| Video | |
+|---|---|
+| RealMedia named .rv (RealVideo 1, RealAudio 14.4) | RealMedia named .rvx (RealVideo 2, AC-3 as RealAudio's dnet) |
+| 3GPP2 named .3gpp2 (MPEG-4 Part 2, AAC) | Motion JPEG 2000 named .mjp2 (JPEG 2000, 24-bit PCM) |
+| Vivo (.viv: VivoActive's web films of 1996-1998; H.263 and G.723.1, written byte by byte) | Vivo named .vivo |
+
+| Audio-only | |
+|---|---|
+| RealMedia named .rax (AC-3 as RealAudio's dnet) | AIFF-C named .aiffc (A-law) |
+| MultiMedia Sound (.mms: Amiga; SoundFX 2.0's layout, as the .sfx2 sample) | ProTracker modules named .fst |
+| Digital Symphony (.dsym: Acorn Archimedes; written byte by byte) | |
+
+The Vivo samples' 176x144 H.263 has 12:11 pixels, as that standard's
+picture sizes do, so they show as 192x144. One of the names is other
+programs' too: FL Studio's plugin states (.fst). A folder lists an .fst
+only where a module's tag lies at byte 1080, after a song length of 1 to
+128 orders at byte 950, as libopenmpt's ProTracker loader reads it (the
+check the app already made for a song's tag, `hasTrackerTag()`, through
+`media::headProvesMedia()`; tested by `tst_playlist` and
+`app_others_files_folder`), at any size, as a sampler's state can pass
+16 MB. Each part of that guard, and each new name's place in the list,
+broken alone, failed `tst_playlist`.
+
+Not taken from that database: .movie (SGI's films) and .mxmf (Mobile XMF
+ringtones), which neither engine reads; .uni (MikMod's songs) and .xi
+(FastTracker 2's instruments), which libopenmpt doesn't open; .qtvr
+(QuickTime VR: panoramas to turn, not films); and .aa, .aax and .aaxc
+(Audible's books, locked to their buyer).
+
 Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
 and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,
