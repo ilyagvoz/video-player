@@ -240,6 +240,10 @@ ffmpeg -f lavfi -i "$S" -c:a aac -b:a 24k -ac 1 -movflags +faststart tone.m4a
 # silent (tst_playlist: a real one under .722, the name a split archive's
 # 722nd part has too)
 ffmpeg -f lavfi -i "$S,adelay=500" -ar 16000 -ac 1 -c:a g722 -f g722 tone_quiet_start.722
+# D-Cinema sound (.daud, the .302 reader's other name: blocks of 24-bit 96 kHz
+# 5.1, each after its size and 80 10), its first 10 ms silent (zero bytes),
+# 25 ms in all (tst_playlist: a real one, where random bytes are left out)
+ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=96000:duration=0.015,adelay=10:all=1" -ac 6 -c:a pcm_s24daud -f daud tone_quiet_start.daud
 ffmpeg -f lavfi -i "$C:size=300x300" -frames:v 1 cover_sq.png
 ffmpeg -f lavfi -i "$C:size=320x240" -frames:v 1 -q:v 2 cover_43.jpg
 ffmpeg -f lavfi -i "$C:size=500x500" -frames:v 1 -q:v 2 cover_big.jpg
@@ -377,6 +381,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | pixelcrop_uneven_320x240.mkv | Matroska 320x240 with PixelCrop left 10, top 20, right 30, bottom 40: shows 280x180 |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
 | tone_quiet_start.722 | raw G.722 (no header), 16 kHz mono: 0.5 s of silence, then 2 s of the tone. A real one under the name a split archive's 722nd part has too (tst_playlist) |
+| tone_quiet_start.daud | D-Cinema sound, 24-bit 96 kHz 5.1 in FFmpeg's three blocks: 10 ms of silence, then 15 ms of the tone (tst_playlist: random bytes under .daud are left out of folders, this is kept) |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |

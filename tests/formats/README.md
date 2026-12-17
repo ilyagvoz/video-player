@@ -823,8 +823,10 @@ played to its end (by hand, 16 December 2026).
 Raw G.722 (.722) is the 722nd part of a split archive's name too, and
 has no header: FFmpeg took 4 MB of random bytes named backup.7z.722 for
 it and played them as 524 s of loud white noise. A folder lists a .722
-only where its bytes, at its start and three places further in, are all
-codes G.722's encoders write (`media::laterBlocksProveMedia()`; tested by
+only where its bytes, at its start and 31 places evenly spread to its
+end, are all codes G.722's encoders write (a raw film's or a screenshot's
+bytes fit in long flat stretches; read in four places, about one such
+part in 7 was listed) (`media::laterBlocksProveMedia()`; tested by
 `tst_playlist` and `app_others_files_folder`); this sample is.
 
 Tried and left out, as they play with a fault on both engines (the
@@ -996,9 +998,11 @@ own, and FFmpeg takes any file named .302 as D-Cinema sound (it played
 4 MB of random bytes as loud white noise), so a .302 must be a chain of
 blocks: each block's size a whole number of 5.1 frames of 24 bits, the
 next block where the size says, its first four blocks checked
-(`media::laterBlocksProveMedia()`). A map's spatial index (.sdx) and a
-split archive's part can pass 16 MB, so .sdx and .302 files are looked
-inside at any size, as .msf files are. The SoundFX 2.0 sample first left
+(`media::laterBlocksProveMedia()`). The same reader takes .daud, and
+random bytes under that name played as loud, so a .daud is checked the
+same way. A map's spatial index (.sdx) and a split archive's part can
+pass 16 MB, so .sdx, .302 and .daud files are looked inside at any size,
+as .msf files are. The SoundFX 2.0 sample first left
 out the 4 bytes after its order list, which libopenmpt skips: it played
 late and lost its first note, and the format check passed it. Made
 right, it plays its four notes in time, as the SoundFX sample does, and
