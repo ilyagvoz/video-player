@@ -1342,9 +1342,12 @@ neither engine plays it). A folder lists an .fxm only where Flash Video's
 header starts it: "FLV", version 1, and a data offset past the 9-byte
 header that fits in 24 bits, as FFmpeg's flvdec.c probes it. AY tunes are
 a few kilobytes, so an .fxm of 16 MB or more is still taken at its name
-unread. Picked by hand, an AY tune is still tried. Each byte of "FLV" and
-the version, the offset's bounds, and the name's place in the shared
-names, broken alone, failed `tst_playlist`.
+unread. Picked by hand, an AY tune is still tried. The version check, each
+of the offset's bounds, the name's place in the shared names, in the names
+proved by their head and out of the names looked inside at any size, and
+the whole check, each broken alone, failed `tst_playlist`; the name's
+places, and the whole check, failed `app_others_files_folder` too, whose
+folder now holds an AY tune.
 
 Not taken from those lists: .dat (SMPlayer's and Kodi's: a Video CD's
 track is looked inside already, not offered by name, above); .aob (DVD-Audio:
