@@ -414,8 +414,8 @@ if(Python3_Interpreter_FOUND)
     # 11 s on a request it never answers, also when its first answers are
     # slow) that then stops 0.05 s into an
     # audio file fails (the app stood in; it serves mpv's IPC on a Unix socket, so not on
-    # Windows). About 12 s, almost all of it waits (the cases run at once):
-    # started among the first.
+    # Windows). About 60 s, almost all of it waits (16 cases at a time,
+    # play_clips_test.py BATCH_WATCHES): started among the first.
     if(NOT WIN32)
         add_test(NAME play_clips_slow_answer
                  COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/play_clips_test.py")
