@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <vector>
 
@@ -1671,6 +1672,544 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
     if (goOn && !goOn())
         return std::nullopt;
     return seconds;
+}
+
+namespace {
+
+// The bits of a header, most significant first, as FFmpeg's bit reader
+// reads them: past the bytes there are, zeros (FFmpeg pads what it reads
+// with them), so a header cut off by the end of a file reads as FFmpeg
+// reads it.
+class HeaderBits
+{
+public:
+    HeaderBits(const uchar *data, qint64 size)
+        : m_data(data)
+        , m_bits(size * 8)
+    {
+    }
+
+    quint32 get(int n)
+    {
+        quint32 v = 0;
+        for (int i = 0; i < n; ++i, ++m_at)
+            v = (v << 1) | (m_at < m_bits ? (m_data[m_at >> 3] >> (7 - (m_at & 7))) & 1 : 0);
+        return v;
+    }
+    bool get1() { return get(1) != 0; }
+    quint32 show(int n)
+    {
+        const qint64 at = m_at;
+        const quint32 v = get(n);
+        m_at = at;
+        return v;
+    }
+    void skip(int n) { m_at += n; }
+    // True once the bits read run past the bytes there are.
+    bool past() const { return m_at > m_bits; }
+
+private:
+    const uchar *m_data;
+    qint64 m_bits;
+    qint64 m_at = 0;
+};
+
+// FFmpeg's raw video readers (libavformat rawdec.c, av1dec.c) time their
+// packets in 1/1200000 s.
+constexpr qint64 kRawTicks = 1200000;
+// What they read at once (rawdec.c's raw_packet_size).
+constexpr qint64 kRawChunk = 1024;
+// A packet's time at `num`/`den` frames a second, in those ticks, as
+// libavformat's compute_frame_duration() gives it (rounded down): none at
+// 1000 frames a second or more, where it gives none.
+qint64 rawTicks(qint64 num, qint64 den)
+{
+    if (num <= 0 || den <= 0 || den * 1000 <= num)
+        return 0;
+    return den * kRawTicks / num;
+}
+
+// Reads a file from its start a window at a time, for a count that looks
+// at every byte, asking goOn at each window (and the count at each picture
+// it finds): nullptr once told to stop, or the file was cut shorter
+// meanwhile. `n` is the window's size.
+const uchar *nextWindow(FileBytes &bytes, qint64 pos, qint64 *n, const std::function<bool()> &goOn)
+{
+    if (goOn && !goOn())
+        return nullptr;
+    *n = std::min(FileBytes::kWindow, bytes.size() - pos);
+    return bytes.at(pos, *n);
+}
+
+// The frame rate an H.263 picture header states, as FFmpeg's decoder
+// reads it (libavcodec/ituh263dec.c, ff_h263_decode_picture_header(), the
+// same in FFmpeg 6.1 to 9.1): 30000/1001 (H.263's own), or an H.263+
+// custom picture clock. Nothing where the header is broken, or an H.263+
+// header that doesn't update the picture format (it keeps the rate before).
+std::optional<std::pair<qint64, qint64>> h263Rate(FileBytes &bytes, qint64 at)
+{
+    const qint64 n = std::min<qint64>(16, bytes.size() - at);
+    const uchar *data = bytes.at(at, n);
+    if (!data)
+        return std::nullopt;
+    HeaderBits b(data, n);
+    if (b.get(22) != 0x20)
+        return std::nullopt;
+    b.skip(8);   // temporal reference
+    if (!b.get1() || b.get1())
+        return std::nullopt;   // PTYPE's first bits, 1 then 0
+    b.skip(3);
+    // ff_h263_format: sub-QCIF to 16CIF; 0, 6 and 7 state no size.
+    static constexpr std::array<bool, 8> kSized{false, true, true, true, true, true, false, false};
+    int format = int(b.get(3));
+    if (format != 7 && format != 6) {
+        b.skip(2);
+        if (!kSized[size_t(format)] || b.get1())
+            return std::nullopt;   // no size, or arithmetic coding (FFmpeg reads neither)
+        return std::pair<qint64, qint64>{30000, 1001};
+    }
+    const int ufep = int(b.get(3));
+    bool customClock = false;
+    if (ufep == 1) {
+        format = int(b.get(3));
+        customClock = b.get1();
+        b.skip(10 + 1 + 3);   // the other options, then two reserved fields
+    } else if (ufep != 0) {
+        return std::nullopt;
+    }
+    const int type = int(b.get(3));
+    if (type > 3 && type != 7)
+        return std::nullopt;
+    b.skip(2 + 1 + 4);
+    if (ufep == 0)
+        return std::nullopt;   // the rate before stands
+    if (format == 6) {
+        const int aspect = int(b.get(4));
+        const quint32 width = (b.get(9) + 1) * 4;
+        b.skip(1);
+        const quint32 height = b.get(9) * 4;
+        if (aspect == 15)
+            b.skip(16);
+        if (!width || !height)
+            return std::nullopt;
+    } else if (!kSized[size_t(format)]) {
+        return std::nullopt;
+    }
+    if (!customClock)
+        return std::pair<qint64, qint64>{30000, 1001};
+    const qint64 den = (1000 + b.get(1)) * qint64(b.get(7));
+    if (den == 0)
+        return std::nullopt;
+    const qint64 g = std::gcd(den, qint64(1800000));
+    return std::pair<qint64, qint64>{1800000 / g, den / g};
+}
+
+} // namespace
+
+std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    // FFmpeg's H.261 parser (libavcodec/h261_parser.c, the same in FFmpeg
+    // 6.1 to 9.1) makes a packet of each picture: it starts at a picture
+    // start code (20 bits, 0000 0000 0000 0001 0000, at any bit: H.261
+    // isn't aligned to bytes) and ends at the next. Its state starts at 0,
+    // as here. Bytes before the first belong to the first picture.
+    quint32 state = 0;
+    qint64 pictures = 0;
+    for (qint64 pos = 0, n = 0; pos < bytes.size(); pos += n) {
+        const uchar *data = nextWindow(bytes, pos, &n, goOn);
+        if (!data)
+            return std::nullopt;
+        for (qint64 i = 0; i < n; ++i) {
+            state = (state << 8) | data[i];
+            // 15 zero bits, at whatever bit they start, hold this byte's
+            // low 7.
+            if ((state >> 16) & 0x7F)
+                continue;
+            for (int j = 0; j < 8; ++j) {
+                if (((state >> j) & 0xFFFFF0) == 0x000100) {
+                    ++pictures;
+                    // At each picture too: a slow drive's reading.
+                    if (goOn && !goOn())
+                        return std::nullopt;
+                    pauseForTests();
+                    break;
+                }
+            }
+        }
+    }
+    if (bytes.cutNow() || pictures == 0 || (goOn && !goOn()))
+        return std::nullopt;
+    // H.261 states no rate: FFmpeg's decoder gives it 30000/1001, the
+    // rate its cameras film at, from the start in FFmpeg 8.0 and 9.1 (6.1
+    // only once the first picture is decoded, so the first packets are
+    // timed at the raw reader's 25 a second: 7 ms more for each).
+    return double(pictures * rawTicks(30000, 1001)) / kRawTicks;
+}
+
+std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    // FFmpeg's H.263 parser (libavcodec/h263_parser.c, the same in FFmpeg
+    // 6.1 to 9.1) makes a packet of each picture, from a picture start
+    // code (22 bits, aligned to a byte: 00 00 80 to 00 00 83) to the next;
+    // its state starts at 0, as here.
+    quint32 state = 0;
+    qint64 pictures = 0;
+    // The packets that end within the first 1024 bytes, the first bytes
+    // FFmpeg reads.
+    qint64 early = 0;
+    // Where the first pictures' start codes are, for their headers.
+    std::vector<qint64> starts;
+    for (qint64 pos = 0, n = 0; pos < bytes.size(); pos += n) {
+        const uchar *data = nextWindow(bytes, pos, &n, goOn);
+        if (!data)
+            return std::nullopt;
+        for (qint64 i = 0; i < n; ++i) {
+            state = (state << 8) | data[i];
+            if ((state >> 10) != 0x20)
+                continue;
+            ++pictures;
+            if (goOn && !goOn())
+                return std::nullopt;
+            pauseForTests();
+            if (pictures > 1 && pos + i < kRawChunk)
+                ++early;
+            if (starts.size() < 16 && pos + i >= 3)
+                starts.push_back(pos + i - 3);
+        }
+    }
+    if (bytes.cutNow() || pictures == 0 || (goOn && !goOn()))
+        return std::nullopt;
+    // Each packet lasts a frame at the rate FFmpeg's decoder last read in
+    // a picture header as FFmpeg first looked at the file (the first
+    // pictures). FFmpeg times a packet as its parser finds its end, before
+    // its decoder has read any header: the packets in the first bytes it
+    // reads, and the first one, get the raw reader's 25 a second.
+    std::pair<qint64, qint64> rate{25, 1};
+    for (const qint64 at : starts) {
+        if (const auto stated = h263Rate(bytes, at)) {
+            rate = *stated;
+            break;
+        }
+    }
+    const qint64 ticks = rawTicks(rate.first, rate.second);
+    if (ticks == 0 || bytes.cut())
+        return std::nullopt;   // a rate FFmpeg times nothing at
+    early = std::max<qint64>(early, 1);
+    return double(early * rawTicks(25, 1) + (pictures - early) * ticks) / kRawTicks;
+}
+
+namespace {
+
+// MPEG-4 Part 2 start codes (ISO/IEC 14496-2, 6.2.1).
+constexpr int kVolFirst = 0x20;
+constexpr int kVolLast = 0x2F;
+constexpr int kVisualObjectSequence = 0xB0;
+constexpr int kGroupOfVops = 0xB3;
+constexpr int kVop = 0xB6;
+
+// What FFmpeg's MPEG-4 parser keeps from one header to the next
+// (libavcodec/mpeg4videodec.c: decode_vol_header(), decode_vop_header()).
+struct Mpeg4Clock {
+    qint64 resolution = 0;    // vop_time_increment_resolution: ticks a second
+    qint64 fixedIncrement = 1;   // fixed_vop_time_increment, or 1
+    int incrementBits = 0;
+    int spriteUsage = 0;
+    qint64 timeBase = 0;      // whole seconds
+    qint64 lastTimeBase = 0;
+    qint64 time = 0;
+};
+
+enum class Mpeg4Header { Read, Broken, Studio };
+
+Mpeg4Header readVol(HeaderBits &b, Mpeg4Clock &c)
+{
+    b.skip(1);   // random_accessible_vol
+    const int objectType = int(b.get(8));
+    if (objectType == 14 || objectType == 15)
+        return Mpeg4Header::Studio;   // studio profile: another syntax
+    int verId = 1;
+    if (b.get1()) {
+        verId = int(b.get(4));
+        b.skip(3);
+    }
+    if (b.get(4) == 15)
+        b.skip(16);   // pixel aspect ratio
+    if (b.get1()) {   // vol_control_parameters
+        b.skip(3);
+        if (b.get1())
+            b.skip(79);   // vbv_parameters
+    }
+    const int shape = int(b.get(2));
+    if (shape == 3 && verId != 1)
+        b.skip(4);
+    b.skip(1);
+    const qint64 resolution = b.get(16);
+    if (resolution == 0)
+        return Mpeg4Header::Broken;   // FFmpeg reads no picture after it
+    c.resolution = resolution;
+    c.incrementBits = 1;
+    while ((qint64(1) << c.incrementBits) < resolution)
+        ++c.incrementBits;   // av_log2(resolution - 1) + 1, at least 1
+    b.skip(1);
+    c.fixedIncrement = b.get1() ? b.get(c.incrementBits) : 1;
+    if (shape != 2) {   // not binary only
+        if (shape == 0)
+            b.skip(1 + 13 + 1 + 13 + 1);   // width, height
+        b.skip(2);   // interlaced, obmc_disable
+        c.spriteUsage = int(verId == 1 ? b.get(1) : b.get(2));
+    }
+    return Mpeg4Header::Read;
+}
+
+// The time a picture (VOP) states, in the resolution's ticks, as
+// decode_vop_header() reads it, up to its time increment.
+void readVopTime(HeaderBits &b, Mpeg4Clock &c)
+{
+    const int type = int(b.get(2));   // I, P, B, S
+    qint64 seconds = 0;
+    while (b.get1() && !b.past())
+        ++seconds;   // modulo_time_base
+    b.skip(1);
+    if (c.incrementBits == 0 || !(b.show(c.incrementBits + 1) & 1)) {
+        // FFmpeg's guess where the bits don't fit (no VOL header before):
+        // the bits after the increment that look like what follows it.
+        for (c.incrementBits = 1; c.incrementBits < 16; ++c.incrementBits) {
+            if (type == 1 || (type == 3 && c.spriteUsage == 2)) {
+                if ((b.show(c.incrementBits + 6) & 0x37) == 0x30)
+                    break;
+            } else if ((b.show(c.incrementBits + 5) & 0x1F) == 0x18) {
+                break;
+            }
+        }
+    }
+    const qint64 increment = b.get(c.incrementBits);
+    if (type != 2) {
+        c.lastTimeBase = c.timeBase;
+        c.timeBase += seconds;
+        c.time = c.timeBase * c.resolution + increment;
+    } else {
+        c.time = (c.lastTimeBase + seconds) * c.resolution + increment;
+    }
+}
+
+} // namespace
+
+std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    // FFmpeg's MPEG-4 parser (libavcodec/mpeg4video_parser.c, the same in
+    // FFmpeg 6.1 to 9.1) makes a packet of each picture (VOP) with the
+    // headers before it, and, for a raw stream, stamps it with the time
+    // its header states (modulo_time_base and vop_time_increment, from the
+    // last GOV header's time code, at the VOL header's resolution): such a
+    // stream keeps its own times, gaps and all. The length is from the
+    // first picture's time to the end of the last picture shown, which
+    // lasts a frame at the VOL header's fixed rate. (With no fixed rate,
+    // the clock's ticks a second are FFmpeg's frame rate, and at 1000 or
+    // more, as 30000 for 29.97, it gives the picture no time: then the gap
+    // between the last two times shown is its frame.)
+    Mpeg4Clock clock;
+    bool volInPacket = false;   // FFmpeg reads one VOL header a packet
+    bool broken = false;        // and no picture after a broken one
+    bool any = false;
+    qint64 first = 0, last = 0, beforeLast = -1, lastTicks = 0;
+    for (qint64 at = nextStartCode(bytes, 0, size, goOn); at >= 0; at = nextStartCode(bytes, at + 3, size, goOn)) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
+        const qint64 n = std::min<qint64>(48, size - at);
+        const uchar *c = bytes.at(at, n);
+        if (!c)
+            break;
+        const int code = c[3];
+        HeaderBits b(c + 4, n - 4);
+        if (code == kVop) {
+            if (!broken && clock.resolution > 0) {
+                readVopTime(b, clock);
+                // av_rescale_q() to FFmpeg's ticks, rounded to the nearest.
+                const qint64 pts = (clock.time * kRawTicks + clock.resolution / 2) / clock.resolution;
+                // FFmpeg's start: the first picture's time, in the file's
+                // order. B pictures before it (an open GOP's, where the film
+                // was cut) can't be decoded: their time isn't shown.
+                if (!any)
+                    first = pts;
+                if (!any || pts > last) {
+                    if (any)
+                        beforeLast = last;
+                    last = pts;
+                    lastTicks = rawTicks(clock.resolution, clock.fixedIncrement);
+                } else if (pts < last && pts > beforeLast) {
+                    beforeLast = pts;
+                }
+                any = true;
+            }
+            volInPacket = false;
+            broken = false;
+            continue;
+        }
+        if (broken)
+            continue;
+        if (code >= kVolFirst && code <= kVolLast && !volInPacket) {
+            volInPacket = true;
+            const Mpeg4Header read = readVol(b, clock);
+            if (read == Mpeg4Header::Studio)
+                return std::nullopt;
+            broken = read == Mpeg4Header::Broken;
+        } else if (code == kGroupOfVops && b.show(23) != 0) {
+            const qint64 hours = b.get(5);
+            const qint64 minutes = b.get(6);
+            b.skip(1);
+            clock.timeBase = b.get(6) + 60 * (minutes + 60 * hours);
+        } else if (code == kVisualObjectSequence && b.show(4) == 14) {
+            const int level = int(b.show(8) & 0xF);
+            if (level > 0 && level < 9)
+                return std::nullopt;   // studio profile
+        }
+    }
+    if (bytes.cutNow() || !any || (goOn && !goOn()))
+        return std::nullopt;
+    const qint64 lastFrame = lastTicks > 0 ? lastTicks : beforeLast >= 0 ? last - beforeLast : 0;
+    const double seconds = double(last + lastFrame - first) / kRawTicks;
+    if (!(seconds > 0))
+        return std::nullopt;
+    return seconds;
+}
+
+std::optional<double> countAv1Obu(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    // Jumps from one OBU's header to the next: a small window.
+    FileBytes bytes(path, 16 * 1024);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    // FFmpeg's OBU reader (libavformat/av1dec.c, with the av1_frame_merge
+    // filter; the same in FFmpeg 6.1 to 9.1) makes a packet of each
+    // temporal unit: a temporal delimiter OBU and the OBUs up to the next,
+    // hidden frames and frames shown again by show_existing_frame with
+    // them. Each lasts a frame: at the rate the last sequence header's
+    // timing info stated (FFmpeg's AV1 parser, ff_av1_framerate()), and
+    // with none stated yet, at the reader's 25 a second. An OBU it can't
+    // read, or one cut off by the file's end, ends its reading: the
+    // temporal unit it is in is never played.
+    constexpr int kTemporalDelimiter = 2;
+    constexpr int kSequenceHeader = 1;
+    qint64 ticks = 0;
+    qint64 units = 0;
+    bool open = false;
+    std::optional<std::pair<qint64, qint64>> rate;
+    const auto close = [&] {
+        if (open) {
+            ticks += rate ? rawTicks(rate->first, rate->second) : rawTicks(25, 1);
+            ++units;
+        }
+    };
+    qint64 pos = 0;
+    while (pos < size) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
+        const qint64 n = std::min<qint64>(10, size - pos);
+        const uchar *h = bytes.at(pos, n);
+        if (!h)
+            break;
+        // The OBU header (read_obu_with_size()): a size field is needed.
+        if ((h[0] & 0x80) || !(h[0] & 0x02))
+            break;
+        const int type = (h[0] >> 3) & 0xF;
+        qint64 at = (h[0] & 0x04) ? 2 : 1;
+        quint64 obuSize = 0;
+        for (int i = 0; i < 8; ++i, ++at) {
+            const int byte = at < n ? h[at] : 0;
+            obuSize |= quint64(byte & 0x7F) << (i * 7);
+            if (!(byte & 0x80)) {
+                ++at;
+                break;
+            }
+        }
+        if (at > n || obuSize > quint64(std::numeric_limits<int>::max()))
+            break;
+        const qint64 length = at + qint64(obuSize);
+        if (length > size - pos)
+            break;   // cut off by the end of the file
+        if (type == kTemporalDelimiter) {
+            if (pos == 0 && obuSize != 0)
+                return std::nullopt;   // not what FFmpeg reads as OBUs
+            close();
+            open = true;
+        } else if (!open) {
+            return std::nullopt;   // FFmpeg's reader wants a delimiter first
+        } else if (type == kSequenceHeader) {
+            const qint64 m = std::min<qint64>(qint64(obuSize), 24);
+            const uchar *s = bytes.at(pos + at, m);
+            if (!s)
+                break;
+            HeaderBits b(s, m);
+            b.skip(3 + 1);   // seq_profile, still_picture
+            if (!b.get1() && b.get1()) {   // not reduced_still_picture_header: timing_info_present_flag
+                const quint64 unitsInTick = b.get(32);
+                const quint64 timeScale = b.get(32);
+                quint64 ticksPerPicture = 1;
+                if (b.get1()) {   // equal_picture_interval: num_ticks_per_picture_minus_1 as uvlc
+                    int zeros = 0;
+                    while (!b.get1() && zeros < 32 && !b.past())
+                        ++zeros;
+                    ticksPerPicture = zeros >= 32 ? (quint64(1) << 32) : b.get(zeros) + (quint64(1) << zeros);
+                }
+                // ff_av1_framerate(): none where it can't be told exactly,
+                // and FFmpeg then goes by 25 a second again.
+                rate.reset();
+                if (unitsInTick && timeScale) {
+                    const quint64 num = timeScale;
+                    const quint64 den = unitsInTick * ticksPerPicture;
+                    const quint64 g = std::gcd(num, den);
+                    if (num / g <= quint64(std::numeric_limits<int>::max())
+                        && den / g <= quint64(std::numeric_limits<int>::max()))
+                        rate = std::pair<qint64, qint64>{qint64(num / g), qint64(den / g)};
+                }
+            }
+        }
+        pos += length;
+    }
+    // At the end of the file, the last temporal unit is played too.
+    if (pos == size)
+        close();
+    if (bytes.cutNow() || units == 0 || (goOn && !goOn()))
+        return std::nullopt;
+    if (rate && rawTicks(rate->first, rate->second) == 0)
+        return std::nullopt;   // a rate FFmpeg times nothing at
+    return double(ticks) / kRawTicks;
+}
+
+std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn)
+{
+    if (format == QLatin1String("mpegvideo"))
+        return countMpegVideo(path, goOn);
+    if (format == QLatin1String("m4v"))
+        return countMpeg4Video(path, goOn);
+    if (format == QLatin1String("h261"))
+        return countH261Video(path, goOn);
+    if (format == QLatin1String("h263"))
+        return countH263Video(path, goOn);
+    if (format == QLatin1String("obu"))
+        return countAv1Obu(path, goOn);
+    return std::nullopt;
 }
 
 bool rawWithNoLength(const QString &format)

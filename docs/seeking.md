@@ -364,16 +364,55 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   (`tst_seek` `rawMpegVideoKeysSkipFiveSeconds`, `tst_player`
   `rawMpegVideoShowsItsLengthAndSkips`).
 - **Other raw video streams FFmpeg seeks in** (MPEG-4 Part 2 as .m4v,
-  H.261, H.263, AV1 as .obu) have the same length, how far mpv has read.
-  They aren't counted: their length is estimated from the rate mpv reads
-  them at (mpv's count of the bytes it holds ahead includes its own
-  bookkeeping, so a film of very small pictures comes out short: 4 s for
-  a 10 s, 35 KB one), it grows if playback or a seek passes it, a later
-  measure doesn't make it shorter than the farthest place reached, and
-  seeks aren't cut to it (`tst_player` `rawMpeg4VideoSkipsPastWhatIsRead`).
+  H.261, H.263, AV1 as .obu) have the same length, how far mpv has read,
+  and an estimate from the rate mpv reads them at showed 57 to 90% of a
+  30 s film (0:17 to 0:27). Their pictures are counted too, the way FFmpeg
+  times them (`medialength::countRawVideo`), checked against FFmpeg 6.1
+  and 8.0's own packet times (ffprobe) and mpv 0.37 and 0.41 on over 50 films
+  made by FFmpeg's, Xvid's, libaom's, SVT-AV1's and rav1e's encoders and
+  14 streams of headers made by hand; FFmpeg 9.1's code for them reads the
+  same as 8.0's:
+  - *MPEG-4 Part 2* states each picture's time (its VOL header's clock,
+    GOV time codes, each VOP's seconds and ticks), and FFmpeg keeps those
+    times: the length runs from the first picture's time to the end of the
+    last one shown, gaps (a camera that drops pictures), B pictures and
+    pictures that aren't coded (Xvid's) and all. The last picture lasts a
+    frame at the fixed rate the VOL header states, or with none (FFmpeg's
+    own encoder at 29.97), as long as the gap before it. Two films joined
+    start their times again: mpv shows the longer one's length, and so
+    does the player.
+  - *H.261* states no rate: FFmpeg plays its pictures at 30000/1001 a
+    second (so a film made at 25 lasts 5/6 as long). A picture starts at
+    any bit.
+  - *H.263* at the rate its first picture headers state: H.263's own
+    30000/1001, or an H.263+ custom clock (15 a second, say). FFmpeg times
+    the first pictures, those in the first 1024 bytes it reads, at 25 a
+    second, before its decoder reads a header: 7 ms more each.
+  - *AV1* a frame for each temporal unit (hidden frames and frames shown
+    again ride in one), at the rate the sequence header's timing info
+    states, or 25 a second where it states none (most encoders write
+    none: a 29.97 film then plays at 25). An OBU cut off by the file's
+    end ends it there.
+  FFmpeg 6.1 times raw H.261's first pictures at 25 a second too, as
+  H.263's (8.0 and 9.1 don't): there the film plays 7 ms longer for each
+  picture in its first 1024 bytes, 0.02 s for a 30 s CIF film. The count
+  takes 0.3 s a GB for AV1 (it reads only each OBU's header), 0.5 s for
+  MPEG-4, 1.5 s for H.263 and 2.7 s for H.261, which look at every byte
+  (a Debug build, from the disk cache); such films are rarely that big.
+  Until it is in, the length is estimated from the rate mpv reads the
+  file at (mpv's count of the bytes it holds ahead includes its own
+  bookkeeping, so a film of very small
+  pictures comes out short: 4 s for a 10 s, 35 KB one), it grows if
+  playback or a seek passes it, a later measure doesn't make it shorter
+  than the farthest place reached, and seeks aren't cut to it
+  (`tst_player` `rawMpeg4VideoSkipsPastWhatIsRead`,
+  `rawVideoShowsItsLength`, `mpeg4VideoIsTimed`, `h263VideoIsTimed`,
+  `h261VideoIsTimed`, `av1ObusAreTimed`).
   Paused at an estimated end, Play plays on rather than starting the film
   over. With no size or rate to estimate by, the length shown is
-  mpv's, still not one a seek is cut to.
+  mpv's, still not one a seek is cut to. A count that can't be made (no
+  clock in an MPEG-4 stream, MPEG-4's studio profile, a rate FFmpeg times
+  nothing at) leaves the estimate.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 
