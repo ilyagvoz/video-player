@@ -2146,7 +2146,8 @@ private slots:
     // .fst, .dsym). FL Studio's plugin states are .fst too: a folder lists
     // an .fst only where ProTracker's tag, or one of its kin's, lies at 1080,
     // as libopenmpt reads it, at any size (a sampler's state with its sounds
-    // passes 16 MB); picked by hand, each is still tried.
+    // passes 16 MB), after the song's length at 950; picked by hand, each
+    // is still tried.
     void sixteenthGroupIsListedAndProvedByItsHead()
     {
         for (const char *name : {"clip.rv", "Clip.RVX", "Phone.3gpp2", "Archive.mjp2", "film.viv", "Film.VIVO"}) {
@@ -2169,7 +2170,9 @@ private slots:
             return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
         };
         const auto module = [](const QByteArray &tag) {
-            return QByteArray("tune").leftJustified(1080, '\0') + tag + QByteArray(1024, '\0');
+            QByteArray head = QByteArray("tune").leftJustified(1080, '\0');
+            head[950] = 1;                                     // the song's length: one order
+            return head + tag + QByteArray(1024, '\0');
         };
         const QByteArray flState = QByteArray("FLhd\x06\0\0\0\x10\0\x01\0\x60\0FLdt\xdc\x05\0\0", 22) + QByteArray(1500, '\0');
         // Modules under .fst: ProTracker's, Startrekker's and an 8-channel
@@ -2192,7 +2195,7 @@ private slots:
         // sounds, past 16 MB; and a module's tag a byte out of place.
         QVERIFY(write("Lead synth.fst", flState));
         QVERIFY(writeBig("Drum kit.fst", flState));
-        QVERIFY(write("Shifted.fst", QByteArray(1081, '\0') + "M.K." + QByteArray(1024, '\0')));
+        QVERIFY(write("Shifted.fst", QByteArray(1, ' ') + module("M.K.")));
         const QStringList media = {"Archive.mjp2", "Eight.fst", "Phone.3gpp2", "Trekker.fst", "clip.rv", "clip.rvx",
                                    "film.viv", "film.vivo", "song.aiffc", "song.rax", "tune.dsym", "tune.fst",
                                    "tune.mms"};
@@ -2219,27 +2222,38 @@ private slots:
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
     }
 
-    // The .fst head, each part pinned: every tag libopenmpt's ProTracker
-    // loader reads under it, only at 1080, and the bounds of the counted
-    // ones ("xCHN" from 1 to 9 channels, "xxCH" and "xxCN" from 10 to 99).
+    // The .fst head, each part pinned: each tag of ProTracker and its kin
+    // that libopenmpt's loader reads (hasTrackerTag()), only at 1080, and
+    // only after a song length of 1 to 128 orders at 950.
     void sixteenthGroupFstHeadIsCheckedWhole()
     {
-        const auto proves = [](const QByteArray &tag, qsizetype at = 1080) {
-            return media::headProvesMedia(QStringLiteral("fst"), QByteArray(at, '\0') + tag + QByteArray(64, '\0'));
+        const auto head = [](const QByteArray &tag, qsizetype at = 1080, char length = 1) {
+            QByteArray h(at, '\0');
+            if (h.size() > 950)
+                h[950] = length;
+            return h + tag + QByteArray(64, '\0');
         };
-        for (const char *tag : {"M.K.", "M!K!", "PATT", "M&K!", "FEST", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8",
-                                "1CHN", "4CHN", "9CHN", "10CH", "32CH", "99CN"})
+        const auto proves = [&](const QByteArray &tag, qsizetype at = 1080, char length = 1) {
+            return media::headProvesMedia(QStringLiteral("fst"), head(tag, at, length));
+        };
+        for (const char *tag : {"M.K.", "M!K!", "M&K!", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8", "CD61", "CD81",
+                                "OKTA", "OCTA", "FA04", "FA06", "FA08", "FEST", "NSMS", "LARD", "PATT", "4CHN",
+                                "9CHN", "10CH", "32CH", "99CN", "TDZ1", "TDZ9"})
             QVERIFY2(proves(tag), tag);
-        for (const char *tag : {"M.K", "M.K!", "PATx", "FLT5", "EXO6", "0CHN", "xCHN", "8CHX", "8CH ", "09CH", "1xCH",
-                                "10CX", "10C ", "FLhd"})
+        for (const char *tag : {"M.K", "M.K!", "PATx", "FLT5", "EXO6", "FA05", "xCHN", "8CHX", "8CH ", "1xCH", "10CX",
+                                "10C ", "TDZx", "FLhd"})
             QVERIFY2(!proves(tag), tag);
         QVERIFY(!proves("M.K.", 1079));
         QVERIFY(!proves("M.K.", 1081));
         QVERIFY(!proves("8CHN", 1079));
         QVERIFY(!proves("10CH", 1081));
+        // The song's length: 1 to 128 orders.
+        QVERIFY(proves("M.K.", 1080, char(128)));
+        QVERIFY(!proves("M.K.", 1080, 0));
+        QVERIFY(!proves("M.K.", 1080, char(129)));
         // A head that ends inside the tag.
-        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), QByteArray(1080, '\0') + "M.K"));
-        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), QByteArray(1080, '\0') + "10C"));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), head("M.K.").left(1083)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fst"), head("10CH").left(1083)));
     }
 
     // Raw G.722 (.722) has no header: it is told by the low band codes

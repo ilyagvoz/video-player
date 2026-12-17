@@ -569,20 +569,11 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     if (suffix == QLatin1String("ftm"))
         return at(head, 0, "FTMN\x03", 5);
     // ProTracker's modules under libopenmpt's other name for them (its
-    // Load_mod.cpp): after the title, the 31 samples' headers, the song's
-    // length, a restart byte and 128 orders, at 1080, ProTracker's tag
-    // ("M.K.", "M!K!", "PATT") or one of its kin's that libopenmpt reads
-    // ("M&K!", "FEST", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8", "xCHN",
-    // "xxCH", "xxCN"). FL Studio's plugin states start "FLhd".
-    if (suffix == QLatin1String("fst")) {
-        for (const char *tag : {"M.K.", "M!K!", "PATT", "M&K!", "FEST", "N.T.", "FLT4", "FLT8", "EXO4", "EXO8"}) {
-            if (at(head, 1080, tag))
-                return true;
-        }
-        const auto digit = [&](int i, char from) { return byte(head, i) >= from && byte(head, i) <= '9'; };
-        return digit(1080, '1')
-               && (at(head, 1081, "CHN") || (digit(1081, '0') && (at(head, 1082, "CH") || at(head, 1082, "CN"))));
-    }
+    // Load_mod.cpp): ProTracker's tag or one of its kin's at 1080, after
+    // the song's length at 950 (hasTrackerTag()). FL Studio's plugin states
+    // start "FLhd".
+    if (suffix == QLatin1String("fst"))
+        return hasTrackerTag(head);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

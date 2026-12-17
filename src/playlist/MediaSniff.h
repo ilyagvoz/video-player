@@ -100,7 +100,7 @@ bool isProvedByItsHead(const QString &suffix);
 /// "MThd" (.smf), "MAC " with a version from 3.80 to 3.99 (.mac), and the
 /// tracker songs' "CBA" F9 (.cba), "EASYTRAX 1.0" (.etx), "FMTracker"
 /// (.fmt), "FTMN" version 3 (.ftm), and ProTracker's or its kin's tag at
-/// 1080 (.fst). True for any head under another name. Looks at no disk.
+/// 1080 after a song length of 1 to 128 at 950 (.fst). True for any head under another name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
 /// For a name whose media is told by more than its first bytes, the rest
