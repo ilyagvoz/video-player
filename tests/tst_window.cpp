@@ -2022,6 +2022,61 @@ private slots:
         m_window.reset();
     }
 
+    // More than 64 items dropped on "Play now", one of them a folder whose
+    // files are listed: the loose ones are left out by their names
+    // (playNowAfterCurrent()), and the folder, read in the background,
+    // lists only its new files, as a folder dropped alone does.
+    void bigDropWithAListedFolderOnPlayNowListsOnlyItsNewFiles()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const QString &name, qint64 extra) {
+            const QString path = dir.filePath(name);
+            QFile::copy(data("clip_30s.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QStringList items;
+        for (int i = 0; i < 66; ++i) {
+            const QString name = QStringLiteral("loose %1.mp4").arg(i, 2, 10, QLatin1Char('0'));
+            QVERIFY(make(name, 0));
+            items.append(dir.filePath(name));
+        }
+        QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("sub")));
+        QVERIFY(make(QStringLiteral("sub/x one.mp4"), 1 << 10) && make(QStringLiteral("sub/y two.mp4"), 2 << 10));
+        items.append(dir.filePath(QStringLiteral("sub")));
+        QVERIFY(items.size() > 64);
+        const auto dropNow = [&] {
+            drop(m_window.get(), items, Qt::NoModifier, QPointF(m_window->width() / 4.0, m_window->height() / 2.0));
+        };
+        const auto playing = [&] { return QFileInfo(m_window->player()->currentFile()).fileName(); };
+        m_window->setBiggestFirst(true);
+        m_window->openFiles(items);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 68, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders() && !playing().isEmpty(), 10000);
+
+        // All listed: nothing is added.
+        dropNow();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTest::qWait(200);   // nothing more comes
+        QCOMPARE(m_window->playlist()->count(), 68);
+
+        // A new file in the folder, bigger than all: it joins once, and plays.
+        QVERIFY(make(QStringLiteral("sub/z new.mp4"), 1 << 20));
+        dropNow();
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("z new.mp4"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTest::qWait(200);
+        const QStringList now = names(m_window->playlist());
+        QCOMPARE(now.size(), 69);
+        for (const QString &name : {QStringLiteral("x one.mp4"), QStringLiteral("y two.mp4"), QStringLiteral("z new.mp4")})
+            QVERIFY2(now.count(name) == 1, qPrintable(name));
+        QCOMPARE(m_window->playlist()->fileAt(m_window->playlist()->currentIndex()),
+                 QDir::cleanPath(dir.filePath(QStringLiteral("sub/z new.mp4"))));
+        m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
     void dropWithShiftReplaces()
     {
         m_window->openFiles({data("clip_30s.mp4")});
@@ -4111,6 +4166,78 @@ private slots:
         QCOMPARE(zone->highlighted(), DropZone::Choice::PlayNow);
         QDragLeaveEvent leave;
         QApplication::sendEvent(m_window.get(), &leave);
+    }
+
+    // Once the list has finished, a drop on its one panel, "Play", plays
+    // as "Play now" does: a listed file plays in its row, and a folder
+    // lists only its new files, not a second row of each.
+    void dropAfterTheListEndedListsOnlyNewFiles()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const char *name, qint64 extra) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile::copy(data("clip_160x90.mp4"), path);
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(make("a small.mp4", 0) && make("b big.mp4", 1 << 20));
+        MpvPlayer *player = m_window->player();
+        DropZone *zone = m_window->dropZone();
+        const auto playing = [&] { return QFileInfo(player->currentFile()).fileName(); };
+        const QPointF left(m_window->width() / 4.0, m_window->height() / 2.0);
+        const auto dropAtTheEnd = [&](const QStringList &paths) {
+            // The last row, to its end: the list has finished.
+            const int last = m_window->playlist()->count() - 1;
+            if (m_window->playlist()->currentIndex() != last)
+                m_window->playRow(last);
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == last && player->isAtEnd(), 10000);
+            QMimeData mime;
+            QList<QUrl> urls;
+            for (const QString &p : paths)
+                urls.append(QUrl::fromLocalFile(p));
+            mime.setUrls(urls);
+            QDragEnterEvent enter(dragPoint(left), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(m_window.get(), &enter);
+            QVERIFY(enter.isAccepted());
+            QVERIFY(zone->isVisible() && zone->isSingle());
+            QDropEvent dropEvent(left, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(m_window.get(), &dropEvent);
+            QVERIFY(dropEvent.isAccepted());
+        };
+        setSpeed(player, 4);
+        m_window->setBiggestFirst(true);
+        m_window->openFiles({dir.path()});
+        QStringList list = {"b big.mp4", "a small.mp4"};
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), list, 10000);
+
+        // A listed file: it plays in its row, nothing is added.
+        dropAtTheEnd({dir.filePath("b big.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 0, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(playing() == QLatin1String("b big.mp4") && !player->isAtEnd(), 10000);
+        QTest::qWait(200);   // nothing more comes
+        QCOMPARE(names(m_window->playlist()), list);
+
+        // The folder, with a new file bigger than all: it joins once, and plays.
+        QVERIFY(make("c huge.mp4", 2 << 20));
+        dropAtTheEnd({dir.path()});
+        list.prepend(QStringLiteral("c huge.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), list, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QCOMPARE(m_window->playlist()->fileAt(m_window->playlist()->currentIndex()),
+                 QDir::cleanPath(dir.filePath("c huge.mp4")));
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), list);
+
+        // The folder again, all of it listed: its biggest plays in its row.
+        dropAtTheEnd({dir.path()});
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 0 && !player->isAtEnd(), 10000);
+        QCOMPARE(playing(), QStringLiteral("c huge.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
+        QTest::qWait(200);
+        QCOMPARE(names(m_window->playlist()), list);
+        player->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
     }
 
     void previousAtTheEndOfTheListPlaysTheFileBefore()

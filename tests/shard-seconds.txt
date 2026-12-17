@@ -251,6 +251,7 @@ tst_window previousGoesBackPastAFileThatCantPlay 2.98
 tst_window controlsStayTheWholeWaitAfterEachMove 2.95
 tst_window nextAsAFileEndsIsThatSameMove 2.91
 tst_window inputThatReachesThePictureWindowStillActs 2.88
+tst_window dropAfterTheListEndedListsOnlyNewFiles 2.88
 tst_window volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen 2.58
 tst_window controlsFadeAndReturn 2.51
 tst_window nextOnceTheNextFileHasStartedIsOneMore 2.47
@@ -292,6 +293,7 @@ tst_window screenStaysOnWhileAVideoPlays 0.83
 tst_window playsBiggestFirst 0.82
 tst_window filesAddedAtTheEndPlay 0.75
 tst_window dropAtTheEndOfTheListOffersOneChoice 0.72
+tst_window bigDropWithAListedFolderOnPlayNowListsOnlyItsNewFiles 0.72
 tst_window cancellingTheFileWindowsChangesNothing 0.71
 tst_window dragInPanelMakesAFileTheNextOne 0.70
 tst_window loadingNeverResizesTheWindow 0.70

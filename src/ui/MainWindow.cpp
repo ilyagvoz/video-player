@@ -1122,6 +1122,11 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
 void MainWindow::playNowAfterCurrent(const QStringList &paths, FolderScan::Order order, bool skipListed)
 {
     const int current = m_playlist->currentIndex();
+    playNowAt(paths, current >= 0 ? current + 1 : -1, order, skipListed);
+}
+
+void MainWindow::playNowAt(const QStringList &paths, int insertRow, FolderScan::Order order, bool skipListed)
+{
     if (skipListed && paths.size() > kQuickItems) {
         const QHash<QString, int> listed = listedRows();
         QStringList fresh;
@@ -1137,10 +1142,12 @@ void MainWindow::playNowAfterCurrent(const QStringList &paths, FolderScan::Order
             playRow(firstListed);
             return;
         }
-        addPaths(fresh, false, current >= 0 ? current + 1 : -1, true, order);
+        // The folders among them are read in the background: their files
+        // in the list already are left out there (onScanFiles()).
+        addPaths(fresh, false, insertRow, true, order, true);
         return;
     }
-    addPaths(paths, false, current >= 0 ? current + 1 : -1, true, order, skipListed);
+    addPaths(paths, false, insertRow, true, order, skipListed);
 }
 
 int MainWindow::listedRow(const QString &file) const
@@ -3420,6 +3427,8 @@ void MainWindow::dropEvent(QDropEvent *event)
     // playlist, as before.
     const bool replace = event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier);
     const bool playNow = zone && choice == DropZone::Choice::PlayNow;
+    // The list has finished: one panel, "Play" (dragEnterEvent()).
+    const bool play = zone && choice == DropZone::Choice::Play;
     // A drag from within the window (a row of the list) leaves it in front.
     if (!event->source())
         takeKeyboardAfterDrop();
@@ -3427,12 +3436,14 @@ void MainWindow::dropEvent(QDropEvent *event)
     // (Windows): read the folders afterwards. The drop plays in a fixed order
     // (loose files, then folders, each by name), whichever item the drag
     // started from.
-    QTimer::singleShot(0, this, [this, paths, replace, playNow] {
+    QTimer::singleShot(0, this, [this, paths, replace, playNow, play] {
         const FolderScan::Order order = FolderScan::Order::AsDrop;
         // A file in the list already plays in its row, as one opened from
         // outside does (openFromOutside()), not as a second row of it.
         if (playNow && !replace && m_playlist->currentIndex() >= 0)
             playNowAfterCurrent(paths, order, true);
+        else if (play && !replace)
+            playNowAt(paths, -1, order, true);   // at the end of the list, as before
         else
             addPaths(paths, replace, -1, false, order);
     });
