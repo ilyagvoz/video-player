@@ -138,6 +138,8 @@ STRANGERS = {
     # An FL Studio plugin state (.fst: "FLhd" and "FLdt" chunks, as its
     # projects are), long enough to reach where a module's tag would be.
     "Lead synth.fst": b"FLhd" + struct.pack("<IHHH", 6, 0x10, 1, 96) + b"FLdt" + struct.pack("<I", 1500) + bytes(1500),
+    # An IBM Spectrum LSF job script (.lsf).
+    "render.lsf": b"#!/bin/bash\n#BSUB -J render\n#BSUB -n 4\n#BSUB -o render.%J.out\n\n./render --frames 1-240\n",
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

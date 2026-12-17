@@ -1233,6 +1233,66 @@ Sony's .aea, Yamaha's .vqf, Bonk, OptimFROG DualStream (.osq), RK Audio
 sample of them; AC-4 (no decoder); Codec 2, AVS2, AVS3 and EVC (.c2, .avs2, .avs3,
 .evc), as their decoders need libraries the Mac's engine pins leave out.
 
+Added for the seventeenth group (17 December 2026): 11 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. Seven are names other lists give formats the app already
+played: freedesktop.org's shared MIME database (.avf for AVI, .wvp for
+WavPack), Debian's /etc/mime.types (.mpg4 for MP4, .mpega for MP3, .lsf for
+NetShow's streaming ASF), Windows Media Player's own list of the types it
+plays (.mpv2, raw MPEG-2 video) and Annodex's names for Ogg with a
+Skeleton stream (.axv, .axa: the shared MIME database and Python's
+mimetypes still list them). Four are formats of their own, through readers
+both engines already carry: Ensoniq PARIS's sound files (.fap, FFmpeg's
+epafdec.c), SBaGen's binaural-beat sequences (.sbg: text that FFmpeg's
+sbgdec.c plays through its own synthesizer) and OggMod's modules (.oxm:
+FastTracker 2 modules whose samples are Ogg Vorbis, through libopenmpt).
+In Ubuntu 26.04 (FFmpeg 8.0.1, mpv 0.41, libopenmpt 0.8.4), each new
+sample plays to its end in the app; with the app's sound off (`aid=no`)
+every new sample with sound fails, and with its picture off (`vid=no`)
+every new video; each one cut to half its length fails, but for the
+OggMod's, whose cut lands inside its Ogg sample, which libopenmpt then
+plays as raw bytes, as it does any XM whose sample is cut, so the song
+holds its length. That sample instead fails, silent, when its Vorbis
+setup is broken with the Ogg pages kept whole, as a libopenmpt built
+without Vorbis plays it. Random bytes under each of the eleven names
+play nothing in mpv. 30 s films of the ten FFmpeg types each played at
+their own speed in the app, with the Right and Left keys moving 5 s
+forward and back and the film playing on to its end.
+
+| Video | |
+|---|---|
+| AVI named .avf (MPEG-4 Part 2, MP3) | MP4 named .mpg4 (H.264, AAC) |
+| ASF named .lsf (MS MPEG-4 v3, WMA 2) | Raw MPEG-2 video named .mpv2 |
+| Annodex video (.axv: Theora and Vorbis in Ogg, with an Ogg Skeleton 3.0 stream, written around FFmpeg's Ogg) | |
+
+| Audio-only | |
+|---|---|
+| WavPack named .wvp | MP3 named .mpega |
+| Annodex sound (.axa: Vorbis in Ogg, with a Skeleton stream) | Ensoniq PARIS (.fap: 16-bit PCM after a 2048-byte header, written byte by byte) |
+| SBaGen sequence (.sbg: a 300 Hz tone beating at 8 Hz) | OggMod module (.oxm: the XM sample above, as Ogg Vorbis) |
+
+One of the names is other programs' too: IBM Spectrum LSF's job scripts
+(.lsf), text that HPC users keep beside their work. A folder lists an
+.lsf only where ASF's header object's GUID starts it, all 16 bytes, as
+FFmpeg's ASF reader probes it (`media::headProvesMedia()`; tested by
+`tst_playlist` and `app_others_files_folder`). Each byte of that GUID, the
+name's place in the shared names, and each new name's place in the list,
+broken alone, failed `tst_playlist`. Annodex's sound joins the Ogg sound
+names the app reads straight through when the file is chained
+(`localstreams::isOggSoundFileName`).
+
+Not taken from those lists: .uvu, .uva and their kin (DECE's UltraViolet
+films, locked to their buyer), .l16 and .726 (raw sound with no rate in
+it), .xhe (xHE-AAC, which no free encoder writes) and the playlists among
+them (.asx, .wax, .wvx, .wmx, .mxu, .m4u, .vlc, .pla, .amz). Tried and left out:
+Nintendo's GameCube .afc and WavArc's .wa: FFmpeg's readers of both can't
+seek and mark no times, and the .afc reader takes any file by that name,
+random bytes as loud noise. Limitless Audio (.laf): FFmpeg reads each of
+its channels as a track of its own, and mpv plays one of them. DXA films
+(.dxa, ScummVM's cut-scenes): FFmpeg's reader keeps its own place in the
+file and has no seek. Apple's .mpeg4 and .vfw and CMAF's .cmfv and .cmfa
+were not found in a list that could be read.
+
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.

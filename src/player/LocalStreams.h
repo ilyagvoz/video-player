@@ -134,7 +134,8 @@ void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back);
 /// show-dependent-tracks.)
 bool isIamfFileName(const QString &path);
 
-/// Whether `path` is named as Ogg sound: .ogg, .oga, .opus or .spx.
+/// Whether `path` is named as Ogg sound: .ogg, .oga, .opus, .spx or .axa
+/// (Annodex's sound, Ogg with a Skeleton stream).
 bool isOggSoundFileName(const QString &path);
 
 /// Whether the file at `path` is a chained Ogg file: streams one after

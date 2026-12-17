@@ -358,7 +358,7 @@ bool isOggSoundFileName(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
     return suffix == QLatin1String("ogg") || suffix == QLatin1String("oga") || suffix == QLatin1String("opus")
-           || suffix == QLatin1String("spx");
+           || suffix == QLatin1String("spx") || suffix == QLatin1String("axa");
 }
 
 namespace {

@@ -340,7 +340,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
-                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst"};
+                                        "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -574,6 +574,11 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // start "FLhd".
     if (suffix == QLatin1String("fst"))
         return hasTrackerTag(head);
+    // NetShow's streaming ASF under its own name (.lsf): ASF's header
+    // object, its whole GUID, as FFmpeg's asfdec_f.c probes it. IBM
+    // Spectrum LSF's job scripts are text.
+    if (suffix == QLatin1String("lsf"))
+        return at(head, 0, "\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c", 16);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

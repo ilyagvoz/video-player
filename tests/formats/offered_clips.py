@@ -55,7 +55,9 @@ NOTES = [0, 2, 4, 5]          # C D E F
 SINE8 = bytes((int(100 * math.sin(2 * math.pi * i / 32)) & 0xFF) for i in range(32))   # signed 8-bit
 
 
-def xm_file():
+def xm_file(sample=SINE8, data=None):
+    """`data`: the sample's bytes as stored, if not XM's delta-coded `sample`
+    (an OggMod's Ogg Vorbis, below)."""
     hdr = (b"Extended Module: " + b"offered type test".ljust(20, b"\0") + b"\x1a"
            + b"video player check".ljust(20, b"\0") + struct.pack("<H", 0x0104))
     order = bytes([0]) + bytes(255)
@@ -73,16 +75,17 @@ def xm_file():
                 pat += bytes(5)
     pattern = struct.pack("<IBHH", 9, 0, ROWS, len(pat)) + bytes(pat)
     delta, prev = bytearray(), 0
-    for b in SINE8:
+    for b in sample:
         v = b - 256 if b > 127 else b
         delta.append((v - prev) & 0xFF)
         prev = v
+    data = bytes(delta) if data is None else data
     ins_rest = (struct.pack("<I", 40) + bytes(96) + bytes(48) + bytes(48)
                 + bytes(14) + struct.pack("<HH", 0, 0) + bytes(20))
     ins_head = b"sine".ljust(22, b"\0") + bytes([0]) + struct.pack("<H", 1)
     ins = struct.pack("<I", 4 + len(ins_head) + len(ins_rest)) + ins_head + ins_rest
-    smp_hdr = struct.pack("<IIIBbBBbB", len(SINE8), 0, len(SINE8), 64, 0, 1, 128, 0, 0) + b"sine".ljust(22, b"\0")
-    return hdr + body + pattern + ins + smp_hdr + bytes(delta)
+    smp_hdr = struct.pack("<IIIBbBBbB", len(data), 0, len(sample), 64, 0, 1, 128, 0, 0) + b"sine".ljust(22, b"\0")
+    return hdr + body + pattern + ins + smp_hdr + data
 
 
 def _para(buf):
@@ -3924,6 +3927,145 @@ def dsym_file():
             + bytes([0]) + bytes(track) + smp)
 
 
+# ---- the seventeenth group (17 December 2026) -----------------------------------
+
+# Ogg pages (RFC 3533): "OggS", version 0, flags (1: continues a packet, 2:
+# first page of a stream, 4: last), the granule position, the stream's
+# serial number, the page's number in its stream, a CRC-32 of the page with
+# this field zero (polynomial 04C11DB7, not reflected, starting at 0), the
+# count of lacing values and the values (a packet ends at one under 255).
+def _ogg_crc(data):
+    crc = 0
+    for byte in data:
+        crc ^= byte << 24
+        for _ in range(8):
+            crc = (crc << 1) ^ 0x04C11DB7 if crc & 0x80000000 else crc << 1
+        crc &= 0xFFFFFFFF
+    return crc
+
+
+def _ogg_page(flags, granule, serial, number, packet):
+    """One page holding one whole packet (at most 255 * 255 bytes)."""
+    lacing = bytes([255] * (len(packet) // 255) + [len(packet) % 255])
+    page = bytearray(b"OggS" + struct.pack("<BBqIII", 0, flags, granule, serial, number, 0)
+                     + bytes([len(lacing)]) + lacing + packet)
+    page[22:26] = struct.pack("<I", _ogg_crc(page))
+    return bytes(page)
+
+
+def _ogg_pages(data):
+    """The pages of an Ogg file: (serial, flags, packets ended on it, bytes)."""
+    pages, at = [], 0
+    while at < len(data):
+        if data[at:at + 4] != b"OggS":
+            raise ValueError(f"no Ogg page at byte {at}")
+        flags, serial, count = data[at + 5], struct.unpack_from("<I", data, at + 14)[0], data[at + 26]
+        lacing = data[at + 27:at + 27 + count]
+        end = at + 27 + count + sum(lacing)
+        pages.append((serial, flags, sum(1 for n in lacing if n < 255), data[at:end]))
+        at = end
+    return pages
+
+
+# Annodex (.axa, .axv: annodex.net's names for Ogg sound and film, 2005-2008,
+# which freedesktop.org's shared MIME database and Python's mimetypes still
+# give): Ogg with an Ogg Skeleton 3.0 stream (xiph.org's Ogg Skeleton spec),
+# as Annodex's tools wrote it. The skeleton's first page, its "fishead"
+# packet, comes before every other stream's first page; one "fisbone" packet
+# for each stream, with that stream's serial number, header count, granule
+# rate and Content-Type, comes after all their first pages; the skeleton's
+# empty last page follows every stream's headers. FFmpeg reads the skeleton
+# as a data stream (oggparseskeleton.c), which mpv leaves alone.
+def wrap_annodex(out, tmp):
+    """{tmp}: FFmpeg's Ogg (Vorbis, or Theora and Vorbis); {out}: that Ogg
+    with a skeleton, replacing it."""
+    with open(tmp, "rb") as f:
+        pages = _ogg_pages(f.read())
+    bos = [p for p in pages if p[1] & 2]
+    rest = [p for p in pages if not p[1] & 2]
+    skeleton = 0x0A0D0A0D
+    fishead = (b"fishead\0" + struct.pack("<HHqqqq", 3, 0, 0, 1000, 0, 1000) + bytes(20))
+    bones = []
+    for serial, _, _, page in bos:
+        packet = page[27 + page[26]:]
+        if packet[1:7] == b"vorbis":
+            rate, kind, headers, preroll, shift = struct.unpack_from("<I", packet, 12)[0], b"audio/vorbis", 3, 2, 0
+            num, den = rate, 1
+        elif packet[1:7] == b"theora":
+            num, den = struct.unpack_from(">II", packet, 22)
+            kind, headers, preroll, shift = b"video/theora", 3, 0, (packet[40] & 3) << 3 | packet[41] >> 5
+        else:
+            raise ValueError("a stream neither Vorbis nor Theora")
+        bones.append(b"fisbone\0" + struct.pack("<IIIqqqIB3x", 44, serial, headers, num, den, 0, preroll, shift)
+                     + b"Content-Type: " + kind + b"\r\n")
+    # The pages that end each stream's header packets (3 each): the skeleton
+    # ends after the last of them.
+    seen, last_header = {}, 0
+    for i, (serial, _, ended, _) in enumerate(rest):
+        if seen.get(serial, 1) < 3:
+            last_header = i + 1
+        seen[serial] = seen.get(serial, 1) + ended
+    body = _ogg_page(2, 0, skeleton, 0, fishead) + b"".join(p[3] for p in bos)
+    body += b"".join(_ogg_page(0, 0, skeleton, 1 + i, bone) for i, bone in enumerate(bones))
+    body += b"".join(p[3] for p in rest[:last_header])
+    body += _ogg_page(4, 0, skeleton, 1 + len(bones), b"")
+    body += b"".join(p[3] for p in rest[last_header:])
+    with open(out, "wb") as f:
+        f.write(body)
+
+
+# OggMod (.oxm: the FastTracker 2 modules OggMod packs, its samples in Ogg
+# Vorbis), as libopenmpt's Load_xm.cpp reads it: an XM whose sample's data is
+# its length unpacked (32 bits), then an Ogg Vorbis stream of it, the
+# sample header's length counting both. Here the XM sample above, 64 times
+# over (2048 bytes, a whole loop), at 8363 a second, C-4's rate.
+OXM_SINE = SINE8 * 64
+
+
+def oxm_sine(out, tmp):
+    """{tmp}: the sample's signed 8-bit bytes, for FFmpeg to pack."""
+    with open(tmp, "wb") as f:
+        f.write(OXM_SINE)
+
+
+def wrap_oxm(out, tmp):
+    """{out}: FFmpeg's Ogg Vorbis of the sample, replaced by the .oxm."""
+    with open(out, "rb") as f:
+        vorbis = f.read()
+    with open(out, "wb") as f:
+        f.write(xm_file(OXM_SINE, struct.pack("<I", len(OXM_SINE)) + vorbis))
+
+
+# Ensoniq PARIS (.fap: the PARIS workstation's sound files in their
+# little-endian form; .paf, the big-endian one, is genealogy files' name
+# too), as FFmpeg's epafdec.c reads it: "fap ", a zero, 1 (little-endian),
+# the rate, the coding (0: 16-bit PCM), the channel count, then the sound
+# from byte 2048.
+def wrap_fap(out, tmp, rate=44100, channels=2):
+    """{tmp}: FFmpeg's 16-bit little-endian PCM; {out}: the .fap."""
+    with open(tmp, "rb") as f:
+        pcm = f.read()
+    head = b"fap " + struct.pack("<IIIII", 0, 1, rate, 0, channels)
+    with open(out, "wb") as f:
+        f.write(head.ljust(2048, b"\0") + pcm)
+
+
+# SBaGen (.sbg: the binaural-beat generator's sequence files, read by FFmpeg's
+# sbgdec.c, which plays them through its wave synthesizer): text. "-SE" ends
+# the sequence at its last time; a tone set is a carrier in Hz, the beat
+# between the ears ("+" raises the right ear's tone, the left's falls as
+# much) and an amplitude in percent; "-" is silence. Here a 300 Hz tone
+# beating at 8 Hz, at 50%, for SOUND_SECONDS.
+def sbg_file(seconds):
+    whole = int(seconds)
+    return ("## Video Player's format check: a 300 Hz tone, beating at 8 Hz\n"
+            "-SE\n"
+            "tone: 300+8/50\n"
+            "off: -\n"
+            "NOW tone\n"
+            f"+00:00:{whole:02d} == off\n").encode()
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -4254,6 +4396,26 @@ def offered(g):
                     ["ffmpeg"] + asrc(rate=8000, dur=1.05, layout="mono") + ["-c:a", "g723_1", "-b:a", "6300",
                                                                              "-f", "g723_1", "{out}"],
                     wrap_vivo]),
+    ] + [
+        # Added 17 December 2026, the seventeenth group: names other lists
+        # give formats the app plays: freedesktop.org's shared MIME database
+        # (.avf), Debian's /etc/mime.types (.mpg4, .lsf), Windows Media
+        # Player's own list (.mpv2), and Annodex's Ogg (.axv)
+        dict(name="off_avf", file="off_avf.avf", container="AVI, named .avf", vc="MPEG-4 Part 2", ac="MP3",
+             size=(320, 180), args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k",
+                                                     "-f", "avi"]),
+        dict(name="off_mpg4", file="off_mpg4.mpg4", container="MP4, named .mpg4", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "mp4"]),
+        dict(name="off_mpv2", file="off_mpv2.mpv2", container="raw MPEG-2 video, named .mpv2", vc="MPEG-2", ac="(none)",
+             size=(320, 180), args=v() + MPEG2 + ["-an", "-f", "mpeg2video"]),
+        dict(name="off_lsf", file="off_lsf.lsf", container="ASF, named .lsf (NetShow's streaming name)",
+             vc="MS MPEG-4 v3", ac="WMA 2", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "msmpeg4", "-b:v", "400k", "-c:a", "wmav2", "-b:a", "64k", "-f", "asf"]),
+        dict(name="off_axv", file="off_axv.axv", container="Annodex video (.axv: Ogg with a Skeleton stream)",
+             vc="Theora", ac="Vorbis", size=(320, 180),
+             steps=[["ffmpeg"] + v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2",
+                                             "-f", "ogg", "{tmp}"],
+                    wrap_annodex]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -4685,6 +4847,25 @@ def offered(g):
              ac="tracker music (libopenmpt)", data=lambda: _mod(31, b"M.K.")),
         dict(name="off_dsym", dur=TRACKER_SECONDS, file="off_dsym.dsym", container="Digital Symphony module (.dsym, Acorn Archimedes)",
              ac="tracker music (libopenmpt)", data=dsym_file),
+    ] + [
+        # Added 17 December 2026, the seventeenth group
+        dict(name="off_wvp", file="off_wvp.wvp", container="WavPack, named .wvp", ac="WavPack, 0.1 s blocks",
+             args=sound(44100) + ["-c:a", "wavpack", "-frame_size", "4410", "-f", "wv"]),
+        dict(name="off_mpega", file="off_mpega.mpega", container="MP3, named .mpega", ac="MP3, 44.1 kHz stereo",
+             args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+        dict(name="off_axa", file="off_axa.axa", container="Annodex sound (.axa: Ogg with a Skeleton stream)",
+             ac="Vorbis",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "libvorbis", "-q:a", "2", "-f", "ogg", "{tmp}"], wrap_annodex]),
+        dict(name="off_fap", file="off_fap.fap", container="Ensoniq PARIS (.fap; written byte by byte)",
+             ac="PCM 16-bit little-endian, 44.1 kHz mono",
+             steps=[["ffmpeg"] + sound(44100, "mono") + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"],
+                    lambda out, tmp: wrap_fap(out, tmp, channels=1)]),
+        dict(name="off_sbg", file="off_sbg.sbg", container="SBaGen sequence (.sbg: text, played by FFmpeg's synthesizer)",
+             ac="binaural beat, 44.1 kHz stereo", data=lambda: sbg_file(g.SOUND_SECONDS)),
+        dict(name="off_oxm", dur=TRACKER_SECONDS, file="off_oxm.oxm", container="OggMod module (.oxm: XM, its sample in Ogg Vorbis)",
+             ac="tracker music (libopenmpt)",
+             steps=[oxm_sine, ["ffmpeg", "-f", "s8", "-ar", "8363", "-ac", "1", "-i", "{tmp}", "-c:a", "libvorbis",
+                               "-q:a", "6", "-f", "ogg", "{out}"], wrap_oxm]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)
