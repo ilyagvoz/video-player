@@ -1587,9 +1587,11 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         readLengthNow();
     // Past a raw video's counted length, in a file that has grown since (a
     // recording still being written): the seek goes there, not to the old
-    // end, and the file is counted again (rawVideoGrew()).
-    if (m_duration > 0 && m_rawVideoCounted && seconds > m_duration)
-        rawVideoGrew();
+    // end, and the file is counted again (rawVideoGrew()). Nor is where it
+    // lands the end, if the count of what is written now comes first and
+    // falls short of it (endSeek()): the recording goes on.
+    m_seekIntoGrowingRaw = m_duration > 0 && seconds > m_duration && (m_rawVideoCounted || m_rawRecounting)
+                           && rawVideoGrew();
     if (!m_seekSupport.canSeek) {
         // Any seek ends playback in this file (canSeek()): it plays on.
         qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
@@ -2000,7 +2002,9 @@ void MpvPlayer::endSeek(bool landed)
         // passes (applyTimePos(), which mpv's report of this place, the
         // same, no longer reaches): paused on a raw MPEG-4 film estimated
         // at 4 s, the bar ended at 4 s with the picture at 8 s.
-        if (landed && m_durationEstimated) {
+        // So too a raw video's count of what was written as a seek past it
+        // was asked for (m_seekIntoGrowingRaw), where that count came first.
+        if (landed && (m_durationEstimated || m_seekIntoGrowingRaw)) {
             m_estimatePassed = std::max(m_estimatePassed, pos);
             if (m_duration > 0 && pos > m_duration)
                 setDurationOverride(pos);
@@ -2032,8 +2036,12 @@ void MpvPlayer::endSeek(bool landed)
     // finished, so a file added then plays, and Previous goes back a file
     // (tst_window pausedSkipPastTheEndFinishesTheList, seekingPastTheEndHolds).
     // Playing, mpv goes on to its end, and holds it.
+    // Not in a raw video still being written, past what was written when
+    // the seek was asked for (seekTo()): paused on a recording, Right past
+    // its written part was "held at the end" where the count of that part
+    // came before the seek landed, and Play started it again from 0:00.
     const bool endLanded = landed && m_seekExact && !m_seekPending && m_paused && m_holdAtEnd && m_duration > 0
-                           && !m_durationEstimated && m_seekTarget >= m_duration;
+                           && !m_durationEstimated && m_seekTarget >= m_duration && !m_seekIntoGrowingRaw;
     // Paused on sound alone, mpv's time reads short of an exact seek that
     // landed (see m_seekHeld): the place is the target. One that landed
     // late (no more retries above) is where mpv says.
@@ -4242,6 +4250,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_rawVideoCounted = false;
         m_rawCountedBytes = 0;
         m_rawRecounting = false;
+        m_seekIntoGrowingRaw = false;
         // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
         // as mpv says it is how far it has read (1 s or so at the start).
         // None until its pictures are counted (countFramesIfNeeded()); its

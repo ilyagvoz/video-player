@@ -944,6 +944,7 @@ private:
     qint64 m_rawCountedBytes = 0;     // ... the file's size as they were counted
     bool m_rawRecounting = false;     // ... counted again, as the file grew (rawVideoGrew())
     QString m_rawVideoFormat;         // ... its format, as FFmpeg names it
+    bool m_seekIntoGrowingRaw = false;   // the last seek asked for went past it, in a file grown since (seekTo())
     // A file cut short (countCutShortLength()): the length its header
     // states, which its end is told against (fileIncomplete()); < 0: none.
     double m_cutShortStated = -1;
