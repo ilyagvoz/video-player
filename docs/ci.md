@@ -268,6 +268,17 @@ How the time is kept down, all inside the one job:
   files start compiling at once. Tried and not taken: precompiled Qt
   headers (10 % less compiling, but a 150-200 MB file per group of programs
   in a 200 MB cache) and clang (3 s less than GCC with `-g1`).
+- **`MpvPlayer.h` includes as little as it can.** Half of the runs on
+  16-17 December 2026 compiled 31-47 files again (40-60 s of the job, the
+  cores busy throughout), and those runs had 18-82 s of room against
+  75-139 s for the others. `MpvPlayer.h` reaches 31 of the build's files,
+  the longest tests among them, and it included `MediaLength.h`, whose new
+  length counts (a new kind of file) came in every few changes. What it
+  needs of that header is in `MediaLengthTypes.h` now, so a change to
+  `MediaLength.h` alone compiles 7 files again, not 34 (on 4 cores here
+  15 s, not 33 s). A header that `MpvPlayer.h`, `MainWindow.h` or a test's
+  shared header includes costs the same: keep what changes often out of
+  them.
 - **The shares get even seconds.** A function `tests/shard-seconds.txt`
   times at 0 s counts as 0 when the shares are made, not as the program's
   average: as the average, `tst_seek`'s `measure` gave one share 4 s more

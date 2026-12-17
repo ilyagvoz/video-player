@@ -19,7 +19,7 @@
 
 class QTimer;
 
-#include "player/MediaLength.h"
+#include "player/MediaLengthTypes.h"
 #include "player/PlaybackPolicy.h"
 
 struct mpv_handle;
