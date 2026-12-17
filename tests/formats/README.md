@@ -753,6 +753,13 @@ lists such a file only where its first bytes are the media's
 here that Ubuntu 24.04's FFmpeg makes (all but .qoa) was listed and
 played to its end (by hand, 16 December 2026).
 
+Raw G.722 (.722) is the 722nd part of a split archive's name too, and
+has no header: FFmpeg took 4 MB of random bytes named backup.7z.722 for
+it and played them as 524 s of loud white noise. A folder lists a .722
+only where its bytes, at its start and three places further in, are all
+codes G.722's encoders write (`media::laterBlocksProveMedia()`; tested by
+`tst_playlist` and `app_others_files_folder`); this sample is.
+
 Tried and left out, as they play with a fault on both engines (the
 Windows build's libmpv and Linux's): raw H.261 (.h261), which FFmpeg reads
 at 25 pictures a second whatever the call's rate, so a 15-per-second clip

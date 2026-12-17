@@ -42,6 +42,41 @@ int daudBlockAt(const QByteArray &head, qsizetype offset, unsigned mark)
     return length;
 }
 
+// Raw G.722 at 64 kbit/s (FFmpeg's g722dec.c): a byte for each pair of
+// samples, the high band's 2-bit code in its top bits and the low band's
+// 6-bit code below. The low band's quantizer has 60 levels, and no
+// encoder writes the four codes 0 to 3 (ITU-T G.722's tables; FFmpeg's
+// and spandsp's encoders), whatever the sound: tones, noise, silence or
+// clipping. In random or compressed bytes (a split archive's part) one
+// byte in 16 has them. True if `bytes` has some, and at most one in 256
+// has them: room for a damaged byte or two, none for an archive's.
+bool fitsG722(const QByteArray &bytes)
+{
+    if (bytes.isEmpty())
+        return false;
+    qsizetype unused = 0;
+    for (const char c : bytes) {
+        if ((static_cast<unsigned char>(c) & 0x3f) < 4)
+            ++unused;
+    }
+    return unused * 256 <= bytes.size();
+}
+
+// Text in ASCII through all of `head`: letters, digits, punctuation, tabs
+// and line ends, no byte past 0x7f. Raw G.722 never is: each byte's top
+// two bits are the high band's code, and its silence and steady tones are
+// bytes past 0x7f (F8, FA, FB...), which isPlainText() takes for a code
+// page's letters.
+bool isAsciiText(const QByteArray &head)
+{
+    for (const char c : head) {
+        const unsigned u = static_cast<unsigned char>(c);
+        if (u < 0x09 || (u > 0x0d && u < 0x20) || u > 0x7e)
+            return false;
+    }
+    return !head.isEmpty();
+}
+
 // ISO base media (MP4, MOV, M4A, 3GP): its first box is "ftyp", naming
 // the file's brand. HEIC and AVIF photos are built the same way, and only
 // their brand tells them from a video. QuickTime files from before "ftyp"
@@ -295,7 +330,7 @@ bool isProvedByItsHead(const QString &suffix)
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
-                                        "musx", "pdv", "stx", "way", "sdx", "302"};
+                                        "musx", "pdv", "stx", "way", "sdx", "302", "722"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -481,6 +516,13 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // past the first bytes, laterBlocksProveMedia().
     if (suffix == QLatin1String("302"))
         return daudBlockAt(head, 0, 0) > 0;
+    // Raw G.722 (FFmpeg's g722 reader takes any file by this name): no
+    // header at all, so its codes (fitsG722()), here and further in
+    // (laterBlocksProveMedia()); and no text in ASCII, in which only "@ABC"
+    // make the codes it never writes (not looksLikeOtherAppsHead(): a call
+    // that starts quiet is text to that).
+    if (suffix == QLatin1String("722"))
+        return fitsG722(head) && !isAsciiText(head);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
@@ -495,6 +537,20 @@ bool laterBlocksProveMedia(const QString &suffix, QIODevice &file)
     // download into) has no head of its own: by chance its first size may
     // fit (1 in 18), but not the next ones. The first few blocks, or all
     // of a shorter file, are read: one seek and 4 bytes each.
+    if (suffix == QLatin1String("722")) {
+        // Raw G.722 (.722): its codes (fitsG722()) a quarter, half and
+        // three quarters of the way in too. A split archive's part can
+        // start in a stretch of bytes that fits by chance (a disk image's
+        // FF padding); its compressed or zeroed bytes further in don't.
+        const qint64 size = file.size();
+        for (int quarter = 1; quarter <= 3; ++quarter) {
+            if (!file.seek(size * quarter / 4))
+                return false;
+            if (!fitsG722(file.read(kProvedNameSniffBytes)))
+                return false;
+        }
+        return true;
+    }
     if (suffix != QLatin1String("302"))
         return true;
     const qint64 size = file.size();

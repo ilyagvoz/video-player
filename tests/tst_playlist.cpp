@@ -1874,10 +1874,31 @@ private slots:
         QVERIFY(writeBig("Long edit.pdv", padded(QByteArray("BMDT\x01\0\0\0", 8))));
         QVERIFY(writeBig("streets.sdx", padded(QByteArray::fromHex("53445849000100000000000000000000"))));
         QVERIFY(writeBig("Movie.7z.302", QByteArray::fromHex("8ca08010") + part));
+        // Raw G.722 has no header at all. A real call that starts quiet
+        // (tests/data/tone_quiet_start.722: its silence is bytes past 0x7f
+        // that a code page would read as letters) is kept, and so are the
+        // same from its tone on and a long one, past 16 MB. The 722nd part
+        // of a split archive, as random as the .302's, is left out; so is a
+        // big part whose first bytes are all FA, as G.722's silence is, but
+        // whose bytes further in are zeros, a part the other way round
+        // (random, then FA), and a note in lower case, whose letters make
+        // none of the codes G.722 never writes.
+        QFile tone(QStringLiteral(VP_TEST_DATA_DIR "/tone_quiet_start.722"));
+        QVERIFY(tone.open(QIODevice::ReadOnly));
+        const QByteArray call = tone.readAll();
+        QVERIFY(call.size() == 20000);
+        QVERIFY(write("Quiet call.722", call));
+        QVERIFY(write("call.722", call.mid(8000)));   // a byte is a pair of samples: cut anywhere, it plays
+        QVERIFY(write("Long call.722", call.repeated(17 * 1024 * 1024 / call.size() + 1)));
+        QVERIFY(write("backup.7z.722", part));
+        QVERIFY(writeBig("Movie.mkv.722", QByteArray(media::kProvedNameSniffBytes, '\xfa')));
+        QVERIFY(write("Film.mkv.722", part + QByteArray(40000, '\xfa')));
+        QVERIFY(write("notes.722", "notes for the call: the venue first, then the caterer; agenda for monday\n"));
         const QStringList media = {"! Startup.rso", "01 Song.flac", "asylum.amf", "BGM_MAP.mca", "BGM01.ads", "BGM01.svs",
-                                   "BGM01.vpk", "call.msbc", "capture.sbc",
+                                   "BGM01.vpk", "call.722", "call.msbc", "capture.sbc",
                                    "carl.sf", "CASTLE1.j2b", "csound.sf", "dvb.rec", "game.amf", "intro.pdv", "kick.sdx",
-                                   "LOGO.cpk", "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm", "old.psm", "orpheus.imf",
+                                   "LOGO.cpk", "Long call.722", "message.pvf", "mnemotron.ice", "music.musx", "old.amf", "old.dsm",
+                                   "old.psm", "orpheus.imf", "Quiet call.722",
                                    "Recording.rec", "reel2.302", "SKIN.rsd", "song.adt", "song.dsm", "SONG01.med",
                                    "stamped.rec", "studio.dsm", "tagged.adt", "Track01.wsd", "tune.ams", "tune.dmf", "tune.dtm",
                                    "tune.fc", "tune.ice", "tune.mdl", "tune.mt2", "tune.plm", "tune.psm", "tune.sfx",
@@ -1892,7 +1913,8 @@ private slots:
         for (const char *name : {"WONDERIN.imf", "Hello.ice", "CERT.SF", "framed.msbc", "boot.rso", "Spec.ads", "player.mdl",
                                  "bracket.stp", "Swatches.act", "books.rec", "data.cpk", "cube.amf",
                                  "file_contexts.fc", "pak01_dir.vpk", "r.0.0.mca", "slide.svs", "Prelude in C.musx",
-                                 "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302"}) {
+                                 "Wedding edit.pdv", "Return 2025.stx", "Hike.way", "catalog.sdx", "backup.7z.302",
+                                 "backup.7z.722", "Film.mkv.722", "notes.722"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -1901,11 +1923,11 @@ private slots:
         for (const char *name : {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads", "med",
                                  "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm", "act", "adt",
                                  "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
-                                 "sdx", "302"}) {
+                                 "sdx", "302", "722"}) {
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
             QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
         }
-        for (const char *name : {"st26", "pt36", "qoa", "nist", "722", "dfpwm", "at3", "dtsma", "mod", "mp3", "smk",
+        for (const char *name : {"st26", "pt36", "qoa", "nist", "dfpwm", "at3", "dtsma", "mod", "mp3", "smk",
                                  "thp", "266", "vvc", "h266", "bik", "tak", "ape", "rtm", "fc13", "fc14", "symmod",
                                  "usm", "lvf", "cdxl", "h261", "h263", "svag", "xvag", "genh", "g729", "aptx",
                                  "aptxhd", "ty", "ty+", "flm", "h26l", "tun", "daud", "sfx2", "unic", "gmc",
