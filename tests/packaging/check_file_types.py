@@ -155,6 +155,10 @@ ENGINES_CANT_PLAY = {}
 # D-Cinema sound (.302 .daud), samplers' .sdx and four more trackers (.sfx2
 # .stx .unic .gmc), played to the end under Wine and by Ubuntu 26.04's
 # libmpv.
+# The fourteenth group, on 17 December 2026: MP4 players' films (.mtv), DVB
+# recordings (.pva), Amiga sound (.8svx .svx .iff .16sv),
+# BW64 (.bw64), Psion voice notes (.wve) and MIDI as .smf, played to the end
+# under Wine and by Ubuntu 26.04's libmpv (MIDI by the app's synthesizer).
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -173,6 +177,7 @@ PLAYED_ON_BOTH = set("""
     bik smk thp cpk rec 266 vvc h266 tak ape act adt rtm amf fc fc13 fc14 smod symmod
     usm lvf cdxl pdv h261 h263 svag vpk xvag svs genh musx mca g729 aptx aptxhd
     ty ty+ flm h26l tun way 302 daud sdx sfx2 stx unic gmc
+    mtv pva 8svx svx iff 16sv bw64 wve smf
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

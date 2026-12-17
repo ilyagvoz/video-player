@@ -5,7 +5,7 @@
 
 struct mpv_handle;
 
-/// MIDI music files (.mid, .midi, .kar, .rmi) with sound.
+/// MIDI music files (.mid, .midi, .kar, .rmi, .smf) with sound.
 ///
 /// A MIDI file holds notes, not recorded sound, and mpv (FFmpeg) has no
 /// synthesizer. So the app plays the notes itself: TinySoundFont (MIT,
@@ -33,7 +33,7 @@ constexpr int kTailMs = 1000;
 /// File name of the instrument set the installers carry.
 QString soundFontFileName();
 
-/// True for the file names of MIDI music (.mid, .midi, .kar, .rmi).
+/// True for the file names of MIDI music (.mid, .midi, .kar, .rmi, .smf).
 bool isMidiFileName(const QString &path);
 
 /// Where the instrument set is: $VP_SOUNDFONT if set, else beside the
