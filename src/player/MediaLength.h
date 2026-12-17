@@ -203,8 +203,17 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
 /// OBU's header and skips the rest, asking `goOn` at each.
 std::optional<double> countAv1Obu(const QString &path, const std::function<bool()> &goOn = {});
 
+/// The length of a TiVo recording (.ty, FFmpeg's "ty"), as mpv shows it:
+/// from its first picture's time to its last's, and that picture's own
+/// time (its frame rate from the first sequence header). Reads the record
+/// headers of its first and last chunks of 128 KB (up to 32 at each end,
+/// past part headers), asking `goOn` at each. Nothing if no picture's time
+/// is found, or the times span no time or more than a day.
+std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn = {});
+
 /// The count above that fits mpv's file-format for the file: "mpegvideo"
-/// (countMpegVideo()), "m4v", "h261", "h263" or "obu". Nothing for others.
+/// (countMpegVideo()), "m4v", "h261", "h263", "obu" or "ty" (countTiVo()).
+/// Nothing for others.
 std::optional<double> countRawVideo(const QString &format, const QString &path,
                                     const std::function<bool()> &goOn = {});
 
@@ -223,7 +232,7 @@ bool rawWithNoLength(const QString &format);
 /// True for the sound and films (mpv's file-format) that FFmpeg states no
 /// length for and reads with no index, so that mpv's length is how far it
 /// has read, as in rawWithNoLength()'s streams, but that aren't counted:
-/// raw TrueHD, MLP, aptX, SBC and LOAS; MSF, MUSX, MTV, LVF, PVA, TiVo and
+/// raw TrueHD, MLP, aptX, SBC and LOAS; MSF, MUSX, MTV, LVF, PVA and
 /// FLIC (the list in MediaLength.cpp). The player estimates their length
 /// from the bitrate, and a seek isn't cut to it (MpvPlayer).
 bool lengthIsHowFarRead(const QString &format);

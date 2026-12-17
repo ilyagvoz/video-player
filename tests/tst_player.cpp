@@ -9519,7 +9519,7 @@ private slots:
             QVERIFY2(!medialength::countMpegVideo(media(other)), other);
         QVERIFY(!medialength::countMpegVideo(dir.filePath(QStringLiteral("none.m2v"))));
         // The other raw streams mpv gives no length but how far it has read.
-        for (const char *format : {"m4v", "h261", "h263", "obu"})
+        for (const char *format : {"m4v", "h261", "h263", "obu", "ty"})
             QVERIFY2(medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         for (const char *format : {"mpegvideo", "mjpeg", "h264", "hevc", "mpeg", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2", ""})
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
@@ -9527,9 +9527,10 @@ private slots:
         // not counted but estimated; not Filmstrip (a skip past what is read
         // ended it), nor what has a length of its own.
         for (const char *format : {"truehd", "mlp", "aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva",
-                                   "ty", "flic"})
+                                   "flic"})
             QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
-        for (const char *format : {"filmstrip", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", ""})
+        // (TiVo's .ty is counted now: countTiVo(), tiVoSkipsLand.)
+        for (const char *format : {"filmstrip", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", "ty", ""})
             QVERIFY2(!medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
     }
 
@@ -10104,6 +10105,240 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.shownPosition() - 3) < 0.15, qPrintable(QString::number(player.shownPosition())));
         QCOMPARE(ended.count(), 0);
+    }
+
+    // A TiVo recording (.ty) as a Series 2 stand-alone box writes one, as
+    // FFmpeg's reader reads it (libavformat/ty.c; tests/formats/
+    // offered_clips.py, wrap_ty()): 128 KB chunks, the first a part header;
+    // each other holds its record count, 16 bytes for each record (its
+    // size, its kind, its type: E0 video, C0 sound), then the records'
+    // data. Each picture of mpeg2_160x90_1s.m2v, joined `seconds` times
+    // over, in a PES packet of its own (kind 0B for one that starts a
+    // group, 0D for another), 25 a second from 1 s on; and a silent MPEG
+    // Layer II frame (48 kHz, 192 kbit/s, stereo) every 24 ms. Empty if it
+    // can't be written.
+    static QString writeTiVo(const QString &path, int seconds)
+    {
+        const QByteArray second = picture("mpeg2_160x90_1s.m2v");
+        // The pictures, each with the sequence and group headers before it.
+        QList<QByteArray> pictures;
+        {
+            QList<qsizetype> starts;
+            int last = -1;
+            for (qsizetype i = second.indexOf(QByteArray("\0\0\1", 3)); i >= 0 && i + 3 < second.size();
+                 i = second.indexOf(QByteArray("\0\0\1", 3), i + 3)) {
+                const int code = quint8(second.at(i + 3));
+                if ((code == 0xB3 || code == 0xB8 || code == 0x00) && (last < 0 || (last >= 0x01 && last <= 0xAF)))
+                    starts.append(i);
+                last = code;
+            }
+            for (qsizetype n = 0; n < starts.size(); ++n)
+                pictures.append(second.mid(starts[n], (n + 1 < starts.size() ? starts[n + 1] : second.size()) - starts[n]));
+        }
+        if (pictures.size() != 25)
+            return {};
+        const auto pts = [](qint64 t) {
+            QByteArray b(5, '\0');
+            b[0] = char(0x21 | ((t >> 29) & 0x0E));
+            b[1] = char((t >> 22) & 0xFF);
+            b[2] = char(((t >> 14) & 0xFE) | 1);
+            b[3] = char((t >> 7) & 0xFF);
+            b[4] = char(((t << 1) & 0xFE) | 1);
+            return b;
+        };
+        QByteArray silence(576, '\0');   // a Layer II frame whose bands have no bits: silence
+        silence[0] = char(0xFF);
+        silence[1] = char(0xFD);         // MPEG-1 Layer II, no CRC
+        silence[2] = char(0xA4);         // 192 kbit/s, 48 kHz
+        silence[3] = char(0x04);         // stereo, original
+        struct Record {
+            qint64 time;
+            int kind, type;
+            QByteArray data;
+        };
+        QList<Record> records;
+        const qint64 base = 90000;
+        for (int i = 0; i < 25 * seconds; ++i) {
+            const QByteArray &pic = pictures.at(i % 25);
+            const qint64 t = base + qint64(i) * 3600;
+            const QByteArray head = QByteArray("\0\0\1\xe0\0\0\x81\x80\x07", 9) + pts(t) + QByteArray("\xff\xff", 2);
+            const int code = quint8(pic.at(3));
+            records.append({t, code == 0xB3 || code == 0xB8 ? 0x0B : 0x0D, 0xE0, head + pic});
+        }
+        for (qint64 j = 0; j * 1152 < qint64(seconds) * 48000; ++j) {
+            const qint64 t = base + j * 1152 * 90000 / 48000;
+            QByteArray head = QByteArray("\0\0\1\xc0", 4);
+            head += char((silence.size() + 10) >> 8);
+            head += char((silence.size() + 10) & 0xFF);
+            head += QByteArray("\x81\x80\x07", 3) + pts(t) + QByteArray("\xff\xff", 2);
+            records.append({t, 0x03, 0xC0, head + silence});
+        }
+        std::stable_sort(records.begin(), records.end(), [](const Record &a, const Record &b) {
+            return a.time != b.time ? a.time < b.time : (a.type == 0xC0) < (b.type == 0xC0);
+        });
+        constexpr qsizetype kChunk = 128 * 1024;
+        QByteArray file(kChunk, '\0');
+        qToBigEndian<quint32>(0xF5467ABD, file.data());
+        qToBigEndian<quint32>(2, file.data() + 4);
+        qToBigEndian<quint32>(quint32(kChunk), file.data() + 8);
+        QList<Record> now;
+        qsizetype bytes = 4;
+        const auto close = [&] {
+            QByteArray chunk(1, char(now.size()));
+            chunk += QByteArray(3, '\0');
+            for (const Record &r : std::as_const(now)) {
+                const qsizetype size = r.data.size();
+                chunk += char((size >> 12) & 0x7F);
+                chunk += char((size >> 4) & 0xFF);
+                chunk += char(((size & 0x0F) << 4) | r.kind);
+                chunk += char(r.type);
+                chunk += QByteArray(12, '\0');
+            }
+            for (const Record &r : std::as_const(now))
+                chunk += r.data;
+            chunk += QByteArray(kChunk - chunk.size(), '\0');
+            file += chunk;
+            now.clear();
+            bytes = 4;
+        };
+        for (const Record &r : std::as_const(records)) {
+            if (!now.isEmpty() && (now.size() == 200 || bytes + 16 + r.data.size() > kChunk))
+                close();
+            now.append(r);
+            bytes += 16 + r.data.size();
+        }
+        close();
+        return writeFile(path, file) ? path : QString();
+    }
+
+    // A TiVo recording: FFmpeg's reader has no seek and keeps no index, so
+    // mpv reached only what it had read ahead. Right just after a 24 s
+    // recording opened landed at its start; one near its end ended it with
+    // 0:00 shown; one after the end, to 22.5 s, landed at 7.5 s (mpv 0.41
+    // with FFmpeg 8.0.1, and 0.37 with 6.1, 17 December 2026). Read
+    // straight through and held whole (LocalStreams.h, isTiVoRecording()),
+    // each skip lands; FFmpeg's look at its first chunks goes back to its
+    // start (Route::streamBuffer: mpv's own length was 22.8 s without, the
+    // first chunks lost); and its length is read from its chunks
+    // (medialength::countTiVo()), where the estimate from its bitrate
+    // showed 27 s.
+    void tiVoSkipsLand()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = writeTiVo(dir.filePath(QStringLiteral("show.ty")), 24);
+        QVERIFY(!path.isEmpty());
+        QVERIFY(localstreams::isTiVoRecording(path));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(path));
+        QVERIFY(route.readWhole);
+        QVERIFY(route.holdAll);
+        QCOMPARE(route.streamBuffer, QByteArray(localstreams::kTiVoStreamBuffer));
+        // From its first picture's time (1 s) to its last's (24.96 s), and
+        // that picture's own 40 ms.
+        const std::optional<double> counted = medialength::countTiVo(path);
+        QVERIFY(counted);
+        QVERIFY2(std::abs(*counted - 24.0) < 0.001, qPrintable(QString::number(*counted)));
+        QVERIFY(!medialength::countTiVo(path, [] { return false; }));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setHoldAtEnd(true);   // as the window has it: the end shows at the end
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy held(&player, &MpvPlayer::reachedEnd);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.05, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        // Right just after it opens: 5 s on, not back at the start.
+        const double from = player.shownPosition();
+        player.seekRelative(5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - (from + 5)) < 0.15,
+                 qPrintable(QStringLiteral("from %1 s: at %2 s").arg(from).arg(player.shownPosition())));
+        QCOMPARE(ended.count(), 0);
+        // Its length, counted; and mpv's own, read whole, from its start.
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 24.0) < 0.001,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
+        const double mpvLength = player.getMpvProperty(QStringLiteral("duration")).toDouble();
+        QVERIFY2(std::abs(mpvLength - 24.0) < 0.05, qPrintable(QString::number(mpvLength)));
+        // Back, and on again.
+        player.seekTo(12, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 12) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        player.seekRelative(-5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 7) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        // Right near the end ends it, at its end.
+        player.seekTo(21.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.seekRelative(5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(held.count() > 0, kTimeoutMs);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.shownPosition() - 24.0) < 0.1,
+                                  qPrintable(QString::number(player.shownPosition())), kTimeoutMs);
+        // And a seek after the end lands where it is asked to.
+        player.seekTo(22.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 22.5) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        const double mpvAt = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(mpvAt - 22.5) < 0.15, qPrintable(QString::number(mpvAt)));
+        QCOMPARE(ended.count(), 0);
+        player.stop();
+    }
+
+    // A TiVo recording longer than mpv holds of it (here made to hold
+    // little: setTiVoHoldForTests()): mpv seeks only among what it holds,
+    // the length counted all the same. A seek past that, and one back to
+    // its start once mpv has let go of it, weren't made ("Cannot seek in
+    // this stream": a click at 90% of a 12-minute recording's bar, 7 s in);
+    // now each steps on to the place, or opens it again from its start, out
+    // of sight (MpvPlayer::startReach()).
+    void aLongTiVoRecordingReachesWhatMpvDoesntHold()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = writeTiVo(dir.filePath(QStringLiteral("long.ty")), 120);
+        QVERIFY(!path.isEmpty());
+        localstreams::setTiVoHoldForTests("1MiB", "512KiB");
+        const auto holdBack = qScopeGuard([] { localstreams::setTiVoHoldForTests({}, {}); });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && std::abs(player.duration() - 120.0) < 0.001, kTimeoutMs);
+        const auto heldTo = [&] {
+            return player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                .toMap()
+                .value(QStringLiteral("cache-end"))
+                .toDouble();
+        };
+        // mpv holds no more than the first part of it.
+        QTRY_VERIFY_WITH_TIMEOUT(heldTo() > 5, kTimeoutMs);
+        QTest::qWait(300);
+        QVERIFY2(heldTo() < 90, qPrintable(QString::number(heldTo())));
+        const auto seekTo = [&](double target) {
+            player.seekTo(target, /*exact=*/true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+            const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            QVERIFY2(std::abs(at - target) < 0.2 && std::abs(player.shownPosition() - target) < 0.2,
+                     qPrintable(QStringLiteral("to %1 s: mpv at %2 s, shown %3 s").arg(target).arg(at).arg(player.shownPosition())));
+        };
+        seekTo(100);
+        seekTo(3);
+        seekTo(110);
+        QCOMPARE(ended.count(), 0);
+        player.stop();
     }
 
     // Adobe's Filmstrip (.flm: raw RGBA pictures, then a 36-byte footer)

@@ -82,6 +82,11 @@ struct Route {
     /// those. Olympus dictation holds less (kDictationHoldBytes).
     QByteArray holdBytes;
     QByteArray holdBackBytes;
+    /// mpv's stream-buffer-size for it, in mpv's words ("1MiB"); empty:
+    /// mpv's own (128 KiB). mpv's stream that can't seek goes back only
+    /// within half of it: a TiVo recording's reader goes back 384 KB
+    /// (isTiVoRecording(), kTiVoStreamBuffer).
+    QByteArray streamBuffer;
     /// IAMF surround sound: its sub-streams' channels, joined back into
     /// one sound as the file's tracks are chosen (IamfMix.h; OnLoad, mpv's
     /// "on_preloaded" hook). Looked for only where mpv shows the sound split
@@ -136,6 +141,11 @@ void setDahuaWholeForTests(qint64 bytes);
 /// kDictationHoldBytes and kDictationHoldBackBytes, so that a short
 /// recording is longer than what mpv holds of it; empty puts those back.
 void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back);
+
+/// For tests: what a TiVo recording is held with (isTiVoRecording()), in
+/// place of kHoldAllBytes and kHoldAllBackBytes, so that a short recording
+/// is longer than what mpv holds of it; empty puts those back.
+void setTiVoHoldForTests(const QByteArray &ahead, const QByteArray &back);
 
 /// Whether `path` is named as a raw IAMF file (.iamf: Immersive Audio Model
 /// and Formats, the sound of AV1 streaming, outside an MP4). FFmpeg reads
@@ -345,6 +355,29 @@ bool isUnindexedFilmFileName(const QString &path);
 /// skip elsewhere steps on to it, or opens the film again from its start,
 /// out of sight (MpvPlayer::startReach()). Reads the file's first bytes.
 bool isUnindexedFilm(const QString &path);
+
+/// Whether `path` is named as a TiVo recording (.ty, or .ty+ for one
+/// copied off the box in parts).
+bool isTiVoFileName(const QString &path);
+
+/// Whether the file at `path` is a TiVo recording, as FFmpeg's reader
+/// tells one (ty.c): a part header at its start. FFmpeg's reader has no
+/// seek and keeps no index, so FFmpeg can't find a place in it at all: mpv
+/// reached only what it had read ahead, and a 5 s skip just after a 24 s
+/// recording opened landed at its start, one near its end ended it with
+/// 0:00 shown, and one after the end to 22.5 s landed at 7.5 s (mpv 0.41
+/// with FFmpeg 8.0.1, and 0.37 with 6.1, 17 December 2026). Read straight
+/// through, held whole, like isUnindexedFilm()'s films, every skip lands;
+/// with a stream buffer of kTiVoStreamBuffer, so that FFmpeg's look at its
+/// first chunks can go back to its start (Route::streamBuffer). Its length
+/// is read from its first and last chunks (medialength::countTiVo()).
+/// Reads the file's first 12 bytes.
+bool isTiVoRecording(const QString &path);
+
+/// mpv's stream buffer for a TiVo recording: mpv keeps half of it of what
+/// was read for a seek back, 512 KB, more than the 3 chunks of 128 KB that
+/// FFmpeg's reader looks at before it goes back to the start.
+constexpr char kTiVoStreamBuffer[] = "1MiB";
 
 /// Whether `path` is named as a Dahua security camera's export (.dav).
 bool isDahuaExportFileName(const QString &path);

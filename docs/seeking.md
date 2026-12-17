@@ -431,8 +431,16 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   growing as playback passes it), and seeks aren't cut to it
   (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA, TiVo's .ty and Autodesk's FLIC (`tst_player`
-  `rawTrueHdSkipsPastWhatIsRead`). AMV films (cheap MP4 players') showed the
+  PVA and Autodesk's FLIC (`tst_player`
+  `rawTrueHdSkipsPastWhatIsRead`). TiVo's recordings (.ty, .ty+) can't be
+  seeked in by FFmpeg at all (its reader has no seek and keeps no index):
+  mpv reached only what it had read ahead, so Right just after one opened
+  landed at its start, Right near its end ended it with 0:00 shown, and a
+  seek after its end went to 7.5 s of 22.5. They are read straight through
+  and held whole, as the unindexed films below, with a 1 MiB stream buffer
+  so that FFmpeg's look at their first chunks can go back to the start;
+  their length is read from their first and last chunks' picture times
+  (`medialength::countTiVo`; `tst_player` `tiVoSkipsLand`). AMV films (cheap MP4 players') showed the
   same; their frames are counted, as an AVI's are. Not yet Adobe's
   Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
   as a skip past that ended it.
