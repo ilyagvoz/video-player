@@ -28,9 +28,11 @@ in the dialog's file-type list.
   the other videos of its folder join the list: it plays first, then the
   smaller ones. A big folder (thousands of files, or a slow network
   drive) is read in the background, and plays once all of it is read. Add
-  files while something plays and they are sorted in (files of one size by
-  name: "Ep 1" before "Ep 2" and "Ep 10"); files dropped on a
-  row of the playlist stay where you drop them. The
+  files while something plays and they are sorted in among the files still
+  to come, never above what plays (files of one size by name: "Ep 1" before
+  "Ep 2" and "Ep 10"); files already in the list aren't listed twice; files
+  dropped on a row of the playlist, and rows you drag, stay where you put
+  them. The
   playlist panel (**P**) shows each file with its size, and what is playing; double-click to jump, drag to
   reorder, **Delete** (or right-click the file > **Remove from Playlist**) to remove. A file that can't be played stays in the
   list, dimmed with a warning mark; hold the pointer over it to see why.

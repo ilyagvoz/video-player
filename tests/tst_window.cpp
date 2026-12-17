@@ -1816,9 +1816,11 @@ private slots:
     }
 
     // "Add to playlist" says where dropped files go. In size order (the
-    // app's own), a file bigger than the one playing goes in above it, so
-    // the half must not promise "Plays after the rest"; with the list in
-    // the order things were added, that is what happens, and it says so.
+    // app's own), a file goes in by size among the files still to come,
+    // after the one playing (never above it, where Next would not reach
+    // it: the walk of 17 December), so the half must not promise "Plays
+    // after the rest"; with the list in the order things were added, that
+    // is what happens, and it says so.
     void addToPlaylistSaysWhereFilesGo()
     {
         MpvPlayer *player = m_window->player();
@@ -1848,8 +1850,8 @@ private slots:
         QVERIFY2(sorted.contains(QLatin1String("size"), Qt::CaseInsensitive), qPrintable(sorted));
         drop(m_window.get(), {data("seek_longgop.mp4")}, Qt::NoModifier, right);
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
-                                  QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}), 10000);
-        QCOMPARE(m_window->playlist()->currentIndex(), 2);   // it went in above the one playing
+                                  QStringList({"clip_30s.mp4", "clip_160x90.mp4", "seek_longgop.mp4"}), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);   // it went in after the one playing, though bigger
 
         // In the order things were added: after the rest, as it says.
         m_window->setBiggestFirst(false);
@@ -1857,7 +1859,7 @@ private slots:
         QCOMPARE(after, QStringLiteral("Plays after the rest"));
         drop(m_window.get(), {data("noindex.avi")}, Qt::NoModifier, right);
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
-                                  QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4", "noindex.avi"}),
+                                  QStringList({"clip_30s.mp4", "clip_160x90.mp4", "seek_longgop.mp4", "noindex.avi"}),
                                   10000);
         player->stop();
     }
@@ -1989,10 +1991,11 @@ private slots:
         QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QVERIFY2(!madeCurrent.contains(QStringLiteral("d new.mp4")), qPrintable(madeCurrent.join(QLatin1String(", "))));
 
-        // A new file bigger than all: it joins once and plays.
+        // A new file bigger than all: it joins once and plays, right after
+        // the one that played (never above the files played already).
         QVERIFY(make("e huge.mp4", 5 << 20));
         dropFolderNow();
-        list.prepend(QStringLiteral("e huge.mp4"));
+        list.insert(1, QStringLiteral("e huge.mp4"));
         QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("e huge.mp4"), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), list, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
@@ -3224,11 +3227,11 @@ private slots:
         m_window->addFiles({data("seek_longgop.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 3, 10000);
         QCOMPARE(names(m_window->playlist()),
-                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+                 QStringList({"clip_30s.mp4", "seek_longgop.mp4", "clip_160x90.mp4"}));
         QVERIFY(menu->isVisible());
         menuAction(menu, "PlaylistRowRemove")->trigger();
         menu->close();
-        QTRY_COMPARE(names(m_window->playlist()), QStringList({"seek_longgop.mp4", "clip_30s.mp4"}));
+        QTRY_COMPARE(names(m_window->playlist()), QStringList({"clip_30s.mp4", "seek_longgop.mp4"}));
 
         // Play, after a file sorted in above the clicked one.
         m_window->addFiles({data("clip_160x90.mp4")});
@@ -3239,7 +3242,7 @@ private slots:
         m_window->addFiles({data("chirp_30s.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 4, 10000);
         QCOMPARE(names(m_window->playlist()),
-                 QStringList({"seek_longgop.mp4", "clip_30s.mp4", "chirp_30s.mp4", "clip_160x90.mp4"}));
+                 QStringList({"clip_30s.mp4", "seek_longgop.mp4", "chirp_30s.mp4", "clip_160x90.mp4"}));
         QCOMPARE(m_window->playlist()->currentIndex(), playing);
         menuAction(menu, "PlaylistRowPlay")->trigger();
         menu->close();
@@ -3250,7 +3253,7 @@ private slots:
         QVERIFY(menu);
         m_window->playlist()->remove({2});
         const QStringList left = names(m_window->playlist());
-        QCOMPARE(left, QStringList({"seek_longgop.mp4", "clip_30s.mp4", "clip_160x90.mp4"}));
+        QCOMPARE(left, QStringList({"clip_30s.mp4", "seek_longgop.mp4", "clip_160x90.mp4"}));
         const int current = m_window->playlist()->currentIndex();
         menuAction(menu, "PlaylistRowRemove")->trigger();
         menuAction(menu, "PlaylistRowPlay")->trigger();
@@ -3993,11 +3996,11 @@ private slots:
     void addedMessageKeepsItsWordsInANarrowBar()
     {
         // About 1200 px wide with the playlist open: the bar has room for
-        // the message beside all its controls, but not for the whole name,
-        // which is shortened in the middle while "Added ... to the playlist"
-        // stays whole. Narrower (1000 px), the controls still stay where
-        // they are, and the message is cut in the room they leave, its
-        // start still reading; the tooltip has it all.
+        // the message beside all its controls, but not for the whole name:
+        // it reads in its short form, "Added <name>", the name shortened in
+        // the middle so its end shows. Narrower (1000 px), the volume slider
+        // makes way for it, the time and the buttons stay, and it still
+        // reads; the tooltip has it all.
         const QuickerMessages quicker;
         const QString longName = QStringLiteral("A rather long episode name - Season 1 Episode 10 (Director's cut).mp4");
         const QString longPath = m_dir.path() + QLatin1Char('/') + longName;
@@ -4017,31 +4020,33 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         QString shown = bar->shownMessage();
         qInfo("Message in a %d px label: \"%s\"", label->contentsRect().width(), qPrintable(shown));
-        QVERIFY2(shown.startsWith(QStringLiteral("Added ")), qPrintable(shown));
-        QVERIFY2(shown.endsWith(QStringLiteral(" to the playlist")), qPrintable(shown));
+        QVERIFY2(shown.startsWith(QStringLiteral("Added A ")), qPrintable(shown));
+        QVERIFY2(shown.endsWith(QStringLiteral("cut).mp4")), qPrintable(shown));
         QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(), qPrintable(shown));
         QCOMPARE(label->toolTip(), bar->message());   // the whole of it
-        // Here it was too long to show whole: the name was shortened, and
-        // some of it is still there.
+        // Here it was too long to show whole: the name was shortened.
         QVERIFY2(shown.contains(QChar(0x2026)), qPrintable(shown));
-        QVERIFY2(shown.contains(QStringLiteral("Added A ")), qPrintable(shown));
         // Nothing made way for it.
         const QStringList controls = {"VolumeSlider", "TimeLabel", "FitButton", "PlaylistButton", "FullscreenButton", "PlayPauseButton"};
         for (const QString &name : controls)
             QVERIFY2(m_window->findChild<QWidget *>(name)->isVisible(), qPrintable(name));
 
-        // Narrower: the controls stay, the message is cut.
+        // Narrower: the slider makes way, the other controls stay, and the
+        // message reads in the room.
         m_window->resize(1000, 600);
         QTRY_COMPARE(m_window->width(), 1000);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-        QTRY_VERIFY(label->contentsRect().width() < 200);
+        QTRY_VERIFY(!m_window->findChild<QWidget *>(QStringLiteral("VolumeSlider"))->isVisible());
         shown = bar->shownMessage();
         qInfo("At 1000 px, in a %d px label: \"%s\"", label->contentsRect().width(), qPrintable(shown));
-        QVERIFY2(shown.startsWith(QStringLiteral("Added A")), qPrintable(shown));
+        QVERIFY2(shown.startsWith(QStringLiteral("Added A ")), qPrintable(shown));
+        QVERIFY2(shown.endsWith(QStringLiteral(".mp4")), qPrintable(shown));
         QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(), qPrintable(shown));
         QCOMPARE(label->toolTip(), bar->message());
-        for (const QString &name : controls)
-            QVERIFY2(m_window->findChild<QWidget *>(name)->isVisible(), qPrintable(name));
+        for (const QString &name : controls) {
+            if (name != QLatin1String("VolumeSlider"))
+                QVERIFY2(m_window->findChild<QWidget *>(name)->isVisible(), qPrintable(name));
+        }
         auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
         QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), uitiming::ms(ControlBar::kMessageMs) + 1000);
         QVERIFY(time->isVisibleTo(bar));
@@ -4114,19 +4119,32 @@ private slots:
         unmoved("unmuting");
         QVERIFY(!QTest::currentTestFailed());
 
-        // A long message is shortened in the room left (how much of it
-        // reads depends on the system's font), and the time stays.
+        // A long message: the volume slider makes way for it, so more of it
+        // reads (the walk of 17 December: "Added So…" beside the slider said
+        // nothing); the time and the buttons stay, and the slider comes
+        // back once it has gone. Shortened in the room left (how much of it
+        // reads depends on the system's font).
         const QString cantPlay = QStringLiteral("Can't play i_broken.mp4: it is not a video or audio file");
         bar->showMessage(cantPlay, ControlBar::kMessageMs, QStringLiteral("i_broken.mp4"));
-        unmoved("a long message");
-        QVERIFY(!QTest::currentTestFailed());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QVERIFY(!slider->isVisible());
+        for (const QString &name : names) {
+            auto *w = bar->findChild<QWidget *>(name);
+            if (w == slider)
+                continue;
+            QVERIFY2(w->isVisible(), qPrintable(name + QStringLiteral(" hidden for a long message")));
+            if (w != time)   // the time takes the slider's place
+                QVERIFY2(w->geometry() == where.value(name), qPrintable(name + QStringLiteral(" moved")));
+        }
         auto *label = bar->findChild<QLabel *>(QStringLiteral("MessageLabel"));
         const QString cut = bar->shownMessage();
         qInfo("A long message: \"%s\"", qPrintable(cut));
         QVERIFY2(label->fontMetrics().horizontalAdvance(cut) <= label->contentsRect().width(), qPrintable(cut));
-        QVERIFY2(cantPlay.startsWith(QString(cut).remove(QChar(0x2026))), qPrintable(cut));
+        QVERIFY2(cut.startsWith(QStringLiteral("Can't play i_")), qPrintable(cut));
         QCOMPARE(label->toolTip(), cantPlay);
         bar->showMessage(QString(), 0);
+        unmoved("the long message's end");
+        QVERIFY(!QTest::currentTestFailed());
 
         // Wide, as before: the whole of "Volume 65 %", and nothing moves.
         m_window->setPlaylistVisible(false);
@@ -4228,10 +4246,11 @@ private slots:
         QTest::qWait(200);   // nothing more comes
         QCOMPARE(names(m_window->playlist()), list);
 
-        // The folder, with a new file bigger than all: it joins once, and plays.
+        // The folder, with a new file bigger than all: it joins once, after
+        // the files played, and plays.
         QVERIFY(make("c huge.mp4", 2 << 20));
         dropAtTheEnd({dir.path()});
-        list.prepend(QStringLiteral("c huge.mp4"));
+        list.append(QStringLiteral("c huge.mp4"));
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), list, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->fileAt(m_window->playlist()->currentIndex()),
@@ -4245,7 +4264,7 @@ private slots:
         // mpv has opened it (MPV_EVENT_FILE_LOADED): wait for the name, as
         // the first drop does, or a busy computer reads the one before.
         dropAtTheEnd({dir.path()});
-        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 0, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(playing() == QLatin1String("c huge.mp4") && !player->isAtEnd(), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QTest::qWait(200);
@@ -6207,11 +6226,14 @@ private slots:
         m_window->openFromOutside({dir.filePath("b big.mp4")}, FolderScan::Order::AsGiven);
         QTRY_COMPARE_WITH_TIMEOUT(playing(), sorted.at(0), 10000);
 
-        // Added while one plays: sorted in, and the same one plays on.
+        // Added while one plays: sorted in among the files still to come
+        // (bigger than the one playing, so first of them), and the same one
+        // plays on.
         QVERIFY(make("d huge.mp4", 5 << 20));
         m_window->addFiles({dir.filePath("d huge.mp4")});
-        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), QStringList{"d huge.mp4"} + sorted, 10000);
-        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
+                                  QStringList({"b big.mp4", "d huge.mp4", "c middle.mp4", "a small.mp4"}), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QCOMPARE(playing(), sorted.at(0));
         m_window->player()->stop();   // lets go of the file, so the folder can be deleted
 
@@ -6259,16 +6281,17 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), bySize[0], 10000);
 
         // Two more while the biggest plays: one bigger still, sorted in
-        // first, and one of the small size, which takes its place among
-        // those of its size by name ("Ep 1" before "Ep 2", not after
+        // first of the files still to come (after the one playing: Next
+        // reaches it), and one of the small size, which takes its place
+        // among those of its size by name ("Ep 1" before "Ep 2", not after
         // "Ep 10"); the one playing goes on.
         QVERIFY(make("Director's cut.mp4", 4 << 20) && make("Ep 1.mp4", 0));
         drop(m_window.get(), {dir.filePath("Ep 1.mp4"), dir.filePath("Director's cut.mp4")});
-        const QStringList all = QStringList{"Director's cut.mp4"} + bySize + sameSize.mid(0, 3)
+        const QStringList all = QStringList{bySize[0], "Director's cut.mp4"} + bySize.mid(1) + sameSize.mid(0, 3)
                                 + QStringList{"Ep 1.mp4"} + sameSize.mid(3);
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), all, 10000);
         QCOMPARE(QFileInfo(m_window->player()->currentFile()).fileName(), bySize[0]);
-        QCOMPARE(m_window->playlist()->currentIndex(), 1);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
 
         // The same files picked together in the Open dialog (which hands
         // them over in an order of its own): a new list in the same order.
@@ -6280,12 +6303,13 @@ private slots:
     }
 
     // As the app starts it (useAppDefaults()): files dropped on a list while
-    // one of it plays take their place among the files of their size by
-    // name ("Ep 1" before "Ep 2", not after "Ep 10"), as they would had the
-    // folder been opened with them. The one playing plays on, with no new
-    // start and no jump, and the next one is still the one after it by
-    // name. So too for files handed over from outside (a file manager, the
-    // shortcut, a command line), which play at once.
+    // one of it plays take their place among the files still to come, by
+    // size, and among those of their size by name ("Ep 4" after "Ep 3",
+    // not after "Ep 10"). Nothing goes above the one playing (the walk of
+    // 17 December: Next never reached a bigger file put there), which
+    // plays on, with no new start and no jump. So too for files handed
+    // over from outside (a file manager, the shortcut, a command line),
+    // which play at once.
     void droppedFilesTakeTheirPlaceByName()
     {
         QTemporaryDir dir;
@@ -6322,39 +6346,40 @@ private slots:
         QVERIFY(make("Cut.mp4", 4 << 20) && make("Ep 1.mp4", 0) && make("Ep 11.mp4", 0) && make("Ep 4.mp4", 0));
         drop(m_window.get(), {dir.filePath("Ep 11.mp4"), dir.filePath("Ep 1.mp4"), dir.filePath("Cut.mp4"),
                               dir.filePath("Ep 4.mp4")});
-        const QStringList all = {"Cut.mp4",  "Movie.mp4", "3 Bonus.mp4", "Ep 1.mp4", "Ep 2.mp4",
-                                 "Ep 3.mp4", "Ep 4.mp4",  "Ep 10.mp4",   "Ep 11.mp4"};
+        const QStringList all = {"Movie.mp4", "3 Bonus.mp4", "Ep 2.mp4", "Cut.mp4",  "Ep 1.mp4",
+                                 "Ep 3.mp4",  "Ep 4.mp4",    "Ep 10.mp4", "Ep 11.mp4"};
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), all, 10000);
         QCOMPARE(playing(), QStringLiteral("Ep 2.mp4"));
-        QCOMPARE(m_window->playlist()->currentIndex(), 4);
+        QCOMPARE(m_window->playlist()->currentIndex(), 2);
         QTest::qWait(LoadsSince::kQuietMs);
         QCOMPARE(loads.count(dir.filePath("Ep 2.mp4")), 0);   // not started again
         QVERIFY2(std::abs(player->position() - 10) < 0.5, qPrintable(QString::number(player->position())));
-        // Next: "Ep 3", the one after it by name.
+        // Next: "Cut", the biggest of those to come.
         QTest::keyClick(m_window.get(), Qt::Key_Down);
-        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 3.mp4"), 10000);
-        QCOMPARE(m_window->playlist()->currentIndex(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Cut.mp4"), 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 3);
 
-        // Handed over from outside while it plays: the first plays now, and
-        // both take their place by name.
+        // Handed over from outside while it plays: the first plays now,
+        // right after it, and the other takes its place by name among those
+        // to come.
         QVERIFY(make("Ep 5.mp4", 0) && make("Ep 12.mp4", 0));
         m_window->openFromOutside({dir.filePath("Ep 12.mp4"), dir.filePath("Ep 5.mp4")}, FolderScan::Order::AsDrop);
         QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Ep 5.mp4"), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
-                                  QStringList({"Cut.mp4", "Movie.mp4", "3 Bonus.mp4", "Ep 1.mp4", "Ep 2.mp4",
-                                               "Ep 3.mp4", "Ep 4.mp4", "Ep 5.mp4", "Ep 10.mp4", "Ep 11.mp4",
+                                  QStringList({"Movie.mp4", "3 Bonus.mp4", "Ep 2.mp4", "Cut.mp4", "Ep 5.mp4",
+                                               "Ep 1.mp4", "Ep 3.mp4", "Ep 4.mp4", "Ep 10.mp4", "Ep 11.mp4",
                                                "Ep 12.mp4"}),
                                   10000);
-        QCOMPARE(m_window->playlist()->currentIndex(), 7);
+        QCOMPARE(m_window->playlist()->currentIndex(), 4);
         player->stop();   // lets go of the file, so the folder can be deleted
         m_window.reset();
     }
 
     // As the app starts it (useAppDefaults()): a folder dropped while one
     // plays is read by the folder reader, not handed over as files. Its
-    // files of the playing size take their place among them by folder and
-    // name, as if both folders had been opened together: "Season 1" goes
-    // before "Season 2", which plays on.
+    // files of the playing size take their place among those still to
+    // come by folder and name: "Season 1" goes before the rest of "Season
+    // 2", after its first file, which plays on.
     void droppedFolderTakesItsPlaceByName()
     {
         QTemporaryDir dir;
@@ -6378,10 +6403,10 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(player->currentFile(), dir.filePath("Season 2/Ep 1.mp4"), 10000);
         drop(m_window.get(), {dir.filePath("Season 1")});
         QTRY_COMPARE_WITH_TIMEOUT(listed(),
-                                  QStringList({"Season 1/Ep 1.mp4", "Season 1/Ep 2.mp4", "Season 2/Ep 1.mp4",
+                                  QStringList({"Season 2/Ep 1.mp4", "Season 1/Ep 1.mp4", "Season 1/Ep 2.mp4",
                                                "Season 2/Ep 2.mp4", "Season 2/Ep 10.mp4"}),
                                   10000);
-        QCOMPARE(m_window->playlist()->currentIndex(), 2);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
         QCOMPARE(player->currentFile(), dir.filePath("Season 2/Ep 1.mp4"));
         player->stop();   // lets go of the file, so the folder can be deleted
         m_window.reset();
@@ -6389,7 +6414,7 @@ private slots:
 
     // As the app starts it: a file dropped on a row of the playlist panel
     // stays where it was dropped, also when files dropped on the window
-    // later are sorted in by name around it.
+    // later are sorted in by name among those still to come.
     void fileDroppedOnARowStaysThere()
     {
         QTemporaryDir dir;
@@ -6418,8 +6443,281 @@ private slots:
                                   10000);
         drop(m_window.get(), {dir.filePath("Ep 1.mp4")});
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()),
-                                  QStringList({"Ep 1.mp4", "Ep 11.mp4", "Ep 2.mp4", "Ep 10.mp4"}), 10000);
+                                  QStringList({"Ep 11.mp4", "Ep 2.mp4", "Ep 1.mp4", "Ep 10.mp4"}), 10000);
         m_window->player()->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
+    // The playlist walk of 17 December (the app as shipped, a folder of
+    // seven files, biggest first): a file added while one plays that is
+    // bigger than it goes in among the files still to come, after the one
+    // playing, never above it: Next to the end plays it. Before, it went
+    // above the playing file, and Next never reached it.
+    void fileAddedWhilePlayingIsNotSkipped()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const QString &name, qint64 extra) {
+            const QString path = dir.filePath(name);
+            if (!QFile::copy(data("clip_160x90.mp4"), path))
+                return false;
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);   // zeros at the end do no harm
+        };
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("Holiday")) && QDir(dir.path()).mkpath(QStringLiteral("Concert")));
+        const QStringList folder = {"Sunset.mkv", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4", "Dinner.mp4",
+                                    "Beach 10.mp4", "birds.mp4"};
+        for (int i = 0; i < folder.size(); ++i)
+            QVERIFY(make(QStringLiteral("Holiday/") + folder.at(i), qint64(7 - i) << 17));
+        QVERIFY(make(QStringLiteral("Concert/Song B.mp4"), (qint64(7 - 2) << 17) + (1 << 16)));   // bigger than "Beach 2"
+        MpvPlayer *player = m_window->player();
+        const auto playing = [&] { return QFileInfo(player->currentFile()).fileName(); };
+        m_window->useAppDefaults();
+        m_window->openFiles({dir.filePath("Holiday")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), folder, 10000);
+        m_window->playRow(3);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Beach 2.mp4"), 10000);
+
+        // "Add to playlist", the right half of the video.
+        drop(m_window.get(), {dir.filePath("Concert/Song B.mp4")}, Qt::NoModifier,
+             QPointF(m_window->width() * 3 / 4.0, m_window->height() / 2.0));
+        const QStringList withSong = {"Sunset.mkv", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4", "Song B.mp4",
+                                      "Dinner.mp4", "Beach 10.mp4", "birds.mp4"};
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), withSong, 10000);
+        QCOMPARE(m_window->playlist()->currentIndex(), 3);
+        QCOMPARE(playing(), QStringLiteral("Beach 2.mp4"));
+        // Next to the end: each file still to come, the added one first.
+        QStringList nexts;
+        while (m_window->playlist()->hasNext()) {
+            const int row = m_window->playlist()->currentIndex() + 1;
+            m_window->playNext();
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), row, 10000);
+            nexts.append(QFileInfo(m_window->playlist()->current()).fileName());
+        }
+        QCOMPARE(nexts, withSong.mid(4));
+        player->stop();   // lets go of the file, so the folder can be deleted
+        m_window.reset();
+    }
+
+    // The same walk: "Play now" with a file bigger than the one playing
+    // plays it, right after that one, and Next goes on with the file that
+    // hadn't played yet. Before, it was sorted up the list, and Next went
+    // back to files played already.
+    void playNowWithABiggerFileGoesOnWithWhatHadNotPlayed()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const QString &name, qint64 extra) {
+            const QString path = dir.filePath(name);
+            if (!QFile::copy(data("clip_160x90.mp4"), path))
+                return false;
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);
+        };
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("Holiday")) && QDir(dir.path()).mkpath(QStringLiteral("Concert")));
+        const QStringList folder = {"Sunset.mkv", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4", "Dinner.mp4",
+                                    "Beach 10.mp4", "birds.mp4"};
+        for (int i = 0; i < folder.size(); ++i)
+            QVERIFY(make(QStringLiteral("Holiday/") + folder.at(i), qint64(7 - i) << 17));
+        QVERIFY(make(QStringLiteral("Concert/Song B.mp4"), (qint64(7 - 2) << 17) + (1 << 16)));
+        MpvPlayer *player = m_window->player();
+        const auto playing = [&] { return QFileInfo(player->currentFile()).fileName(); };
+        m_window->useAppDefaults();
+        m_window->openFiles({dir.filePath("Holiday")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), folder, 10000);
+        m_window->playRow(5);
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Beach 10.mp4"), 10000);
+
+        // "Play now", the left half of the video.
+        drop(m_window.get(), {dir.filePath("Concert/Song B.mp4")}, Qt::NoModifier,
+             QPointF(m_window->width() / 4.0, m_window->height() / 2.0));
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("Song B.mp4"), 10000);
+        QStringList expected = folder;
+        expected.insert(6, QStringLiteral("Song B.mp4"));
+        QCOMPARE(names(m_window->playlist()), expected);
+        QCOMPARE(m_window->playlist()->currentIndex(), 6);
+        // Next: the one that hadn't played, and that is the end.
+        m_window->playNext();
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("birds.mp4"), 10000);
+        QVERIFY(!m_window->playlist()->hasNext());
+        player->stop();
+        m_window.reset();
+    }
+
+    // The same walk: an order made by hand (a row moved, as a drag or
+    // Alt+Up does; a file dropped on a row) stays through the next add:
+    // what is added goes among the files still to come, and not one listed
+    // file moves. Before, the next add put the whole list back in size
+    // order.
+    void orderMadeByHandStaysThroughAnAdd()
+    {
+        QTemporaryDir dir;
+        const auto make = [&](const QString &name, qint64 extra) {
+            const QString path = dir.filePath(name);
+            if (!QFile::copy(data("clip_160x90.mp4"), path))
+                return false;
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);
+        };
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("Holiday")));
+        const QStringList folder = {"Sunset.mkv", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4", "birds.mp4"};
+        for (int i = 0; i < folder.size(); ++i)
+            QVERIFY(make(QStringLiteral("Holiday/") + folder.at(i), qint64(5 - i) << 17));
+        QVERIFY(make(QStringLiteral("clip three.mp4"), 0) && make(QStringLiteral("Song A.mp4"), 3 << 16));
+        m_window->useAppDefaults();
+        m_window->openFiles({dir.filePath("Holiday")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), folder, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 0, 10000);
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+
+        // "birds" moved up, right after the playing file.
+        QVERIFY(m_window->playlist()->move({4}, 1) >= 0);
+        // "clip three" dropped on the row of "Hike".
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(dir.filePath("clip three.mp4"))});
+        const QPoint pos = dropBefore(view, 3);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &enter);
+        QDragMoveEvent move(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &move);
+        QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &dropEvent);
+        QVERIFY(dropEvent.isAccepted());
+        const QStringList placed = {"Sunset.mkv", "birds.mp4", "Beach 1.mp4", "clip three.mp4", "Hike.mp4",
+                                    "Beach 2.mp4"};
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), placed, 10000);
+
+        // One more file added: in among those to come, and nothing listed
+        // moves.
+        drop(m_window.get(), {dir.filePath("Song A.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), placed.size() + 1, 10000);
+        QTest::qWait(200);   // nothing more comes
+        QStringList listed = names(m_window->playlist());
+        QVERIFY(listed.indexOf(QStringLiteral("Song A.mp4")) > 0);
+        listed.removeAll(QStringLiteral("Song A.mp4"));
+        QCOMPARE(listed, placed);
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        m_window->player()->stop();
+        m_window.reset();
+    }
+
+    // The same walk: a folder (or files) added that is in the list already
+    // isn't listed a second time, by the Add Folder button (whose dialog
+    // opens in the playing file's folder), the video's "Add to playlist"
+    // half, or a drop on the list; the bar says how many were there
+    // already. Before, each file was listed twice.
+    void addingListedFilesAgainListsThemOnce()
+    {
+        const QuickerMessages quicker;
+        QTemporaryDir dir;
+        const auto make = [&](const QString &name, qint64 extra) {
+            const QString path = dir.filePath(name);
+            if (!QFile::copy(data("clip_160x90.mp4"), path))
+                return false;
+            QFile f(path);
+            f.setPermissions(f.permissions() | QFile::WriteUser);
+            return f.resize(f.size() + extra);
+        };
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("Concert")));
+        QVERIFY(make(QStringLiteral("Concert/Song A.mp4"), 1 << 17) && make(QStringLiteral("Concert/Song B.mp4"), 0));
+        const QStringList songs = {"Song A.mp4", "Song B.mp4"};
+        m_window->useAppDefaults();
+        m_window->openFiles({dir.filePath("Concert")});
+        QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), songs, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(m_window->player()->currentFile()).fileName(), songs.at(0), 10000);
+        ControlBar *bar = m_window->controls();
+
+        // Add Folder (the list's button) on the same folder: nothing new.
+        m_window->addDropped({dir.filePath("Concert")});
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("All 2 files are in the playlist already"), 10000);
+        QVERIFY(!m_window->isReadingFolders());
+        QCOMPARE(names(m_window->playlist()), songs);
+
+        // The folder with one new file, on the video's "Add to playlist"
+        // half: only that one joins.
+        QVERIFY(make(QStringLiteral("Concert/Song C.mp4"), 1 << 16));
+        drop(m_window.get(), {dir.filePath("Concert")}, Qt::NoModifier,
+             QPointF(m_window->width() * 3 / 4.0, m_window->height() / 2.0));
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("Added 1 file · 2 were in the playlist already"), 10000);
+        QCOMPARE(names(m_window->playlist()), QStringList({"Song A.mp4", "Song C.mp4", "Song B.mp4"}));
+
+        // Loose files, one listed: the other joins, and the bar names it.
+        QVERIFY(make(QStringLiteral("Song D.mp4"), 0));
+        drop(m_window.get(), {dir.filePath("Concert/Song B.mp4"), dir.filePath("Song D.mp4")});
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("Added Song D.mp4 · 1 was in the playlist already"),
+                                  10000);
+        QCOMPARE(m_window->playlist()->count(), 4);
+        QCOMPARE(names(m_window->playlist()).count(QStringLiteral("Song B.mp4")), 1);
+
+        // One listed file dropped on a row of the list: it stays once.
+        m_window->setPlaylistVisible(true);
+        PlaylistView *view = m_window->playlistPanel()->view();
+        QVERIFY(view->isVisible());
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(dir.filePath("Song D.mp4"))});
+        const QPoint pos = dropBefore(view, 1);
+        QDragEnterEvent enter(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &enter);
+        QDragMoveEvent move(dragPoint(pos), Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &move);
+        QDropEvent dropEvent(pos, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &dropEvent);
+        QVERIFY(dropEvent.isAccepted());
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("Song D.mp4 is in the playlist already"), 10000);
+        QCOMPARE(m_window->playlist()->count(), 4);
+        m_window->player()->stop();
+        m_window.reset();
+    }
+
+    // The same walk, in the default 960 px window with the playlist open
+    // (a bar of about 660 px): a message read "Added So…", and went with
+    // the bar 2 s later. Now it reads whole, or in its short form
+    // ("Added Song B.mp4"), the volume slider making way for it, and the
+    // bar stays up for the message's time.
+    void messageReadsAndStandsWithThePlaylistOpen()
+    {
+        // Half the app's delays: room enough between the bar's own 1 s and
+        // the message's 3 s on a busy computer.
+        struct HalfDelays {
+            HalfDelays() { uitiming::setScaleForTests(0.5); }
+            ~HalfDelays() { uitiming::setScaleForTests(1.0); }
+        } half;
+        QTemporaryDir dir;
+        const QString song = dir.filePath(QStringLiteral("Song B.mp4"));
+        QVERIFY(QFile::copy(data("clip_160x90.mp4"), song));
+        m_window->resize(960, 600);
+        QTRY_COMPARE(m_window->width(), 960);
+        m_window->openFiles({data("clip_30s.mp4")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        m_window->setPlaylistVisible(true);
+        ControlBar *bar = m_window->controls();
+        QTRY_VERIFY(bar->width() < 700);
+        // The pointer on the picture, where it lets the bar go.
+        QCursor::setPos(m_window->mapToGlobal(QPoint(m_window->width() / 4, m_window->height() / 3)));
+        drop(m_window.get(), {song});
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QStringLiteral("Added Song B.mp4 to the playlist"), 10000);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        const QString shown = bar->shownMessage();
+        qInfo("In a %d px bar: \"%s\"", bar->width(), qPrintable(shown));
+        QVERIFY2(shown == bar->message() || shown == QStringLiteral("Added Song B.mp4"), qPrintable(shown));
+        auto *time = bar->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time->isVisible());
+
+        // The bar stands while the message does: past the controls' own
+        // delay (2 s, here half) and their fade, up to the message's 6 s.
+        QElapsedTimer since;
+        since.start();
+        QTest::qWait(uitiming::ms(2000) + uitiming::ms(800));
+        QVERIFY2(!bar->message().isEmpty(), "the message ended early");
+        QVERIFY2(m_window->controlsShown(), qPrintable(QStringLiteral("the bar went after %1 ms").arg(since.elapsed())));
+        // Once it has gone, the bar goes too.
+        QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), uitiming::ms(ControlBar::kMessageMs) + 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->controlsShown(), 4000);
+        player->stop();
         m_window.reset();
     }
 

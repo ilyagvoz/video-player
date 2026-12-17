@@ -76,6 +76,9 @@ public:
     /// The whole message showing now (the short one, else the Undo offer's);
     /// empty with none.
     QString message() const;
+    /// A short message other than the volume's shows (showMessage()): the
+    /// bar is to stay in sight for its time.
+    bool hasStandingMessage() const { return !m_messageText.isEmpty() && !m_volumeMessage; }
     /// The text the bar draws for it now, shortened to fit if need be.
     QString shownMessage() const;
     /// A message with an Undo button beside it, for `ms` milliseconds;
@@ -228,6 +231,7 @@ private:
     QString m_heldShort;        // and its short form
     QDeadlineTimer m_heldUntil; // when it would have ended
     bool m_volumeMessage = false;   // the message is showVolume()'s
+    bool m_sayingVolume = false;    // showVolume() is showing it now
     bool m_heldVolume = false;      // the held one is
     int m_messageRoom = 0;      // room made for the message showing
     int m_messageNeedRoom = 0;  // readableRoom() of the message, for:

@@ -453,6 +453,11 @@ private:
     /// media::kMaxFiles files or media::kMaxFolders folders at once), so
     /// nothing is cut off without a word.
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
+    /// Says that files were added to the list (`added`), and how many were
+    /// left out as in it already (`skipped`); `name`: the one file added,
+    /// or, none added, the one left out (else empty). Each message has a
+    /// short form for a narrow bar ("Added Song B.mp4").
+    void sayAdded(int added, int skipped, const QString &name = QString());
     void playCurrent();
     /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
     /// this computer: stops what plays, has the system fetch it, says so on
