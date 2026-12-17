@@ -431,13 +431,28 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   growing as playback passes it), and seeks aren't cut to it
   (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA, TiVo's .ty and Autodesk's FLIC (`tst_player`
+  PVA and TiVo's .ty (`tst_player`
   `rawTrueHdSkipsPastWhatIsRead`). AMV films (cheap MP4 players') showed the
   same; their frames are counted, as an AVI's are. Not yet Adobe's
   Filmstrip (.flm): it shows how far mpv has read and a skip is cut to it,
   as a skip past that ended it.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
+- **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator
+  and 3D Studio) are counted the same way. FFmpeg's FLIC reader states no
+  length and keeps the place of its first picture alone (every later one
+  is drawn over the one before), so mpv's length was how far it had read:
+  a 30 s film showed 1.04 s as it opened (mpv 0.41 with FFmpeg 8.0.1, and
+  the Windows build's libmpv under Wine), and Right at 3 s landed at
+  4.3 s (mpv 0.41). Its frames are counted as FFmpeg's reader
+  reads them, each lasting the speed its header states (1/70 s units in a
+  .fli, ms in a .flc and .flx; X-COM's and Magic Carpet's films as FFmpeg
+  times them), in milliseconds: it reads only each chunk's header. The
+  header's own count of frames isn't used: it leaves out the "ring" frame
+  Animator adds at the end, back to the first picture, which FFmpeg plays
+  as one more. Every skip then lands: mpv goes back to the first picture
+  and decodes on to the place (`tst_player` `flicIsTimed`,
+  `flicShowsItsLength`).
 
 Each of these counts reads about the whole file, which on a slow drive (a
 network share, an old USB stick) takes as long as the drive takes to read

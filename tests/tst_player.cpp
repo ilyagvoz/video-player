@@ -9525,11 +9525,12 @@ private slots:
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         // The sound and films with no index or length that read the same,
         // not counted but estimated; not Filmstrip (a skip past what is read
-        // ended it), nor what has a length of its own.
+        // ended it), nor FLIC (counted: estimated first, it showed 1.6 s of
+        // 30), nor what has a length of its own.
         for (const char *format : {"truehd", "mlp", "aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva",
-                                   "ty", "flic"})
+                                   "ty"})
             QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
-        for (const char *format : {"filmstrip", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", ""})
+        for (const char *format : {"filmstrip", "flic", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", ""})
             QVERIFY2(!medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
     }
 
@@ -9783,6 +9784,173 @@ private slots:
         QCOMPARE(count(plain.repeated(3).chopped(7)), std::optional<double>(8.96));
         // Not as FFmpeg's OBU reader starts: no temporal delimiter first.
         QVERIFY(!count(plain.mid(2)));
+    }
+
+    // An Autodesk FLIC animation as Animator writes one (tests/formats/
+    // offered_clips.py, flic_file()): a 128-byte header (its type, 0xAF11
+    // for a .fli, 0xAF12 for a .flc; its count of frames; 32x16, 8 bits;
+    // the speed), then a frame chunk (0xF1FA) for each picture. The first
+    // holds the colours and the whole picture, one colour's run on each
+    // line (BYTE_RUN); each later one paints a line in the other colour, at
+    // its number's row (DELTA_FLI or DELTA_FLC), as FFmpeg decodes them
+    // with no complaint (FFmpeg 8.0).
+    // `ring`: one more frame chunk, as Animator adds back to the first
+    // picture, that the header's count leaves out.
+    static QByteArray flicFile(bool fli, int frames, quint32 speed, bool ring = false)
+    {
+        constexpr int w = 32, h = 16;
+        const auto chunk = [](quint16 type, QByteArray data) {
+            if (data.size() % 2)
+                data += '\0';   // chunks are a whole number of words
+            QByteArray c(6, '\0');
+            qToLittleEndian<quint32>(quint32(6 + data.size()), c.data());
+            qToLittleEndian<quint16>(type, c.data() + 4);
+            return c + data;
+        };
+        const auto frame = [](const QList<QByteArray> &chunks) {
+            QByteArray f(16, '\0');
+            QByteArray body;
+            for (const QByteArray &c : chunks)
+                body += c;
+            qToLittleEndian<quint32>(quint32(16 + body.size()), f.data());
+            qToLittleEndian<quint16>(0xF1FA, f.data() + 4);
+            qToLittleEndian<quint16>(quint16(chunks.size()), f.data() + 6);
+            return f + body;
+        };
+        // Two colours: 0 dark, 1 light (64 levels in a .fli, 256 in a .flc):
+        // one packet, from colour 0, of 2.
+        const QByteArray colours = QByteArray("\x01\x00\x00\x02", 4) + QByteArray(3, '\x08')
+                                   + QByteArray(3, fli ? '\x3c' : '\xf0');
+        // BYTE_RUN: each line a packet count (unused), then a run of 32
+        // (a count > 0 repeats the byte after it) of colour 0.
+        const QByteArray lines = QByteArray("\x00\x20\x00", 3).repeated(h);
+        QByteArray out = frame({chunk(fli ? 11 : 4, colours), chunk(15, lines)});
+        for (int f = 1; f < frames + (ring ? 1 : 0); ++f) {
+            const int row = f % h;
+            QByteArray delta;
+            if (fli) {
+                // DELTA_FLI: the first line, the lines; then the line's
+                // packets: 1, of a skip of 0 and a run of 32 (a count < 0
+                // repeats the byte after it) of colour 1.
+                delta = QByteArray(4, '\0');
+                qToLittleEndian<quint16>(quint16(row), delta.data());
+                qToLittleEndian<quint16>(1, delta.data() + 2);
+                delta += QByteArray("\x01\x00\xe0\x01", 4);
+            } else {
+                // DELTA_FLC: the lines; for the line, a skip of `row` lines
+                // (a word of 0xC000 and up), then its packets: 1, of a skip
+                // of 0 and a run of 16 words of colour 1.
+                delta = QByteArray("\x01\x00", 2);
+                if (row) {
+                    QByteArray skip(2, '\0');
+                    qToLittleEndian<qint16>(qint16(-row), skip.data());
+                    delta += skip;
+                }
+                delta += QByteArray("\x01\x00\x00\xf0\x01\x01", 6);
+            }
+            out += frame({chunk(fli ? 12 : 7, delta)});
+        }
+        QByteArray head(128, '\0');
+        qToLittleEndian<quint32>(quint32(128 + out.size()), head.data());
+        qToLittleEndian<quint16>(fli ? 0xAF11 : 0xAF12, head.data() + 4);
+        qToLittleEndian<quint16>(quint16(frames), head.data() + 6);
+        qToLittleEndian<quint16>(w, head.data() + 8);
+        qToLittleEndian<quint16>(h, head.data() + 10);
+        qToLittleEndian<quint16>(8, head.data() + 12);
+        qToLittleEndian<quint16>(3, head.data() + 14);
+        qToLittleEndian<quint32>(speed, head.data() + 0x10);
+        qToLittleEndian<quint32>(128, head.data() + 80);
+        return head + out;
+    }
+
+    // A FLIC animation's length is its frames, as FFmpeg reads them, each
+    // as long as its header's speed says: 1/70 s a unit in a .fli, ms in a
+    // .flc, 5 where it says 0. Animator's ring frame plays too; a frame
+    // cut off by the end of the file doesn't, nor do other chunks.
+    void flicIsTimed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("film.flc"));
+        const auto count = [&](const QByteArray &bytes, const std::function<bool()> &goOn = {}) {
+            return writeFile(path, bytes) ? medialength::countRawVideo(QStringLiteral("flic"), path, goOn)
+                                          : std::nullopt;
+        };
+        const auto about = [](std::optional<double> s, double want) { return s && std::abs(*s - want) < 1e-9; };
+        QVERIFY(about(count(flicFile(true, 300, 7)), 30.0));
+        QVERIFY(about(count(flicFile(false, 750, 40)), 30.0));
+        QVERIFY(about(count(flicFile(true, 70, 0)), 5.0));
+        QVERIFY(about(count(flicFile(false, 100, 0)), 0.5));
+        QVERIFY(about(count(flicFile(false, 750, 40, true)), 30.04));
+        // A chunk before the first frame that isn't one (a prefix chunk,
+        // 0xF100), skipped.
+        QByteArray prefixed = flicFile(false, 25, 40);
+        prefixed.insert(128, QByteArray("\x0a\x00\x00\x00\x00\xf1\x00\x00\x00\x00", 10));
+        QVERIFY(about(count(prefixed), 1.0));
+        // The last frame cut off by the end of the file.
+        QVERIFY(about(count(flicFile(false, 25, 40).chopped(3)), 0.96));
+        // An .flx (0xAF44) times in ms too.
+        QByteArray flx = flicFile(false, 50, 20);
+        qToLittleEndian<quint16>(0xAF44, flx.data() + 4);
+        QVERIFY(about(count(flx), 1.0));
+        // Not FLIC as FFmpeg reads it, or told to stop.
+        QByteArray other = flicFile(false, 25, 40);
+        qToLittleEndian<quint16>(0xAF13, other.data() + 4);
+        QVERIFY(!count(other));
+        QVERIFY(!count(flicFile(false, 25, 40), [] { return false; }));
+        QVERIFY(!count(flicFile(false, 25, 40).left(100)));
+        QVERIFY(!count({}));
+        QVERIFY(medialength::rawWithNoLength(QStringLiteral("flic")));
+    }
+
+    // A 30 s FLIC animation shows 30 s, and Right and Left move 5 s and land
+    // there. FFmpeg's FLIC reader states no length and keeps no place but
+    // its first picture's: mpv's length was how far it had read (about 1 s
+    // as it opened, 4.1 s at 3 s in), and a skip was cut to it, so Right at
+    // 3 s landed at 5 s.
+    void flicShowsItsLength_data()
+    {
+        QTest::addColumn<bool>("fli");
+        QTest::newRow(".fli, 10 a second") << true;
+        QTest::newRow(".flc, 25 a second") << false;
+    }
+
+    void flicShowsItsLength()
+    {
+        QFETCH(bool, fli);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(fli ? QStringLiteral("film.fli") : QStringLiteral("film.flc"));
+        QVERIFY(writeFile(path, fli ? flicFile(true, 300, 7) : flicFile(false, 750, 40)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30) < 0.001,
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        QVERIFY(player.canSeek());
+        for (const auto &[from, by] : {std::pair{3.0, 5.0}, std::pair{6.0, -5.0}, std::pair{20.0, 5.0},
+                                       std::pair{27.0, -5.0}}) {
+            player.seekTo(from, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            player.seekRelative(by, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.shownPosition() - (from + by)) < 0.15,
+                     qPrintable(QStringLiteral("from %1 s by %2 s: at %3 s")
+                                    .arg(from).arg(by).arg(player.shownPosition())));
+        }
+        // Played from a second before its end, it ends there, and its
+        // length stays.
+        player.seekTo(29, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(std::abs(player.duration() - 30) < 0.001, qPrintable(QString::number(player.duration(), 'f', 4)));
     }
 
     // What isn't such a stream, or can't be timed, isn't counted; nor is a
