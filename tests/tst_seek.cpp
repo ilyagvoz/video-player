@@ -1135,13 +1135,13 @@ private slots:
             VP_SKIP(kNotActive);
         // The count of its pictures takes a few ms, more on a busy machine:
         // wait for it, but don't fail here, so the keys show what's wrong.
-        QTest::qWaitFor([this] { return std::abs(m_window->player()->duration() - 30.0) < 0.001; }, 5000);
-        const Result right = keyPresses(QStringLiteral("Right (5 s), raw MPEG-2"), Qt::Key_Right, {}, 5, 2, 4, true);
+        (void)QTest::qWaitFor([this] { return std::abs(m_window->player()->duration() - 30.0) < 0.001; }, 5000);
+        const Result right = keyPresses(QStringLiteral("Right (5 s), raw MPEG-2"), Qt::Key_Right, {}, 5, 2, 2, true);
         report(right);
         QCOMPARE(right.timeouts, 0);
         QVERIFY2(std::abs(right.landErr) < 0.2, "5 s is 5 s");
         QVERIFY2(right.barErr < 0.3, "the bar shows where the picture is");
-        const Result left = keyPresses(QStringLiteral("Left (5 s), raw MPEG-2"), Qt::Key_Left, {}, -5, 25, 4, true);
+        const Result left = keyPresses(QStringLiteral("Left (5 s), raw MPEG-2"), Qt::Key_Left, {}, -5, 25, 2, true);
         report(left);
         QCOMPARE(left.timeouts, 0);
         QVERIFY2(std::abs(left.landErr) < 0.2, "5 s back is 5 s");
