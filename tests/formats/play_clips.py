@@ -848,6 +848,30 @@ def move_pair(duration, bar, shot_pos):
     return None, min(shot_pos + MOVE_GAP, end)
 
 
+def pair_shot_problem(what, reply, ended):
+    """The problem a frame of a late pair (or one after it) makes when its
+    screenshot's reply is not "success", or None. `ended`: by the time the
+    reply came, the file had ended (mpv's end-file read, nothing loaded, or
+    the app gone). The later frame of a 1 s clip is due at about 0.8 s, so a
+    busy machine whose round read 0.79 s and asked a moment later can find
+    the file over: the screenshot then fails, "error running command",
+    though nothing is wrong with the picture (CRI USM's sample on CI, 17
+    December 2026: the app said the list had played to its end before mpv
+    said the screenshot failed). Then the frame is missing, as when the
+    file ended before it was due, and the pair is said to be unchecked, not
+    failed (move_unchecked). While the file still plays, a failed
+    screenshot is a picture lost."""
+    if reply.get("error") == "success" or ended:
+        return None
+    return f"{what} screenshot failed: {reply.get('error')}"
+
+
+def file_ended(ipc):
+    """Whether the file has ended, read after a request that failed: mpv
+    said end-file (eof), it has nothing loaded, or the app is gone."""
+    return bool(ipc.eof_read or ipc.closed or ipc.get("idle-active") is True)
+
+
 def further_after(base_pos, last_pos, change):
     """After a late pair whose two frames are the same: the position (s of
     the clip) after which the next frame is taken, or None to take no more.
@@ -1660,7 +1684,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     r["base_pos"] = base_pos if isinstance(base_pos, (int, float)) else float(pos)
                     reply = ipc.command("screenshot-to-file", base_frame, "video")
                     if reply.get("error") != "success":
-                        r["problems"].append(f"late screenshot failed: {reply.get('error')}")
+                        problem = pair_shot_problem("late", reply, file_ended(ipc))
+                        if problem:
+                            r["problems"].append(problem)
+                        else:
+                            r["pair_shot_after_end"] = "late"
                     paused += time.monotonic() - paused_at
                     ipc.command("set_property", "pause", False)
                     later_at = r["base_pos"] + LATE_GAP
@@ -1674,7 +1702,11 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     r["later_pos"] = ipc.get("time-pos")
                     reply = ipc.command("screenshot-to-file", later_frame, "video")
                     if reply.get("error") != "success":
-                        r["problems"].append(f"second screenshot failed: {reply.get('error')}")
+                        problem = pair_shot_problem("second", reply, file_ended(ipc))
+                        if problem:
+                            r["problems"].append(problem)
+                        else:
+                            r["pair_shot_after_end"] = "second"
                     elif r.get("base_pos") is not None and os.path.exists(base_frame):
                         # A late pair whose two frames are the same may show
                         # one picture repeated (see LATE_GAP): then frames
@@ -1694,7 +1726,12 @@ def play_one(app, clip, clips_dir, out_dir, extra_opts, timeout, min_played):
                     reply = ipc.command("screenshot-to-file", further_frame, "video")
                     r["further_frames"] = r.get("further_frames", 0) + 1
                     if reply.get("error") != "success":
-                        r["problems"].append(f"further screenshot failed: {reply.get('error')}")
+                        # Ended first: the verdict of the last frame taken.
+                        problem = pair_shot_problem("further", reply, file_ended(ipc))
+                        if problem:
+                            r["problems"].append(problem)
+                        else:
+                            r["pair_shot_after_end"] = "further"
                         further = None
                     else:
                         further = further_after(r["base_pos"], r["further_pos"],

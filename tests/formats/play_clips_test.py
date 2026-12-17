@@ -1503,6 +1503,37 @@ def check_sound_end():
            late + 0.2 <= stop <= at - 0.3 and str(stop) in " ".join(c["args"]), f"{late}, {stop}, {at}")
 
 
+def check_pair_shot_after_end():
+    """A frame of the late pair whose screenshot fails once the file has
+    ended (play_clips.py pair_shot_problem, file_ended): unchecked, not a
+    failure; while the file plays, a failure. With no player."""
+    shot = play_clips.pair_shot_problem
+    failed = {"error": "error running command"}
+    got = {"second, ended": shot("second", failed, True), "second, playing": shot("second", failed, False),
+           "late, ended": shot("late", failed, True), "further, playing": shot("further", failed, False),
+           "second, success": shot("second", {"error": "success"}, False)}
+    want = {"second, ended": None, "second, playing": "second screenshot failed: error running command",
+            "late, ended": None, "further, playing": "further screenshot failed: error running command",
+            "second, success": None}
+    expect("a late pair's screenshot that fails after the file ended is no problem (the pair is unchecked); "
+           "one that fails while it plays is", got == want, repr(got))
+
+    class Ipc:
+        def __init__(self, eof_read=False, closed=False, idle=None):
+            self.eof_read, self.closed, self.idle, self.asked = eof_read, closed, idle, []
+
+        def get(self, name):
+            self.asked.append(name)
+            return self.idle if name == "idle-active" else None
+    ended = play_clips.file_ended
+    got = {"end-file read": ended(Ipc(eof_read=True)), "app gone": ended(Ipc(closed=True)),
+           "idle": ended(Ipc(idle=True)), "playing": ended(Ipc(idle=False)),
+           "no answer": ended(Ipc(idle=None))}
+    want = {"end-file read": True, "app gone": True, "idle": True, "playing": False, "no answer": False}
+    expect("the file counts as ended once mpv said end-file, the app is gone, or nothing is loaded",
+           got == want, repr(got))
+
+
 def check_sound_start():
     """By when the sound must have begun (play_clips.py sound_start_by), and
     how a late start is judged (start_silence_problems), with no player."""
@@ -1595,6 +1626,7 @@ def main():
     check_late_sound()
     check_sound_end()
     check_sound_start()
+    check_pair_shot_after_end()
     check_late_controls()
     check_channel_peaks()
     check_output_gain_peaks()

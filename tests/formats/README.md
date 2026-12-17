@@ -331,9 +331,12 @@ same scripts run on the owner's own computers (see "Run it yourself").
      ends that much sooner, by its own share to play: it stays at the frame
      judged first and 0.3 s later. So does a clip too short for a late pair
      after that frame. A one-frame file is left out. If the file ends before
-     the second frame is due (a busy machine that saw the clip late), the
-     clip gets a "not seen to move" warning, not a failure, unless the
-     late first frame is black or flat;
+     the second frame is due (a busy machine that saw the clip late), or
+     ends between the look that found it due and the screenshot (the
+     screenshot then fails once the player has said the file ended, as
+     the CRI USM sample's did once on CI), the clip gets a "not seen to
+     move" warning, not a failure, unless the late first frame is black or
+     flat. A screenshot that fails while the file still plays fails;
    - for the subtitle clip, mpv must be showing its subtitle line.
 
    A **damaged or unplayable file** (cut off before its index, a
