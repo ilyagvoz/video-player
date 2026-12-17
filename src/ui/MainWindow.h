@@ -353,6 +353,7 @@ private:
         Kind kind = Kind::Read;
         QStringList files;   // Quick: what joins the list
         int start = 0;       // Quick: which of them starts
+        bool folder = false;   // Quick: `files` are the folder of the one opened, in order (FolderScan::Look::folder)
         QStringList notMedia;   // Quick: what can't play, left out (FolderScan::Look::notMedia)
         quint64 look = 0;    // Looking: the look it waits for
         // When it was made: each open or drop counts up (m_lastOpen). Late
@@ -453,6 +454,11 @@ private:
     /// media::kMaxFiles files or media::kMaxFolders folders at once), so
     /// nothing is cut off without a word.
     void reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder);
+    /// Says that files were added to the list (`added`), and how many were
+    /// left out as in it already (`skipped`); `name`: the one file added,
+    /// or, none added, the one left out (else empty). Each message has a
+    /// short form for a narrow bar ("Added Song B.mp4").
+    void sayAdded(int added, int skipped, const QString &name = QString());
     void playCurrent();
     /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
     /// this computer: stops what plays, has the system fetch it, says so on

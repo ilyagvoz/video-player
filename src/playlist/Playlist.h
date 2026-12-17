@@ -46,17 +46,21 @@ public:
     /// Moves the given rows, in their present order, to just before
     /// `destination` (a row number of the list as it is now; count() means
     /// the end). Returns the new row of the first moved entry, or -1 if
-    /// nothing moved.
+    /// nothing moved. Moved rows count as listed where they are put
+    /// (sortBySize() leaves them there).
     int move(const QList<int> &rows, int destination);
-    /// Reorders from the biggest file to the smallest, by media::knownSize()
-    /// (unknown ones come last, in their order); the current entry stays
-    /// current, and plays on. Among files of the same size, those listed keep
-    /// their order, and those added since the last sort to be sorted
-    /// (insert() or append() with `toSort`) keep theirs and go in among them by
-    /// media::sameSizeCompare(): a file dropped on a list in name order
-    /// takes its place by name ("Ep 1" before "Ep 2" and "Ep 10"), wherever
-    /// it came from (a drop, the Open dialog, a file manager, a command
-    /// line).
+    /// Puts the files added to be sorted in (insert() or append() with
+    /// `toSort`) in their place among the files still to come, after the
+    /// current entry: from the biggest to the smallest, by
+    /// media::knownSize() (unknown ones last), each before the first listed
+    /// file still to come that it sorts before; among files of the same
+    /// size by media::sameSizeCompare() (a file dropped on a list in name
+    /// order takes its place by name, "Ep 1" before "Ep 2" and "Ep 10").
+    /// Nothing else moves: not the rows up to the current entry (played,
+    /// or playing), which plays on, nor the order of the listed files
+    /// still to come, the list's own or one made by hand (rows moved,
+    /// files dropped on a row). A file added above the current entry goes
+    /// among those to come. With no current entry, all are to come.
     void sortBySize();
     void clear();
 
@@ -126,11 +130,14 @@ private:
     /// `order`: the new order, as old row numbers.
     void reorder(const std::vector<int> &order);
     void changeCurrent(int index);
+    /// The current row has played, or plays: it counts as listed from now
+    /// on, so sortBySize() never moves it among the files to come.
+    void currentPlays();
     void emitRowChanged(int row);
 
     QStringList m_files;
     // For each entry of m_files: added to be sorted in by the next
-    // sortBySize() (insert()'s `toSort`).
+    // sortBySize() (insert()'s `toSort`), and not current since.
     std::vector<bool> m_added;
     int m_current = -1;
     QIcon m_currentIcon;

@@ -380,7 +380,7 @@ MainWindow::MainWindow(QWidget *parent)
             // At the end stays at the end. If the entry was removed
             // meanwhile, the same row number, as dropped.
             const int at = atEnd ? -1 : before.isValid() ? before.row() : std::min(row, m_playlist->count());
-            addPaths(paths, false, at, false, FolderScan::Order::AsDrop);
+            addPaths(paths, false, at, false, FolderScan::Order::AsDrop, true);
         }, Qt::QueuedConnection);
     });
     connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
@@ -1096,7 +1096,9 @@ void MainWindow::openDropped(const QStringList &paths)
 
 void MainWindow::addDropped(const QStringList &paths)
 {
-    addPaths(paths, false, -1, false, FolderScan::Order::AsDrop);
+    // Files in the list already are not listed again (a folder added a
+    // second time; the Add dialogs open in the playing file's folder).
+    addPaths(paths, false, -1, false, FolderScan::Order::AsDrop, true);
 }
 
 void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order order)
@@ -1322,6 +1324,7 @@ void MainWindow::classify(AddRequest &request)
         request.kind = AddRequest::Kind::Quick;
         request.files = answer->files;
         request.start = answer->start;
+        request.folder = answer->folder;
         request.notMedia = answer->notMedia;
     }
 }
@@ -1336,6 +1339,7 @@ void MainWindow::onLookAnswered(quint64 look, const FolderScan::Look &answer)
     it->kind = answer.read ? AddRequest::Kind::Read : AddRequest::Kind::Quick;
     it->files = answer.files;
     it->start = answer.start;
+    it->folder = answer.folder;
     it->notMedia = answer.notMedia;
     // Files join the list now, where they would have at once: before files
     // opened after them at the same place, after what was opened before
@@ -1417,9 +1421,17 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     }
     int start = request.start;
     bool playNow = request.playNow;
+    // With nothing playing, what was opened before it and is still to come
+    // plays first, wherever in the list it goes (it would end up past the
+    // end of the list otherwise).
+    const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     // Files in the list already are left out; if the one to start is among
-    // them, it plays where it is, and the others join the list.
+    // them, it plays where it is ("Play now", or an add with nothing
+    // playing), and the others join the list.
     QPersistentModelIndex playThere;
+    const bool idleStart = !playNow && !earlierFirst && (nothingLoaded() || listFinished());
+    int skipped = 0;
+    QString skippedName;
     if (request.skipListed) {
         const QHash<QString, int> listed = listedRows();
         QStringList fresh;
@@ -1433,12 +1445,16 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
                     playThere = QPersistentModelIndex(m_playlist->index(row));
                 freshStart = inBatch >= 0 ? inBatch : int(fresh.size());
             }
+            if (row >= 0 && skipped++ == 0)
+                skippedName = QFileInfo(file).fileName();
             if (row < 0 && inBatch < 0)
                 fresh.append(file);
         }
         if (fresh.isEmpty()) {
-            if (playNow && playThere.isValid())
+            if ((playNow || idleStart) && playThere.isValid())
                 playRow(playThere.row());
+            else if (!playNow)
+                sayAdded(0, skipped, skipped == 1 ? skippedName : QString());
             return;
         }
         files = fresh;
@@ -1451,10 +1467,6 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // the disk was late (classify()).
     const QPersistentModelIndex before = placeBefore(request);
     const int row = before.isValid() ? before.row() : -1;
-    // With nothing playing, what was opened before it and is still to come
-    // plays first, wherever in the list it goes (it would end up past the
-    // end of the list otherwise).
-    const bool earlierFirst = openedEarlierStillToCome(request.open) || m_waitingForMore;
     bool started = false;
     // Of what was opened or dropped, the files certainly not video or audio
     // (a photo, a text file): the list leaves them out, and says so
@@ -1466,15 +1478,23 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     // like such a file, "Trip.bak", is read in the background, and the
     // reading tells, FolderScan::namedNotMedia()).
     const QStringList &notMedia = request.notMedia;
-    const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty(), &started,
-                               !earlierFirst && !playThere.isValid(), start, sortsIn(request));
-    if (!notMedia.isEmpty())
-        m_controls->showMessage(notMediaMessage(notMedia, started ? 0 : int(files.size())),
-                                2 * ControlBar::kMessageMs, notMediaName(notMedia));
-    if (playThere.isValid() && request.playNow) {
+    // One file opened on an empty list with its folder around it: the
+    // folder comes in the list's order already, biggest first with the one
+    // opened in its place, and joins as listed. Sorted in, the files above
+    // the one that starts would go after it (Playlist::sortBySize() moves
+    // only what is to come).
+    const bool toSort = sortsIn(request) && !(request.folder && m_playlist->isEmpty());
+    const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty() && skipped == 0, &started,
+                               !earlierFirst && !playThere.isValid(), start, toSort);
+    if (playThere.isValid() && (request.playNow || idleStart)) {
         playRow(playThere.row());
         started = true;
     }
+    if (!notMedia.isEmpty())
+        m_controls->showMessage(notMediaMessage(notMedia, started ? 0 : int(files.size())),
+                                2 * ControlBar::kMessageMs, notMediaName(notMedia));
+    else if (skipped > 0 && !started)
+        sayAdded(int(files.size()), skipped, files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
     // The start waits for what was opened before (playHeldStart()). A late
     // look at the disk may answer after one opened later (fewer files to
     // look at), so each held start keeps when it was opened, and the first
@@ -1583,11 +1603,7 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
         m_playlist->setCurrentIndex(first + startAt);
         playCurrent();
     } else if (announce) {
-        const QString name = QFileInfo(files.first()).fileName();
-        if (files.size() == 1)
-            m_controls->showMessage(tr("Added %1 to the playlist").arg(name), ControlBar::kMessageMs, name);
-        else
-            m_controls->showMessage(tr("Added %1 files to the playlist").arg(files.size()));
+        sayAdded(int(files.size()), 0, files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
     }
     if (started)
         *started = start;
@@ -1621,7 +1637,11 @@ void MainWindow::onScanFiles(const QStringList &found)
         job.skipped += int(found.size() - fresh.size());
         files = fresh;
     }
-    const bool playListed = playThere.isValid() && job.request.playNow;
+    // "Play now", or an add with nothing playing: the listed one plays.
+    const bool playListed =
+        playThere.isValid()
+        && (job.request.playNow
+            || (!openedEarlierStillToCome(job.request.open) && !m_waitingForMore && (nothingLoaded() || listFinished())));
     if (files.isEmpty()) {
         if (playListed) {
             playRow(playThere.row());
@@ -1725,8 +1745,7 @@ void MainWindow::onScanFinished()
         m_controls->showMessage(notMediaMessage(notMedia, job.playing ? 0 : job.added), 2 * ControlBar::kMessageMs,
                                 notMediaName(notMedia));
     else if (!job.playing)
-        m_controls->showMessage(job.added == 1 ? tr("Added 1 file to the playlist")
-                                               : tr("Added %1 files to the playlist").arg(job.added));
+        sayAdded(job.added, job.skipped);
 
     runQueue();
     afterReading();
@@ -1815,6 +1834,43 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
     const QString text = leftOutMessage(name, leftOut, added);
     // Longer than other messages: it says something is missing.
     m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
+}
+
+void MainWindow::sayAdded(int added, int skipped, const QString &name)
+{
+    // Each with a short form for a narrow bar, so what happened still reads
+    // whole there ("Added Song B.mp4", not "Added So…"; the walk of 17
+    // December). The name, where there is one, is what the bar shortens.
+    const QLocale locale;
+    const QString files = added == 1 ? tr("1 file") : tr("%1 files").arg(locale.toString(added));
+    const QString what = added == 1 && !name.isEmpty() ? name : files;
+    QString text;
+    QString shortText;
+    if (added <= 0) {
+        if (skipped <= 0)
+            return;
+        if (skipped == 1 && !name.isEmpty()) {
+            text = tr("%1 is in the playlist already").arg(name);
+            shortText = tr("Listed already: %1").arg(name);
+        } else if (skipped == 1) {
+            text = tr("That file is in the playlist already");
+            shortText = tr("Listed already");
+        } else {
+            text = tr("All %1 files are in the playlist already").arg(locale.toString(skipped));
+            shortText = tr("All %1 listed already").arg(locale.toString(skipped));
+        }
+    } else if (skipped <= 0) {
+        text = tr("Added %1 to the playlist").arg(what);
+        shortText = tr("Added %1").arg(what);
+    } else {
+        const QString n = locale.toString(skipped);
+        text = skipped == 1 ? tr("Added %1 · 1 was in the playlist already").arg(what)
+                            : tr("Added %1 · %2 were in the playlist already").arg(what, n);
+        // As short as it reads: "3 added, 1 already listed".
+        shortText = added == 1 && !name.isEmpty() ? tr("%1 added, %2 already listed").arg(name, n)
+                                                  : tr("%1 added, %2 already listed").arg(locale.toString(added), n);
+    }
+    m_controls->showMessage(text, ControlBar::kMessageMs, name, shortText);
 }
 
 QString MainWindow::notMediaMessage(const QStringList &notMedia, int added)
@@ -3244,6 +3300,10 @@ bool MainWindow::controlsMustStay() const
         return true;
     if (m_controls->isInteracting())
         return true;
+    // A message stands its time ("Left out notes.txt", "Added ..."): the
+    // bar faded with it after 2 s (the walk of 17 December).
+    if (m_controls->hasStandingMessage())
+        return true;
     if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return true;
     const QPoint pos = m_area->mapFromGlobal(QCursor::pos());
@@ -3468,9 +3528,10 @@ void MainWindow::dropEvent(QDropEvent *event)
     event->accept();
     // With nothing playing the files play. Over a video, the half it lands
     // on decides: "Play now" puts them right after the current file and
-    // plays the first (the rest of the list stays), "Add to playlist" adds
-    // them at the end. Holding Shift (or Option on a Mac) replaces the
-    // playlist, as before.
+    // plays the first (the rest of the list stays), "Add to playlist" sorts
+    // them in among the files still to come (Playlist::sortBySize()); files
+    // in the list already are not listed again. Holding Shift (or Option
+    // on a Mac) replaces the playlist, as before.
     const bool replace = event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier);
     const bool playNow = zone && choice == DropZone::Choice::PlayNow;
     // The list has finished: one panel, "Play" (dragEnterEvent()).
@@ -3491,6 +3552,6 @@ void MainWindow::dropEvent(QDropEvent *event)
         else if (play && !replace)
             playNowAt(paths, -1, order, true);   // at the end of the list, as before
         else
-            addPaths(paths, replace, -1, false, order);
+            addPaths(paths, replace, -1, false, order, true);   // none listed twice
     });
 }

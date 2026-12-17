@@ -4831,18 +4831,19 @@ private slots:
         QCOMPARE(media::biggestFirst({url, a, b, c, d}), sorted);
         QCOMPARE(media::knownSize(b), qint64(3 << 20));
 
+        // Added while "c" plays: sorted in after it, biggest first.
         Playlist p;
-        p.setFiles({url, a, b, c, d});
-        p.setCurrentIndex(3);
-        const QPersistentModelIndex biggest(p.index(2));
+        p.setFiles({c});
+        p.append({url, a, b, d}, true);
+        const QPersistentModelIndex biggest(p.index(3));
         p.sortBySize();
-        QCOMPARE(p.files(), sorted);
+        QCOMPARE(p.files(), (QStringList{c, b, d, a, url}));
         QCOMPARE(p.current(), c);
-        QCOMPARE(biggest.row(), 0);   // rows others keep track of follow their entries
+        QCOMPARE(biggest.row(), 1);   // rows others keep track of follow their entries
         QSignalSpy changed(&p, &Playlist::filesChanged);
         p.sortBySize();   // already sorted
         QVERIFY(changed.isEmpty());
-        QCOMPARE(p.index(0).data(Playlist::SizeTextRole).toString(),
+        QCOMPARE(p.index(1).data(Playlist::SizeTextRole).toString(),
                  QLocale().formattedDataSize(3 << 20, 2, QLocale::DataSizeTraditionalFormat));
         QVERIFY(p.index(4).data(Playlist::SizeTextRole).toString().isEmpty());
 
@@ -4856,9 +4857,10 @@ private slots:
         QCOMPARE(media::biggestFirst(reversed), many);
     }
 
-    // Files added to a list sorted by size go in among those of their size
-    // by name, wherever they came from; what was listed keeps its order,
-    // and the current entry stays current.
+    // Files added to a list sorted by size go in among the files still to
+    // come, after the one that plays: by size, and among those of their
+    // size by name, wherever they came from. What was listed keeps its
+    // order, and the current entry stays current.
     void addedFilesTakeTheirPlaceByName()
     {
         QTemporaryDir tmp;
@@ -4894,40 +4896,42 @@ private slots:
         p.setFiles(paths({"Movie.mp4", "3 Bonus.mp4", "Ep 2.mp4", "Ep 10.mp4"}));
         p.setCurrentIndex(2);
         // Dropped while it plays, in a drop's order (biggest first, then by
-        // name): each goes where it would be had it been there from the start.
+        // name): each goes where it would be among the files still to come.
+        // Nothing goes above the one that plays, the biggest neither: Next
+        // would never reach it there.
         p.append(paths({"Cut.mp4", "Ep 1.mp4", "Ep 3.mp4", "Ep 11.mp4"}), true);
         QSignalSpy current(&p, &Playlist::currentIndexChanged);
         p.sortBySize();
-        QCOMPARE(names(p), QStringList({"Cut.mp4", "Movie.mp4", "3 Bonus.mp4", "Ep 1.mp4", "Ep 2.mp4", "Ep 3.mp4",
+        QCOMPARE(names(p), QStringList({"Movie.mp4", "3 Bonus.mp4", "Ep 2.mp4", "Cut.mp4", "Ep 1.mp4", "Ep 3.mp4",
                                         "Ep 10.mp4", "Ep 11.mp4"}));
         QCOMPARE(p.current(), path("Ep 2.mp4"));
-        QCOMPARE(p.currentIndex(), 4);
-        QCOMPARE(p.fileAt(p.currentIndex() + 1), path("Ep 3.mp4"));   // up next
-        QCOMPARE(current.size(), 1);
+        QCOMPARE(p.currentIndex(), 2);
+        QCOMPARE(p.fileAt(p.currentIndex() + 1), path("Cut.mp4"));   // up next
+        QCOMPARE(current.size(), 0);
         // Sorted again with nothing added: nothing moves.
         QSignalSpy changed(&p, &Playlist::filesChanged);
         p.sortBySize();
         QVERIFY(changed.isEmpty());
 
-        // Another folder's file of the same size goes after this folder's.
+        // Another folder's file of the same size goes after this folder's;
+        // one added above the playing file goes among those to come.
         p.insert(0, paths({"sub/Ep 0.mp4"}), true);
         p.sortBySize();
-        QCOMPARE(names(p).mid(2), QStringList({"3 Bonus.mp4", "Ep 1.mp4", "Ep 2.mp4", "Ep 3.mp4", "Ep 10.mp4",
-                                               "Ep 11.mp4", "sub/Ep 0.mp4"}));
+        QCOMPARE(names(p), QStringList({"Movie.mp4", "3 Bonus.mp4", "Ep 2.mp4", "Cut.mp4", "Ep 1.mp4", "Ep 3.mp4",
+                                        "Ep 10.mp4", "Ep 11.mp4", "sub/Ep 0.mp4"}));
         QCOMPARE(p.current(), path("Ep 2.mp4"));
 
         // A list put in an order of its own (a playlist file, rows dragged)
         // keeps it; the new file goes before the first it sorts before.
-        p.setFiles(paths({"Ep 10.mp4", "Ep 3.mp4"}) + QStringList{url1});
-        p.setCurrentIndex(1);
+        p.setFiles(paths({"Ep 1.mp4", "Ep 10.mp4", "Ep 3.mp4"}) + QStringList{url1});
         p.append(paths({"Ep 2.mp4"}) + QStringList{url2}, true);
         p.sortBySize();
-        QCOMPARE(names(p).mid(0, 3), QStringList({"Ep 2.mp4", "Ep 10.mp4", "Ep 3.mp4"}));
-        QCOMPARE(p.files().mid(3), QStringList({url1, url2}));   // no size: as listed, then as added
-        QCOMPARE(p.current(), path("Ep 3.mp4"));
+        QCOMPARE(names(p).mid(0, 4), QStringList({"Ep 1.mp4", "Ep 2.mp4", "Ep 10.mp4", "Ep 3.mp4"}));
+        QCOMPARE(p.files().mid(4), QStringList({url1, url2}));   // no size: as listed, then as added
+        QCOMPARE(p.current(), path("Ep 1.mp4"));
 
         // Rows moved or removed before the sort: what was listed and what
-        // was added stay told apart.
+        // was added stay told apart; a row moved by hand stays where put.
         p.setFiles(paths({"Ep 10.mp4", "Ep 2.mp4"}));
         p.append(paths({"Ep 1.mp4"}), true);
         p.move({2}, 0);   // "Ep 1" to the top, by hand
@@ -4935,9 +4939,9 @@ private slots:
         QCOMPARE(names(p), QStringList({"Ep 1.mp4", "Ep 10.mp4", "Ep 2.mp4"}));
         p.setFiles(paths({"Ep 10.mp4", "Ep 2.mp4"}));
         p.append(paths({"Ep 1.mp4"}), true);
-        p.remove({0});
+        p.remove({0});   // the playing one: "Ep 2" is current now
         p.sortBySize();
-        QCOMPARE(names(p), QStringList({"Ep 1.mp4", "Ep 2.mp4"}));
+        QCOMPARE(names(p), QStringList({"Ep 2.mp4", "Ep 1.mp4"}));
 
         // Files put in a place of their own (dropped on a row, brought back
         // by Undo) count as listed there: the next files sorted in don't
@@ -4946,7 +4950,7 @@ private slots:
         p.insert(0, paths({"Ep 11.mp4"}));
         p.append(paths({"Ep 1.mp4"}), true);
         p.sortBySize();
-        QCOMPARE(names(p), QStringList({"Ep 1.mp4", "Ep 11.mp4", "Ep 2.mp4", "Ep 10.mp4"}));
+        QCOMPARE(names(p), QStringList({"Ep 11.mp4", "Ep 2.mp4", "Ep 1.mp4", "Ep 10.mp4"}));
 
         // The same file added again goes after its listed copy, which plays
         // on: the copy is up next.
@@ -4955,6 +4959,106 @@ private slots:
         p.sortBySize();
         QCOMPARE(p.currentIndex(), 0);
         QCOMPARE(p.count(), 2);
+    }
+
+    // The playlist walk of 17 December, in the list itself: a file bigger
+    // than the one playing, added while it plays, went above it, and Next
+    // never reached it; "Play now" with a bigger file sent Next back to
+    // files played already; and the next add put an order made by hand
+    // back in size order.
+    void addsKeepWhatPlayedAndWhatWasPlaced()
+    {
+        QTemporaryDir tmp;
+        const QDir dir(tmp.path());
+        const auto make = [&](const QString &name, qint64 size) {
+            QFile f(dir.filePath(name));
+            return f.open(QIODevice::WriteOnly) && f.resize(size);
+        };
+        const QList<std::pair<QString, qint64>> files = {
+            {"Sunset.mkv", 9000}, {"Beach 1.mp4", 7000}, {"Hike.mp4", 6000}, {"Beach 2.mp4", 5000},
+            {"Dinner.mp4", 4000}, {"Beach 10.mp4", 3000}, {"birds.mp3", 1000},
+            {"Song B.mp3", 6500}, {"Song A.mp3", 2000}, {"clip.mov", 500}};
+        QStringList all;
+        for (const auto &[name, size] : files) {
+            QVERIFY(make(name, size));
+            all.append(dir.filePath(name));
+        }
+        media::biggestFirst(all);   // learns the sizes
+        const auto path = [&](const QString &name) { return dir.filePath(name); };
+        const auto paths = [&](const QStringList &list) {
+            QStringList out;
+            for (const QString &name : list)
+                out.append(path(name));
+            return out;
+        };
+        const auto names = [&](const Playlist &p) {
+            QStringList out;
+            for (const QString &file : p.files())
+                out.append(dir.relativeFilePath(file));
+            return out;
+        };
+        const QStringList folder = {"Sunset.mkv", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4", "Dinner.mp4",
+                                    "Beach 10.mp4", "birds.mp3"};
+        // Playing the 4th; "Song B", bigger, added: after it, and Next to
+        // the end plays it.
+        Playlist p;
+        p.setFiles(paths(folder));
+        p.setCurrentIndex(3);
+        p.append(paths({"Song B.mp3"}), true);
+        p.sortBySize();
+        QCOMPARE(names(p), QStringList({"Sunset.mkv", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4", "Song B.mp3",
+                                        "Dinner.mp4", "Beach 10.mp4", "birds.mp3"}));
+        QCOMPARE(p.current(), path("Beach 2.mp4"));
+        QStringList nexts;
+        while (p.next())
+            nexts.append(dir.relativeFilePath(p.current()));
+        QCOMPARE(nexts, QStringList({"Song B.mp3", "Dinner.mp4", "Beach 10.mp4", "birds.mp3"}));
+
+        // "Play now" while the 6th plays: right after it, and it plays; Next
+        // goes on with the one that hadn't played, never back.
+        p.setFiles(paths(folder));
+        p.setCurrentIndex(5);
+        p.insert(6, paths({"Song B.mp3"}), true);
+        p.setCurrentIndex(6);
+        p.sortBySize();
+        QCOMPARE(names(p).mid(0, 6), folder.mid(0, 6));   // played: where they were
+        QCOMPARE(p.current(), path("Song B.mp3"));
+        QVERIFY(p.next());
+        QCOMPARE(p.current(), path("birds.mp3"));
+        QVERIFY(!p.hasNext());
+
+        // An order made by hand ("birds" dragged to the top of what is to
+        // come, a file dropped on a row) stays through the next add; what is
+        // added goes among what is to come, by size.
+        p.setFiles(paths(folder));
+        p.move({6}, 1);   // "birds" right after the playing "Sunset"
+        p.insert(3, paths({"clip.mov"}));   // dropped on a row
+        QCOMPARE(names(p), QStringList({"Sunset.mkv", "birds.mp3", "Beach 1.mp4", "clip.mov", "Hike.mp4",
+                                        "Beach 2.mp4", "Dinner.mp4", "Beach 10.mp4"}));
+        const QStringList placed = names(p);
+        p.append(paths({"Song A.mp3"}), true);
+        p.sortBySize();
+        QStringList listed = names(p);
+        listed.removeAll(QStringLiteral("Song A.mp3"));
+        QCOMPARE(listed, placed);   // not one listed file moved
+        QCOMPARE(p.count(), placed.size() + 1);
+        QCOMPARE(p.current(), path("Sunset.mkv"));
+        // In before the first listed file still to come that is smaller.
+        QCOMPARE(names(p).indexOf(QStringLiteral("Song A.mp3")), 1);
+
+        // A folder still being read: its files are listed (to be sorted
+        // in when the read ends), and two of them play before it ends.
+        // The sort leaves those where they played; Next goes on, not back.
+        p.setFiles(paths({"birds.mp3"}));
+        p.append(paths({"Beach 1.mp4", "Hike.mp4", "Beach 2.mp4"}), true);
+        QVERIFY(p.next());
+        QVERIFY(p.next());
+        QCOMPARE(p.current(), path("Hike.mp4"));
+        p.sortBySize();
+        QCOMPARE(names(p), QStringList({"birds.mp3", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4"}));
+        QCOMPARE(p.current(), path("Hike.mp4"));
+        QVERIFY(p.next());
+        QCOMPARE(p.current(), path("Beach 2.mp4"));
     }
 
     void namedFilesAndFoldersKeepTheirOrder()

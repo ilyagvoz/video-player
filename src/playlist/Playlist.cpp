@@ -13,7 +13,6 @@
 #include <QUrl>
 
 #include <algorithm>
-#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -92,6 +91,7 @@ int Playlist::insert(int row, const QStringList &files, bool toSort)
     emit filesChanged();
     if (wasEmpty) {
         m_current = 0;
+        currentPlays();
         emitRowChanged(0);
         emit currentIndexChanged(m_current);
     } else if (m_current >= row + files.size()) {
@@ -128,6 +128,7 @@ void Playlist::remove(const QList<int> &rows)
             newCurrent = -1;
     }
     m_current = newCurrent;
+    currentPlays();
     emit filesChanged();
     if (currentGone) {
         emitRowChanged(m_current);
@@ -165,52 +166,64 @@ int Playlist::move(const QList<int> &rows, int destination)
     if (same)
         return destInRest;
     emit rowsAboutToMove(sorted);
+    // Rows put in a place by hand stay there: they count as listed, not
+    // as added to be sorted in (sortBySize()).
+    for (int row : sorted)
+        m_added[size_t(row)] = false;
     reorder(rest);
     return destInRest;
 }
 
 void Playlist::sortBySize()
 {
+    // Only what is still to come moves: the rows up to the current one,
+    // played or playing, stay where they are, so nothing added goes above
+    // the file that plays (where Next would never reach it) and Next never
+    // goes back to files played already (the walk of 17 December). The
+    // rows listed after it keep their order too, the list's or one the
+    // person made (rows dragged, files dropped on a row): only the files
+    // added since the last sort move, sorted among themselves from the
+    // biggest to the smallest, each going in before the first listed file
+    // still to come that it sorts before. In a list in size order that is
+    // their place by size. A file added above the current row (where an
+    // add was to go while another file was picked) goes among those to
+    // come too, so it isn't skipped, unless it has played (currentPlays()).
+    // With no current entry, all of the list is still to come.
+    const int n = count();
     std::vector<qint64> sizes;
-    sizes.reserve(static_cast<size_t>(count()));
+    sizes.reserve(size_t(n));
     for (const QString &file : std::as_const(m_files))
         sizes.push_back(media::knownSize(file));
-    std::vector<int> order(sizes.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(),
-                     [&sizes](int a, int b) { return sizes[size_t(a)] > sizes[size_t(b)]; });
-    // Each run of one known size holds those listed before, in their order,
-    // and those added since, in theirs (one drop is in order already): they
-    // are merged, walking both in their order, each added one before the
-    // next listed one it sorts before. A list in name order stays so; one
-    // put in an order of its own (rows dragged, a playlist file's order)
-    // keeps it. Written out, not std::merge(), which asks for both to be
-    // sorted by the comparison, and a list in its own order isn't.
+    std::vector<int> order;
+    order.reserve(size_t(n));
     std::vector<int> listed;
     std::vector<int> added;
-    for (size_t start = 0; start < order.size();) {
-        const qint64 size = sizes[size_t(order[start])];
-        size_t end = start + 1;
-        while (end < order.size() && sizes[size_t(order[end])] == size)
-            ++end;
-        if (size >= 0 && end - start > 1) {
-            listed.clear();
-            added.clear();
-            for (size_t i = start; i < end; ++i)
-                (m_added[size_t(order[i])] ? added : listed).push_back(order[i]);
-            if (!listed.empty() && !added.empty()) {
-                size_t l = 0;
-                size_t a = 0;
-                for (size_t i = start; i < end; ++i) {
-                    const bool takeAdded =
-                        a < added.size()
-                        && (l == listed.size()
-                            || media::sameSizeCompare(m_files.at(added[a]), m_files.at(listed[l])) < 0);
-                    order[i] = takeAdded ? added[a++] : listed[l++];
-                }
-            }
-        }
-        start = end;
+    for (int row = 0; row < n; ++row) {
+        if (row == m_current || (row < m_current && !m_added[size_t(row)]))
+            order.push_back(row);
+        else
+            (m_added[size_t(row)] ? added : listed).push_back(row);
+    }
+    // Among files of one size, those of one add keep their order (a drop's
+    // order, by name, is set already).
+    std::stable_sort(added.begin(), added.end(),
+                     [&sizes](int a, int b) { return sizes[size_t(a)] > sizes[size_t(b)]; });
+    // `a` (added) goes before `l` (listed): bigger, or of the same known
+    // size and before it by media::sameSizeCompare() (a file dropped on a
+    // list in name order takes its place by name, "Ep 1" before "Ep 2" and
+    // "Ep 10"). Of unknown size, after those listed.
+    const auto goesBefore = [&](int a, int l) {
+        const qint64 sa = sizes[size_t(a)];
+        const qint64 sl = sizes[size_t(l)];
+        if (sa != sl)
+            return sa > sl;
+        return sa >= 0 && media::sameSizeCompare(m_files.at(a), m_files.at(l)) < 0;
+    };
+    size_t l = 0;
+    size_t a = 0;
+    while (l < listed.size() || a < added.size()) {
+        const bool takeAdded = a < added.size() && (l == listed.size() || goesBefore(added[a], listed[l]));
+        order.push_back(takeAdded ? added[a++] : listed[l++]);
     }
     std::fill(m_added.begin(), m_added.end(), false);
     if (!std::is_sorted(order.begin(), order.end()))
@@ -289,9 +302,19 @@ void Playlist::changeCurrent(int index)
         return;
     const int old = m_current;
     m_current = index;
+    currentPlays();
     emitRowChanged(old);
     emitRowChanged(m_current);
     emit currentIndexChanged(m_current);
+}
+
+void Playlist::currentPlays()
+{
+    // A file added by a folder still being read can play before the read
+    // ends and sorts it in: once played, it stays where it played, before
+    // the current row, and Next never goes back to it.
+    if (m_current >= 0 && m_current < int(m_added.size()))
+        m_added[size_t(m_current)] = false;
 }
 
 void Playlist::emitRowChanged(int row)

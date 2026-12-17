@@ -469,7 +469,7 @@ void ControlBar::showMessage(const QString &text, int ms, const QString &name, c
         m_heldShort.clear();
         m_heldVolume = false;
     }
-    m_volumeMessage = false;   // showVolume() says so after
+    m_volumeMessage = std::exchange(m_sayingVolume, false);
     m_messageText = text;
     m_messageName = name;
     m_messageShort = shortText;
@@ -482,11 +482,11 @@ void ControlBar::showVolume(int level, bool muted)
 {
     // Each with a short form (for "Muted", itself): where the slider has no
     // room, a volume message makes only the room of that.
+    m_sayingVolume = true;   // known while the bar makes room for it
     if (muted)
         showMessage(tr("Muted"), 1000, QString(), tr("Muted"));
     else
         showMessage(tr("Volume %1 %").arg(level), 1000, QString(), tr("%1 %").arg(level));
-    m_volumeMessage = true;
 }
 
 int ControlBar::volumeMessageNeed() const
@@ -631,7 +631,7 @@ void ControlBar::updateInfo()
     const int messageWidth = std::max(0, m_message->contentsRect().width());
     const bool useShort = !shortText.isEmpty() && messageWidth > 0
                           && m_message->fontMetrics().horizontalAdvance(text) > messageWidth;
-    m_message->setText(useShort ? fitText(m_message->fontMetrics(), shortText, QString(), messageWidth)
+    m_message->setText(useShort ? fitText(m_message->fontMetrics(), shortText, name, messageWidth)
                                 : fitText(m_message->fontMetrics(), text, name, messageWidth));
     // "5 of 6 · name": the place in the list stays whole, the name shortens.
     // A label the row squeezed to nothing shows nothing (fitText() keeps
@@ -968,11 +968,27 @@ void ControlBar::fitControlsToWidth()
         }
         ++shown;
     }
+    // A message other than the volume's reads whole, or in its short form,
+    // where the slider's room makes that possible: the slider makes way for
+    // it (the volume button stays, and opens the volume pop-up), and comes
+    // back when it ends. Nothing else moves for it: the time and the
+    // buttons stay (the walk of 15 December). Cut to its first few letters
+    // beside the slider, "Added So…" said nothing (the walk of 17
+    // December, a 960 px window with the playlist open). Not while the
+    // slider is dragged, nor for a volume message, which the slider shows.
+    bool sliderMadeWay = false;
+    if (m_messageRoom > 0 && !m_volumeMessage && kept == 0 && m_volume->isVisibleTo(this)
+        && layout()->minimumSize().width() + m_messageRoom > width()) {
+        m_volume->setVisible(false);
+        updateGaps();
+        --shown;
+        sliderMadeWay = true;
+    }
     // No room for the slider beside the message: the message makes room by
     // hiding the next controls in the same order (the time first), never
     // showing one that wasn't. While the slider is dragged it stays, and
     // the others make room around it.
-    if (m_messageRoom > 0 && (!m_volume->isVisibleTo(this) || kept > 0)) {
+    if (m_messageRoom > 0 && !sliderMadeWay && (!m_volume->isVisibleTo(this) || kept > 0)) {
         messageRoom = m_messageRoom;
         while (shown > kept && !fits(order.at(shown - 1))) {
             order.at(--shown)->setVisible(false);

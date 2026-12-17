@@ -174,10 +174,17 @@ Linux) keep the system's colours, so they read in light and dark mode.
 While files are dragged over a playing (or paused) video, the video dims
 and shows **two halves** (`DropZone`), the one under the pointer lit:
 
-- **Play now** (left): the files go right after the playing one and the first
-  plays at once; the rest of the list stays.
-- **Add to playlist** (right): the files go to the end of the list without
-  interrupting what plays, and a short message says how many were added.
+- **Play now** (left): the first of the files goes right after the playing
+  one and plays at once; the others join the files still to come. What has
+  played stays where it is, and Next goes on with what hadn't.
+- **Add to playlist** (right): the files join the files still to come
+  without interrupting what plays (sorted in by size as the app ships, never
+  above the playing file), and a short message says how many were added.
+
+Files in the list already are not listed again, however they are added
+(a drop, the Add buttons, Add Folder); the message says how many were
+there already. Once rows have been put in an order by hand (dragged, or
+files dropped on a row), adding files never moves them.
 
 If nothing is playing (an empty window, or the list has finished), there is
 nothing to choose: the first dropped file starts at once. Over a finished
