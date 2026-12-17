@@ -77,6 +77,21 @@
   At the end, also install the new build for you (current user, with the
   "Open with" entries), so it is in the Start menu.
 
+.PARAMETER Engine
+  Which libmpv (the playback engine) to build with: shinchiro, the
+  ready-made package pinned in scripts\ci\get-libmpv-windows.ps1 (the
+  default), or own, Video Player's own build with its FFmpeg fixes
+  (packaging\windows\LIBMPV.md). Until the own engine is published as a
+  download, own needs -EngineArchive and -EngineSha256.
+
+.PARAMETER EngineArchive
+  With -Engine own: the package on this PC (libmpv-windows-x64-....7z), from
+  packaging/windows/build-libmpv.sh.
+
+.PARAMETER EngineSha256
+  With -EngineArchive: its SHA-256 (the .7z.sha256 file beside it). The
+  package must match it, or the build stops.
+
 .PARAMETER CheckTools
   Only check this PC and the tools, change nothing, and print one line for
   each: OK, MISSING with the exact winget command that installs it (for
@@ -105,7 +120,11 @@ param(
     [switch]$Clean,
     [switch]$SkipFormats,
     [switch]$Install,
-    [switch]$CheckTools
+    [switch]$CheckTools,
+    [ValidateSet('shinchiro', 'own')]
+    [string]$Engine = 'shinchiro',
+    [string]$EngineArchive = '',
+    [string]$EngineSha256 = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -553,6 +572,7 @@ try { Start-Transcript -Path $LogFile -Force | Out-Null } catch { }
 # request ends with it). A lock forced by an organisation's policy may still
 # lock the screen.
 $script:Awake = $false
+$script:EngineEnvWas = @{}   # the engine's environment before this run (step 5)
 try {
     if (-not ('VideoPlayerBuild.Power' -as [type])) {
         Add-Type -Namespace VideoPlayerBuild -Name Power -MemberDefinition `
@@ -959,9 +979,21 @@ Step "Qt $QtVersion ($QtArch)" {
 
 # --- 5. libmpv ------------------------------------------------------------------
 $MpvDir = Join-Path $Deps 'mpv'
-Step 'libmpv (pinned package, SHA-256 checked)' {
+# The engine choice reaches the getter and the smoke test (which checks that
+# the installed notices are the engine's) through the environment. In a
+# PowerShell window that environment outlasts the script, so the values from
+# before are put back at the end (see the summary): a later run with the
+# default engine must not be handed this run's archive and checksum.
+foreach ($n in 'VP_LIBMPV_ENGINE', 'VP_LIBMPV_ARCHIVE', 'MPV_DEV_SHA256') {
+    $script:EngineEnvWas[$n] = [Environment]::GetEnvironmentVariable($n)
+}
+$env:VP_LIBMPV_ENGINE = $Engine
+if ($EngineArchive) { $env:VP_LIBMPV_ARCHIVE = (Resolve-Path $EngineArchive).Path }
+if ($EngineSha256) { $env:MPV_DEV_SHA256 = $EngineSha256 }
+Step "libmpv ($Engine engine, pinned package, SHA-256 checked)" {
     $getter = From-Src 'scripts\ci\get-libmpv-windows.ps1'
-    $pin = (Get-FileHash $getter -Algorithm SHA256).Hash   # the pin lives in that script
+    # The pin lives in that script; the engine and a given package are part of it.
+    $pin = (Get-FileHash $getter -Algorithm SHA256).Hash + "|$Engine|$env:VP_LIBMPV_ARCHIVE|$env:MPV_DEV_ASSET|$env:MPV_DEV_SHA256"
     $stamp = Join-Path $MpvDir '.pin'
     if ((Test-Path (Join-Path $MpvDir 'mpv.lib')) -and (Test-Path $stamp) -and ((Get-Content -Raw $stamp).Trim() -eq $pin)) {
         Write-Host "Up to date in $MpvDir"
@@ -1438,5 +1470,6 @@ if (-not $copyWhy) {
 try { Stop-Transcript | Out-Null } catch { }
 if ($null -ne $script:CtrlCWas) { try { [Console]::TreatControlCAsInput = $script:CtrlCWas } catch { } }
 if ($script:Awake) { try { [void][VideoPlayerBuild.Power]::SetThreadExecutionState([uint32]2147483648) } catch { } }   # ES_CONTINUOUS alone: sleep as usual again
+foreach ($n in $script:EngineEnvWas.Keys) { [Environment]::SetEnvironmentVariable($n, $script:EngineEnvWas[$n]) }   # $null removes it
 if ($Failed) { exit 1 } else { exit 0 }
 }

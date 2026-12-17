@@ -297,6 +297,7 @@ the installer steps then show SKIPPED.
 | `--clean` | `-Clean` | Start the build from scratch (keeps the downloads: Qt, libmpv) |
 | `--skip-formats` | `-SkipFormats` | Leave out the format test (saves 3–5 minutes) |
 | | `-Install` | Install the new build for you at the end |
+| | `-Engine own -EngineArchive FILE.7z -EngineSha256 SHA` | Build with Video Player's own playback engine, which has the fix for skips in Dahua camera files, from a package on this PC ([packaging/windows/LIBMPV.md](packaging/windows/LIBMPV.md)); the default is the ready-made one |
 
 To free the disk space later, delete the `deps`, `build`, `stage`, `work` and
 `dist` folders inside `video-player` (or the whole folder).

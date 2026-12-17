@@ -27,6 +27,13 @@ if(WIN32)
         message(FATAL_ERROR "No libmpv DLL found in ${MPV_DIR}")
     endif()
     list(GET _mpv_dlls 0 MPV_RUNTIME_DLL)
+    # A build folder configured before with another MPV_DIR (another engine
+    # or pin) looks for the headers and import library again.
+    if(NOT "${MPV_DIR}" STREQUAL "${_VP_MPV_DIR_SEARCHED}")
+        unset(MPV_INCLUDE_DIR CACHE)
+        unset(MPV_IMPLIB CACHE)
+        set(_VP_MPV_DIR_SEARCHED "${MPV_DIR}" CACHE INTERNAL "")
+    endif()
     find_path(MPV_INCLUDE_DIR mpv/client.h PATHS "${MPV_DIR}/include" NO_DEFAULT_PATH REQUIRED)
     if(MSVC)
         find_file(MPV_IMPLIB NAMES mpv.lib libmpv.lib PATHS "${MPV_DIR}" NO_DEFAULT_PATH REQUIRED)
@@ -38,6 +45,17 @@ if(WIN32)
         IMPORTED_LOCATION "${MPV_RUNTIME_DLL}"
         IMPORTED_IMPLIB "${MPV_IMPLIB}"
         INTERFACE_INCLUDE_DIRECTORIES "${MPV_INCLUDE_DIR}")
+    # Which engine: Video Player's own (packaging/windows/build-libmpv.sh,
+    # whose package has VIDEO-PLAYER-ENGINE.txt) or shinchiro's ready-made
+    # one. Each has its own third-party notices (packaging/third-party), and
+    # the app and installer carry the ones that match the DLL.
+    if(EXISTS "${MPV_DIR}/VIDEO-PLAYER-ENGINE.txt")
+        set(VP_LIBMPV_ENGINE "own")
+        set(VP_WINDOWS_NOTICES "${PROJECT_SOURCE_DIR}/packaging/third-party/THIRD-PARTY-NOTICES-windows-own-engine.txt")
+    else()
+        set(VP_LIBMPV_ENGINE "shinchiro")
+        set(VP_WINDOWS_NOTICES "${PROJECT_SOURCE_DIR}/packaging/third-party/THIRD-PARTY-NOTICES-windows.txt")
+    endif()
 else()
     # pkg-config is only a source of hints: it can fail although libmpv is
     # installed, e.g. Homebrew's mpv.pc names keg-only packages (libarchive)
@@ -86,7 +104,7 @@ else()
     set(MPV_API_VERSION "unknown")
 endif()
 if(WIN32)
-    message(STATUS "libmpv: API ${MPV_API_VERSION}, ${MPV_RUNTIME_DLL}")
+    message(STATUS "libmpv: API ${MPV_API_VERSION}, ${MPV_RUNTIME_DLL} (engine: ${VP_LIBMPV_ENGINE})")
 else()
     message(STATUS "libmpv: API ${MPV_API_VERSION}, ${MPV_LIBRARY} (headers in ${MPV_INCLUDE_DIR})")
 endif()

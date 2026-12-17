@@ -17,6 +17,13 @@
 #       # types (tests/formats/offered_clips.py): 173 of 411 clips on
 #       # 16 December 2026, 13 minutes of the checks' 52 on 4 cores. Making
 #       # those needs sox and mpcenc (Ubuntu's sox and musepack-tools) too.
+#   scripts/wine/build-and-test.sh --engine own --engine-archive FILE.7z --engine-sha256 SHA
+#       # with Video Player's own libmpv (packaging/windows/build-libmpv.sh,
+#       # packaging/windows/LIBMPV.md) instead of shinchiro's: a package on
+#       # this machine, checked against its SHA-256; once one is published,
+#       # --engine own alone takes the one get-libmpv-windows.ps1 pins
+#       # ($OwnAsset, $OwnUrl, $OwnSha256). VP_LIBMPV_ENGINE,
+#       # VP_LIBMPV_ARCHIVE and MPV_DEV_SHA256 set the same.
 #
 # It changes the machine's package setup (use a throwaway machine or
 # container, or --no-apt after installing its step 1 packages yourself): it adds
@@ -31,7 +38,8 @@
 #   - llvm-mingw (clang, lld, libc++, Universal C runtime) from its own
 #     GitHub releases (mstorsjo/llvm-mingw)
 #   - libmpv: the same shinchiro package and pin as the Windows builds
-#     (scripts/ci/get-libmpv-windows.ps1)
+#     (scripts/ci/get-libmpv-windows.ps1), or with --engine own Video
+#     Player's own (packaging/windows/build-libmpv.sh)
 #   - Inno Setup from its own GitHub releases (jrsoftware/issrc)
 #   - Qt 6.10.1, the installers' Qt (scripts/local/build-windows.ps1), built
 #     here from Qt's own qtbase source at the v6.10.1 tag (git, from Qt's
@@ -61,9 +69,15 @@ DO_APT=1
 OFFERED=1
 DPI=96
 CHECK_ARGS=()
+ENGINE="${VP_LIBMPV_ENGINE:-shinchiro}"
+ENGINE_ARCHIVE="${VP_LIBMPV_ARCHIVE:-}"
+ENGINE_SHA256="${MPV_DEV_SHA256:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-apt) DO_APT=0 ;;
+        --engine) ENGINE="$2"; shift ;;
+        --engine-archive) ENGINE_ARCHIVE="$2"; shift ;;
+        --engine-sha256) ENGINE_SHA256="$2"; shift ;;
         --no-offered) OFFERED=0; CHECK_ARGS+=(--no-offered) ;;
         --dpi) DPI="$2"; shift ;;
         --phases) CHECK_ARGS+=(--phases "$2"); shift ;;
@@ -94,11 +108,35 @@ MPV_ASSET=$(sed -n "s/^\$PinnedAsset *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
 MPV_SHA256=$(sed -n "s/^\$PinnedSha256 *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
 MPV_TAG=$(echo "$MPV_ASSET" | sed -n 's/^mpv-dev-x86_64-\([0-9]\{8\}\)-git-.*/\1/p')
 [ -n "$MPV_ASSET" ] && [ -n "$MPV_SHA256" ] && [ -n "$MPV_TAG" ] || { echo "can't read the libmpv pin from $MPV_GETTER" >&2; exit 1; }
+# Video Player's own libmpv (--engine own): a package given here, or the one
+# the getter pins once it is published.
+case "$ENGINE" in
+    shinchiro) ;;
+    own)
+        OWN_ASSET=$(sed -n "s/^\$OwnAsset *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
+        OWN_URL=$(sed -n "s/^\$OwnUrl *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
+        OWN_SHA256=$(sed -n "s/^\$OwnSha256 *= *'\(.*\)'.*/\1/p" "$MPV_GETTER")
+        if [ -n "$ENGINE_ARCHIVE" ]; then
+            [ -f "$ENGINE_ARCHIVE" ] || { echo "no file $ENGINE_ARCHIVE" >&2; exit 1; }
+            ENGINE_ARCHIVE="$(cd "$(dirname "$ENGINE_ARCHIVE")" && pwd)/$(basename "$ENGINE_ARCHIVE")"
+            [ "$(basename "$ENGINE_ARCHIVE")" = "$OWN_ASSET" ] && [ -z "$ENGINE_SHA256" ] && ENGINE_SHA256="$OWN_SHA256"
+        else
+            [ -n "$OWN_ASSET" ] && [ -n "$OWN_URL" ] && [ -n "$OWN_SHA256" ] \
+                || { echo "the own libmpv isn't published yet (\$OwnAsset, \$OwnUrl, \$OwnSha256 empty in $MPV_GETTER): give --engine-archive and --engine-sha256" >&2; exit 1; }
+            [ -z "$ENGINE_SHA256" ] && ENGINE_SHA256="$OWN_SHA256"
+        fi
+        [ -n "$ENGINE_SHA256" ] || { echo "--engine-archive needs --engine-sha256" >&2; exit 1; }
+        ENGINE_SHA256=$(echo "$ENGINE_SHA256" | tr 'A-F' 'a-f')
+        export VP_LIBMPV_ENGINE=own   # check-wine.py: the own engine's notices
+        ;;
+    *) echo "--engine must be shinchiro or own, not $ENGINE" >&2; exit 2 ;;
+esac
 
 DL="$WORK/downloads"
 DEPS="$WORK/deps"
 LLVM_MINGW="$DEPS/llvm-mingw-$LLVM_MINGW_TAG"
 MPV_DIR="$DEPS/mpv-$MPV_TAG"
+[ "$ENGINE" = own ] && MPV_DIR="$DEPS/mpv-own-${ENGINE_SHA256:0:12}"
 QT_SRC="$DL/qtbase-$QT_VERSION"         # the git checkout, kept as fetched
 QT_HOST="$DEPS/qt-$QT_VERSION-linux"     # moc, rcc, uic for the Windows build
 QT_WIN="$DEPS/qt-$QT_VERSION-windows-llvm-mingw"
@@ -171,8 +209,19 @@ fetch() {   # fetch <url> <file> <sha256>
 downloads() {
     fetch "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_TAG/$LLVM_MINGW_ASSET" \
           "$DL/llvm-mingw/$LLVM_MINGW_ASSET" "$LLVM_MINGW_SHA256"
-    fetch "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$MPV_TAG/$MPV_ASSET" \
-          "$DL/mpv/$MPV_ASSET" "$MPV_SHA256"
+    local mpv_pkg="$DL/mpv/$MPV_ASSET"
+    if [ "$ENGINE" = own ] && [ -n "$ENGINE_ARCHIVE" ]; then
+        mpv_pkg="$ENGINE_ARCHIVE"
+        local got; got=$(sha256sum "$mpv_pkg" | cut -d' ' -f1)
+        [ "$got" = "$ENGINE_SHA256" ] || { echo "SHA-256 mismatch for $mpv_pkg: expected $ENGINE_SHA256, got $got" >&2; exit 1; }
+        echo "ok: $(basename "$mpv_pkg") (Video Player's own libmpv) matches its SHA-256"
+    elif [ "$ENGINE" = own ]; then
+        mpv_pkg="$DL/mpv/$OWN_ASSET"
+        fetch "$OWN_URL" "$mpv_pkg" "$ENGINE_SHA256"
+    else
+        fetch "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$MPV_TAG/$MPV_ASSET" \
+              "$mpv_pkg" "$MPV_SHA256"
+    fi
     fetch "https://github.com/jrsoftware/issrc/releases/download/is-${INNO_VERSION//./_}/innosetup-$INNO_VERSION.exe" \
           "$DL/inno/innosetup-$INNO_VERSION.exe" "$INNO_SHA256"
     if [ ! -x "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" ]; then
@@ -182,7 +231,7 @@ downloads() {
     fi
     if [ ! -f "$MPV_DIR/include/mpv/client.h" ]; then
         rm -rf "$MPV_DIR"; mkdir -p "$MPV_DIR"
-        7z x -y "-o$MPV_DIR" "$DL/mpv/$MPV_ASSET" >/dev/null
+        7z x -y "-o$MPV_DIR" "$mpv_pkg" >/dev/null
     fi
     "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang++" --version | head -1
     ls "$MPV_DIR"

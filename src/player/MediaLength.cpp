@@ -73,13 +73,14 @@ public:
     }
 
     // Opens the file and takes its size; then calls the test hook
-    // (setOpenedHookForTests()).
-    bool open()
+    // (setOpenedHookForTests()), for a count (`count`), not for a look at
+    // part of the file (countRawPictureStarts()).
+    bool open(bool count = true)
     {
         if (!m_file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
             return false;
         m_size = m_file.size();
-        if (const auto hook = g_openedHook.load())
+        if (const auto hook = g_openedHook.load(); hook && count)
             hook(m_file.fileName());
         return true;
     }
@@ -1458,6 +1459,7 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
 namespace {
 
 // Start codes of MPEG-1 and MPEG-2 video (ISO/IEC 13818-2, 6.2).
+constexpr int kPicture = 0x00;
 constexpr int kSliceFirst = 0x01;
 constexpr int kSliceLast = 0xAF;
 constexpr int kSequenceHeader = 0xB3;
@@ -1514,7 +1516,7 @@ qint64 nextStartCode(FileBytes &bytes, qint64 from, qint64 size, const std::func
 
 } // namespace
 
-std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;   // a read would download it all first
@@ -1543,6 +1545,7 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
     // 5, two or three frames, in a progressive sequence. MPEG-1, and a
     // packet of two fields, has 1.
     double seconds = 0;
+    qint64 pictureCodes = 0;  // picture start codes, as countRawPictureStarts() finds them
     int rate = 0;             // the sequence header's frame rate code
     int rateN = 1, rateD = 1; // and its extension's (MPEG-2)
     bool mpeg2 = false;
@@ -1603,6 +1606,8 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
         const int code = c[3];
         const uchar *b = c + 4;
         const qint64 left = n - 4;
+        if (code == kPicture)
+            ++pictureCodes;
         const bool slice = code >= kSliceFirst && code <= kSliceLast;
         // Where the packet ends (mpeg1_find_frame_end()): at the end of a
         // sequence, which is its last code (or alone, a packet of its own);
@@ -1679,6 +1684,8 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
         return std::nullopt;
     if (goOn && !goOn())
         return std::nullopt;
+    if (perPicture)
+        *perPicture = pictureCodes > 0 ? seconds / double(pictureCodes) : 0;
     return seconds;
 }
 
@@ -1814,7 +1821,7 @@ std::optional<std::pair<qint64, qint64>> h263Rate(FileBytes &bytes, qint64 at)
 
 } // namespace
 
-std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;
@@ -1856,10 +1863,12 @@ std::optional<double> countH261Video(const QString &path, const std::function<bo
     // rate its cameras film at, from the start in FFmpeg 8.0 and 9.1 (6.1
     // only once the first picture is decoded, so the first packets are
     // timed at the raw reader's 25 a second: 7 ms more for each).
+    if (perPicture)
+        *perPicture = double(rawTicks(30000, 1001)) / kRawTicks;
     return double(pictures * rawTicks(30000, 1001)) / kRawTicks;
 }
 
-std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;
@@ -1922,6 +1931,8 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
     if (ticks == 0 || bytes.cut())
         return std::nullopt;   // a rate FFmpeg times nothing at
     early = std::max<qint64>(early, 1);
+    if (perPicture)
+        *perPicture = double(ticks) / kRawTicks;
     return double(early * rawTicks(25, 1) + (pictures - early) * ticks) / kRawTicks;
 }
 
@@ -2021,7 +2032,7 @@ void readVopTime(HeaderBits &b, Mpeg4Clock &c)
 
 } // namespace
 
-std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;
@@ -2118,6 +2129,8 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
     const double seconds = double(last + lastFrame - first) / kRawTicks;
     if (!(seconds > 0))
         return std::nullopt;
+    if (perPicture)
+        *perPicture = double(lastFrame) / kRawTicks;
     return seconds;
 }
 
@@ -2412,23 +2425,93 @@ std::optional<double> countFlic(const QString &path, const std::function<bool()>
     return frames * tick;
 }
 
-std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn,
+                                    double *perPicture)
 {
+    if (perPicture)
+        *perPicture = 0;   // not known (AV1, FLIC, TiVo)
     if (format == QLatin1String("ty"))
         return countTiVo(path, goOn);
     if (format == QLatin1String("mpegvideo"))
-        return countMpegVideo(path, goOn);
+        return countMpegVideo(path, goOn, perPicture);
     if (format == QLatin1String("m4v"))
-        return countMpeg4Video(path, goOn);
+        return countMpeg4Video(path, goOn, perPicture);
     if (format == QLatin1String("h261"))
-        return countH261Video(path, goOn);
+        return countH261Video(path, goOn, perPicture);
     if (format == QLatin1String("h263"))
-        return countH263Video(path, goOn);
+        return countH263Video(path, goOn, perPicture);
     if (format == QLatin1String("obu"))
         return countAv1Obu(path, goOn);
     if (format == QLatin1String("flic"))
         return countFlic(path, goOn);
     return std::nullopt;
+}
+
+std::optional<qint64> countRawPictureStarts(const QString &format, const QString &path, qint64 from, qint64 until)
+{
+    // The start codes the counts above count, by the byte that ends them
+    // (H.261's, at any bit, by the byte that holds its last bit).
+    enum class Code { H263, H261, Mpeg4, Mpeg12 };
+    Code kind;
+    if (format == QLatin1String("h263"))
+        kind = Code::H263;
+    else if (format == QLatin1String("h261"))
+        kind = Code::H261;
+    else if (format == QLatin1String("m4v"))
+        kind = Code::Mpeg4;
+    else if (format == QLatin1String("mpegvideo"))
+        kind = Code::Mpeg12;
+    else
+        return std::nullopt;
+    if (from < 0 || until < from || cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    FileBytes bytes(path);
+    if (!bytes.open(false))
+        return std::nullopt;
+    until = std::min(until, bytes.size());
+    // The bytes before `from` that a code ending at it starts in: 3 for
+    // 00 00 01 xx and 00 00 8x's 22 bits, 3 for H.261's 20 at any bit.
+    const qint64 start = std::max<qint64>(0, from - 3);
+    quint32 state = 0;
+    qint64 found = 0;
+    for (qint64 pos = start, n = 0; pos < until; pos += n) {
+        const uchar *data = nextWindow(bytes, pos, &n, {});
+        if (!data)
+            return std::nullopt;
+        n = std::min(n, until - pos);
+        for (qint64 i = 0; i < n; ++i) {
+            state = (state << 8) | data[i];
+            if (pos + i < from)
+                continue;
+            switch (kind) {
+            case Code::H263:
+                if ((state >> 10) == 0x20)
+                    ++found;
+                break;
+            case Code::H261:
+                if (((state >> 16) & 0x7F) == 0) {
+                    for (int j = 0; j < 8; ++j) {
+                        if (((state >> j) & 0xFFFFF0) == 0x000100) {
+                            ++found;
+                            break;
+                        }
+                    }
+                }
+                break;
+            case Code::Mpeg4:
+                if (state == 0x000001B6)
+                    ++found;
+                break;
+            case Code::Mpeg12:
+                if (state == 0x00000100)
+                    ++found;
+                break;
+            }
+        }
+    }
+    if (bytes.cut())
+        return std::nullopt;
+    return found;
 }
 
 bool rawWithNoLength(const QString &format)

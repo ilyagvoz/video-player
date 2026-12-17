@@ -52,7 +52,7 @@ else()
     # (CMAKE_INSTALL_BINDIR is "." on Windows; see the top-level CMakeLists).
     install(TARGETS VideoPlayer RUNTIME DESTINATION .)
     install(FILES "${MPV_RUNTIME_DLL}" DESTINATION .)
-    install(FILES "${VP_NOTICES_DIR}/THIRD-PARTY-NOTICES-windows.txt"
+    install(FILES "${VP_WINDOWS_NOTICES}"   # the engine's (cmake/Mpv.cmake)
             DESTINATION . RENAME THIRD-PARTY-NOTICES.txt)
     # The instrument set for MIDI files (src/player/MidiStream.h).
     install(FILES "${VP_SOUNDFONT}" DESTINATION .)

@@ -18,14 +18,17 @@ open practically any video or audio format.
 | OS | Source | How the build finds it |
 |---|---|---|
 | Windows x64 | `mpv-dev-x86_64-<date>-git-<hash>.7z` from [shinchiro/mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases), the builds mpv.io links to. One self-contained `libmpv-2.dll` with FFmpeg and all codecs inside. | `scripts/ci/get-libmpv-windows.ps1` downloads it and generates `mpv.lib` for MSVC; pass `-DMPV_DIR=<folder>` to CMake. |
+| Windows x64, opt-in | Video Player's own build, `packaging/windows/build-libmpv.sh` on Linux: the Mac's recipe and FFmpeg fixes, one self-contained `libmpv-2.dll` ([packaging/windows/LIBMPV.md](packaging/windows/LIBMPV.md)) | `get-libmpv-windows.ps1 -Engine own` (`build-windows.ps1 -Engine own`), pinned by SHA-256 like the default |
 | macOS (for development) | Homebrew: `brew install mpv` | Homebrew's prefix (pkg-config is not needed: Homebrew's `mpv.pc` names keg-only packages and often fails) |
 | macOS (for the .dmg) | built from source for macOS 13+ by `packaging/macos/build-libmpv.sh`: one self-contained `libmpv.2.dylib` for Apple Silicon | `-DMPV_DIR=<out>/universal` |
 | Linux | distribution package, e.g. `apt install libmpv-dev` | pkg-config, else the usual system paths |
 
 The Mac's FFmpeg carries Video Player's own fixes, applied by
 `build-libmpv.sh` ([packaging/ffmpeg-patches](packaging/ffmpeg-patches/README.md):
-what each fixes, and how to check them after an FFmpeg bump). The Windows
-package is ready-made, so they don't reach it; Linux uses the system's FFmpeg.
+what each fixes, and how to check them after an FFmpeg bump). The default
+Windows package is ready-made, so they don't reach it; Video Player's own
+Windows engine (opt-in until it is published as a download) has them.
+Linux uses the system's FFmpeg.
 
 The Windows package is pinned to one build and checked by its SHA-256, so
 every build uses exactly the same DLL and a changed or tampered download
