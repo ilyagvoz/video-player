@@ -4230,9 +4230,13 @@ private slots:
         QCOMPARE(names(m_window->playlist()), list);
 
         // The folder again, all of it listed: its biggest plays in its row.
+        // The list moves to the row at once, and the end of the file before
+        // can be let go of first, but the player names the file only once
+        // mpv has opened it (MPV_EVENT_FILE_LOADED): wait for the name, as
+        // the first drop does, or a busy computer reads the one before.
         dropAtTheEnd({dir.path()});
-        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == 0 && !player->isAtEnd(), 10000);
-        QCOMPARE(playing(), QStringLiteral("c huge.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 0, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(playing() == QLatin1String("c huge.mp4") && !player->isAtEnd(), 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QTest::qWait(200);
         QCOMPARE(names(m_window->playlist()), list);
