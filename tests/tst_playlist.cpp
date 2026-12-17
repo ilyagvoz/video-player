@@ -2007,7 +2007,9 @@ private slots:
     // MacPaint's pictures (.mac), comic books packed with ACE (.cba: looked
     // inside at any size, as a book of scans passes 16 MB), Setext's text
     // (.etx), other programs' format and report files (.fmt) and
-    // FamiTracker's songs (.ftm, which neither engine reads). A folder lists
+    // FamiTracker's songs and Family Tree Maker's trees (.ftm: FamiTracker's
+    // neither engine reads; a tree is looked inside at any size, as one
+    // with a family's photos passes 16 MB). A folder lists
     // those only where their first bytes are the media's, as libopenmpt and
     // FFmpeg check them; picked by hand, each is still tried.
     void fifteenthGroupIsListedAndProvedByItsHead()
@@ -2055,7 +2057,9 @@ private slots:
         // Other programs' files: a MacPaint picture (version 2), an old
         // Monkey's Audio FFmpeg doesn't read (3.70), a comic book packed
         // with ACE (and a big one), a Setext text, another program's format
-        // file, a FamiTracker song, and a CBA head with no 1A after its title.
+        // file, a FamiTracker song, a family tree with its photos (Family
+        // Tree Maker's: a SQLite database, past 16 MB) and a CBA head with
+        // no 1A after its title.
         QVERIFY(write("Portrait.mac", padded(QByteArray("\0\0\0\x02", 4) + QByteArray(300, '\xff'))));
         QVERIFY(write("Old.mac", padded(QByteArray("MAC \x74\x0e", 6))));
         const QByteArray ace = QByteArray::fromHex("3a6d3100000090") + "**ACE**" + QByteArray::fromHex("140a");
@@ -2064,6 +2068,7 @@ private slots:
         QVERIFY(write("Notes.etx", "Title\n=====\n\n  A paragraph of Setext, with **bold** and ~italic~ words.\n"));
         QVERIFY(write("report.fmt", "FORMAT REPORT\n  WIDTH 80\n  LINES 60\nEND\n"));
         QVERIFY(write("Theme.ftm", padded(QByteArray("FamiTracker Module\x40\x04\0\0", 22))));
+        QVERIFY(writeBig("Family.ftm", padded(QByteArray("SQLite format 3\0\x10\0\x01\x01", 20))));
         QVERIFY(write("frayed.cba", padded(QByteArray("CBA\xf9", 4) + QByteArray(40, ' '))));
         const QStringList media = {"Album.mac", "Newer.mac", "Song.mac", "take01.cine", "tune.c67", "tune.cba",
                                    "tune.etx", "tune.fmt", "tune.ftm", "tune.gtk", "tune.puma", "tune.tcb"};
@@ -2074,7 +2079,7 @@ private slots:
 
         // Picked by hand, each is still tried.
         for (const char *name : {"Portrait.mac", "Old.mac", "Issue 1.cba", "Annual.cba", "Notes.etx", "report.fmt",
-                                 "Theme.ftm", "frayed.cba"}) {
+                                 "Theme.ftm", "Family.ftm", "frayed.cba"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -2086,6 +2091,52 @@ private slots:
         }
         for (const char *name : {"cine", "tcb", "c67", "puma", "gtk"})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
+    // The fifteenth group's heads, each part of each pinned: a check that
+    // drops one (a tag, a version byte, a bound) lets one of these other
+    // programs' files, or another form the engines don't read, into a folder.
+    void fifteenthGroupHeadsAreCheckedWhole()
+    {
+        const auto proves = [](const char *suffix, const QByteArray &head) {
+            return media::headProvesMedia(QLatin1String(suffix), head + QByteArray(64, '\x11'));
+        };
+        const QByteArray title = QByteArray("tune").leftJustified(32, ' ');
+
+        // Monkey's Audio: "MAC ", and a version from 3.80 to 3.99.
+        QVERIFY(proves("mac", QByteArray("MAC \xd8\x0e", 6)));    // 3800
+        QVERIFY(proves("mac", QByteArray("MAC \x96\x0f", 6)));    // 3990
+        QVERIFY(!proves("mac", QByteArray("MAC \xd7\x0e", 6)));   // 3799
+        QVERIFY(!proves("mac", QByteArray("MAC \x97\x0f", 6)));   // 3991
+        QVERIFY(!proves("mac", QByteArray("MAC \xa0\x0f", 6)));   // 4000
+        QVERIFY(!proves("mac", QByteArray("MACF\x96\x0f", 6)));
+        QVERIFY(!proves("mac", QByteArray("XAC \x96\x0f", 6)));
+
+        // Chuck Biscuits and Black Artist: "CBA", F9, and 1A after the title.
+        QVERIFY(proves("cba", QByteArray("CBA\xf9", 4) + title + "\x1a"));
+        QVERIFY(!proves("cba", QByteArray("CBA ", 4) + title + "\x1a"));
+        QVERIFY(!proves("cba", QByteArray("CBB\xf9", 4) + title + "\x1a"));
+        QVERIFY(!proves("cba", QByteArray("XBA\xf9", 4) + title + "\x1a"));
+        QVERIFY(!proves("cba", QByteArray("CBA\xf9", 4) + title + " "));
+
+        // EasyTrax: "EASYTRAX 1.0", then 01 00.
+        QVERIFY(proves("etx", QByteArray("EASYTRAX 1.0\x01\0", 14)));
+        QVERIFY(!proves("etx", QByteArray("EASYTRAX 1.0\x02\0", 14)));
+        QVERIFY(!proves("etx", QByteArray("EASYTRAX 1.0\x01\x01", 14)));
+        QVERIFY(!proves("etx", QByteArray("EASYTRAX 2.0\x01\0", 14)));
+        QVERIFY(!proves("etx", QByteArray("EASYTRAX\n\n", 10)));
+
+        // FM Tracker: "FMTracker", then 01 01.
+        QVERIFY(proves("fmt", QByteArray("FMTracker\x01\x01", 11)));
+        QVERIFY(!proves("fmt", QByteArray("FMTracker\x01\x02", 11)));
+        QVERIFY(!proves("fmt", QByteArray("FMTracker\x02\x01", 11)));
+        QVERIFY(!proves("fmt", QByteArray("FMTracker\n", 10)));
+
+        // Face The Music: "FTMN", then version 3.
+        QVERIFY(proves("ftm", QByteArray("FTMN\x03", 5)));
+        QVERIFY(!proves("ftm", QByteArray("FTMN\x02", 5)));
+        QVERIFY(!proves("ftm", QByteArray("FTMN\x04", 5)));
+        QVERIFY(!proves("ftm", QByteArray("FTMX\x03", 5)));
     }
 
     // Raw G.722 (.722) has no header: it is told by the low band codes

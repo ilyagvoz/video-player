@@ -256,7 +256,7 @@ QString baseName(const QString &path);
 // projects), .smf (StarMath's formulas), .mac (MacPaint's pictures), .cba
 // (comic books packed with ACE), .etx (Setext's text), .fmt (other
 // programs' format and report files) and .ftm (FamiTracker's songs, which
-// neither engine reads):
+// neither engine reads, and Family Tree Maker's trees):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -291,17 +291,18 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // indexes (.sdx: a map's spatial index passes 16 MB) and split archives'
 // parts (.302, .722: a part is often hundreds of megabytes; .daud, read as
 // .302 is), IFF pictures (.iff: a Maya render in floating point passes
-// 16 MB) and comic books (.cba: a book of scans is tens of megabytes): game
-// sound, Playdate video, samplers' dumps, D-Cinema reels, G.722 calls,
-// Amiga sounds and tracker songs under those names come a few files to a
-// folder too.
+// 16 MB), comic books (.cba: a book of scans is tens of megabytes) and
+// Family Tree Maker's trees (.ftm: a SQLite database, past 16 MB with a
+// family's photos in it; one of 91 MB is reported): game sound, Playdate
+// video, samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds and
+// tracker songs under those names come a few files to a folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
            || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv")
            || suffix == QLatin1String("sdx") || suffix == QLatin1String("302") || suffix == QLatin1String("daud")
            || suffix == QLatin1String("722") || suffix == QLatin1String("iff")
-           || suffix == QLatin1String("cba");
+           || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that
