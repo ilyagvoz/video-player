@@ -1086,7 +1086,7 @@ void MainWindow::openFiles(const QStringList &paths)
 
 void MainWindow::addFiles(const QStringList &paths)
 {
-    addPaths(paths, false, -1, false, FolderScan::Order::AsGiven, true);
+    addPaths(paths, false);
 }
 
 void MainWindow::openDropped(const QStringList &paths)
