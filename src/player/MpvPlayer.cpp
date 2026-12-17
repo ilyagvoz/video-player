@@ -3114,15 +3114,20 @@ void MpvPlayer::countRawVideoLength(QPointer<MpvPlayer> self, const QString &pat
 {
     // On a counting thread. The size first: a recording still being
     // written grows past it, and is counted again (rawVideoGrew()).
+    QElapsedTimer took;
+    took.start();
     const qint64 bytes = QFileInfo(path).size();
     const std::optional<double> seconds
         = medialength::countRawVideo(format, path, [&] { return live->load() == generation; });
     if (!seconds)
         sayIfStopped(path, live->load(), generation);   // not counted: the estimate from its bitrate stands
-    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, seconds, bytes] {
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, seconds, bytes,
+                                                             ms = took.elapsed()] {
         if (!self || self->m_fileGeneration != generation)
             return;
         const bool again = std::exchange(self->m_rawRecounting, false);
+        self->m_rawCountMs = ms;
+        self->m_rawCountEnded.start();
         if (!seconds)
             return;
         qInfo("mpv: raw video (%s), its pictures counted: %.3f s", qPrintable(format), *seconds);
@@ -3157,10 +3162,33 @@ bool MpvPlayer::rawVideoGrew()
     m_durationEstimated = true;
     m_estimatePassed = std::max(m_estimatePassed, m_position);
     m_rawRecounting = true;
-    QThreadPool::globalInstance()->start([self = QPointer<MpvPlayer>(this), path = m_currentFile,
-                                          format = m_rawVideoFormat, generation = m_fileGeneration,
-                                          live = m_liveGeneration] {
-        countRawVideoLength(self, path, format, generation, live);
+    const auto count = [this] {
+        QThreadPool::globalInstance()->start([self = QPointer<MpvPlayer>(this), path = m_currentFile,
+                                              format = m_rawVideoFormat, generation = m_fileGeneration,
+                                              live = m_liveGeneration] {
+            countRawVideoLength(self, path, format, generation, live);
+        });
+    };
+    // Each count reads the whole file (a disk's reading time for one of
+    // gigabytes), and watched close to where it is being written, playback
+    // passes each count soon after it: counted back to back, a recording
+    // of gigabytes would keep a core busy (1.5 s a GB for H.263). The next count waits until 4 times as
+    // long as the last one took has passed since it ended (at most a fifth
+    // of a core), 30 s at most; meanwhile the length is an estimate that
+    // playback and seeks make longer. Milliseconds for a file of megabytes.
+    const qint64 wait
+        = m_rawCountEnded.isValid() ? std::min<qint64>(4 * m_rawCountMs - m_rawCountEnded.elapsed(), 30000) : 0;
+    if (wait <= 0) {
+        count();
+        return true;
+    }
+    qInfo("mpv: raw video counted in %lld ms: counted again in %lld ms", static_cast<long long>(m_rawCountMs),
+          static_cast<long long>(wait));
+    QTimer::singleShot(wait, this, [this, count, generation = m_fileGeneration] {
+        if (m_fileGeneration == generation && m_rawRecounting && !m_endLookKept)
+            count();
+        else if (m_fileGeneration == generation)
+            m_rawRecounting = false;
     });
     return true;
 }
@@ -4250,6 +4278,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_rawVideoCounted = false;
         m_rawCountedBytes = 0;
         m_rawRecounting = false;
+        m_rawCountMs = 0;
+        m_rawCountEnded.invalidate();
         m_seekIntoGrowingRaw = false;
         // A .mjpeg/.mjpg name: raw Motion JPEG, most likely, whose length
         // as mpv says it is how far it has read (1 s or so at the start).
