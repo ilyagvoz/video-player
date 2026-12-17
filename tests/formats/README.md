@@ -1335,6 +1335,17 @@ the marker bits, each name's place in the shared names, its place in the
 names looked inside at any size, and each new name's place in the lists,
 broken alone, failed `tst_playlist`.
 
+Later the same day: .fxm is Fuxoft's ZX Spectrum AY music too (its own
+compiler, `fxmasm.lua` in github.com/fuxoft/fxmasm, writes and checks
+"FXSM" and a load address first; ZXTune's source has no reader for it, and
+neither engine plays it). A folder lists an .fxm only where Flash Video's
+header starts it: "FLV", version 1, and a data offset past the 9-byte
+header that fits in 24 bits, as FFmpeg's flvdec.c probes it. AY tunes are
+a few kilobytes, so an .fxm of 16 MB or more is still taken at its name
+unread. Picked by hand, an AY tune is still tried. Each byte of "FLV" and
+the version, the offset's bounds, and the name's place in the shared
+names, broken alone, failed `tst_playlist`.
+
 Not taken from those lists: .dat (SMPlayer's and Kodi's: a Video CD's
 track is looked inside already, not offered by name, above); .aob (DVD-Audio:
 FFmpeg reads its MLP, but takes its plain PCM for MLP); .mxg (MxPEG: FFmpeg's

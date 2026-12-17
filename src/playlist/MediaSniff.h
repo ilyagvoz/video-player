@@ -76,7 +76,8 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// ProTracker's modules under another name and FL Studio's plugin states
 /// (.fst); NetShow's streaming ASF and IBM Spectrum LSF's job scripts
 /// (.lsf); MPEG program streams and PostScript (.ps); Windows Media and
-/// Windows Media Photo's pictures (.wmp). Such a file is media only if its first bytes say so
+/// Windows Media Photo's pictures (.wmp); Flash Video and Fuxoft's ZX
+/// Spectrum AY music (.fxm). Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
 /// `suffix` is in lower case, without the dot.
@@ -104,7 +105,8 @@ bool isProvedByItsHead(const QString &suffix);
 /// (.fmt), "FTMN" version 3 (.ftm), and ProTracker's or its kin's tag at
 /// 1080 after a song length of 1 to 128 at 950 (.fst), ASF's header
 /// object's GUID (.lsf, .wmp), and a pack header's start code with MPEG-1's
-/// or MPEG-2's marker bits after it (.ps). True for any head under another
+/// or MPEG-2's marker bits after it (.ps), and "FLV", version 1 and a data
+/// offset past its header (.fxm). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
