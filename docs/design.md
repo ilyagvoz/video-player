@@ -348,7 +348,8 @@ projects and Panic's Playdate video (".pdv"), other programs' templates
 and forms and Scream Tracker Music Interface Kit's songs (".stx"), GPS
 programs' waypoint lists and Marble's visual novel voices (".way"), other
 programs' indexes and samplers' sample dumps (".sdx"), split archives'
-302nd parts and D-Cinema sound (".302"), split archives' 722nd parts and
+302nd parts and D-Cinema sound (".302"; its other name ".daud", which
+random bytes can have too), split archives' 722nd parts and
 raw G.722 (".722"), Amiga's and Maya's pictures, voxel models and Amiga
 sound (".iff", ".svx"), Wondershare's video editing projects and Psion's
 voice notes (".wve"), StarMath's formulas and MIDI music (".smf"). There a folder's file is listed only where its first bytes are
@@ -358,7 +359,7 @@ doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".722" and ".iff", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722" and ".iff", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
 spatial indexes, split archives' parts, Maya's renders) can pass 16 MB, and whose media comes a few files to a folder:
@@ -367,9 +368,11 @@ hand (opened, dropped, Open with), such a file is still tried. Raw G.722
 (".722") has no header at all, and FFmpeg takes any file by that name for
 it: a split archive's 722nd part played as loud white noise. Its bytes
 are told by the codes its encoders write: no low band code of 0 to 3
-(the byte's low six bits), which one byte in 16 of an archive's has, at
-its start and a quarter, half and three quarters of the way in, and its
-start is no ASCII text (`media::laterBlocksProveMedia()`).
+(the byte's low six bits), which one byte in 16 of an archive's has: at
+most one in 256 in its start and in 31 more stretches evenly spread to
+its end (a raw film's or a screenshot's bytes can fit in long flat
+stretches, but not everywhere), and its start is no ASCII text
+(`media::laterBlocksProveMedia()`).
 
 A file cut off part-way (an unfinished download or copy) plays up to the
 cut, and the message line says it ended early. For an MP3 that is told

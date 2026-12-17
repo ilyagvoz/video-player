@@ -62,6 +62,15 @@ bool fitsG722(const QByteArray &bytes)
     return unused * 256 <= bytes.size();
 }
 
+// How many stretches of kProvedNameSniffBytes raw G.722 (.722) is read
+// in, its head and evenly further in (laterBlocksProveMedia()): a split
+// archive's part that is a raw film's or a screenshot's bytes can fit the
+// codes in long flat stretches (a colour whose bytes all have low codes of
+// 4 or more), but not everywhere. Of 1 to 8 MB parts of raw test pictures
+// (testsrc2 and SMPTE bars, 640x360 YUV 4:2:0), 4 stretches kept 190 in
+// 3,000, 16 kept 10, 32 kept none: 47 kB read, once a file.
+constexpr int kG722Stretches = 32;
+
 // Text in ASCII through all of `head`: letters, digits, punctuation, tabs
 // and line ends, no byte past 0x7f. Raw G.722 never is: each byte's top
 // two bits are the high band's code, and its silence and steady tones are
@@ -330,7 +339,7 @@ bool isProvedByItsHead(const QString &suffix)
     static const char *const names[] = {"imf", "ice", "dsm", "wsd", "sf", "sbc", "msbc", "rsd", "pvf", "rso", "ads",
                                         "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp", "dtm", "plm",
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
-                                        "musx", "pdv", "stx", "way", "sdx", "302", "722",
+                                        "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
@@ -515,7 +524,7 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // name): blocks of 24-bit 5.1 PCM, each after its size (big-endian) and
     // two more bytes. The first block's size here; the blocks after it,
     // past the first bytes, laterBlocksProveMedia().
-    if (suffix == QLatin1String("302"))
+    if (suffix == QLatin1String("302") || suffix == QLatin1String("daud"))
         return daudBlockAt(head, 0, 0) > 0;
     // Raw G.722 (FFmpeg's g722 reader takes any file by this name): no
     // header at all, so its codes (fitsG722()), here and further in
@@ -546,28 +555,31 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
 
 bool laterBlocksProveMedia(const QString &suffix, QIODevice &file)
 {
-    // D-Cinema sound (.302): a chain of blocks from the start, each size a
-    // whole number of 5.1 frames of 24 bits (18 bytes), each pair of bytes
-    // after it the same as the first block's. A part of a split archive
-    // named .302 (the 302nd piece that 7-Zip, HJSplit and the like cut a
-    // download into) has no head of its own: by chance its first size may
-    // fit (1 in 18), but not the next ones. The first few blocks, or all
-    // of a shorter file, are read: one seek and 4 bytes each.
     if (suffix == QLatin1String("722")) {
-        // Raw G.722 (.722): its codes (fitsG722()) a quarter, half and
-        // three quarters of the way in too. A split archive's part can
-        // start in a stretch of bytes that fits by chance (a disk image's
-        // FF padding); its compressed or zeroed bytes further in don't.
+        // Raw G.722 (.722): its codes (fitsG722()) in kG722Stretches - 1
+        // more stretches, evenly spread from the head to the end. A split
+        // archive's part can start in a stretch of bytes that fits by
+        // chance (a disk image's FF padding, a raw film's flat colour);
+        // its compressed, zeroed or other-coloured bytes further in don't.
         const qint64 size = file.size();
-        for (int quarter = 1; quarter <= 3; ++quarter) {
-            if (!file.seek(size * quarter / 4))
+        for (int stretch = 1; stretch < kG722Stretches; ++stretch) {
+            if (!file.seek(size * stretch / kG722Stretches))
                 return false;
             if (!fitsG722(file.read(kProvedNameSniffBytes)))
                 return false;
         }
         return true;
     }
-    if (suffix != QLatin1String("302"))
+    // D-Cinema sound (.302, .daud: FFmpeg's one reader takes both names):
+    // a chain of blocks from the start, each size a whole number of 5.1
+    // frames of 24 bits (18 bytes), each pair of bytes after it the same
+    // as the first block's. A part of a split archive named .302 (the
+    // 302nd piece that 7-Zip, HJSplit and the like cut a download into),
+    // or random bytes under either name, has no head of its own: by chance
+    // its first size may fit (1 in 18), but not the next ones. The first
+    // few blocks, or all of a shorter file, are read: one seek and 4 bytes
+    // each.
+    if (suffix != QLatin1String("302") && suffix != QLatin1String("daud"))
         return true;
     const qint64 size = file.size();
     qint64 pos = 0;

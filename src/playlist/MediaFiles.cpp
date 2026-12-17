@@ -240,9 +240,10 @@ QString baseName(const QString &path);
 // (other programs' templates and forms), .way (GPS programs' waypoint
 // lists), .sdx (other programs' indexes and documents), .302 and .722 (the
 // 302nd and 722nd parts of a split archive, which have no head of their
-// own), .iff and .svx (Amiga's and Maya's pictures and other IFF forms,
-// voxel models), .wve (Wondershare's video editing projects) and .smf
-// (StarMath's formulas):
+// own), .daud (D-Cinema sound's other name: FFmpeg plays any file under it,
+// random bytes as loud noise), .iff and .svx (Amiga's and Maya's pictures
+// and other IFF forms, voxel models), .wve (Wondershare's video editing
+// projects) and .smf (StarMath's formulas):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -253,7 +254,7 @@ const QSet<QString> &sharedExtensions()
                                                          "ads", "med", "psm", "j2b", "dmf", "mt2", "mdl", "ams", "sfx", "stp",
                                                          "dtm", "plm", "act", "adt", "rec", "cpk", "amf", "fc", "smod",
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
-                                                         "sdx", "302", "722", "iff", "svx", "wve", "smf"};   // never destroyed, as above
+                                                         "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf"};   // never destroyed, as above
     return set;
 }
 
@@ -274,16 +275,16 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // microscope slide is hundreds of megabytes), Finale's scores (.musx: a
 // ZIP that can hold its sounds), other programs' video projects (.pdv),
 // indexes (.sdx: a map's spatial index passes 16 MB) and split archives'
-// parts (.302, .722: a part is often hundreds of megabytes) and IFF
-// pictures (.iff: a Maya render in floating point passes 16 MB): game
-// sound, Playdate video, samplers' dumps, D-Cinema reels, G.722 calls and
-// Amiga sounds under those names come a few files to a folder too.
+// parts (.302, .722: a part is often hundreds of megabytes; .daud, read as
+// .302 is) and IFF pictures (.iff: a Maya render in floating point passes
+// 16 MB): game sound, Playdate video, samplers' dumps, D-Cinema reels, G.722
+// calls and Amiga sounds under those names come a few files to a folder too.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
            || suffix == QLatin1String("svs") || suffix == QLatin1String("musx") || suffix == QLatin1String("pdv")
-           || suffix == QLatin1String("sdx") || suffix == QLatin1String("302") || suffix == QLatin1String("722")
-           || suffix == QLatin1String("iff");
+           || suffix == QLatin1String("sdx") || suffix == QLatin1String("302") || suffix == QLatin1String("daud")
+           || suffix == QLatin1String("722") || suffix == QLatin1String("iff");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that
