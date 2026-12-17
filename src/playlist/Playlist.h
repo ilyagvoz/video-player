@@ -130,11 +130,14 @@ private:
     /// `order`: the new order, as old row numbers.
     void reorder(const std::vector<int> &order);
     void changeCurrent(int index);
+    /// The current row has played, or plays: it counts as listed from now
+    /// on, so sortBySize() never moves it among the files to come.
+    void currentPlays();
     void emitRowChanged(int row);
 
     QStringList m_files;
     // For each entry of m_files: added to be sorted in by the next
-    // sortBySize() (insert()'s `toSort`).
+    // sortBySize() (insert()'s `toSort`), and not current since.
     std::vector<bool> m_added;
     int m_current = -1;
     QIcon m_currentIcon;

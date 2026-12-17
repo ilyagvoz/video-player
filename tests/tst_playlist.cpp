@@ -5045,6 +5045,20 @@ private slots:
         QCOMPARE(p.current(), path("Sunset.mkv"));
         // In before the first listed file still to come that is smaller.
         QCOMPARE(names(p).indexOf(QStringLiteral("Song A.mp3")), 1);
+
+        // A folder still being read: its files are listed (to be sorted
+        // in when the read ends), and two of them play before it ends.
+        // The sort leaves those where they played; Next goes on, not back.
+        p.setFiles(paths({"birds.mp3"}));
+        p.append(paths({"Beach 1.mp4", "Hike.mp4", "Beach 2.mp4"}), true);
+        QVERIFY(p.next());
+        QVERIFY(p.next());
+        QCOMPARE(p.current(), path("Hike.mp4"));
+        p.sortBySize();
+        QCOMPARE(names(p), QStringList({"birds.mp3", "Beach 1.mp4", "Hike.mp4", "Beach 2.mp4"}));
+        QCOMPARE(p.current(), path("Hike.mp4"));
+        QVERIFY(p.next());
+        QCOMPARE(p.current(), path("Beach 2.mp4"));
     }
 
     void namedFilesAndFoldersKeepTheirOrder()

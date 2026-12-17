@@ -91,6 +91,7 @@ int Playlist::insert(int row, const QStringList &files, bool toSort)
     emit filesChanged();
     if (wasEmpty) {
         m_current = 0;
+        currentPlays();
         emitRowChanged(0);
         emit currentIndexChanged(m_current);
     } else if (m_current >= row + files.size()) {
@@ -127,6 +128,7 @@ void Playlist::remove(const QList<int> &rows)
             newCurrent = -1;
     }
     m_current = newCurrent;
+    currentPlays();
     emit filesChanged();
     if (currentGone) {
         emitRowChanged(m_current);
@@ -185,8 +187,8 @@ void Playlist::sortBySize()
     // still to come that it sorts before. In a list in size order that is
     // their place by size. A file added above the current row (where an
     // add was to go while another file was picked) goes among those to
-    // come too, so it isn't skipped. With no current entry, all of the
-    // list is still to come.
+    // come too, so it isn't skipped, unless it has played (currentPlays()).
+    // With no current entry, all of the list is still to come.
     const int n = count();
     std::vector<qint64> sizes;
     sizes.reserve(size_t(n));
@@ -300,9 +302,19 @@ void Playlist::changeCurrent(int index)
         return;
     const int old = m_current;
     m_current = index;
+    currentPlays();
     emitRowChanged(old);
     emitRowChanged(m_current);
     emit currentIndexChanged(m_current);
+}
+
+void Playlist::currentPlays()
+{
+    // A file added by a folder still being read can play before the read
+    // ends and sorts it in: once played, it stays where it played, before
+    // the current row, and Next never goes back to it.
+    if (m_current >= 0 && m_current < int(m_added.size()))
+        m_added[size_t(m_current)] = false;
 }
 
 void Playlist::emitRowChanged(int row)
