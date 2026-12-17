@@ -1304,14 +1304,22 @@ CLIPS = [
          ac="AAC", kind="audio",
          args=asrc(rate=44100, dur=SOUND_SECONDS) + AAC_RAW + ["-f", "adts"]),
     # A TV recording with reception errors: packets lost and damaged across
-    # the middle of the file (rain on a satellite dish, a weak aerial)
+    # the middle of the file (rain on a satellite dish, a weak aerial).
+    # "sound_lost": how much of its sound the damage takes out (0.60 s of
+    # the 2 s: 1.408 s decoded, Ubuntu 26.04's FFmpeg 8.0, 17 December
+    # 2026). mpv may play the sound after a gap at once, not at its own
+    # time, so the sound track can run out that much before the picture
+    # ends (play_clips.py TRACK_TO_END); so can the next one's.
     dict(name="ts_reception_errors", file="ts_reception_errors.ts", container="MPEG-TS (TV recording with reception errors)",
-         vc="H.264", ac="AAC", size=(320, 180), post="ts_errors",
+         vc="H.264", ac="AAC", size=(320, 180), post="ts_errors", sound_lost=0.6,
          args=vsrc(320, 180) + asrc() + X264 + ["-g", "12"] + AAC + ["-f", "mpegts"]),
     # A download that isn't finished, or a torrent with a piece missing:
-    # the missing part is zeros in the middle of the file
+    # the missing part is zeros in the middle of the file. In the MKV it
+    # takes out 0.62 s of the sound (1.408 s decoded of 2.03; the MP4's
+    # loses none of it), which mpv played at once after 0.70 s in one run
+    # of four on 2 cores: its sound track ran out at 1.45 s of 2.
     dict(name="mkv_zeroed_piece", file="mkv_zeroed_piece.mkv", container="Matroska MKV, a piece in the middle all zeros",
-         vc="H.264", ac="AAC", size=(320, 180), post="zero_piece",
+         vc="H.264", ac="AAC", size=(320, 180), post="zero_piece", sound_lost=0.62,
          args=vsrc(320, 180) + asrc() + X264 + ["-g", "12"] + AAC),
     dict(name="mp4_zeroed_piece", file="mp4_zeroed_piece.mp4", container="MP4, a piece in the middle all zeros",
          vc="H.264", ac="AAC", size=(320, 180), post="zero_piece",
@@ -1732,7 +1740,7 @@ def manifest_entry(c, nbytes):
     }
     for key in ("subtitle", "rare", "offered", "note", "min_played", "one_frame", "cut_short", "message_has", "block",
                 "audio_decoder", "whole_length", "channel_peaks", "channel_peak_slack", "output_gain", "loud_start",
-                "sound_ends"):
+                "sound_ends", "sound_lost"):
         if key in c:
             entry[key] = c[key]
     return entry
