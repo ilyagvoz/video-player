@@ -293,7 +293,16 @@ How the time is kept down, all inside the one job:
   the pointer the display starts at the screen's centre rests on the
   picture, not on the controls. A build with coverage ran exactly the same
   lines of the app and of the three test files at both heights (two runs
-  each). The tests of the window's size and of Fit (`tst_window_size`,
+  each). On 17 December 2026 `tst_big_folder`, `tst_open_files` and
+  `tst_odd_names` started short too: on 4 cores here their five tests took
+  37.7 CPU s alone against 51.5 (three runs each), and whole runs, against
+  main on the same machine, took 194-206 s against 198-207 s on 2 cores
+  (three pairs, the change faster in each) and 110-112 s against 114-115 s
+  on 4 (two pairs). Their windows' size is not what they check: the one
+  check of `tst_open_files` on the size the person gave sets that size
+  itself, as `tst_big_folder` sets the first-start size for its message,
+  and `tst_big_folder`'s stalls already leave out the window's software
+  composing. The tests of the window's size and of Fit (`tst_window_size`,
   `tst_screens`, `tst_shipped`) keep their sizes, and the owner's Mac and PC
   open every test window at its usual size. A smaller width (640x400) saved
   as much but lays the controls out narrower, and wasn't taken; neither
