@@ -30,14 +30,29 @@ package so the build takes either: `libmpv-2.dll`, `libmpv.dll.a` (MinGW),
 | FFmpeg | 8.0 with Video Player's patches, no `--enable-gpl`; d3d11va and dxva2 hardware decoding | LGPL-2.1-or-later |
 | libplacebo | 7.387.0, OpenGL only (with glad: MIT and Apache-2.0; fast_float: MIT) | LGPL-2.1-or-later |
 | dav1d (AV1) | 1.5.1 | BSD-2-Clause |
-| libopenmpt (tracker music) | 0.8.10 | BSD-3-Clause |
+| libopenmpt (tracker music) | 0.8.10, with its bundled miniz 3.1.2 and stb_vorbis 1.22 | BSD-3-Clause; MIT; MIT or public domain |
 | libass, HarfBuzz, FreeType, FriBidi (subtitles) | 0.17.3, 10.4.0, 2.13.3, 1.0.16 | ISC, MIT, FTL, LGPL-2.1-or-later |
 | zlib | 1.3.1 | Zlib |
 | ANGLE | EGL and KHR headers only | BSD-3-Clause, Apache-2.0 |
+| llvm-mingw's runtime code | LLVM 17.0.6's libc++, libc++abi, libunwind, compiler-rt built-ins; the mingw-w64 C runtime's start-up and helpers | Apache-2.0 WITH LLVM-exception; mingw-w64's runtime licence and others |
 
 As on the Mac, the glad code under Apache 2.0 makes the DLL as a whole GPL
-version 3 or later. The C++ runtime (libc++) and winpthreads of llvm-mingw
-are linked in, as in shinchiro's DLL. The app's third-party notices for an
+version 3 or later. The compiler's own runtime code is linked in: LLVM's
+C++ library, unwinder and built-ins, and parts of the mingw-w64 C runtime
+(the linker's map of the DLL shows these and no winpthreads: nothing in it
+uses POSIX threads on Windows).
+
+libopenmpt's Makefile builds, in place of the optional libraries left out,
+small decoders that come with it. Two stay in, as the app offers types that
+need them: miniz unpacks Jazz Jackrabbit 2's `.j2b` and stb_vorbis the Ogg
+Vorbis samples of OggMod's `.oxm`. The third, minimp3, only unpacks the MP3
+samples of MO3 modules, a type the app doesn't offer, so it is left out
+(`NO_MINIMP3=1`), as on the Mac, and the build stops if the library's
+decoders differ from that. The Mac's libopenmpt has none of the three:
+built on Linux with the Mac's options, the same source can't open the
+format check's `.j2b` and plays its `.oxm` silent (not yet seen on a Mac).
+
+The app's third-party notices for an
 install with this engine are
 `packaging/third-party/THIRD-PARTY-NOTICES-windows-own-engine.txt`
 (`make-notices.py`, platform `windows-own`); CMake installs them in place of

@@ -67,6 +67,10 @@ COMMON = {
 OWN_SCRIPT = os.path.join(REPO, "packaging", "windows", "build-libmpv.sh")
 # Component id -> variables in packaging/windows/build-libmpv.sh whose values its version must name.
 OWN_VERSION_VARS = {"own-zlib": ["ZLIB_VER"], "own-angle-headers": ["ANGLE_COMMIT"]}
+# The compiler's runtime code linked into that DLL comes with the compiler,
+# llvm-mingw, which build-libmpv.sh takes from the Wine check's script.
+WINE_SCRIPT = os.path.join(REPO, "scripts", "wine", "build-and-test.sh")
+OWN_TOOLCHAIN_VARS = {"own-llvm-runtimes": ["LLVM_MINGW_TAG"], "own-mingw-w64-runtime": ["LLVM_MINGW_TAG"]}
 
 QT_MODULES = {
     "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network and Qt D-Bus "
@@ -340,6 +344,18 @@ def check_versions(comps):
                 problems.append(f"packaging/windows/build-libmpv.sh has no {var}")
             elif m.group(1) not in by_id[cid]["version"]:
                 problems.append(f"{cid}: packaging/windows/build-libmpv.sh has {var}={m.group(1)}, "
+                                f"components.json says {by_id[cid]['version']!r}")
+    wine = read(WINE_SCRIPT)
+    for cid, names in OWN_TOOLCHAIN_VARS.items():
+        if cid not in by_id:
+            problems.append(f"components.json has no entry {cid!r} (named in OWN_TOOLCHAIN_VARS)")
+            continue
+        for var in names:
+            m = re.search(rf"^{var}=(\S+)", wine, re.M)
+            if not m:
+                problems.append(f"scripts/wine/build-and-test.sh has no {var}")
+            elif m.group(1) not in by_id[cid]["version"]:
+                problems.append(f"{cid}: scripts/wine/build-and-test.sh has {var}={m.group(1)}, "
                                 f"components.json says {by_id[cid]['version']!r}")
     ps1 = read(os.path.join(REPO, "scripts", "ci", "get-libmpv-windows.ps1"))
     m = re.search(r"^\$PinnedAsset\s*=\s*'([^']+)'", ps1, re.M)

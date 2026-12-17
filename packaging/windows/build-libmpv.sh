@@ -50,7 +50,7 @@ OUT="$REPO/build-libmpv-windows"
 WITH_PATCHES=1
 PRINT_PINS=0
 JOBS="${JOBS:-$(nproc)}"
-RECIPE=1   # raise when this script changes what it builds, so the name changes
+RECIPE=2   # raise when this script changes what it builds, so the name changes
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -301,15 +301,27 @@ build_libopenmpt() {   # tracker music (.mod, .xm, .it, .s3m)
     # From git, with libopenmpt's own Makefile (the Mac builds the same
     # release from its autotools tarball, from a host this recipe avoids).
     # The library alone, without its optional libraries, as on the Mac.
+    # In their place its Makefile builds small fallbacks that come with it:
+    # miniz (MIT) unpacks Jazz Jackrabbit 2's .j2b and stb_vorbis (MIT or
+    # public domain) the Ogg Vorbis samples of OggMod's .oxm, two types the
+    # app offers, so both stay in, and the notices list them. minimp3 only
+    # unpacks the MP3 samples of MO3 modules, a type the app doesn't offer:
+    # left out, as on the Mac. (The Mac's autotools build has none of the
+    # three, so .j2b and .oxm don't play there.)
     # (Its Makefile takes CFLAGS and CXXFLAGS from the environment.)
     work_copy openmpt
     make -C "$BUILD/src-openmpt" CONFIG=mingw-w64 WINDOWS_ARCH=amd64 MINGW_COMPILER=clang MINGW_CRT=mingw32 \
         CC=$H-clang CXX=$H-clang++ AR=$H-ar \
         SHARED_LIB=0 STATIC_LIB=1 EXAMPLES=0 OPENMPT123=0 TEST=0 \
         NO_ZLIB=1 NO_MPG123=1 NO_OGG=1 NO_VORBIS=1 NO_VORBISFILE=1 NO_PORTAUDIO=1 NO_PORTAUDIOCPP=1 \
-        NO_PULSEAUDIO=1 NO_SDL2=1 NO_SNDFILE=1 NO_FLAC=1 \
+        NO_PULSEAUDIO=1 NO_SDL2=1 NO_SNDFILE=1 NO_FLAC=1 NO_MINIMP3=1 \
         PREFIX="$PREFIX" -j "$JOBS" install > "$BUILD/openmpt.log" 2>&1 || { tail -30 "$BUILD/openmpt.log"; exit 1; }
     rm -f "$PREFIX"/lib/libopenmpt*.dll* "$PREFIX"/bin/libopenmpt*.dll
+    # The fallbacks in the library must be the ones the notices list.
+    local syms; syms="$(llvm-nm "$PREFIX/lib/libopenmpt.a")"
+    grep -qE ' T stb_vorbis_open_pushdata$' <<< "$syms" || { echo "error: libopenmpt.a has no stb_vorbis (.oxm)" >&2; exit 1; }
+    grep -qE ' T tinfl_decompress$' <<< "$syms" || { echo "error: libopenmpt.a has no miniz (.j2b)" >&2; exit 1; }
+    if grep -qE ' T mp3dec_' <<< "$syms"; then echo "error: libopenmpt.a holds minimp3, which the notices don't list" >&2; exit 1; fi
     # The C++ library for the C code that links it statically (FFmpeg's
     # check, libmpv): libc++ here, as on the Mac.
     local pc="$PREFIX/lib/pkgconfig/libopenmpt.pc"
@@ -445,12 +457,23 @@ package() {
     licence fast_float "$SRC/libplacebo/3rdparty/fast_float/LICENSE-MIT"
     licence dav1d "$SRC/dav1d/COPYING"
     licence libopenmpt "$SRC/openmpt/LICENSE"
+    licence libopenmpt/miniz "$SRC/openmpt/include/miniz/LICENSE"
+    mkdir -p "$PKG/licenses/libopenmpt/stb_vorbis"   # its licence ends its one source file
+    sed -n '/^This software is available under 2 licenses/,$p' "$SRC/openmpt/include/stb_vorbis/stb_vorbis.c" \
+        > "$PKG/licenses/libopenmpt/stb_vorbis/LICENSE"
+    grep -q 'ALTERNATIVE B - Public Domain' "$PKG/licenses/libopenmpt/stb_vorbis/LICENSE" \
+        || { echo "error: no licence at the end of stb_vorbis.c" >&2; exit 1; }
     licence freetype "$SRC/freetype/LICENSE.TXT" "$SRC/freetype/docs/FTL.TXT"
     licence fribidi "$BUILD/src-fribidi/COPYING"
     licence harfbuzz "$BUILD/src-harfbuzz/COPYING"
     licence libass "$BUILD/src-libass/COPYING"
     licence zlib "$BUILD/src-zlib/LICENSE"
     licence angle-headers "$SRC/angle/LICENSE"
+    # The compiler's own code linked into the DLL: LLVM's C++ library,
+    # unwinder and built-ins, and mingw-w64's C runtime start-up and helpers
+    # (no winpthreads: nothing here uses POSIX threads on Windows).
+    licence llvm-runtimes "$TC/LICENSE.TXT"
+    licence mingw-w64-runtime "$TC/$H/share/mingw32/COPYING.MinGW-w64-runtime.txt"
     local patch_note="Video Player's FFmpeg patches: none (built with --no-patches)."
     if [[ $WITH_PATCHES == 1 ]]; then
         patch_note="Video Player's FFmpeg patches (id $PATCH_ID), applied by packaging/ffmpeg-patches/apply.sh:
@@ -465,13 +488,18 @@ mpv          $MPV_VER (commit $MPV_COMMIT), GPL-2.0-or-later
 FFmpeg       $FFMPEG_VER (commit $FFMPEG_COMMIT), LGPL-2.1-or-later (no --enable-gpl)
 libplacebo   $LIBPLACEBO_VER (commit $LIBPLACEBO_COMMIT), LGPL-2.1-or-later
 dav1d        $DAV1D_VER (commit $DAV1D_COMMIT), BSD-2-Clause
-libopenmpt   $LIBOPENMPT_VER (commit $LIBOPENMPT_COMMIT), BSD-3-Clause
+libopenmpt   $LIBOPENMPT_VER (commit $LIBOPENMPT_COMMIT), BSD-3-Clause,
+             with its bundled miniz (MIT) and stb_vorbis (MIT or public domain)
 libass       $LIBASS_VER, ISC
 harfbuzz     $HARFBUZZ_VER, MIT
 freetype     $FREETYPE_VER (commit $FREETYPE_COMMIT), FTL
 fribidi      $FRIBIDI_VER, LGPL-2.1-or-later
 zlib         $ZLIB_VER, Zlib
 ANGLE        headers only (commit $ANGLE_COMMIT), BSD-3-Clause
+llvm-mingw   $LLVM_MINGW_TAG: LLVM's libc++, libc++abi, libunwind and compiler-rt
+             built-ins, Apache-2.0 WITH LLVM-exception; mingw-w64's C runtime
+             start-up and helpers, its own licence and others
+             (licenses/mingw-w64-runtime)
 
 $patch_note
 
