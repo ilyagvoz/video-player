@@ -7,8 +7,8 @@
 # app that bundles them refuses to start on older Macs.
 #
 # Result: one self-contained libmpv.2.dylib (FFmpeg, libplacebo, libass,
-# libopenmpt and the rest linked in statically, like the Windows
-# libmpv-2.dll) plus headers, in <out>/<arch>/ for each architecture, and in
+# libopenmpt with libogg and libvorbis, and the rest linked in statically,
+# like the Windows libmpv-2.dll) plus headers, in <out>/<arch>/ for each architecture, and in
 # <out>/universal/ one copy holding every architecture built. Configure the app with
 # -DMPV_DIR=<out>/universal.
 #
@@ -72,6 +72,12 @@ DAV1D_VER=1.5.1
 DAV1D_SHA256=401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21
 LIBOPENMPT_VER=0.8.10   # the same release as in the Windows libmpv
 LIBOPENMPT_SHA256=976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2
+# Ogg Vorbis, for libopenmpt alone: the sounds inside OggMod (.oxm) and MO3
+# modules. The same hashes as Homebrew's libogg and libvorbis formulas.
+LIBOGG_VER=1.3.6
+LIBOGG_SHA256=83e6704730683d004d20e21b8f7f55dcb3383cdf84c0daedf30bde175f774638
+LIBVORBIS_VER=1.3.7
+LIBVORBIS_SHA256=b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b
 
 # --- helpers --------------------------------------------------------------------
 log() { printf '\n=== %s\n' "$*"; }
@@ -184,6 +190,18 @@ meson_build() {  # meson_build <srcdir> <builddir> [meson options...]
     meson install -C "$bld"
 }
 
+autotools_build() {  # autotools_build <name> [configure options...]: $SRC/<name> into $PREFIX, static
+    local name="$1"; shift
+    local host=()
+    [[ $CROSS == 1 ]] && host=(--host="$HOST_TRIPLE")
+    fresh_dir "$BUILD/$name"
+    (cd "$BUILD/$name" && "$SRC/$name/configure" \
+        --prefix="$PREFIX" --disable-shared --enable-static \
+        "$@" ${host[@]+"${host[@]}"})
+    make -C "$BUILD/$name" -j "$JOBS"
+    make -C "$BUILD/$name" install
+}
+
 # --- libraries ------------------------------------------------------------------
 build_dav1d() {   # AV1 decoder (FFmpeg's own AV1 decoder needs hardware support)
     local id="dav1d-$DAV1D_VER-1"
@@ -194,30 +212,72 @@ build_dav1d() {   # AV1 decoder (FFmpeg's own AV1 decoder needs hardware support
     stamp_set dav1d "$id"
 }
 
-build_libopenmpt() {   # tracker music (.mod, .xm, .it, .s3m); FFmpeg has no reader of its own
-    local id="libopenmpt-$LIBOPENMPT_VER-1"
+# macOS's own zlib (in /usr/lib on every Mac, so it is not in the app),
+# described for pkg-config: libopenmpt finds zlib only that way, and its
+# libopenmpt.pc then names it for FFmpeg's and mpv's static link. Nothing is
+# built; the version is the SDK's zlib.h's.
+build_zlib_pc() {
+    local ver
+    ver="$(printf '#include <zlib.h>\nZLIB_VERSION\n' | $CC $CFLAGS -E -P - | tail -n 1 | tr -d '" ')"
+    [[ "$ver" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "error: no zlib.h in the SDK (got '$ver')" >&2; exit 1; }
+    cat > "$PREFIX/lib/pkgconfig/zlib.pc" <<PC
+Name: zlib
+Description: zlib compression library (macOS's own, /usr/lib/libz.dylib)
+Version: $ver
+Libs: -lz
+Cflags:
+PC
+    stamp_set zlib "zlib-system-$ver-1"
+}
+
+build_libogg() {   # Ogg, the container of the Vorbis sounds in OggMod (.oxm) and MO3 modules
+    local id="libogg-$LIBOGG_VER-1"
+    stamp_ok libogg "$id" && return 0
+    fetch "https://github.com/xiph/ogg/releases/download/v$LIBOGG_VER/libogg-$LIBOGG_VER.tar.gz" \
+        "libogg-$LIBOGG_VER.tar.gz" "$LIBOGG_SHA256"
+    unpack "libogg-$LIBOGG_VER.tar.gz" libogg
+    autotools_build libogg
+    stamp_set libogg "$id"
+}
+
+build_libvorbis() {   # Vorbis decoder (libvorbis and libvorbisfile) for those sounds
+    local id; id="$(recipe "libvorbis-$LIBVORBIS_VER-1" libogg)"
+    stamp_ok libvorbis "$id" && return 0
+    fetch "https://github.com/xiph/vorbis/releases/download/v$LIBVORBIS_VER/libvorbis-$LIBVORBIS_VER.tar.xz" \
+        "libvorbis-$LIBVORBIS_VER.tar.xz" "$LIBVORBIS_SHA256"
+    unpack "libvorbis-$LIBVORBIS_VER.tar.xz" libvorbis
+    # Its configure adds -force_cpusubtype_ALL to the compiler flags on
+    # macOS, a linker option from the PowerPC days that today's Xcode
+    # doesn't need. Drop it, as Homebrew's libvorbis formula does.
+    local conf="$SRC/libvorbis/configure"
+    perl -pi -e 's/ -force_cpusubtype_ALL//g' "$conf"
+    if grep -n -- '-force_cpusubtype_ALL' "$conf"; then
+        echo "error: could not remove -force_cpusubtype_ALL from $conf" >&2
+        exit 1
+    fi
+    autotools_build libvorbis --disable-docs --disable-examples
+    stamp_set libvorbis "$id"
+}
+
+build_libopenmpt() {   # tracker music (.mod, .xm, .it, .s3m and more); FFmpeg has no reader of its own
+    local id; id="$(recipe "libopenmpt-$LIBOPENMPT_VER-2" zlib libogg libvorbis)"
     stamp_ok libopenmpt "$id" && return 0
     fetch "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-$LIBOPENMPT_VER+release.autotools.tar.gz" \
         "libopenmpt-$LIBOPENMPT_VER.tar.gz" "$LIBOPENMPT_SHA256"
     unpack "libopenmpt-$LIBOPENMPT_VER.tar.gz" libopenmpt
-    local host=()
-    [[ $CROSS == 1 ]] && host=(--host="$HOST_TRIPLE")
-    fresh_dir "$BUILD/libopenmpt"
-    # The library alone. Its optional libraries (zlib, mpg123, Ogg Vorbis)
-    # only unpack sounds inside rarer kinds of module (MO3, OXM, J2B), not
-    # .mod, .xm, .it or .s3m, so the build needs nothing more.
+    # zlib unpacks Jazz Jackrabbit 2 music (.j2b) and Ogg Vorbis the sounds
+    # inside OggMod (.oxm) and MO3 modules: without them .j2b doesn't open
+    # and .oxm plays silent. (This autotools release has none of the bundled
+    # stand-ins, miniz and stb_vorbis, that libopenmpt's own Makefile builds
+    # in on Windows.) mpg123, for MP3 sounds inside MO3, stays out.
     # libopenmpt is C++: CXXSTDLIB_PCLIBSPRIVATE puts the C++ library
     # (libc++ on macOS) in libopenmpt.pc, so the C code that links it
     # statically (FFmpeg's configure check, libmpv) links that too.
-    (cd "$BUILD/libopenmpt" && "$SRC/libopenmpt/configure" \
-        --prefix="$PREFIX" --disable-shared --enable-static \
+    autotools_build libopenmpt \
         --disable-openmpt123 --disable-examples --disable-tests \
         --disable-doxygen-doc --disable-doxygen-html \
-        --without-zlib --without-mpg123 --without-ogg --without-vorbis --without-vorbisfile \
-        CXXSTDLIB_PCLIBSPRIVATE="-lc++" \
-        ${host[@]+"${host[@]}"})
-    make -C "$BUILD/libopenmpt" -j "$JOBS"
-    make -C "$BUILD/libopenmpt" install
+        --with-zlib --without-mpg123 --with-ogg --with-vorbis --with-vorbisfile \
+        CXXSTDLIB_PCLIBSPRIVATE="-lc++"
     stamp_set libopenmpt "$id"
 }
 
@@ -453,6 +513,9 @@ for a in "${ARCHS[@]}"; do
     log "building libmpv for $a, minimum macOS $MIN_MACOS"
     setup_arch "$a"
     build_dav1d
+    build_zlib_pc
+    build_libogg
+    build_libvorbis
     build_libopenmpt
     build_ffmpeg
     build_freetype

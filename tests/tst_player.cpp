@@ -11320,6 +11320,7 @@ private slots:
         const QString path = dir.filePath(QStringLiteral("strip.flm"));
         QVERIFY(writeFile(path, filmstrip(w, h, rate, pictures)));
 
+        double endedAt = -1, endedLength = -1;   // as it ended (below)
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
@@ -11349,10 +11350,21 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.shownPosition() - 8.5) < 0.15, qPrintable(QString::number(player.shownPosition())));
         QCOMPARE(ended.count(), 0);
+        // Where it ended is read as it ends (endOfFile(): position()). A
+        // file not held at its end (setHoldAtEnd()) is taken down then, and
+        // its place goes with mpv's time (forgetTimeAfterEnd()): read after
+        // the end, it was 0 whenever mpv's word that its time had gone came
+        // just before its word that the file ended, or right after it,
+        // before the read (under load, about 1 run in 40).
+        connect(&player, &MpvPlayer::endOfFile, &player, [&] {
+            endedAt = player.shownPosition();
+            endedLength = player.duration();
+        });
         player.play();
         QTRY_COMPARE_WITH_TIMEOUT(ended.count(), 1, kTimeoutMs);
-        QVERIFY2(player.shownPosition() > 9.8, qPrintable(QString::number(player.shownPosition())));
-        QVERIFY2(std::abs(player.duration() - 10) < 0.01, qPrintable(QString::number(player.duration())));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(endedAt > 9.8, qPrintable(QString::number(endedAt)));
+        QVERIFY2(std::abs(endedLength - 10) < 0.01, qPrintable(QString::number(endedLength)));
     }
 
     // The footer's layout, as mpv's reader of raw pictures is to read it;
