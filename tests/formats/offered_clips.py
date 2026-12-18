@@ -4068,6 +4068,139 @@ def sbg_file(seconds):
             f"+00:00:{whole:02d} == off\n").encode()
 
 
+# ---- the nineteenth group (18 December 2026) -----------------------------------
+# Nullsoft Streaming Audio (.nsa: Winamp's name for NSV with no picture),
+# as wrap_nsv() writes NSV: an NSVf file header, then one chunk per
+# 1/25 s, "NSVs" with the stream formats ("NONE" for the picture) once a
+# second and 0xBEEF on the others, each carrying that time's MP3 bytes.
+def mp3_frame_count(data):
+    """The count of MPEG-1 Layer III frames in `data` (CBR, no tag)."""
+    rates = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+    count, i = 0, 0
+    while i + 4 <= len(data) and data[i] == 0xFF and (data[i + 1] & 0xFE) == 0xFA:
+        rate = rates[data[i + 2] >> 4] * 1000
+        hz = [44100, 48000, 32000][(data[i + 2] >> 2) & 3]
+        i += 144 * rate // hz + ((data[i + 2] >> 1) & 1)
+        count += 1
+    if i != len(data):
+        raise ValueError("not a plain MPEG-1 Layer III stream")
+    return count
+
+
+def wrap_nsa(out, tmp, fps=25, rate=44100):
+    """{out}: FFmpeg's MP3, replaced by the .nsa."""
+    with open(out, "rb") as f:
+        mp3 = f.read()
+    chunks = max(1, round(mp3_frame_count(mp3) * 1152 * fps / rate))
+    body = bytearray()
+    for i in range(chunks):
+        sound = mp3[len(mp3) * i // chunks:len(mp3) * (i + 1) // chunks]
+        if i % fps == 0:
+            body += b"NSVs" + b"NONE" + b"MP3 " + struct.pack("<HHBh", 0, 0, fps, 0)
+        else:
+            body += b"\xef\xbe"
+        body += bytes([0]) + struct.pack("<HH", 0, len(sound)) + sound
+    head = b"NSVf" + struct.pack("<IIIIII", 28, 28 + len(body), chunks * 1000 // fps, 0, 0, 0)
+    with open(out, "wb") as f:
+        f.write(head + bytes(body))
+
+
+# Sega's Sofdec films (.sfd: CRI's film scenes of Dreamcast, PlayStation 2,
+# GameCube and PC games, MPC-BE's name for them): an MPEG-1 system stream
+# whose sound is CRI's ADX in MPEG audio's packets (stream C0), its header
+# first. FFmpeg's mpeg.c takes such packets for ADX once a private stream 2
+# packet that says "Sofdec" has come, as real files carry one at their
+# start ("SofdecStream" and CRI's copyright). Here FFmpeg's MPEG-1 system
+# stream of the picture alone, with a packet of ADX after every few of its
+# packs, each stamped with its first sample's time.
+def _ts5(marker, t):
+    return bytes([(marker << 4) | (((t >> 30) & 7) << 1) | 1, (t >> 22) & 0xFF, (((t >> 15) & 0x7F) << 1) | 1,
+                  (t >> 7) & 0xFF, ((t & 0x7F) << 1) | 1])
+
+
+def wrap_sfd(out, tmp, rate=44100, channels=2):
+    """{tmp}: FFmpeg's MPEG-1 system stream, no sound; {out}: its ADX, replaced by the .sfd."""
+    with open(tmp, "rb") as f:
+        video = f.read()
+    with open(out, "rb") as f:
+        adx = f.read()
+    if not video.startswith(b"\x00\x00\x01\xba") or adx[:2] != b"\x80\x00":
+        raise ValueError("FFmpeg wrote no MPEG-1 system stream or no ADX file")
+    end = b""
+    if video.endswith(b"\x00\x00\x01\xb9"):
+        video, end = video[:-4], video[-4:]
+    starts = []
+    at = video.find(b"\x00\x00\x01\xba")
+    while at >= 0:
+        starts.append(at)
+        at = video.find(b"\x00\x00\x01\xba", at + 4)
+    packs = [video[a:b] for a, b in zip(starts, starts[1:] + [len(video)])]
+    # The picture's first time (its first packet's PTS), where the sound starts too.
+    first = packs[0]
+    q = first.find(b"\x00\x00\x01\xe0") + 6
+    while first[q] == 0xFF:
+        q += 1
+    if first[q] & 0xC0 == 0x40:
+        q += 2
+    t0 = (((first[q] >> 1) & 7) << 30 | first[q + 1] << 22 | (first[q + 2] >> 1) << 15 | first[q + 3] << 7
+          | first[q + 4] >> 1)
+    start = struct.unpack(">H", adx[2:4])[0] + 4
+    head, frames = adx[:start], adx[start:]
+    unit = 18 * channels                                   # 32 samples of each channel
+    chunks, pos = [(0, head)], 0
+    while pos < len(frames):
+        piece = frames[pos:pos + 56 * unit]
+        chunks.append((pos // unit * 32, piece))
+        pos += len(piece)
+
+    def audio(sample, data):
+        header = b"\x40\x20" + _ts5(2, t0 + 90000 * sample // rate)   # buffer size, PTS
+        return b"\x00\x00\x01\xc0" + struct.pack(">H", len(header) + len(data)) + header + data
+
+    mark = (b"SofdecStream        " + b"(c)CRI").ljust(64, b"\0")
+    body, sent = bytearray(), 0
+    for i, pack in enumerate(packs):
+        # The pack header is 12 bytes in MPEG-1; the mark right after the first.
+        body += pack[:12] + b"\x00\x00\x01\xbf" + struct.pack(">H", len(mark)) + mark + pack[12:] if i == 0 else pack
+        while sent < len(chunks) and sent * len(packs) <= (i + 1) * len(chunks):
+            body += pack[:12] + audio(*chunks[sent])
+            sent += 1
+    with open(out, "wb") as f:
+        f.write(bytes(body) + end)
+
+
+# DTS in WAV (.dtswav: Windows Media Player's name for a DTS CD's tracks
+# copied as WAV): a 16-bit stereo 44.1 kHz WAV whose "PCM" is DTS, 14 bits
+# of the stream in each 16-bit sample (sign-extended, little-endian), as DTS
+# CDs hold it, each frame of 512 samples filling its 2048 bytes (zeros after
+# the frame), so the WAV's length is the sound's. FFmpeg's wavdec.c finds
+# the DTS in the samples and plays it.
+def wrap_dtswav(out, tmp):
+    """{tmp}: FFmpeg's DTS (512-sample frames, 44.1 kHz stereo); {out}: the .dtswav."""
+    with open(tmp, "rb") as f:
+        dts = f.read()
+    body, i = bytearray(), 0
+    while i + 10 <= len(dts):
+        if dts[i:i + 4] != b"\x7f\xfe\x80\x01":
+            raise ValueError("not DTS at byte %d" % i)
+        size = (((dts[i + 5] & 3) << 12) | (dts[i + 6] << 4) | (dts[i + 7] >> 4)) + 1
+        frame = dts[i:i + size]
+        i += size
+        bits = int.from_bytes(frame, "big") << (-len(frame) * 8 % 14)
+        count = -(-len(frame) * 8 // 14)
+        words = bytearray()
+        for k in range(count - 1, -1, -1):
+            w = (bits >> (14 * k)) & 0x3FFF
+            words += struct.pack("<H", w | 0xC000 if w & 0x2000 else w)
+        if len(words) > 2048:
+            raise ValueError("a DTS frame too big for a CD's 512 samples")
+        body += words + bytes(2048 - len(words))
+    fmt = struct.pack("<HHIIHH", 1, 2, 44100, 176400, 4, 16)
+    with open(out, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", 36 + len(body)) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt
+                + b"data" + struct.pack("<I", len(body)) + bytes(body))
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -4452,6 +4585,32 @@ def offered(g):
         dict(name="off_fxm", file="off_fxm.fxm", container="Flash Video (FLV), named .fxm (JavaFX's name)",
              vc="Sorenson Spark (FLV1)", ac="MP3", size=(320, 180),
              args=v() + a(44100) + ["-c:v", "flv", "-q:v", "6", "-c:a", "libmp3lame", "-b:a", "96k", "-f", "flv"]),
+    ] + [
+        # Added 18 December 2026, the nineteenth group: names other players
+        # give formats the app plays: mpv's own list of the types it opens
+        # on a Mac (.rmd, .hdv, .263), DivX's players (.div), RealPlayer's
+        # and Nokia's (.m4e), MPC-BE's (.sfd: Sega's Sofdec)
+        dict(name="off_rmd", file="off_rmd.rmd", container="RealMedia, named .rmd", vc="RealVideo 2 (rv20)", ac="AC-3",
+             size=(320, 176), args=v(320, 176) + a(44100) + ["-c:v", "rv20", "-b:v", "300k"] + AC3 + ["-f", "rm"]),
+        dict(name="off_div", file="off_div.div", container="AVI, named .div (DivX)", vc="MPEG-4 Part 2 (DX50 tag)",
+             ac="MP3", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "mpeg4", "-q:v", "6", "-vtag", "DX50", "-c:a", "libmp3lame", "-b:a", "128k",
+                                    "-f", "avi"]),
+        dict(name="off_m4e", file="off_m4e.m4e", container="MP4, named .m4e", vc="MPEG-4 Part 2", ac="AAC",
+             size=(320, 180), args=v() + a() + ["-c:v", "mpeg4", "-q:v", "6"] + AAC + ["-f", "mp4"]),
+        dict(name="off_hdv", file="off_hdv.hdv", container="MPEG-TS, named .hdv (HDV camcorders: 1440x1080, 16:9)",
+             vc="MPEG-2, 1440x1080 shown 16:9", ac="MPEG Layer II, 384 kbit/s", size=(1920, 1080),
+             args=v(1440, 1080) + a() + ["-c:v", "mpeg2video", "-b:v", "8M", "-g", "12", "-bf", "2", "-aspect", "16:9",
+                                          "-c:a", "mp2", "-b:a", "384k", "-f", "mpegts"]),
+        dict(name="off_263", file="off_263.263", container="raw H.263, named .263",
+             # CIF in baseline H.263 has 12:11 pixels, so it shows 384x288 (4:3), as off_h263
+             vc="H.263, CIF, 30 fps (its picture clock)", ac="(none)", size=(384, 288),
+             args=v(352, 288, rate=30) + ["-vf", "setsar=12/11", "-c:v", "h263", "-q:v", "8", "-an", "-f", "h263"]),
+        dict(name="off_sfd", file="off_sfd.sfd", container="Sega Sofdec (.sfd: MPEG-1 system stream with CRI ADX)",
+             vc="MPEG-1", ac="CRI ADX, 44.1 kHz stereo", size=(320, 240),
+             steps=[["ffmpeg"] + v(320, 240, rate=30) + ["-c:v", "mpeg1video", "-q:v", "6", "-an", "-f", "mpeg", "{tmp}"],
+                    ["ffmpeg"] + a(44100) + ["-c:a", "adpcm_adx", "-f", "adx", "{out}"],
+                    wrap_sfd]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -4912,6 +5071,24 @@ def offered(g):
              args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
         dict(name="off_mp4a", file="off_mp4a.mp4a", container="MP4 sound (M4A), named .mp4a", ac="AAC",
              args=sound() + ["-c:a", "aac", "-b:a", "128k", "-f", "ipod"]),
+    ] + [
+        # Added 18 December 2026, the nineteenth group: RealAudio, NSV,
+        # FLAC, AAC and DTS under the names other players give them
+        dict(name="off_rmj", file="off_rmj.rmj", container="RealMedia sound, named .rmj (RealJukebox)",
+             ac="AC-3 (RealAudio's dnet)", args=sound(44100) + AC3 + ["-f", "rm"]),
+        dict(name="off_nsa", file="off_nsa.nsa", container="Nullsoft Streaming Audio (.nsa: NSV with no picture)",
+             ac="MP3, 44.1 kHz stereo",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0",
+                                                 "-id3v2_version", "0", "-f", "mp3", "{out}"],
+                    wrap_nsa]),
+        dict(name="off_fla", file="off_fla.fla", container="FLAC, named .fla", ac="FLAC",
+             args=sound(44100) + ["-c:a", "flac", "-f", "flac"]),
+        dict(name="off_aacp", file="off_aacp.aacp", container="ADTS AAC, named .aacp (AAC+ streams)",
+             ac="AAC (real files: HE-AAC)", args=sound(44100) + ["-c:a", "aac", "-b:a", "64k", "-f", "adts"]),
+        dict(name="off_dtswav", file="off_dtswav.dtswav", container="DTS in WAV (.dtswav: a DTS CD's track, 14-bit)",
+             ac="DTS, 44.1 kHz stereo",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "dca", "-strict", "-2", "-b:a", "1152k", "-f", "dts", "{tmp}"],
+                    wrap_dtswav]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

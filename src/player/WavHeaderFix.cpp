@@ -177,7 +177,8 @@ Fix check(QIODevice &file)
 bool isWavFileName(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QLatin1String("wav") || suffix == QLatin1String("wave");
+    // .dtswav: a DTS CD's track as WAV, Windows Media Player's name.
+    return suffix == QLatin1String("wav") || suffix == QLatin1String("wave") || suffix == QLatin1String("dtswav");
 }
 
 Fix checkFile(const QString &path)
