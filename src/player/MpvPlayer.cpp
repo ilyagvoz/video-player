@@ -355,7 +355,9 @@ constexpr double kKeyframeGapMargin = 1.0;
 // film lost its picture there, played on as sound alone, and ended (a film
 // with no sound ended at once, and the next file played). The way back
 // after Undo of a cleared list, or a move back, seeks as the file opens,
-// before the look has even started; a slow drive keeps it longer. The look
+// before the look has even started (a file named as MPEG-TS waits for
+// mpv to say what it holds first, tens of milliseconds); a slow drive
+// keeps it longer. The look
 // reads a few megabytes from the file's start (5 keyframes), milliseconds
 // on a local disk.
 constexpr int kKeyframeLookWaitMs = 3000;
@@ -372,6 +374,14 @@ int keyframeLookWaitMs()
         return ms;
 #endif
     return kKeyframeLookWaitMs;
+}
+
+// A name MPEG-TS files go by (MediaFiles.cpp): TV recorders' and capture
+// cards' .ts, .tp and .trp, cameras' and Blu-ray's .mts, .m2ts and .tod.
+bool hasTsName(const QString &path)
+{
+    static const QStringList kTsSuffixes{"ts", "m2t", "m2ts", "mts", "tp", "trp", "tod", "tts"};
+    return kTsSuffixes.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
 }
 
 // An exact seek that shows a picture more than this after its target landed
@@ -1794,9 +1804,10 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     const bool waitsForFormat = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty() && m_duration > 0
                                 && !m_durationEstimated && seconds > m_duration;
     // An exact seek asked before the look at an MPEG-TS file's HEVC
-    // keyframes has answered: it waits for it (kKeyframeLookWaitMs), so it
-    // starts far enough back to show the film there (lookForKeyframeGap()).
-    // A keyframe seek starts at a keyframe anyway, and goes now.
+    // keyframes has answered, or, in a file named as MPEG-TS, before mpv
+    // has said what it holds: it waits (kKeyframeLookWaitMs), so it starts
+    // far enough back to show the film there (lookForKeyframeGap()). A
+    // keyframe seek starts at a keyframe anyway, and goes now.
     const bool waitsForKeyframes = !waitsForReading && !waitsForFormat && exact && !m_keyframeWaitOver
                                    && m_keyframeLookFor != 0 && m_keyframeLookFor == m_fileGeneration
                                    && keyframeLookWaitMs() > 0;
@@ -2428,6 +2439,18 @@ void MpvPlayer::applyFileFormat(const QString &format)
     }
     updateSeeking();
     countFramesIfNeeded(format);
+    // HEVC in MPEG-TS: its keyframes are looked for. Any other file's
+    // place in the queue for that look (FILE_LOADED) ends here, and an
+    // exact seek waiting for it goes.
+    if (format == QLatin1String("mpegts") && m_hevcVideo) {
+        m_hevcTsFound = true;
+        lookForKeyframeGap();
+        if (m_keyframeWaitOver)
+            useUnknownGapOffset();
+    } else if (m_keyframeLookFor == m_fileGeneration) {
+        m_keyframeLookFor = 0;
+        endKeyframeWait(true);
+    }
     // A seek that waited for it (seekTo()) goes now, as asked: cut to the
     // length only if that is one to cut to.
     if (!std::exchange(m_seekWaitsForFormat, false) || !m_seekPending)
@@ -2915,11 +2938,9 @@ void MpvPlayer::lookForKeyframeGap()
     // take no offset, may still show grey pictures with FFmpeg 6.1 (while
     // the seek bar is dragged); the exact seek after them shows the film.
     //
-    // Looked at as every file opens, before the window hears of it: the
-    // way back after Undo of a cleared list seeks then, before mpv has
-    // said what the file holds. Whether it is HEVC in MPEG-TS is known
-    // from its first 256 KB (as the look itself finds it); any other
-    // file's look ends there, and a seek waiting for it goes.
+    // An exact seek asked before it has answered waits for it (seekTo()),
+    // as one asked as a file named as MPEG-TS opens does for what it holds
+    // (FILE_LOADED, applyFileFormat()).
     if (m_currentFile.contains(QLatin1String("://")))
         return;
     m_keyframeLookFor = m_fileGeneration;
@@ -2927,18 +2948,6 @@ void MpvPlayer::lookForKeyframeGap()
     QObject *box = fileLookPostbox();
     disklooks::start(disklooks::kKeyframesName, [self, box, path = m_currentFile, generation = m_fileGeneration,
                                                  live = m_liveGeneration] {
-        const bool hevc = tsjoin::hasHevcVideoFile(path);
-        QMetaObject::invokeMethod(box, [self, generation, hevc] {
-            if (!self || self->m_fileGeneration != generation)
-                return;
-            self->m_hevcTsFound = hevc;
-            if (!hevc) {
-                self->m_keyframeLookFor = 0;
-                self->endKeyframeWait(true);
-            }
-        });
-        if (!hevc || live->load() != generation)
-            return;
 #ifdef VP_TEST_HOOKS
         if (const int ms = g_fileLookDelayMs.load())
             QThread::msleep(ms);
@@ -2983,13 +2992,8 @@ void MpvPlayer::endKeyframeWait(bool answered)
         // one after it in this file, goes without it. In HEVC in MPEG-TS,
         // from kUnknownGapOffset back until the look answers.
         m_keyframeWaitOver = true;
-        if (m_hevcTsFound && m_keyframeLookFor == m_fileGeneration && m_demuxerOffset < kUnknownGapOffset) {
-            m_demuxerOffset = kUnknownGapOffset;
-            m_offsetProvisional = true;
-            mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
-            qInfo("mpv: HEVC in MPEG-TS, its keyframes not found yet: exact seeks start %.0f s earlier",
-                  m_demuxerOffset);
-        }
+        if (m_hevcTsFound)
+            useUnknownGapOffset();
     }
     if (!std::exchange(m_seekWaitsForKeyframes, false) || !m_seekPending)
         return;
@@ -3003,6 +3007,16 @@ void MpvPlayer::endKeyframeWait(bool answered)
     m_waitedSeekGoes = false;
     if (!m_seeking)
         emit positionChanged(position());   // not made (the file can't be seeked in)
+}
+
+void MpvPlayer::useUnknownGapOffset()
+{
+    if (m_keyframeLookFor != m_fileGeneration || m_demuxerOffset >= kUnknownGapOffset)
+        return;
+    m_demuxerOffset = kUnknownGapOffset;
+    m_offsetProvisional = true;
+    mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    qInfo("mpv: HEVC in MPEG-TS, its keyframes not found yet: exact seeks start %.0f s earlier", m_demuxerOffset);
 }
 
 void MpvPlayer::lookForTsGrowth()
@@ -4836,6 +4850,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                        ? VideoTrack::Still
                                        : VideoTrack::Moving;
                 }
+                m_hevcVideo = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
+                    const QVariantMap track = t.toMap();
+                    return track.value(QStringLiteral("type")).toString() == QLatin1String("video")
+                           && track.value(QStringLiteral("selected")).toBool()
+                           && track.value(QStringLiteral("codec")).toString() == QLatin1String("hevc");
+                });
             }
             updateSeeking();
             if (m_videoTrack)
@@ -4958,6 +4978,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
         m_videoTrack.reset();
+        m_hevcVideo = false;
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;
@@ -5037,9 +5058,15 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_idle = false;
             emit idleChanged(false);
         }
-        // Before the window hears of it: the way back after Undo seeks as
-        // it does, and waits for this look (seekTo()).
-        lookForKeyframeGap();
+        // Before the window hears of it: the way back after Undo of a
+        // cleared list (and a move back) seeks as it does, before mpv has
+        // said what the file holds. In a file named as MPEG-TS, an exact
+        // seek waits for that (applyFileFormat()), and, in HEVC, for the
+        // look at its keyframes (seekTo()). Files under other names go on
+        // at once: an MPEG-TS file named so is one whose seek goes as it
+        // did before that look.
+        if (hasTsName(m_currentFile) && !m_currentFile.contains(QLatin1String("://")))
+            m_keyframeLookFor = m_fileGeneration;
         emit fileLoaded(m_currentFile);
         // Its length, asked for without waiting (see checkLength()). mpv
         // reports only changes: a file as long as the one before, whose

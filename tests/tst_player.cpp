@@ -2502,14 +2502,18 @@ private slots:
     // blocks. The seek waits for the look (MpvPlayer::seekTo(),
     // kKeyframeLookWaitMs) and shows the film; a look slower than that wait
     // has the seek start kUnknownGapOffset (12 s) back until it answers.
+    // Asked as the file opens (as Undo does), before mpv has said what the
+    // file holds and the look has started, it waits for both.
     void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm_data()
     {
         QTest::addColumn<double>("target");
         QTest::addColumn<bool>("playing");
         QTest::addColumn<int>("waitLimitMs");   // < 0: the app's
-        QTest::newRow("paused") << 9.9 << false << -1;
-        QTest::newRow("playing") << 9.9 << true << -1;
-        QTest::newRow("look slower than the wait") << 11.2 << false << 200;
+        QTest::addColumn<bool>("asItOpens");
+        QTest::newRow("paused") << 9.9 << false << -1 << false;
+        QTest::newRow("playing") << 9.9 << true << -1 << false;
+        QTest::newRow("look slower than the wait") << 11.2 << false << 200 << false;
+        QTest::newRow("as the file opens") << 9.9 << false << -1 << true;
     }
 
     void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm()
@@ -2517,6 +2521,7 @@ private slots:
         QFETCH(double, target);
         QFETCH(bool, playing);
         QFETCH(int, waitLimitMs);
+        QFETCH(bool, asItOpens);
         constexpr int kLookMs = 1000;
         MpvPlayer::setFileLookDelayForTests(kLookMs);
         mpvtesthooks::setKeyframeLookWaitLimit(waitLimitMs);
@@ -2533,17 +2538,27 @@ private slots:
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
+        double offsetAtSeek = -1;
+        if (asItOpens) {
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] {
+                offsetAtSeek = offset();
+                player.seekTo(target, true);
+            });
+        }
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
-        const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
-        QCOMPARE(offset(), 0.0);
-        QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes has answered already: no test");
-
-        if (playing)
-            player.play();
-        player.seekTo(target, true);
+        if (asItOpens) {
+            QCOMPARE(offsetAtSeek, 0.0);
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+            QCOMPARE(offset(), 0.0);
+            QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes has answered already: no test");
+            if (playing)
+                player.play();
+            player.seekTo(target, true);
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
         const QVariant at = player.getMpvProperty(QStringLiteral("time-pos"));
         qInfo("to %.1f s: at %s, offset %.1f s, %s", target, qPrintable(at.toString()), offset(),
