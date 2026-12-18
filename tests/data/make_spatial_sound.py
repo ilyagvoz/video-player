@@ -11,11 +11,13 @@ real one (FFmpeg's master since June 2026 names it apple_apac, still with
 no decoder). The 4-channel tone of the spatial track (660 Hz) is not the
 stereo one's (440 Hz).
 
-    python3 tests/data/make_spatial_sound.py [FOLDER]   # writes the three below into FOLDER (.)
+    python3 tests/data/make_spatial_sound.py [FOLDER]   # writes the four below into FOLDER (.)
 
   sound_spatial_first.mov  H.264 160x90, 1 s; APAC first (default), then AAC stereo
   sound_spatial_first.m4a  the same sound alone, as Voice Memos records it
   sound_spatial_only.mov   H.264 160x90, 1 s; APAC alone: nothing to hear
+  sound_two_tracks.mov     sound_spatial_first.mov as FFmpeg wrote it: both
+                           tracks AAC, the 4-channel one first and default
 
 The format check makes its own clips the same way (tests/formats/
 generate_clips.py imports spatial_first()).
@@ -92,17 +94,22 @@ def ffmpeg_args(seconds, picture, stereo=True, size="160x90", rate=48000, bitrat
 
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 else "."
-    for name, picture, stereo in (("sound_spatial_first.mov", True, True),
-                                  ("sound_spatial_first.m4a", False, True),
-                                  ("sound_spatial_only.mov", True, False)):
+    for name, picture, stereo, spatial in (("sound_spatial_first.mov", True, True, True),
+                                           ("sound_spatial_first.m4a", False, True, True),
+                                           ("sound_spatial_only.mov", True, False, True),
+                                           ("sound_two_tracks.mov", True, True, False)):
         out = os.path.join(folder, name)
         tmp = out + ".tmp"
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
                        + ffmpeg_args(1, picture, stereo) + [tmp], check=True)
         try:
-            spatial_first(out, tmp)
+            if spatial:
+                spatial_first(out, tmp)
+            else:
+                os.replace(tmp, out)
         finally:
-            os.remove(tmp)
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
 
 if __name__ == "__main__":

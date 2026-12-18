@@ -2204,6 +2204,52 @@ private slots:
         QVERIFY(undecodable.isEmpty());
     }
 
+    // The track chosen in place of the APAC one is this file's choice only
+    // (file-local-options/aid): the next file, with a single sound track,
+    // has its sound, and a file with two decodable tracks after it plays
+    // its default first track, as mpv chooses, not the track number chosen
+    // for the APAC file.
+    void soundTrackChosenInsteadLastsForItsFileOnly()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        const auto sound = [&player] {
+            return player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        };
+        const auto channels = [&player] {
+            return player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
+                QStringLiteral("channel-count")).toInt();
+        };
+        const auto play = [&](const char *name) {
+            loaded.clear();
+            ended.clear();
+            player.load(media(name));
+            return loaded.wait(kTimeoutMs);
+        };
+
+        QVERIFY(play("sound_spatial_first.mov"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+
+        // One mono AAC track, id 1.
+        QVERIFY(play("clip_160x90.mp4"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
+        QCOMPARE(sound().value(QStringLiteral("codec")).toString(), QStringLiteral("aac"));
+        QTRY_COMPARE_WITH_TIMEOUT(channels(), 1, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+        // Track 1 (4 channels, default) and track 2 (stereo), both AAC.
+        QVERIFY(play("sound_two_tracks.mov"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(channels(), 4, kTimeoutMs);
+        QVERIFY(failed.isEmpty());
+    }
+
     // The same picture with the APAC track alone: no sound can be had, so
     // the picture plays to its end with none, and the player says that its
     // sound can't be decoded (the window shows it), not that it played.
