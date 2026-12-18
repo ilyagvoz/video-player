@@ -274,6 +274,40 @@
     "common": []
   },
   {
+    "id": "own-miniz",
+    "name": "miniz (bundled in libopenmpt)",
+    "what": "Unpacking of zlib-packed tracker music (Jazz Jackrabbit 2's .j2b)",
+    "version": "3.1.2, as in libopenmpt 0.8.10 (commit dc4ddcf682763d55c33dcf6c874a3153dea7b304, include/miniz)",
+    "licence": "MIT",
+    "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.10, include/miniz), from https://github.com/richgel999/miniz",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-miniz/LICENSE"
+    ],
+    "common": [],
+    "note": "libopenmpt's copy, with its one change (MINIZ_NO_STDIO set), described in its include/miniz/OpenMPT.txt."
+  },
+  {
+    "id": "own-stb_vorbis",
+    "name": "stb_vorbis (bundled in libopenmpt)",
+    "what": "Ogg Vorbis samples inside tracker music (OggMod's .oxm)",
+    "version": "1.22 (commit 5a0bb8b1c1b1ca3f4e2485f4114c1c8ea021b781), as in libopenmpt 0.8.10 (include/stb_vorbis)",
+    "licence": "MIT OR Unlicense (public domain)",
+    "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.10, include/stb_vorbis), from https://github.com/nothings/stb",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-stb_vorbis/LICENSE"
+    ],
+    "common": [],
+    "note": "libopenmpt's copy, with the small changes described in its include/stb_vorbis/OpenMPT.txt."
+  },
+  {
     "id": "own-angle-headers",
     "name": "ANGLE (EGL and KHR headers only)",
     "what": "OpenGL ES on Direct3D headers",
@@ -290,6 +324,86 @@
     "common": [
       "Apache-2.0"
     ]
+  },
+  {
+    "id": "own-libcxx",
+    "name": "libc++ (LLVM's C++ standard library)",
+    "what": "The compiler's C++ standard library, linked into libmpv-2.dll (llvm-mingw builds libc++abi into it)",
+    "version": "LLVM 17.0.6, as built in llvm-mingw 20231128",
+    "licence": "Apache-2.0 WITH LLVM-exception; its older code also under the University of Illinois/NCSA licence and the MIT licence (see text)",
+    "source": "https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/libcxx (tag llvmorg-17.0.6, commit 6009708b4367171ccdbf4b5905cb6a803753fe18), built by https://github.com/mstorsjo/llvm-mingw (release 20231128)",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-libcxx/LICENSE.TXT"
+    ],
+    "common": []
+  },
+  {
+    "id": "own-libcxxabi",
+    "name": "libc++abi (LLVM's C++ ABI library)",
+    "what": "The C++ runtime's exception and type-information support, linked into libmpv-2.dll inside libc++",
+    "version": "LLVM 17.0.6, as built in llvm-mingw 20231128",
+    "licence": "Apache-2.0 WITH LLVM-exception; its older code also under the University of Illinois/NCSA licence and the MIT licence (see text)",
+    "source": "https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/libcxxabi (tag llvmorg-17.0.6, commit 6009708b4367171ccdbf4b5905cb6a803753fe18), built by https://github.com/mstorsjo/llvm-mingw (release 20231128)",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-libcxxabi/LICENSE.TXT"
+    ],
+    "common": []
+  },
+  {
+    "id": "own-libunwind",
+    "name": "libunwind (LLVM's unwinder)",
+    "what": "Exception unwinding for C++ code, linked into libmpv-2.dll",
+    "version": "LLVM 17.0.6, as built in llvm-mingw 20231128",
+    "licence": "Apache-2.0 WITH LLVM-exception; its older code also under the University of Illinois/NCSA licence and the MIT licence (see text)",
+    "source": "https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/libunwind (tag llvmorg-17.0.6, commit 6009708b4367171ccdbf4b5905cb6a803753fe18), built by https://github.com/mstorsjo/llvm-mingw (release 20231128)",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-libunwind/LICENSE.TXT"
+    ],
+    "common": []
+  },
+  {
+    "id": "own-compiler-rt",
+    "name": "compiler-rt built-ins (LLVM)",
+    "what": "The compiler's helper routines (such as the stack probe), linked into libmpv-2.dll",
+    "version": "LLVM 17.0.6, as built in llvm-mingw 20231128",
+    "licence": "Apache-2.0 WITH LLVM-exception; its older code also under the University of Illinois/NCSA licence and the MIT licence (see text)",
+    "source": "https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/compiler-rt (tag llvmorg-17.0.6, commit 6009708b4367171ccdbf4b5905cb6a803753fe18), built by https://github.com/mstorsjo/llvm-mingw (release 20231128)",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-compiler-rt/LICENSE.TXT"
+    ],
+    "common": []
+  },
+  {
+    "id": "own-mingw-w64-runtime",
+    "name": "mingw-w64 runtime",
+    "what": "The C runtime's start-up code and helper functions (such as number formatting and maths), linked into libmpv-2.dll",
+    "version": "commit 7ea930ba381ace6f19f7cfa59596f6fe49949aa6, as built in llvm-mingw 20231128",
+    "licence": "MinGW-w64 runtime licence (ZPL-2.1 style), with parts under other permissive licences (see text)",
+    "source": "https://github.com/mingw-w64/mingw-w64 (commit 7ea930ba381ace6f19f7cfa59596f6fe49949aa6), built by https://github.com/mstorsjo/llvm-mingw (release 20231128)",
+    "platforms": [
+      "windows-own"
+    ],
+    "group": "engine",
+    "texts": [
+      "own-mingw-w64-runtime/COPYING.MinGW-w64-runtime.txt"
+    ],
+    "common": []
   },
   {
     "id": "win-mpv",
