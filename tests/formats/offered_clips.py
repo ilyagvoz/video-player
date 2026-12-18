@@ -4222,43 +4222,6 @@ def wrap_dtswav(out, tmp):
         f.write(b"RIFF" + struct.pack("<I", 36 + len(body)) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt
                 + b"data" + struct.pack("<I", len(body)) + bytes(body))
 # ---- the twentieth group (18 December 2026) ------------------------------------
-# CD+Graphics (.cdg: karaoke discs' pictures, as rippers save them beside
-# the song): 24-byte packets, 300 a second, as FFmpeg's cdg.c reads them;
-# each a command (09), an instruction and 16 bytes of data (the parity
-# bytes left zero, as rippers' files have them). Each second: a Memory
-# Preset (instruction 1, repeat 0: what FFmpeg marks as a key frame, where
-# a skip lands), a Border Preset (2) in white, so the picture is framed
-# from its first moment, not one flat colour (a window grabbed just after
-# a second began was, under Wine; a black frame reads as bars beside the
-# picture), the 16 colours (30, 31), then Tile
-# Blocks (6), each 6x12 pixels of two colours, drawing a bar down the
-# screen that grows through the second.
-def _cdg_packet(instruction, data):
-    return bytes([0x09, instruction, 0, 0]) + bytes(data).ljust(16, b"\0") + bytes(4)
-
-
-def _cdg_colour(r, g, b):
-    return bytes([(r << 2) | (g >> 2), ((g & 3) << 4) | b])
-
-
-def cdg_file(seconds):
-    palette = [(0, 0, 0), (15, 15, 15), (15, 0, 0), (0, 15, 0), (0, 0, 15), (15, 15, 0), (0, 15, 15), (15, 0, 15),
-               (8, 8, 8), (15, 8, 0), (8, 0, 15), (0, 8, 8), (8, 15, 8), (15, 8, 8), (8, 8, 15), (4, 4, 4)]
-    low = b"".join(_cdg_colour(*c) for c in palette[:8])
-    high = b"".join(_cdg_colour(*c) for c in palette[8:])
-    out = bytearray()
-    for second in range(round(seconds)):
-        back = (2, 3, 4, 5, 6, 7, 9, 10)[second % 8]
-        fore = (1, 12, 13, 14, 11)[second % 5]
-        packets = [_cdg_packet(1, [back, 0]), _cdg_packet(2, [1]), _cdg_packet(30, low), _cdg_packet(31, high)]
-        for i in range(300 - len(packets)):
-            row, column = 1 + (i // 48) % 16, 1 + i % 48
-            pixels = [0x3F] * 12 if (row + second) % 3 else [0x2A, 0x15] * 6
-            packets.append(_cdg_packet(6, [back, fore, row, column] + pixels))
-        out += b"".join(packets)
-    return bytes(out)
-
-
 # SigmaTel's Motion Video (.smv: cheap MP3 and video players' films, as
 # their makers' converters wrote them): a WAV of IMA ADPCM, then the
 # header "SMV002000" and 24-bit little-endian values (the picture's width
@@ -4717,7 +4680,7 @@ def offered(g):
         # Added 18 December 2026, the twentieth group: names MKVToolNix's
         # mkvmerge takes formats the app plays by (mkvmerge --list-types:
         # .evob, .webmv), freedesktop.org's name for an
-        # Annodex file (.anx), and two formats of their own
+        # Annodex file (.anx), and a format of its own (.smv)
         dict(name="off_evob", file="off_evob.evob", container="MPEG-2 program stream, named .evob (HD DVD's name)",
              vc="MPEG-2", ac="DTS", size=(320, 180),
              # Finer pictures and 384 kb/s of DTS: FFmpeg's program streams
@@ -4741,9 +4704,6 @@ def offered(g):
              steps=[["ffmpeg"] + v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2",
                                              "-f", "ogg", "{tmp}"],
                     lambda out, tmp: wrap_annodex(out, tmp, cmml=True)]),
-        dict(name="off_cdg", file="off_cdg.cdg", container="CD+Graphics (.cdg: karaoke discs' pictures)",
-             vc="CD+G, 16 colours, 300 packets a second (written byte by byte)", ac="(none)", size=(300, 216),
-             data=lambda: cdg_file(1.0)),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",

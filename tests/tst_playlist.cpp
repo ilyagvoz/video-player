@@ -1401,10 +1401,9 @@ private slots:
                                  // (17 December 2026)
                                  "clip.MTV", "Tatort.pva",
                                  // HD DVD and WebM under mkvmerge's names,
-                                 // Annodex; cheap players' SMV,
-                                 // karaoke discs' CD+G (18 December 2026)
-                                 "FEATURE_1.EVOB", "clip.webmv", "talk.anx", "MOVIE01.SMV",
-                                 "Track 01.cdg"}) {
+                                 // Annodex; cheap players' SMV (18 December
+                                 // 2026)
+                                 "FEATURE_1.EVOB", "clip.webmv", "talk.anx", "MOVIE01.SMV"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -2706,6 +2705,116 @@ private slots:
             QVERIFY2(!media::headProvesMedia(QStringLiteral("sfd"), changed), qPrintable(QString::number(uchar(marker))));
         }
         for (const char *name : {"div", "m4e", "hdv", "263", "rmj", "aacp", "dtswav"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
+    // The twentieth group (18 December 2026): Annodex (.anx) and SigmaTel's
+    // Motion Video (.smv) share their names with HotDocs' answer files and
+    // IBM i2 Analyst's Notebook's charts (XML), and with NIST Smokeview's
+    // fire simulations and NuSMV's models (text). A folder lists such a
+    // file only where the media's first bytes start it: an Ogg page
+    // (.anx), a WAV (.smv); at any size, as an investigation's chart or a
+    // big simulation passes 16 MB. Picked by hand, each is still tried.
+    // The other new names (.evob, .webmv, .eb3, .truehd, .true-hd,
+    // .dts-hd, .webma) are no other program's: listed at their name.
+    void twentiethGroupIsListedAndProvedByItsHead()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        const QByteArray ogg("OggS\0\x02\0\0\0\0\0\0\0\0", 14);
+        const QByteArray wav("RIFF\x24\x10\0\0WAVEfmt ", 16);
+        const QByteArray answers("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+                                 "<AnswerSet title=\"Client intake\" version=\"1.1\">\r\n</AnswerSet>\r\n");
+        const QByteArray chart("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Chart IdReferenceLinking=\"true\">\n"
+                               "<ChartItemCollection/>\n</Chart>\n");
+        const QByteArray smokeview("TITLE\n Room fire test\n\nFDSVERSION\n FDS6.9.1-0-g889da6ae0-release\n\n"
+                                   "NMESHES\n     1\n");
+        const QByteArray nusmv("MODULE main\nVAR\n  turn : boolean;\nASSIGN\n  init(turn) := FALSE;\n");
+        QVERIFY(write("talk.anx", ogg + QByteArray(2048, '\x11')));
+        QVERIFY(write("MOVIE01.SMV", wav + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Lecture.anx", ogg + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("FILM02.smv", wav + QByteArray(2048, '\x11')));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("FEATURE_1.EVOB", QByteArray("\x00\x00\x01\xba\x44", 5) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.webmv", QByteArray("\x1a\x45\xdf\xa3", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.eb3", QByteArray("\x0b\x77", 2) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.truehd", QByteArray(4, '\0') + QByteArray("\xf8\x72\x6f\xba", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.true-hd", QByteArray(4, '\0') + QByteArray("\xf8\x72\x6f\xba", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("film.dts-hd", QByteArray("\x7f\xfe\x80\x01", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.webma", QByteArray("\x1a\x45\xdf\xa3", 4) + QByteArray(2048, '\x11')));
+        // Answer files, charts, simulations and models; past 16 MB too.
+        QVERIFY(write("Client intake.anx", answers));
+        QVERIFY(write("Network chart.anx", chart));
+        QVERIFY(write("room_fire.smv", smokeview));
+        QVERIFY(write("mutex.smv", nusmv));
+        QVERIFY(writeBig("Case.anx", chart));
+        QVERIFY(writeBig("tunnel.smv", smokeview));
+        QVERIFY(write("Cut.anx", ogg.left(4)));
+        QVERIFY(write("Cut.smv", wav.left(10)));
+        const QStringList media = {"FEATURE_1.EVOB", "FILM02.smv", "Lecture.anx", "MOVIE01.SMV", "clip.webmv",
+                                   "film.dts-hd", "film.eb3", "film.true-hd", "film.truehd", "song.webma",
+                                   "talk.anx"};
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"Client intake.anx", "Network chart.anx", "room_fire.smv", "mutex.smv", "Case.anx",
+                                 "tunnel.smv", "Cut.anx", "Cut.smv"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and the heads: each byte of each mark pinned.
+        for (const char *name : {"anx", "smv"}) {
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
+        }
+        QVERIFY(media::headProvesMedia(QStringLiteral("anx"), ogg));
+        QVERIFY(media::headProvesMedia(QStringLiteral("smv"), wav));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("anx"), answers));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("anx"), chart));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("smv"), smokeview));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("smv"), nusmv));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("anx"), ogg.left(5)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("smv"), wav.left(11)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("anx"), wav));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("smv"), ogg));
+        for (int i = 0; i < 5; ++i) {
+            QByteArray changed = ogg;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("anx"), changed), qPrintable(QString::number(i)));
+        }
+        // An Ogg page's header flags: 1, 2 and 4 (continued, first, last).
+        for (const char flags : {'\x00', '\x01', '\x04', '\x07'}) {
+            QByteArray changed = ogg;
+            changed[5] = flags;
+            QVERIFY2(media::headProvesMedia(QStringLiteral("anx"), changed), qPrintable(QString::number(flags)));
+        }
+        for (const char flags : {'\x08', '\x80', '\xff'}) {
+            QByteArray changed = ogg;
+            changed[5] = flags;
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("anx"), changed), qPrintable(QString::number(uchar(flags))));
+        }
+        for (const int i : {0, 1, 2, 3, 8, 9, 10, 11}) {
+            QByteArray changed = wav;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("smv"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char *name : {"evob", "webmv", "eb3", "truehd", "true-hd", "dts-hd", "webma"})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
     }
 

@@ -48,7 +48,7 @@ set(VP_VIDEO_EXTENSIONS
     avf mpg4 lsf mpv2 axv
     mpeg1 mpeg2 mpeg4 ps mpv4 hdmov wmp vfw fxm
     rmd div m4e hdv 263 sfd
-    evob webmv anx smv cdg)
+    evob webmv anx smv)
 set(VP_AUDIO_EXTENSIONS
     3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
     awb bcstm bfstm brstm bwf caf dff dfpwm dsf dss dts dtshd eac3 ec3 f4a f4b
