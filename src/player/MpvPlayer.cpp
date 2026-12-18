@@ -391,15 +391,19 @@ bool hasTsName(const QString &path)
 constexpr double kLateSeek = 0.3;
 constexpr double kMaxDemuxerOffset = 60.0;
 // An exact seek in MPEG-TS that showed a picture well before its target
-// (MpvPlayer::endSeek()): seeks again from further back this many times at
-// most, the offset doubling from 2 s (2, 4, 8, 16, 32, 60 s), so a last
-// keyframe up to a minute before the end is found. Each landing that comes
-// out where the one before did, within this, is the file's last picture
-// (its sound goes on past it, or its length was counted long): no more.
+// (MpvPlayer::endSeek()), or one to its end that showed none at all
+// (MpvPlayer::checkOwnSeek()): seeks again from further back this many
+// times at most, the offset doubling from 2 s (2, 4, 8, 16, 32, 60 s), so a
+// last keyframe up to a minute before the end is found. Each landing that
+// comes out where the one before did, within this, is the file's last
+// picture (its sound goes on past it, or its length was counted long): no
+// more.
 constexpr int kMaxEarlyRetries = 6;
 constexpr double kSameLanding = 0.02;
-// mpv's own seek to the last frame after such a seek landed: where its
-// picture is, looked at this often, this long (MpvPlayer::checkOwnSeek()).
+constexpr double kNoPictureOffset = 2.0;
+// mpv's own seek to the last frame after such a seek landed, which says the
+// seek showed no picture: looked at this often, this long
+// (MpvPlayer::checkOwnSeek()).
 constexpr int kOwnSeekLookMs = 50;
 constexpr qint64 kOwnSeekWatchMs = 2000;
 
@@ -2299,11 +2303,10 @@ void MpvPlayer::endSeek(bool landed)
     // MPEG-TS (seekAgainIfEarly()).
     if (landed && (seekAgainIfEarly() || seekAgainIfNoPicture()))
         return;
-    // At the end, mpv may yet take it back to a picture before its target,
-    // on its own: its first restart said the target, then mpv sought its
-    // last frame and showed one well before it (playing, the bar to the end
-    // of a TV recording showed 0.7 s short). Looked at as that picture
-    // comes (checkOwnSeek()).
+    // At the end, the seek may have shown no picture at all, though its
+    // restart said the target: mpv then seeks its last frame on its own
+    // (playing, the bar to the end of a TV recording showed 0.7 s short),
+    // and the player seeks again from further back (checkOwnSeek()).
     m_ownSeekWatch = landed && m_seekExact && !m_seekPending && m_fileHadVideo && isMpegTs() && m_duration > 0
                      && m_seekTarget >= m_duration - 1.0;
     m_seeking = false;
@@ -2321,8 +2324,19 @@ void MpvPlayer::endSeek(bool landed)
     // the seek was asked for (seekTo()): paused on a recording, Right past
     // its written part was "held at the end" where the count of that part
     // came before the seek landed, and Play started it again from 0:00.
-    const bool endLanded = landed && m_seekExact && !m_seekPending && m_paused && m_holdAtEnd && m_duration > 0
-                           && !m_durationEstimated && m_seekTarget >= m_duration && !m_seekIntoGrowingRaw;
+    // Paused is the pause asked last (isPauseAsked()), not mpv's report of
+    // it: mpv sends a change of its state only once every other report is
+    // read (mpv_wait_event() in its client.c), so on a busy computer, where
+    // the window reads them late, a pause asked right before the seek comes
+    // after its landing, though mpv had paused before it ran the seek. The
+    // window took the landing as one in a playing file, which mpv takes on
+    // to its end, and mpv, paused on the last frame, never said the end:
+    // the list never finished (tst_window seekBackFromTheListsEndPlays, 2
+    // CI runs of 18 December 2026). A play asked after the pause, not yet
+    // run: mpv plays on to its end and says it there.
+    const bool endLanded = landed && m_seekExact && !m_seekPending && isPauseAsked() && m_holdAtEnd
+                           && m_duration > 0 && !m_durationEstimated && m_seekTarget >= m_duration
+                           && !m_seekIntoGrowingRaw;
     // Paused on sound alone, mpv's time reads short of an exact seek that
     // landed (see m_seekHeld): the place is the target. One that landed
     // late (no more retries above) is where mpv says.
@@ -2356,11 +2370,28 @@ void MpvPlayer::endSeek(bool landed)
 void MpvPlayer::checkOwnSeek()
 {
     // mpv's own seek after an exact one to the end of an MPEG-TS file
-    // (endSeek()), to its last frame: where its picture shows. mpv says no
-    // restart for it and, paused, may not say its new time either (one run
-    // in 36 beside 11 others): read until it shows a picture well before
-    // the target, which is sought again from further back, or for
-    // kOwnSeekWatchMs. Its time reads the target while it runs.
+    // (endSeek()), to its last frame. mpv makes it only when the seek put
+    // no picture on the screen: at a file's end, its keep-open seeks the
+    // last frame if its video output has none (handle_keep_open() in mpv's
+    // playloop.c, 0.37 and the Windows and Mac builds' alike). It starts
+    // from about the same place (half a second further back), and mpv gives
+    // it no second try. In a full-HD camcorder film (50 pictures a second,
+    // a keyframe every 5 s) it showed no picture either 1 jump in 8 on a
+    // quiet computer and 3 in 5 on a busy one: the screen kept the picture
+    // from before the jump, and mpv's time read the end. Its time can't
+    // tell a picture from none: with none it is the place sought, or the
+    // sound's place, where sound came first (which alone, and only when it
+    // came within this look, sent the player to seek again before). So at
+    // the first look the player seeks again from further back, whatever
+    // the time reads: by how far short it reads, if well short
+    // (seekAgainIfEarly()), else twice as far back as the last try, 2 s at
+    // least. A try that shows no picture brings mpv's own seek again, and
+    // the next try, up to kMaxEarlyRetries and a minute back (tst_player
+    // tsSeekToTheEndShowsTheLastPicture, a film with no sound, where the
+    // time always stayed at the end). mpv says no restart for its own seek
+    // and, paused, may not say its new time either (one run in 36 beside 11
+    // others): with no more tries left, its time is read for
+    // kOwnSeekWatchMs.
     if (!m_ownSeekRan || m_seeking || m_ownSeekClock.elapsed() > kOwnSeekWatchMs) {
         m_ownSeekRan = false;
         m_ownSeekTimer->stop();
@@ -2375,8 +2406,20 @@ void MpvPlayer::checkOwnSeek()
     m_position = pos;
     if (seekAgainIfEarly()) {
         qCDebug(lcSeek, "[%05lld] #%llu mpv's own seek showed %.3f s", seekLogClock(), m_seekSerial, pos);
-        m_ownSeekRan = false;
-        m_ownSeekTimer->stop();
+        return;   // (sendSeek() ends the watch)
+    }
+    // Not stopped by a landing where the one before was, as an early one is
+    // (seekAgainIfEarly()): with no picture, each reads the target.
+    if (m_seekExact && !m_seekPending && m_fileHadVideo && isMpegTs() && m_earlyRetries < kMaxEarlyRetries
+        && m_demuxerOffset < kMaxDemuxerOffset) {
+        if (m_offsetBeforeEarly < 0)
+            m_offsetBeforeEarly = m_demuxerOffset;
+        m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, kNoPictureOffset));
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+        qInfo("mpv: an exact seek to the end showed no picture (mpv's time reads %.3f s); seeking from %.0f s earlier",
+              pos, m_demuxerOffset);
+        ++m_earlyRetries;
+        sendSeek(m_seekTarget, true);
         return;
     }
     if (moved)

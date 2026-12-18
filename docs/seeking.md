@@ -268,11 +268,28 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   0.3 s before its target goes again from further back (the shortfall plus
   1 s, doubling, up to six times and 60 s; it stops once two tries show
   the same picture, as in a file whose sound runs on past its last
-  picture), and the offset goes back to what it was at the next seek. For
-  2 s after an exact seek to within 1 s of a TS file's end lands, the
-  player watches for mpv's own seek and reads the position again. Each
-  now lands on the last picture (within 0.03 s of the end in the real
-  app; `tst_player` `tsSeekToTheEndShowsTheLastPicture`). Seeks elsewhere
+  picture), and the offset goes back to what it was at the next seek.
+  Such a seek can also show **no picture at all**: FFmpeg's place came
+  after the last keyframe, and nothing from there decodes. mpv then seeks
+  its last frame on its own (its keep-open does so only when its video
+  output has no picture at the end), from about the same place, and gives
+  that no second try. mpv's time can't tell this from a landing: with no
+  picture it reads the target, or for a moment the sound's place where
+  sound came first. In the real app (Linux, mpv 0.37) a jump on the bar to
+  the end of a full-HD camcorder film (50 pictures a second, a keyframe
+  every 5 s) kept the picture from before the jump, the time reading the
+  end, 1 jump in 8 on a quiet computer and 3 in 5 on a busy one; with no
+  sound, every time. So mpv's own seek after an exact seek to within 1 s of
+  a TS file's end counts as no picture: 50 ms later the player seeks again
+  from further back, whatever the time reads (by how far short it reads,
+  if well short; else twice as far back as the last try, 2 s at least,
+  with the same limits, and not stopped by a landing like the one before,
+  as each with no picture reads the target). Each try with no picture
+  brings mpv's own seek again, and the next try. Each now lands on the
+  last picture (within 0.03 s of the end in the real app, 20 jumps of 20
+  on the camcorder film, quiet and busy; `tst_player`
+  `tsSeekToTheEndShowsTheLastPicture`, which compares the picture shown
+  with the last one decoded from the file's start). Seeks elsewhere
   in a TS file, and other formats, are unchanged (the format check's 18
   TS clips play as before). In an HEVC TS the offset that goes back is
   the one the look at its keyframes (above) set, also when that look

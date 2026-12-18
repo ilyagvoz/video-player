@@ -108,6 +108,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=5:duration=40" \
        -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 8k -ac 1 \
        -f mpegts -fflags +bitexact screen_recording_gop10s.ts
 
+# 15 s MPEG-TS with no sound: H.264 160x90, 25 fps, a keyframe every 5 s,
+# each picture a flat grey that brightens with its time (tst_player: a jump
+# to the end of a TS file whose seek, and mpv's own seek of its last frame
+# after it, show no picture: the last one shows, not the one from before)
+ffmpeg -f lavfi -i "nullsrc=s=160x90:r=25:d=15,geq=lum='16+14*T':cb=128:cr=128" \
+       -c:v libx264 -preset veryslow -crf 30 -g 125 -keyint_min 125 \
+       -sc_threshold 0 -bf 2 -pix_fmt yuv420p -an -pat_period 1 -sdt_period 1 \
+       -f mpegts -fflags +bitexact ts_gop5s_no_sound.ts
+
 # 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
 # guess of its length from the first frames' bitrate is about 23 s
 ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1),0)':s=22050:d=12" \
@@ -446,6 +455,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
 | tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
 | screen_recording_gop10s.ts | MPEG-TS as a screen recording: H.264 160x90 5 fps with B-frames, a keyframe every 10 s, MP2 mono, 40 s (176 KB) |
+| ts_gop5s_no_sound.ts | MPEG-TS with no sound: H.264 160x90 25 fps with B-frames, a keyframe every 5 s, a flat grey that brightens with time, 15 s (78 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |

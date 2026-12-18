@@ -5626,8 +5626,24 @@ private slots:
                                   3000);
 
         // Paused by the person, then to the end: back stays paused.
+        // mpv pauses and lands before the window reads either, as on a busy
+        // computer: mpv's word that it paused then comes after the landing
+        // (MpvPlayer::endSeek()), and the window took the landing for one
+        // in a playing file, which mpv would take on to its end. Paused on
+        // the last frame, mpv never said the end (2 CI runs of 18 December
+        // 2026). Held here without reading mpv's reports until it has.
         player->pause();
         player->seek(40);
+        const auto mpvLandedPaused = [&] {
+            return player->getMpvProperty(QStringLiteral("pause")).toBool()
+                   && !player->getMpvProperty(QStringLiteral("seeking")).toBool()
+                   && player->getMpvProperty(QStringLiteral("time-pos")).toDouble() > 29;
+        };
+        QElapsedTimer held;
+        held.start();
+        while (!mpvLandedPaused() && held.elapsed() < 5000)
+            QThread::msleep(2);
+        QVERIFY2(mpvLandedPaused(), "mpv never paused at the end");
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && !player->isSeeking(), 5000);
         QVERIFY(!player->playedToEnd());
         QTest::keyClick(m_window.get(), Qt::Key_Left);

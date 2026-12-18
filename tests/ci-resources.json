@@ -1,6 +1,9 @@
 {
   "version": {"major": 1, "minor": 0},
   "local": [
-    {"busy": [{"id": "0", "slots": 16}]}
+    {
+      "busy": [{"id": "0", "slots": 19}],
+      "heavy": [{"id": "0", "slots": 16}]
+    }
   ]
 }
