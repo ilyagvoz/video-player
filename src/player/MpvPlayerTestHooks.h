@@ -43,8 +43,11 @@ void setKeyframeLookWaitLimit(int ms);
 /// file's end (said so, or ended the file), `maxMs` at most: before mpv
 /// holds the file open for the drop, or while it does (`whileHeld`). For
 /// all players; 0: no wait. pausesBeforeDropThatMetTheEnd() counts the
-/// waits that met the end.
-void setPauseBeforeDrop(int maxMs, bool whileHeld);
+/// waits that met the end. `playsOnAt` > 0: the wait first sets mpv's speed
+/// to it, so that a film a test crawls up to the jump plays on to its end
+/// in the wait, and can't meet that end before the jump, however late the
+/// window's thread asks for it.
+void setPauseBeforeDrop(int maxMs, bool whileHeld, double playsOnAt = 0);
 int pausesBeforeDropThatMetTheEnd();
 
 /// While held, a stop or a change of keep-open that a player sends

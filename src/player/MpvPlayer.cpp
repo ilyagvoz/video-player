@@ -147,6 +147,7 @@ std::atomic<int> g_keyframeLookWaitMs{-1};
 // mpvtesthooks::setPauseBeforeDrop().
 std::atomic<int> g_pauseBeforeDropMs{0};
 std::atomic<bool> g_pauseBeforeDropWhileHeld{false};
+std::atomic<double> g_pauseBeforeDropSpeed{0.0};
 std::atomic<int> g_pausesBeforeDropThatMetTheEnd{0};
 // mpvtesthooks::holdQueuedUntilADrop().
 std::atomic<bool> g_queuedWaitsForADrop{false};
@@ -166,6 +167,8 @@ void pauseBeforeDropForTests(mpv_handle *mpv, bool held)
     const int maxMs = g_pauseBeforeDropMs.load();
     if (!maxMs || held != g_pauseBeforeDropWhileHeld.load())
         return;
+    if (double speed = g_pauseBeforeDropSpeed.load(); speed > 0)
+        mpv_set_property(mpv, "speed", MPV_FORMAT_DOUBLE, &speed);
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < maxMs) {
@@ -1023,10 +1026,11 @@ void mpvtesthooks::setKeyframeLookWaitLimit(int ms)
     g_keyframeLookWaitMs = ms;
 }
 
-void mpvtesthooks::setPauseBeforeDrop(int maxMs, bool whileHeld)
+void mpvtesthooks::setPauseBeforeDrop(int maxMs, bool whileHeld, double playsOnAt)
 {
     g_pauseBeforeDropMs = std::max(0, maxMs);
     g_pauseBeforeDropWhileHeld = whileHeld;
+    g_pauseBeforeDropSpeed = playsOnAt;
     g_pausesBeforeDropThatMetTheEnd = 0;
 }
 
