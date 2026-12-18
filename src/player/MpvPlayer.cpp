@@ -150,6 +150,8 @@ std::atomic<int> g_pausesBeforeDropThatMetTheEnd{0};
 std::atomic<bool> g_queuedWaitsForADrop{false};
 // mpvtesthooks::readNextEndLandingAsTarget().
 std::atomic<bool> g_endLandingReadsTarget{false};
+// mpvtesthooks::readNextTsLandingEarly().
+std::atomic<double> g_tsLandingEarlyBy{0.0};
 // mpvtesthooks::refusedDrops(), wakesLeftAfterRefusedDrops().
 std::atomic<int> g_refusedDrops{0};
 std::atomic<int> g_wakesLeftAfterRefusedDrops{0};
@@ -982,6 +984,11 @@ void mpvtesthooks::readNextEndLandingAsTarget(bool read)
 bool mpvtesthooks::landingReadAsTargetLeft()
 {
     return g_endLandingReadsTarget.load();
+}
+
+void mpvtesthooks::readNextTsLandingEarly(double seconds)
+{
+    g_tsLandingEarlyBy = std::max(0.0, seconds);
 }
 
 void mpvtesthooks::resetRefusedDrops()
@@ -2152,6 +2159,8 @@ void MpvPlayer::endSeek(bool landed)
         if (landed && m_seekExact && isMpegTs() && m_duration > 0 && m_seekTarget >= m_duration - 1.0
             && g_endLandingReadsTarget.exchange(false))
             pos = m_seekTarget;   // mpvtesthooks::readNextEndLandingAsTarget()
+        else if (landed && m_seekExact && isMpegTs() && g_tsLandingEarlyBy.load() > 0)
+            pos = std::max(0.0, m_seekTarget - g_tsLandingEarlyBy.exchange(0.0));   // readNextTsLandingEarly()
 #endif
         m_position = pos;
         m_checkNextTime = true;   // mpv's report of its time may still be the seek's target
@@ -2854,6 +2863,9 @@ void MpvPlayer::lookForKeyframeGap()
             if (!self || self->m_fileGeneration != generation || !gap)
                 return;
             const double offset = std::min(kMaxDemuxerOffset, *gap + kKeyframeGapMargin);
+            // An early landing's retries (seekAgainIfEarly()) put the offset back with the next seek.
+            if (self->m_offsetBeforeEarly >= 0)
+                self->m_offsetBeforeEarly = std::max(self->m_offsetBeforeEarly, offset);
             if (offset <= self->m_demuxerOffset)
                 return;
             self->m_demuxerOffset = offset;

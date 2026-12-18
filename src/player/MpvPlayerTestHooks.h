@@ -66,4 +66,10 @@ int wakesLeftAfterRefusedDrops();
 void readNextEndLandingAsTarget(bool read);
 bool landingReadAsTargetLeft();
 
+/// With `seconds` > 0, the next exact seek in an MPEG-TS file that lands
+/// (for all players) reads mpv's time there as that much before the
+/// target: as a landing short of it, which the player seeks again from
+/// further back (MpvPlayer::seekAgainIfEarly()). 0: none.
+void readNextTsLandingEarly(double seconds);
+
 } // namespace mpvtesthooks

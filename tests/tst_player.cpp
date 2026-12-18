@@ -7,6 +7,7 @@
 #include "Skip.h"
 #include "player/AmigaSound.h"
 #include "player/CloudFiles.h"
+#include "player/DiskLooks.h"
 #include "player/DssEnd.h"
 #include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
@@ -2372,6 +2373,52 @@ private slots:
                                     .arg(100 * greyShare(shown))));
             QCOMPARE(restarted.size() - restarts, qsizetype(1));
         }
+    }
+
+    // The look at an HEVC TS file's keyframes answers while an exact seek
+    // that landed short of its target is being made again from further
+    // back (MpvPlayer::seekAgainIfEarly(): a jump to a recording's end).
+    // Those retries put the offset back as it was with the next seek: the
+    // look's offset has to be what goes back, or every seek after shows
+    // grey blocks again. Here the retry went back 8 s, more than the look's
+    // 3 s (a keyframe every 2 s), so the look changes nothing at once.
+    void hevcKeyframeLookDuringAnEarlyRetryIsKept()
+    {
+        constexpr int kLookMs = 2000;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] {
+            MpvPlayer::setFileLookDelayForTests(0);
+            mpvtesthooks::readNextTsLandingEarly(0);
+        });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(media("seek_hevc_opengop2s.ts"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+        const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
+        QCOMPARE(offset(), 0.0);
+
+        // Read as 7 s short of 9.9 s: made again from ceil(7 + 1) = 8 s back.
+        mpvtesthooks::readNextTsLandingEarly(7.0);
+        player.seekTo(9.9, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QCOMPARE(offset(), 8.0);
+        QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes ended before the retry: no test");
+
+        QVERIFY2(disklooks::waitForAll(kTimeoutMs), "the look never ended");
+        QCoreApplication::sendPostedEvents();   // its answer
+        QCOMPARE(offset(), 8.0);
+
+        const double target = 3.3;
+        player.seekTo(target, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(at - target) < 0.05, qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
+        // The look's, not the 0 the file opened with.
+        QCOMPARE(offset(), 3.0);
     }
 
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
