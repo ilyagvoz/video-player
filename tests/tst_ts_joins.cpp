@@ -999,6 +999,52 @@ private slots:
         const int payload = 5 + uchar(file[clocked + 4]);
         QCOMPARE(moved.mid(clocked + payload, 188 - payload), file.mid(clocked + payload, 188 - payload));
     }
+
+    // HEVC in TS: the longest gap between its random-access pictures, for
+    // where an exact seek starts (keyframeGap(), MpvPlayer::
+    // lookForKeyframeGap()). The test data's clip (x265, open GOPs: an IDR
+    // picture, then a CRA picture every 2 s) has 2 s, found from its
+    // tables and its pictures' first slices, wherever the file was read
+    // to; the file is left there. With every other CRA picture's first
+    // slice made a trailing picture's (NAL type 1), its pictures as they
+    // were, the gap is 4 s: a picture counts by its first slice's kind,
+    // not by where its PES packet is. None in H.264, in a file that is no
+    // TS, or in a look stopped at once.
+    void hevcKeyframesAreKnownByTheirFirstSlice()
+    {
+        const QString path = kData + QStringLiteral("/seek_hevc_opengop2s.ts");
+        QFile clip(path);
+        QVERIFY(clip.open(QIODevice::ReadOnly));
+        QVERIFY(clip.seek(1000));
+        const std::optional<double> gap = keyframeGap(clip);
+        QVERIFY(gap);
+        QVERIFY2(std::abs(*gap - 2.0) < 0.001, qPrintable(QString::number(*gap)));
+        QCOMPARE(clip.pos(), qint64(1000));
+        QCOMPARE(keyframeGapOfFile(path), gap);
+        QVERIFY(!keyframeGap(clip, [] { return false; }));
+
+        QVERIFY(clip.seek(0));
+        QByteArray bytes = clip.readAll();
+        const QByteArray cra("\x00\x00\x01\x2A\x01", 5);   // CRA_NUT (21), layer 0, temporal id 0
+        qsizetype at = -1;
+        int cras = 0;
+        while ((at = bytes.indexOf(cra, at + 1)) >= 0) {
+            if (cras++ % 2 == 0)
+                bytes[at + 3] = char(1 << 1);   // TRAIL_R
+        }
+        QCOMPARE(cras, 5);
+        QBuffer every4s(&bytes);
+        QVERIFY(every4s.open(QIODevice::ReadOnly));
+        const std::optional<double> longer = keyframeGap(every4s);
+        QVERIFY(longer);
+        QVERIFY2(std::abs(*longer - 4.0) < 0.001, qPrintable(QString::number(*longer)));
+
+        QFile h264(kData + QStringLiteral("/seek_gop10s.ts"));
+        QVERIFY(h264.open(QIODevice::ReadOnly));
+        QVERIFY(!keyframeGap(h264));
+        QVERIFY(!keyframeGapOfFile(kData + QStringLiteral("/clip_30s.mp4")));
+        QVERIFY(!keyframeGapOfFile(kData + QStringLiteral("/not_media.txt")));
+    }
 };
 
 QTEST_GUILESS_MAIN(TstTsJoins)
