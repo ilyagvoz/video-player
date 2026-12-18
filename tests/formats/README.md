@@ -1602,20 +1602,32 @@ back.
 | MP3 named .mpg3 | Sun audio named .ulw (µ-law, 8 kHz) |
 | S/PDIF stream .spdif (AC-3 in IEC 61937) | ambisonic B-format WAV .amb (4 channels) |
 | Sega Dreamcast stream .str (AICA ADPCM) | Konami XMD .xmd (XMD ADPCM) |
+| µ-law with no header named .ulw (8 kHz) | |
 
-Two of the names are other programs' too: many programs keep their string
+Five of the names are other programs' too: many programs keep their string
 tables in .str files (text, or binary counts and strings), and PlayStation
 films of CD sectors use it, which FFmpeg reads but no sample here proves;
-and .ulw is also µ-law sound with no header, which has no rate to play it
-at. A folder lists an .str only where "Sega Stream" stands at byte 213, as
-FFmpeg's dcstr.c probes, and a .ulw only where Sun's ".snd" starts it, as
-au.c probes (`media::headProvesMedia()`), at any size: a game's string
-tables and a long call recorded as raw µ-law pass 16 MB. Picked by hand,
-such a file is still tried. `tst_playlist`
-(`twentyFirstGroupIsListedAndProvedByItsHead`) and
-`app_others_files_folder`, whose folder now holds two string tables and a
-headerless µ-law file, test it. `tst_player`
-(`rawMotionJpegPlaysEveryPicture`) plays raw Motion JPEG named .mjp.
+synthesizers' preset banks and renderers' lighting caches are .amb,
+plug-in packages (XML or INI text) .mjp, and games' data files and disc
+images .xmd. And most .ulw files are µ-law sound with no header. A folder
+lists an .str only where "Sega Stream" stands at byte 213, as FFmpeg's
+dcstr.c probes, a .ulw only where Sun's ".snd" starts it, as au.c probes,
+an .amb only where a WAV's header does ("RIFF" or "RIFX" and "WAVE", or
+"RF64" or "BW64" with "WAVE" and "ds64", as wavdec.c probes), an .mjp
+only where a JPEG's FF D8 FF does, and an .xmd only where "xmd", 1 or 2
+channels, a rate and a size that aren't 0 do, as xmd.c probes
+(`media::headProvesMedia()`), at any size: a game's string tables, a long
+call recorded as raw µ-law, an ambisonic field recording and a camera's
+Motion JPEG pass 16 MB. Picked by hand, such a file is still tried, and a
+.ulw with no header plays as µ-law at 8 kHz, one channel, as telephones
+and old Macs record it (FFmpeg can't find it by itself:
+`localstreams::weaklyFoundFormat()`); the second .ulw sample is one.
+`tst_playlist` (`twentyFirstGroupIsListedAndProvedByItsHead`) and
+`app_others_files_folder`, whose folder now holds two string tables, a
+headerless µ-law file and seven other programs' .amb, .mjp and .xmd
+files, test it. `tst_player` (`rawMotionJpegPlaysEveryPicture`) plays raw
+Motion JPEG named .mjp, and (`weaklyFoundFormatsPlay`) a .ulw with no
+header at its 8 kHz length.
 
 Not taken: .rl2 (RL2 films: FFmpeg states no length and estimates one
 from the sound's bitrate alone, so mpv showed 18 s for a 1 s film and

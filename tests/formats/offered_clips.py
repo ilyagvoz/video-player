@@ -5417,6 +5417,11 @@ def offered(g):
              args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
         dict(name="off_ulw", file="off_ulw.ulw", container="Sun audio, named .ulw", ac="µ-law 8 kHz",
              args=sound(8000, "mono") + ["-c:a", "pcm_mulaw", "-f", "au"]),
+        # Most .ulw files are µ-law with no header, from telephones and old
+        # Macs: the app reads one at 8 kHz, one channel (LocalStreams.h,
+        # weaklyFoundFormat()), as FFmpeg can't find it by itself
+        dict(name="off_ulw_raw", file="off_ulw_raw.ulw", container="µ-law with no header, named .ulw",
+             ac="µ-law 8 kHz", args=sound(8000, "mono") + ["-c:a", "pcm_mulaw", "-f", "mulaw"]),
         dict(name="off_spdif", file="off_spdif.spdif", container="S/PDIF stream (IEC 61937), .spdif",
              ac="AC-3 in IEC 61937 bursts, 48 kHz",
              args=sound(48000) + AC3 + ["-f", "spdif"]),
