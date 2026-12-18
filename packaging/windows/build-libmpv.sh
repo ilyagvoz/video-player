@@ -49,7 +49,7 @@ PATCHES="$REPO/packaging/ffmpeg-patches"
 OUT="$REPO/build-libmpv-windows"
 WITH_PATCHES=1
 PRINT_PINS=0
-JOBS="${JOBS:-$(nproc)}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"   # a Mac (--print-pins in its test list) has no nproc
 RECIPE=3   # raise when this script changes what it builds, so the name changes
 
 while [[ $# -gt 0 ]]; do
