@@ -360,8 +360,8 @@ bool isProvedByItsHead(const QString &suffix)
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw",
-                                        "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "nsp", "paf", "mpm", "sdv",
-                                        "lmp4", "tps", "cdda"};
+                                        "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "nsp", "paf", "m1s", "mpm",
+                                        "sdv", "lmp4", "tps", "cdda"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -617,15 +617,17 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // Sega's Sofdec films under MPC-BE's name for them (.sfd) the same:
     // MPEG-1 system streams. FontForge's fonts start "SplineFontDB:". And
     // DVD-flavoured program streams under FFmpeg's name for them (.dvd).
-    // QuickTime Player's and Windows Media Player's name for MPEG (.mpm)
-    // the same, or MPEG video alone: its sequence header's start code, 00
-    // 00 01 B3, as FFmpeg's mpegvideodec.c looks for it. A Motorola
-    // browser's documents don't start so.
+    // QuickTime Player's and Windows Media Player's names for MPEG (.m1s,
+    // .mpm) the same, or MPEG video alone: its sequence header's start
+    // code, 00 00 01 B3, as FFmpeg's mpegvideodec.c looks for it. Mach3's
+    // CNC macros (.m1s) are text; Max Payne's mod packages (.mpm) start
+    // "RAS".
     if (suffix == QLatin1String("ps") || suffix == QLatin1String("sfd") || suffix == QLatin1String("dvd")
-        || suffix == QLatin1String("mpm"))
+        || suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm"))
         return (at(head, 0, "\x00\x00\x01\xba", 4) && head.size() > 4
                 && ((uchar(head[4]) & 0xc0) == 0x40 || (uchar(head[4]) & 0xf0) == 0x20))
-               || (suffix == QLatin1String("mpm") && at(head, 0, "\x00\x00\x01\xb3", 4));
+               || ((suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm"))
+                   && at(head, 0, "\x00\x00\x01\xb3", 4));
     // RealMedia under mpv's other name for it (.rmd): ".RMF" or ".RMP"
     // and two zeros, or RealAudio 1.0's ".ra" FD, as FFmpeg's rmdec.c
     // probes them. R Markdown's notebooks are text, most starting "---".
@@ -718,13 +720,14 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // PotPlayer's (.lmp4): ISO base media, its first box "ftyp" with a
     // brand that isn't a photo's (isIsoMedia(), which also takes the boxes
     // QuickTime files from before "ftyp" start with; no 3GPP or MP4 file
-    // does). LibreOffice's configuration files under .sdv don't start so.
+    // does). LibreOffice's gallery views under .sdv are OLE2 files.
     if (suffix == QLatin1String("sdv") || suffix == QLatin1String("lmp4"))
         return at(head, 4, "ftyp") && isIsoMedia(head);
     // MPEG-TS under K-Lite's and Media Player Classic's name (.tps): three
     // packets' sync bytes, 188 or 192 bytes apart (isTransportStream()), as
-    // for a TV recording's .ts. The Tinn-R editor's files under the name
-    // hold no such packets.
+    // for a TV recording's .ts. Clarion's TopSpeed databases ("tOpS" at
+    // byte 14), Topcon receivers' logs, TexturePacker's projects and
+    // Tinn-R's scripts under the name hold no such packets.
     if (suffix == QLatin1String("tps"))
         return isTransportStream(head);
     // AIFF under QuickTime's and iTunes' name for an audio CD's tracks

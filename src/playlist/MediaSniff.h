@@ -90,9 +90,11 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// (.mv, .movie), Simbiosis's IMAX films (.imx): short names many programs'
 /// files take too; Computerized Speech Lab's files and Nintendo Switch's
 /// packages (.nsp), Ensoniq PARIS and Personal Ancestral File's family
-/// trees (.paf); MPEG and a Motorola browser's documents (.mpm), 3GPP and
-/// LibreOffice's files (.sdv), MP4 (.lmp4), MPEG-TS and the Tinn-R
-/// editor's files (.tps), AIFF (.cdda): names other programs register too.
+/// trees (.paf); MPEG and Mach3's CNC macros (.m1s), MPEG, Max Payne's mod
+/// packages and a Motorola browser's documents (.mpm), 3GPP and
+/// LibreOffice's gallery views (.sdv), MP4 (.lmp4), MPEG-TS, TopSpeed
+/// databases and other programs' files (.tps), AIFF and raw CD audio
+/// (.cdda): names other programs register too.
 /// Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
@@ -121,8 +123,8 @@ bool isProvedByItsHead(const QString &suffix);
 /// (.fmt), "FTMN" version 3 (.ftm), and ProTracker's or its kin's tag at
 /// 1080 after a song length of 1 to 128 at 950 (.fst), ASF's header
 /// object's GUID (.lsf, .wmp), and a pack header's start code with MPEG-1's
-/// or MPEG-2's marker bits after it (.ps, .sfd, .dvd, .mpm; for .mpm also
-/// MPEG video's sequence header, 00 00 01 B3), and "FLV", a version from 0 to
+/// or MPEG-2's marker bits after it (.ps, .sfd, .dvd, .m1s, .mpm; for .m1s
+/// and .mpm also MPEG video's sequence header, 00 00 01 B3), and "FLV", a version from 0 to
 /// 4 and a data offset past its header (.fxm), ".RMF" or ".RMP" and two
 /// zeros, or ".ra" FD (.rmd), "NSVf" or "NSVs" (.nsa), "fLaC" or an
 /// ID3v2 tag of version 2 to 4 (.fla), an Ogg page's "OggS", version 0 and

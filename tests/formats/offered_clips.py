@@ -4602,7 +4602,7 @@ def wrap_kux(out, tmp):
 
 
 # ---- Apple's QuickTime audio (18 December 2026) ---------------------------------
-# Voice Memos' .qta (iOS 18.2 on): a QuickTime file ("qt  ") with a stereo
+# Voice Memos' .qta (iOS 26 on): a QuickTime file ("qt  ") with a stereo
 # AAC track, the one that plays, and a spatial one, Apple's APAC, that
 # neither FFmpeg nor any other engine here decodes (and two timed-metadata
 # tracks, which FFmpeg can't write and players pass over). FFmpeg writes the
@@ -5736,7 +5736,7 @@ def offered(g):
              ac="PCM 16-bit big-endian, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16be", "-f", "s16be", "{tmp}"], wrap_paf_be]),
         # Added 18 December 2026, the twenty-third group: Apple's QuickTime
-        # audio (.qta: what Voice Memos saves since iOS 18.2, a stereo AAC
+        # audio (.qta: what Voice Memos saves since iOS 26, a stereo AAC
         # track beside a spatial one, APAC, that neither engine decodes:
         # the AAC track plays), and AIFF and MP3 under QuickTime's and
         # iTunes' names for them (.cdda: an audio CD's track, copied off

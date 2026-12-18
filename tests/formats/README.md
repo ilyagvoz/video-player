@@ -1743,7 +1743,7 @@ MPEG-1 video alone, as the .mpv2 one is MPEG-2's, the others system
 streams; Apple's name for 3GPP (.sdv, in its public.3gpp type), GOM
 Player's and PotPlayer's for MP4 (.lmp4), K-Lite's and Media Player
 Classic's for MPEG-TS (.tps); and three sound names of Apple's: Voice
-Memos' QuickTime audio (.qta, iOS 18.2 on), and QuickTime's and iTunes'
+Memos' QuickTime audio (.qta, iOS 26 on), and QuickTime's and iTunes'
 names for AIFF (.cdda, an audio CD's track) and MP3 (.swa). A .qta from
 Voice Memos holds a stereo AAC track and a spatial track in Apple's APAC
 that neither engine decodes (and two timed-metadata tracks): the app
@@ -1781,24 +1781,33 @@ played from the start (within 0.04 dB), with no DC offset.
 | QuickTime audio .qta (AAC, beside an APAC track) | AIFF named .cdda |
 | MP3 named .swa | |
 
-Five of the names are other programs' too: a Motorola browser's
-documents are .mpm, LibreOffice registers .sdv for its settings, the
-Tinn-R editor .tps for its scripts, a disc tool (UltraISO) .cdda and a
-driver installer (DriverPack) .lmp4. A folder lists an .mpm only where an
-MPEG pack header with MPEG-1's or MPEG-2's marker bits, or MPEG video's
-sequence header (00 00 01 B3), starts it, an .sdv or .lmp4 only where
-"ftyp" stands at byte 4 with a brand that isn't a photo's, a .tps only
-where three MPEG-TS packets' sync bytes stand 188 or 192 bytes apart, and
-a .cdda only where "FORM" and "AIFF" or "AIFC" start it
-(`media::headProvesMedia()`): .cdda at any size, as a CD track copied as
-raw CD audio with no header (which no engine here reads) passes 16 MB in
-two minutes; the others below 16 MB, as those programs' files are small
-and recordings under the names are often bigger. Picked by hand, such a
+Six of the names are other programs' too: Mach3's and Mach4's CNC
+macros are .m1s (text); Max Payne's mod packages (tens of megabytes,
+starting "RAS") and a Motorola browser's documents are .mpm; LibreOffice's
+gallery views (OLE2 files) are .sdv; Clarion's TopSpeed databases (up to
+gigabytes, "tOpS" at byte 14), Topcon GNSS receivers' logs, TexturePacker's
+projects and Tinn-R's scripts are .tps; a disc tool (UltraISO) registers
+.cdda, and may save a CD track there as raw CD audio with no header; and a
+driver installer (DriverPack) registers .lmp4. Most .m1s files and two in
+five .sdv files that filext.com has seen are of no format it knows, and
+some of those .sdv files run to hundreds of megabytes. A folder lists an
+.m1s or .mpm only where an MPEG pack header with MPEG-1's or MPEG-2's
+marker bits, or MPEG video's sequence header (00 00 01 B3), starts it, an
+.sdv or .lmp4 only where "ftyp" stands at byte 4 with a brand that isn't a
+photo's, a .tps only where three MPEG-TS packets' sync bytes stand 188 or
+192 bytes apart, and a .cdda only where "FORM" and "AIFF" or "AIFC" start
+it (`media::headProvesMedia()`), all six at any size, as those programs'
+files can pass 16 MB (`lookedInsideAtAnySize()`). Picked by hand, such a
 file is still tried. `tst_playlist`
-(`twentyThirdGroupIsListedAndProvedByItsHead`) and
-`app_others_files_folder`, whose folder now holds a web page as .mpm,
-LibreOffice's settings as .sdv, an R script as .tps and raw CD audio as
-.cdda, test it.
+(`twentyThirdGroupIsListedAndProvedByItsHead`) writes each of those
+programs' files, small and 25 to 40 MB, and `app_others_files_folder`,
+whose folder now holds a Mach3 macro as .m1s, a web page and Max Payne
+mods (one of 25 MB) as .mpm, LibreOffice's settings and a gallery view as
+.sdv, an R script, a TopSpeed database, a 40 MB TopSpeed database, a
+receiver's log and a TexturePacker project as .tps, and raw CD audio (one
+of 40 MB) as .cdda, test it: without each name's guard or its reading at
+any size, one of them fails. Shockwave Audio (.swa, from Director) is MP3
+with a header of its own and small, so .swa is offered by its name alone.
 
 Tried and left out: Magic Lantern's raw video (.mlv, from Canon cameras).
 FFmpeg reads its 14-bit raw pictures and seeks in them, but with sound

@@ -207,14 +207,36 @@ STRANGERS = {
     "Old.mv": b"MOVI" + struct.pack(">H", 3) + bytes(600),
     "Level.imx": b"IMX\x01" + struct.pack("<IIH", 7, 512, 0x0201) + bytes([0x5a]) * 900,
     "Family.paf": b"PAF5" + struct.pack("<I", 0x200) + b" " * 1200,
-    # A Motorola browser's document (.mpm, here a web page), LibreOffice's
-    # settings (.sdv, XML), a Tinn-R script (.tps) and an audio CD's track
-    # copied as raw CD audio with no header (.cdda: a slow wave).
+    # Under the twenty-third group's names: a Mach3 CNC macro (.m1s, text),
+    # a Max Payne mod package (.mpm: "RAS") and a web page (.mpm), a
+    # LibreOffice gallery view (.sdv: OLE2) and settings (.sdv, XML), a
+    # TopSpeed database (.tps: "tOpS" at 14), a Topcon receiver's log, a
+    # TexturePacker project (XML) and a Tinn-R script (.tps), and an audio
+    # CD's track copied as raw CD audio with no header (.cdda: a slow wave).
+    "M6Start.m1s": b"' M6 tool change\r\nSub Main()\r\n  DoSpinStop()\r\n  Code \"G00 Z1.0\"\r\nEnd Sub\r\nMain\r\n",
+    "Small mod.mpm": b"RAS\0" + struct.pack("<I", 0x15a) + bytes([0x33]) * 600,
+    "Gallery.sdv": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(16) + struct.pack("<HHHH", 0x3e, 3, 0xfffe, 9) + bytes(600),
+    "Customers.tps": bytes(4) + struct.pack("<H", 0x200) + bytes(8) + b"tOpS\0\0" + bytes([0x47]) * 600,
+    "log0612a.tps": b"JP055RLOGF JPS 0612 " + bytes([0x47]) * 600,
+    "sprites.tps": b'<?xml version="1.0" encoding="UTF-8"?>\n<data version="1.0">\n<struct type="Settings">\n'
+                   b"</struct>\n</data>\n",
     "Start.mpm": b"<html>\r\n<head><title>Start</title></head>\r\n<body>Welcome</body>\r\n</html>\r\n",
     "Setup.sdv": b'<?xml version="1.0" encoding="UTF-8"?>\n'
                  b'<oor:items xmlns:oor="http://openoffice.org/2001/registry">\n</oor:items>\n',
     "analysis.tps": b"# Tinn-R\nlibrary(stats)\nx <- rnorm(100)\nsummary(x)\n",
     "Track 03.cdda": struct.pack("<8h", 0, 2000, 4000, 2000, 0, -2000, -4000, -2000) * 2000,
+}
+
+# Other programs' files past 16 MB, the size up to which the player reads
+# every file under a shared name: each as it starts, the rest left empty
+# (sparse, so they cost no disk). A Max Payne mod package (.mpm: about
+# 25 MB), a TopSpeed database (.tps: up to gigabytes) and raw CD audio
+# (.cdda: 40 MB, four minutes). A dropped folder can play its biggest file
+# first, so a stranger here would be the first to fail.
+BIG_STRANGERS = {
+    "Mod.mpm": (b"RAS\0" + struct.pack("<I", 0x15a), 25 * 1024 * 1024),
+    "Orders.tps": (bytes(4) + struct.pack("<H", 0x200) + bytes(8) + b"tOpS\0\0", 40 * 1024 * 1024),
+    "Track 05.cdda": (struct.pack("<8h", 0, 2000, 4000, 2000, 0, -2000, -4000, -2000) * 64, 40 * 1024 * 1024),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
@@ -236,6 +258,10 @@ def main():
         for name, data in STRANGERS.items():
             with open(os.path.join(folder, name), "wb") as f:
                 f.write(data)
+        for name, (head, size) in BIG_STRANGERS.items():
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(head)
+                f.truncate(size)
         log = os.path.join(root, "mpv.log")
         env = dict(os.environ, VP_SETTINGS_DIR=os.path.join(root, "settings"), VP_NO_SYSTEM_MEDIA_KEYS="1")
         command = [args.app, "--exit-on-end", "--mpv-option", "ao=null", "--mpv-option", "log-file=" + log]

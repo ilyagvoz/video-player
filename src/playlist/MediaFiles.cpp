@@ -136,7 +136,7 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Media Player's (.m1s, .mpm: MPEG), Android's (.mpv1, .mp1v: MPEG-1),
         // Apple's (.sdv: its public.3gpp type), GOM Player's and PotPlayer's
         // (.lmp4: MP4), K-Lite's and Media Player Classic's (.tps: MPEG-TS).
-        // .mpm, .sdv, .lmp4 and .tps are other programs' names too
+        // .m1s, .mpm, .sdv, .lmp4 and .tps are other programs' names too
         // (sharedExtensions())
         "m1s", "mpm", "mpv1", "mp1v", "sdv", "lmp4", "tps",
     };
@@ -275,7 +275,7 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // .nsp and .paf are other programs' names too (sharedExtensions())
         "mtaf", "nsp", "paf",
         // Apple's QuickTime audio (.qta: Voice Memos on iPhone and Mac since
-        // iOS 18.2; a QuickTime file whose stereo AAC track plays, beside
+        // iOS 26; a QuickTime file whose stereo AAC track plays, beside
         // a spatial APAC track that neither engine decodes), and AIFF and MP3
         // under the names QuickTime Player and iTunes give them (.cdda: an
         // audio CD's tracks; .swa: Shockwave Audio). .cdda is other
@@ -377,11 +377,13 @@ QString baseName(const QString &path);
 // caches), .mjp (plug-in packages, XML or INI text), .xmd (games' data
 // files, disc images), .nsp (Nintendo Switch's game packages), .paf
 // (Personal Ancestral File's family trees), .dvd, .mv, .movie and .imx (short names many programs' files
-// take too), .mpm (a Motorola browser's documents), .sdv
-// (LibreOffice registers it as a configuration file), .tps (the Tinn-R
-// editor registers it), .lmp4 and .cdda (a driver installer, DriverPack,
-// and a disc tool, UltraISO, register these names too; what they keep
-// under them, if anything, isn't known): there a file is media only
+// take too), .m1s (Mach3's and Mach4's CNC macros, text), .mpm (Max
+// Payne's mod packages, a Motorola browser's documents), .sdv
+// (LibreOffice's gallery views), .tps (Clarion's TopSpeed databases,
+// Topcon receivers' logs, TexturePacker's projects, Tinn-R's scripts),
+// .lmp4 and .cdda (a driver installer, DriverPack, and a disc tool,
+// UltraISO, register these names too: the disc tool's .cdda may be raw CD
+// audio with no header): there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
@@ -396,7 +398,7 @@ const QSet<QString> &sharedExtensions()
                                                          "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd",
                                                          "anx", "smv", "str", "ulw", "amb", "mjp", "xmd",
                                                          "dvd", "mv", "movie", "imx", "nsp", "paf",
-                                                         "mpm", "sdv", "lmp4", "tps", "cdda"};   // never destroyed, as above
+                                                         "m1s", "mpm", "sdv", "lmp4", "tps", "cdda"};   // never destroyed, as above
     return set;
 }
 
@@ -437,18 +439,18 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // tens of megabytes), Konami's sound and games' data and disc images
 // (.xmd), Nintendo Switch's game packages (.nsp: gigabytes), family trees
 // with their photos (.paf) and the short names many programs' files take
-// (.dvd, .mv, .movie, .imx), whose films are tens of megabytes too, and
-// audio CDs' tracks (.cdda: a disc tool's copy of one may be raw CD audio
-// with no header, which passes 16 MB in two minutes and no engine here
-// can read): game sound, Playdate video,
+// (.dvd, .mv, .movie, .imx), whose films are tens of megabytes too, Max
+// Payne's mod packages (.mpm: tens of megabytes), TopSpeed databases and
+// receivers' logs (.tps: a business's database reaches gigabytes), audio
+// CDs' tracks (.cdda: a disc tool's copy of one may be raw CD audio with
+// no header, which passes 16 MB in two minutes and no engine here can
+// read), and .m1s, .sdv and .lmp4 with them (CNC macros are small, but a
+// gallery view can pass 16 MB with its pictures, and what the driver
+// installer keeps isn't known): game sound, Playdate video,
 // samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker
 // songs, cheap players' films, and films and songs saved under other
 // players' names come a few files to a folder too. Not R Markdown's notebooks (.rmd) or FontForge's
-// fonts (.sfd), which are text and small, nor the Motorola browser's,
-// LibreOffice's and Tinn-R's files under .mpm, .sdv and .tps, documents,
-// settings and scripts, small too, or .lmp4, under which no other
-// program's file is known: MPEG, 3GPP, MPEG-TS and MP4 recordings under
-// those names often pass 16 MB, many to a folder.
+// fonts (.sfd), which are text and small.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
@@ -461,7 +463,9 @@ bool lookedInsideAtAnySize(const QString &suffix)
            || suffix == QLatin1String("ulw") || suffix == QLatin1String("str") || suffix == QLatin1String("amb")
            || suffix == QLatin1String("mjp") || suffix == QLatin1String("xmd") || suffix == QLatin1String("dvd")
            || suffix == QLatin1String("mv") || suffix == QLatin1String("movie") || suffix == QLatin1String("imx")
-           || suffix == QLatin1String("nsp") || suffix == QLatin1String("paf") || suffix == QLatin1String("cdda");
+           || suffix == QLatin1String("nsp") || suffix == QLatin1String("paf") || suffix == QLatin1String("cdda")
+           || suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm") || suffix == QLatin1String("sdv")
+           || suffix == QLatin1String("lmp4") || suffix == QLatin1String("tps");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that
