@@ -237,6 +237,19 @@ std::optional<double> countBluetoothSound(const QString &format, const QString &
 /// is found, or the times span no time or more than a day.
 std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn = {});
 
+/// A Musepack SV8 file's length, from its stream header: the samples it
+/// states over its rate (libavformat/mpc8.c reads the same header). FFmpeg
+/// times SV8 by its packets, 64 frames of 1152 samples each as Musepack's
+/// encoder (mpcenc) writes them, 1.67 s at 44.1 kHz, and states the
+/// length in whole packets: up to one packet short (a 3 s song 1.67 s, a
+/// 20 s one 18.39 s; mpv 0.41 with FFmpeg 8.0.1), so the bar ended early
+/// and a skip near the end was cut short of it. Reads the file's first
+/// chunks ("MPCK", after an ID3v2 tag if there is one, then the chunks up
+/// to the stream header, within its first 64 KB). Nothing if it isn't SV8
+/// as FFmpeg's reader tells it, or the header states no samples or a rate
+/// FFmpeg doesn't know.
+std::optional<double> musepackSv8Length(const QString &path);
+
 /// The count above that fits mpv's file-format for the file: "mpegvideo"
 /// (countMpegVideo()), "m4v", "h261", "h263", "obu", "flic" (countFlic()),
 /// "ty" (countTiVo()), "truehd" and "mlp" (countTrueHd()), or "aptx",

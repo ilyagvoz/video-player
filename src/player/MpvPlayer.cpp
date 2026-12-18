@@ -2686,6 +2686,10 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
         countDictationLength();
         return;
     }
+    if (format == QLatin1String("mpc8")) {
+        countMusepackLength();
+        return;
+    }
     const quint64 generation = m_fileGeneration;
     const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
     const bool avi = format.contains(QLatin1String("avi"));
@@ -2908,6 +2912,35 @@ void MpvPlayer::countDictationLength()
             qInfo("mpv: the dictation says it lasts %.1f s; its %lld frames last %.1f s", self->m_duration,
                   count.frames, s);
             self->m_dictationCounted = true;
+            self->setDurationOverride(std::max(s, self->m_position));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::countMusepackLength()
+{
+    // FFmpeg states Musepack SV8's length in whole packets of 1.67 s, up to
+    // one short; its header states its samples (medialength::
+    // musepackSv8Length()), and the sound plays to them, so the bar and a
+    // skip near the end go that far. Within a few milliseconds of what FFmpeg
+    // decodes: the last frame's padding (up to 0.036 s) is no sound.
+    QPointer<MpvPlayer> self(this);
+    const QString path = m_currentFile;
+    const quint64 generation = m_fileGeneration;
+    if (path.contains(QLatin1String("://")))
+        return;
+    QThreadPool::globalInstance()->start([self, path, generation] {
+        if (!QFileInfo(path).isFile() || cloudfiles::isCloudOnly(path))
+            return;
+        const std::optional<double> seconds = medialength::musepackSv8Length(path);
+        if (!seconds)
+            return;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+            if (!self || self->m_fileGeneration != generation || self->m_endLookKept)
+                return;
+            if (std::abs(s - self->m_duration) < 0.01)
+                return;   // mpv's length is right already
+            qInfo("mpv: the file says it lasts %.2f s; its header's samples last %.2f s", self->m_duration, s);
             self->setDurationOverride(std::max(s, self->m_position));
         }, Qt::QueuedConnection);
     });

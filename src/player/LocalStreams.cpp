@@ -6,6 +6,7 @@
 #include "player/GrowingMatroska.h"
 #include "player/IamfMix.h"
 #include "player/MatroskaStart.h"
+#include "player/MediaLength.h"
 #include "player/PlaybackPolicy.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
@@ -100,7 +101,8 @@ bool mayGoThroughAStream(const QString &path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
-           || isDahuaExportFileName(path) || isFilmstripFileName(path) || growingmkv::isRawVideoFileName(path)
+           || isDahuaExportFileName(path) || isMusepackFileName(path) || isFilmstripFileName(path)
+           || growingmkv::isRawVideoFileName(path)
            || weakSuffix(path) != WeakSuffix::None || media::isKaraokePictures(path);
 }
 
@@ -208,6 +210,12 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         // is small enough; a bigger one as it is (isDahuaExport()).
         const qint64 most = g_dahuaWholeBytes.load() > 0 ? g_dahuaWholeBytes.load() : kDahuaWholeBytes;
         route.readWhole = QFileInfo(path).size() <= most;
+    } else if (isMusepackFileName(path) && medialength::musepackSv8Length(path)) {
+        // Musepack SV8: read as it is, ahead into mpv's cache and held
+        // whole, among which every skip lands; FFmpeg's own seek in it
+        // lands up to 1.7 s late, or past the end (isMusepackFileName()).
+        route.readWhole = true;
+        route.holdAll = true;
     }
     if (isMotionJpegFileName(path) && isRawMotionJpeg(path))
         route.lavfFormat = QStringLiteral("mjpeg");
@@ -674,6 +682,12 @@ bool isDahuaExport(const QString &path)
         return true;
     const auto type = head.size() > 4 ? quint8(head.at(4)) : 0;
     return head.startsWith("DHAV") && (type == 0xf0 || type == 0xf1 || type == 0xfc || type == 0xfd);
+}
+
+bool isMusepackFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("mpc") || suffix == QLatin1String("mpp") || suffix == QLatin1String("mp+");
 }
 
 bool isMotionJpegFileName(const QString &path)

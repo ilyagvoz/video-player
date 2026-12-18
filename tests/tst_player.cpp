@@ -3016,6 +3016,149 @@ private slots:
         }
     }
 
+    // Musepack SV8 (LocalStreams.h, isMusepackFileName()): FFmpeg's own seek
+    // in it takes the second place in its seek table for the second packet
+    // where it is the third (1.67 s each). A skip to 2 s landed at 3.67 s,
+    // with the clock showing 2; one to 6 s first at 6.69 s (FFmpeg rounds
+    // to the nearest packet), then, sought again from 2 s earlier, at
+    // 7.67 s. mpv holds the file whole and finds the place among what it
+    // holds. The sound goes to a file (mpv's ao=pcm), as fast as mpv
+    // decodes: after the skip it must be the rest of the file, each
+    // second's tone in place. And the length is the header's samples, 12 s,
+    // not FFmpeg's whole packets, 11.70 s (countMusepackLength()).
+    void musepackSkipLandsWhereTheClockSays()
+    {
+        const QString song = media("steps_12s.mpc");
+        for (const double target : {2.0, 6.0}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString out = dir.filePath(QStringLiteral("heard.raw"));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            // gapless-audio=no, as in imaAdpcmSkipLandsWhereTheClockSays().
+            for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                              {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                              {"audio-channels", "mono"}, {"audio-samplerate", "8000"},
+                                              {"gapless-audio", "no"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.setHoldAtEnd(true);
+            player.pause();
+            player.load(song);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.01 && !restarted.isEmpty(),
+                                      qPrintable(QString::number(player.duration())), kTimeoutMs);
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - target) < 0.05, qPrintable(QString::number(player.position())));
+            player.setHoldAtEnd(false);
+            player.play();
+            QVERIFY(ended.wait(kTimeoutMs));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+            // From the target to the end: what FFmpeg decodes runs 0.016 s
+            // past 12 s (the last frame's padding).
+            std::vector<qint16> heard;
+            const auto seconds = [&] {
+                QFile file(out);
+                if (!file.open(QIODevice::ReadOnly))
+                    return 0.0;
+                const QByteArray bytes = file.readAll();
+                heard.resize(size_t(bytes.size() / 2));
+                std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+                return heard.size() / 8000.0;
+            };
+            const double left = 12.016 - target;
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - left) < 0.1,
+                                      qPrintable(QStringLiteral("skipped to %1 s, heard %2 s, not %3")
+                                                     .arg(target).arg(heard.size() / 8000.0).arg(left)),
+                                      3000);
+            // Each second's tone where the clock says it is, judged in its
+            // middle (0.2 s from 0.1 s after the turn of a second).
+            for (int second = int(target) + 1; second < 12; ++second) {
+                const double from = second + 0.1 - target;
+                const double tone = toneAt(heard, from, 0.2);
+                QVERIFY2(std::abs(tone - stepTone(second)) < 30,
+                         qPrintable(QStringLiteral("skipped to %1 s: %2 s after it, %3 Hz; second %4 has %5 Hz")
+                                        .arg(target).arg(from).arg(tone).arg(second).arg(stepTone(second))));
+            }
+        }
+    }
+
+    // Musepack SV8 as FFmpeg's reader tells it, and its length from its
+    // header (MediaLength.h, musepackSv8Length(); LocalStreams.h,
+    // isMusepackFileName()).
+    void musepackSv8IsHeldWholeAndTimedByItsHeader()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        // A chunk: its key, its size with the key and the size (7 bits a
+        // byte, the top bit on all but the last), its data.
+        const auto chunk = [](const char *key, const QByteArray &data) {
+            const qint64 size = 2 + 1 + data.size();
+            QByteArray c(key, 2);
+            if (size < 128)
+                c += char(size);
+            else
+                c += char(0x80 | ((size + 1) >> 7)) + QByteArray(1, char((size + 1) & 0x7F));
+            return c + data;
+        };
+        // The stream header: CRC, version 8, the samples (529200, in 7-bit
+        // bytes), the silence at the start (0), the rate's index (top 3
+        // bits) and the channels and packet size (mono, 64 frames).
+        const auto header = [&](int rateIndex) {
+            return chunk("SH", QByteArray(4, '\0') + QByteArray::fromHex("08" "a0a630" "00")
+                                   + char(rateIndex << 5) + char(0x03));
+        };
+        const QByteArray tags = chunk("RG", QByteArray(9, '\0')) + chunk("EI", QByteArray(4, '\0'));
+        const QByteArray body = chunk("AP", QByteArray(300, '\x55')) + chunk("SE", {});
+        const QByteArray song = "MPCK" + chunk("SO", QByteArray(1, '\x10')) + header(0) + tags + body;
+        QCOMPARE(medialength::musepackSv8Length(write(QStringLiteral("song.mpc"), song)).value_or(-1), 12.0);
+        // 48 kHz; after an ID3v2 tag (as FFmpeg skips one); the data file's.
+        QCOMPARE(medialength::musepackSv8Length(write(QStringLiteral("song48.mpc"), "MPCK" + header(1) + body))
+                     .value_or(-1),
+                 529200.0 / 48000);
+        const QByteArray id3 = QByteArray("ID3\x04\0\0\0\0\x01\x02", 10) + QByteArray(130, '\0');
+        QCOMPARE(medialength::musepackSv8Length(write(QStringLiteral("tagged.mpc"), id3 + song)).value_or(-1), 12.0);
+        QCOMPARE(medialength::musepackSv8Length(media("steps_12s.mpc")).value_or(-1), 12.0);
+        // Read whole by mpv, as it is, under each of Musepack's names.
+        for (const char *name : {"song.mpc", "SONG.MPP", "song.mp+"}) {
+            const QString path = write(QString::fromLatin1(name), song);
+            QVERIFY2(localstreams::isMusepackFileName(path), name);
+            const localstreams::Route route = localstreams::routeFor(path);
+            QVERIFY2(route.url.isEmpty(), name);
+            QVERIFY2(route.readWhole, name);
+            QVERIFY2(route.holdAll, name);
+        }
+        // Not SV8: SV7 ("MP+"), a rate FFmpeg doesn't know, no stream
+        // header, no samples, not a chunk; played as they are.
+        QByteArray noSamples = "MPCK" + chunk("SH", QByteArray(4, '\0') + QByteArray::fromHex("08" "00" "00" "00" "03"));
+        for (const auto &[name, bytes] :
+             {std::pair{"sv7.mpc", QByteArray("MP+\x07", 4) + QByteArray(1020, '\x40')},
+              {"rate.mpc", "MPCK" + header(4) + body}, {"noheader.mpc", "MPCK" + tags + body},
+              {"nosamples.mpc", noSamples + body}, {"junk.mpc", QByteArray("MPCK\x01\x02\x03\x04", 8)},
+              {"short.mpc", QByteArray("MPCK")}}) {
+            const QString path = write(QString::fromLatin1(name), bytes);
+            QVERIFY2(!medialength::musepackSv8Length(path), name);
+            QVERIFY2(!localstreams::routeFor(path).readWhole, name);
+        }
+        // Under another name it is not looked at.
+        const QString renamed = write(QStringLiteral("song.raw"), song);
+        QVERIFY(!localstreams::isMusepackFileName(renamed));
+        QVERIFY(!localstreams::routeFor(renamed).readWhole);
+    }
+
     // Which WAV headers are put right: only IMA and Microsoft ADPCM whose
     // bytes-per-second figure is more than 2% off what their blocks make.
     void wavHeaderFixOnlyForWrongAdpcmHeaders()
