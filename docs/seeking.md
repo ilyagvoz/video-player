@@ -172,8 +172,24 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   FFmpeg 6.1; with 1 s between them, as in broadcasts, 0.26-0.34 s.
   Keyframe seeks (the pictures shown while the bar is dragged or a key
   tapped fast) take no offset, and with FFmpeg 6.1 may still show grey;
-  the exact seek after them shows the film. A seek made before the look
-  has answered (it reads a few MB) goes as before.
+  the exact seek after them shows the film. The look starts as every file
+  opens, before the window hears of it, and an exact seek asked before it
+  has answered waits for it, 3 s at most: the way back after Undo of a
+  cleared list (and a move back) seeks right as the file opens, before
+  mpv has said what the file holds, and went with no offset. With FFmpeg
+  8 such a seek into the stretch after a film's last random-access
+  picture decoded nothing: in the Windows build under Wine, Undo at 0:37
+  of a 40 s 720p HEVC TS (a random-access picture every 10 s, sound)
+  left the window with no picture, calling the film "Audio", and Play
+  played its last seconds as sound alone, then the next file; a film
+  with no sound ended at once (`tst_player`
+  `hevcTsSeekBeforeTheKeyframeLookShowsTheFilm`). With FFmpeg 6.1 the
+  same Undo showed grey blocks. Now both show the film there; the Undo's
+  seek waited 21 ms for the look on Linux. Any other file's look ends
+  after its first 256 KB, where it finds no HEVC in MPEG-TS. A look
+  still running after 3 s (a slow network drive) lets that seek go, and
+  the exact seeks after it start 12 s back (further than x265's default
+  gap between keyframes, 250 pictures) until the look answers.
 - **MPEG-TS joined byte-wise from pieces whose clocks start again** (a
   stream download stitched together after an ad break or a restart; `cat
   a.ts b.ts`): FFmpeg reads a TS file's length from the times at its head
