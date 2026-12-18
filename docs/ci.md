@@ -160,16 +160,23 @@ How the time is kept down, all inside the one job:
   average until the file is written again). `tst_seek` is split the same
   way. `tst_player` (about
   140 s one function after another, headless; 145-185 s on CI beside the
-  other tests) runs as nine: Qt 6.4.2's watchdog caps each process at 60 s
-  in all, and in three CI's shares took 52-64 s, one of them stopped at
-  60 s; in five they took about 30-40 s, until with 121 functions one
+  other tests) runs as ten: Qt 6.4.2's watchdog caps most of each process
+  at `QTEST_FUNCTION_TIMEOUT`, which was 60 s, and in three CI's shares
+  took 52-64 s, one of them stopped at 60 s; in five they took about
+  30-40 s, until with 121 functions one
   share took 60.7 s on CI (#392), so six; the tests of playback waiting at
   a download's edge added about 23 s, so seven; the steady download's
   next stop and the stop as a download comes whole near its end added
   about 10 s, so eight; reading a Matroska download a whole cluster at a
   time added about 28 s (about 45 s a share in eight), so nine (20-40 s
-  each beside a full run here). Its shares start first, before the
-  window tests (their `COST`), and three long-radio functions, which read
+  each beside a full run here); timing raw TrueHD and MLP added about 6 s,
+  so ten. With ten, CI's shares still took 45-65 s (18 December 2026), up to
+  the 60 s limit, so it is 120 s now for every test of `vp_add_test`
+  (`VP_QTEST_FUNCTION_TIMEOUT` in `tests/CMakeLists.txt`): Qt 6.4.2 starts
+  the watchdog's clock again only when its thread happens to wake between
+  two test functions, which it mostly misses. Its shares start first,
+  before the window tests (their `COST`), and three long-radio functions,
+  which read
   a 2.5-hour file with all the CPU they get (2-6 s alone, 12-24 s beside
   the other tests), count by their time beside the others
   (`tests/shard-seconds-busy.txt`), so no share holds two: the two shares

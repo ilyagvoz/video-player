@@ -114,6 +114,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(VP_CRASH_REPORT vp_crash_report)
 endif()
 
+# Qt Test's QTEST_FUNCTION_TIMEOUT for the tests of vp_add_test: 120 s.
+# Qt 6.5 and later stop a test function that hangs after that long, with a
+# report naming it. Qt 6.4.2 (Ubuntu 24.04: CI and scripts/local/linux.sh)
+# starts its watchdog's clock at the first test function and starts it again
+# only if the watchdog's thread wakes in the gap between one function's end
+# and the next one's start, microseconds long, which it mostly misses
+# (WatchDog::run in qtestcase.cpp): there the limit counts much of the
+# process, often all of it. Measured with Qt 6.4.2 here (18 December 2026):
+# functions of 0.3 s under a 2 s limit were stopped at 2 s in 2 of 3 runs on
+# an idle machine, 1 of 6 with every core busy. With 60 s, the ten
+# tst_player shares (45-65 s each under ctest on CI, 18 December 2026) ran
+# up to the limit, and tst_black_bars (39-47 s) came within 13 s of it: a
+# slow runner could stop one with every test passing. 120 s leaves them
+# 55 s or more. A test that hangs on CI is still stopped and named inside
+# the job: by Qt at most 2 minutes after that function starts, or by
+# ctest's --stop-time at 4 min 40 s (.github/workflows/ci.yml).
+set(VP_QTEST_FUNCTION_TIMEOUT 120000)
+
 # vp_add_test(name [HOOKS]): HOOKS links vp_core_test_hooks in place of
 # vp_core, for a test that uses MpvPlayer's test-only hooks (src/CMakeLists.txt).
 function(vp_add_test name)
@@ -130,7 +148,8 @@ function(vp_add_test name)
     target_link_libraries(${name} PRIVATE ${core} Qt6::Test ${VP_CRASH_REPORT})
     target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
     # GUI-less tests: no display needed on CI machines. A test function that
-    # hangs is stopped after 60 s with a report naming it (Qt 6.5+).
+    # hangs is stopped after VP_QTEST_FUNCTION_TIMEOUT (above) with a report
+    # naming it.
     # tst_player (about 140 s one function after another here, 145-185 s
     # on CI beside the other tests, mostly real-time waits for playback)
     # runs as several processes, as the long window tests do below. Five
@@ -155,7 +174,9 @@ function(vp_add_test name)
     # full run here. Ten since raw TrueHD and MLP are counted (18 December
     # 2026, about 6 s more): with all 200 functions timed again, CI's nine
     # shares took 41-60 s, the slowest 0.4 s short of the 60 s cap, and
-    # one had been stopped at it before they were timed again.
+    # one had been stopped at it before they were timed again. The limit is
+    # 120 s since 18 December 2026 (VP_QTEST_FUNCTION_TIMEOUT, above), so
+    # the count of shares is now about the run's length, not the cap.
     # A new function counts as the program's average until
     # tests/shard-seconds.txt has its time. The shares start
     # first (their COST, below vp_test_seconds), and three long-radio
@@ -172,7 +193,7 @@ function(vp_add_test name)
                      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
                              ${i} ${shards} $<TARGET_FILE:${name}>)
             set_tests_properties(${test} PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT}"
                 TIMEOUT 300 COST 100)
         endforeach()
     elseif(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_playlist")
@@ -189,16 +210,16 @@ function(vp_add_test name)
                      COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/qtest-shard.sh"
                              ${i} ${VP_TEST_SHARDS} $<TARGET_FILE:${name}>)
             set_tests_properties(${test} PROPERTIES
-                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT}"
                 TIMEOUT 300)
         endforeach()
     elseif(arg_WINDOW AND NOT APPLE)
         add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
-        set_tests_properties(${name} PROPERTIES ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=60000" TIMEOUT 300)
+        set_tests_properties(${name} PROPERTIES ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT}" TIMEOUT 300)
     else()
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000"
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT}"
             TIMEOUT 300)
     endif()
     vp_copy_mpv_runtime(${name})
@@ -240,7 +261,7 @@ if(NOT WIN32 AND NOT APPLE AND TARGET Qt6::DBus)
                  COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_media_keys>
                          noSessionBusLeavesDBusAlone theSystemsControlsShowWhatPlays)
         set_tests_properties(tst_media_keys_dbus PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000;VP_DBUS_TEST=1"
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT};VP_DBUS_TEST=1"
             TIMEOUT 120)
     endif()
 endif()
@@ -258,7 +279,7 @@ elseif(NOT WIN32 AND TARGET Qt6::DBus)
                  COMMAND ${VP_DBUS_RUN_SESSION} -- $<TARGET_FILE:tst_keep_awake>
                          dbusAsksTheScreenSaver dbusWithoutScreenSaverIsHarmless)
         set_tests_properties(tst_keep_awake_dbus PROPERTIES
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=60000;VP_DBUS_TEST=1"
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT};VP_DBUS_TEST=1"
             TIMEOUT 120)
     endif()
 endif()
@@ -721,9 +742,10 @@ if(VP_UI_TESTS)
         target_sources(${name} PRIVATE "${PROJECT_SOURCE_DIR}/resources/resources.qrc")
         target_compile_definitions(${name} PRIVATE VP_TEST_DATA_DIR="${VP_TEST_DATA_DIR}")
         # QTEST_FUNCTION_TIMEOUT is meant per test function, but Qt 6.4.2
-        # (Ubuntu 24.04, the CI machine) never restarts its watchdog between
-        # functions, so it caps the whole run: with 20 s, tst_window stops
-        # after 21 s in a function that took 1 s. These two run about a
+        # (Ubuntu 24.04, the CI machine) seldom restarts its watchdog between
+        # functions (VP_QTEST_FUNCTION_TIMEOUT, above), so it caps most of the
+        # run: with 20 s, tst_window stops after 21 s in a function that took
+        # 1 s. These two run about a
         # minute each, so give them 4 minutes; ctest's TIMEOUT still ends a
         # hung run (on CI, ctest's --stop-time first, inside the job's
         # cap: docs/ci.md).
