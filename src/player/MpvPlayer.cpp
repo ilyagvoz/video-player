@@ -148,6 +148,10 @@ std::atomic<bool> g_pauseBeforeDropWhileHeld{false};
 std::atomic<int> g_pausesBeforeDropThatMetTheEnd{0};
 // mpvtesthooks::holdQueuedUntilADrop().
 std::atomic<bool> g_queuedWaitsForADrop{false};
+// mpvtesthooks::readNextEndLandingAsTarget().
+std::atomic<bool> g_endLandingReadsTarget{false};
+// mpvtesthooks::readNextTsLandingEarly().
+std::atomic<double> g_tsLandingEarlyBy{0.0};
 // mpvtesthooks::refusedDrops(), wakesLeftAfterRefusedDrops().
 std::atomic<int> g_refusedDrops{0};
 std::atomic<int> g_wakesLeftAfterRefusedDrops{0};
@@ -349,6 +353,18 @@ constexpr double kKeyframeGapMargin = 1.0;
 // hr-seek-demuxer-offset), growing until they land, up to kMaxDemuxerOffset.
 constexpr double kLateSeek = 0.3;
 constexpr double kMaxDemuxerOffset = 60.0;
+// An exact seek in MPEG-TS that showed a picture well before its target
+// (MpvPlayer::endSeek()): seeks again from further back this many times at
+// most, the offset doubling from 2 s (2, 4, 8, 16, 32, 60 s), so a last
+// keyframe up to a minute before the end is found. Each landing that comes
+// out where the one before did, within this, is the file's last picture
+// (its sound goes on past it, or its length was counted long): no more.
+constexpr int kMaxEarlyRetries = 6;
+constexpr double kSameLanding = 0.02;
+// mpv's own seek to the last frame after such a seek landed: where its
+// picture is, looked at this often, this long (MpvPlayer::checkOwnSeek()).
+constexpr int kOwnSeekLookMs = 50;
+constexpr qint64 kOwnSeekWatchMs = 2000;
 
 // Paused on sound alone, mpv's time after an exact seek reads short of the
 // target by the sound output's buffer: 0.2 s with ao=null (mpv's
@@ -694,6 +710,9 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_tsLookTimer->setSingleShot(true);
     m_tsLookTimer->setInterval(kCutGrowthLookMs);
     connect(m_tsLookTimer, &QTimer::timeout, this, &MpvPlayer::lookForTsGrowth);
+    m_ownSeekTimer = new QTimer(this);
+    m_ownSeekTimer->setInterval(kOwnSeekLookMs);
+    connect(m_ownSeekTimer, &QTimer::timeout, this, &MpvPlayer::checkOwnSeek);
 
     observeProperties();
 
@@ -962,6 +981,21 @@ int mpvtesthooks::pausesBeforeDropThatMetTheEnd()
 void mpvtesthooks::holdQueuedUntilADrop(bool hold)
 {
     g_queuedWaitsForADrop = hold;
+}
+
+void mpvtesthooks::readNextEndLandingAsTarget(bool read)
+{
+    g_endLandingReadsTarget = read;
+}
+
+bool mpvtesthooks::landingReadAsTargetLeft()
+{
+    return g_endLandingReadsTarget.load();
+}
+
+void mpvtesthooks::readNextTsLandingEarly(double seconds)
+{
+    g_tsLandingEarlyBy = std::max(0.0, seconds);
 }
 
 void mpvtesthooks::resetRefusedDrops()
@@ -1763,6 +1797,13 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     m_seekTarget = target;
     m_lastSeekWasKeyframe = !exact;
     m_lateRetries = 0;
+    m_earlyRetries = 0;
+    m_earlyLanding = -1;
+    if (m_offsetBeforeEarly >= 0) {
+        // Raised for the seek before (seekAgainIfEarly()).
+        m_demuxerOffset = std::exchange(m_offsetBeforeEarly, -1);
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    }
 
     // Raw Motion JPEG whose first picture mpv hasn't shown yet: the seek
     // goes once it has (MPV_EVENT_PLAYBACK_RESTART). FFmpeg's decoder
@@ -1973,6 +2014,9 @@ void MpvPlayer::sendSeek(double target, bool exact)
     m_endBySeek = false;
     m_seeking = true;
     m_seekExact = exact;
+    m_ownSeekWatch = false;
+    m_ownSeekRan = false;
+    m_ownSeekTimer->stop();
     // In a reach (startReach()): the seek asked for, whose restart is its
     // own.
     if (m_reach.active)
@@ -2118,6 +2162,13 @@ void MpvPlayer::endSeek(bool landed)
     // is where the picture is now (it may not change again while paused).
     double pos = 0.0;
     if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) >= 0) {
+#ifdef VP_TEST_HOOKS
+        if (landed && m_seekExact && isMpegTs() && m_duration > 0 && m_seekTarget >= m_duration - 1.0
+            && g_endLandingReadsTarget.exchange(false))
+            pos = m_seekTarget;   // mpvtesthooks::readNextEndLandingAsTarget()
+        else if (landed && m_seekExact && isMpegTs() && g_tsLandingEarlyBy.load() > 0)
+            pos = std::max(0.0, m_seekTarget - g_tsLandingEarlyBy.exchange(0.0));   // readNextTsLandingEarly()
+#endif
         m_position = pos;
         m_checkNextTime = true;   // mpv's report of its time may still be the seek's target
         // An estimated length a seek landed past was short, as one playback
@@ -2174,25 +2225,17 @@ void MpvPlayer::endSeek(bool landed)
         sendSeek(m_seekTarget, true);
         return;
     }
-    // The same for one that showed a picture well before its target, in an
-    // MPEG-TS recording (lookForTsGrowth()): FFmpeg found a place after the
-    // last keyframe before the target, nothing could be shown from there,
-    // and mpv took the seek back to the last frame before the length it
-    // knows (FFmpeg's, from the file as it opened, moved on only as mpv
-    // read). A skip to the end of one that had stopped showed 0.5 to 0.8 s
-    // before the last picture from where mpv had read none of it, and 2 s
-    // before it in one with B-frames read as it came (tst_player
-    // tsSkipToAStoppedRecordingsEndLandsAtOnce).
-    if (landed && m_seekExact && !m_seekPending && m_tsRecording && m_fileHadVideo
-        && m_seekTarget - m_position > kLateSeek && m_lateRetries < 3 && m_demuxerOffset < kMaxDemuxerOffset) {
-        const double early = m_seekTarget - m_position;
-        m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(early + 1.0)));
-        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
-        qInfo("mpv: an exact seek landed %.1f s early; seeking from %.0f s earlier", early, m_demuxerOffset);
-        ++m_lateRetries;
-        sendSeek(m_seekTarget, true);
+    // The same for one that showed a picture well before its target, in
+    // MPEG-TS (seekAgainIfEarly()).
+    if (landed && seekAgainIfEarly())
         return;
-    }
+    // At the end, mpv may yet take it back to a picture before its target,
+    // on its own: its first restart said the target, then mpv sought its
+    // last frame and showed one well before it (playing, the bar to the end
+    // of a TV recording showed 0.7 s short). Looked at as that picture
+    // comes (checkOwnSeek()).
+    m_ownSeekWatch = landed && m_seekExact && !m_seekPending && m_fileHadVideo && isMpegTs() && m_duration > 0
+                     && m_seekTarget >= m_duration - 1.0;
     m_seeking = false;
     m_endMayBeStale = false;
     m_seekWatchdog->stop();
@@ -2238,6 +2281,78 @@ void MpvPlayer::endSeek(bool landed)
         m_endBySeek = true;
         emit reachedEnd();
     }
+}
+
+void MpvPlayer::checkOwnSeek()
+{
+    // mpv's own seek after an exact one to the end of an MPEG-TS file
+    // (endSeek()), to its last frame: where its picture shows. mpv says no
+    // restart for it and, paused, may not say its new time either (one run
+    // in 36 beside 11 others): read until it shows a picture well before
+    // the target, which is sought again from further back, or for
+    // kOwnSeekWatchMs. Its time reads the target while it runs.
+    if (!m_ownSeekRan || m_seeking || m_ownSeekClock.elapsed() > kOwnSeekWatchMs) {
+        m_ownSeekRan = false;
+        m_ownSeekTimer->stop();
+        return;
+    }
+    // (Its new time may have come already, as the first report after the
+    // seek: what is read now is looked at all the same.)
+    double pos = 0.0;
+    if (mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos) < 0)
+        return;
+    const bool moved = pos != m_position;
+    m_position = pos;
+    if (seekAgainIfEarly()) {
+        qCDebug(lcSeek, "[%05lld] #%llu mpv's own seek showed %.3f s", seekLogClock(), m_seekSerial, pos);
+        m_ownSeekRan = false;
+        m_ownSeekTimer->stop();
+        return;
+    }
+    if (moved)
+        emit positionChanged(position());
+}
+
+bool MpvPlayer::isMpegTs() const
+{
+    return m_tsRecording || m_fileFormat == QLatin1String("mpegts");
+}
+
+bool MpvPlayer::seekAgainIfEarly()
+{
+    // An exact seek in an MPEG-TS file (.ts, .m2ts, .mts; a recording
+    // still being written too, lookForTsGrowth()) that showed a picture
+    // well before its target. FFmpeg finds a place in one by the file's
+    // clock, not by its keyframes: near the end that place can come after
+    // the last keyframe, nothing can be shown from there, and mpv takes the
+    // seek back to a frame before it (its "seeking to last frame", which
+    // shows about the place FFmpeg found). The bar taken to the end of a
+    // 2-minute TV recording, or Right there, showed 0.5-0.7 s before its
+    // last picture (a keyframe every 0.5-5 s); a stopped recording 0.5 to
+    // 0.8 s, and 2 s in one with B-frames read as it came (tst_player
+    // tsSkipToAStoppedRecordingsEndLandsAtOnce, tsSeekToTheEndShowsTheLastPicture).
+    // Seeking again from further back (mpv's hr-seek-demuxer-offset) finds
+    // a keyframe before the target. Each try goes back twice as far, up to
+    // a minute: from 2, 4 and 8 s only (three tries), a film with a
+    // keyframe every 10 s showed 8 s before its end. A landing where the
+    // one before was is the last picture there is (a film whose sound goes
+    // on past its picture, or a length counted long): no more tries. The
+    // offset goes back to what it was with the next seek asked for
+    // (seekTo()), so seeks elsewhere in the file decode no more than before.
+    if (!m_seekExact || m_seekPending || !m_fileHadVideo || !isMpegTs() || m_seekTarget - m_position <= kLateSeek
+        || m_earlyRetries >= kMaxEarlyRetries || m_demuxerOffset >= kMaxDemuxerOffset
+        || (m_earlyRetries > 0 && std::abs(m_position - m_earlyLanding) < kSameLanding))
+        return false;
+    const double early = m_seekTarget - m_position;
+    if (m_offsetBeforeEarly < 0)
+        m_offsetBeforeEarly = m_demuxerOffset;
+    m_earlyLanding = m_position;
+    m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(early + 1.0)));
+    mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    qInfo("mpv: an exact seek landed %.1f s early; seeking from %.0f s earlier", early, m_demuxerOffset);
+    ++m_earlyRetries;
+    sendSeek(m_seekTarget, true);
+    return true;
 }
 
 void MpvPlayer::applyFileFormat(const QString &format)
@@ -2757,6 +2872,9 @@ void MpvPlayer::lookForKeyframeGap()
             if (!self || self->m_fileGeneration != generation || !gap)
                 return;
             const double offset = std::min(kMaxDemuxerOffset, *gap + kKeyframeGapMargin);
+            // An early landing's retries (seekAgainIfEarly()) put the offset back with the next seek.
+            if (self->m_offsetBeforeEarly >= 0)
+                self->m_offsetBeforeEarly = std::max(self->m_offsetBeforeEarly, offset);
             if (offset <= self->m_demuxerOffset)
                 return;
             self->m_demuxerOffset = offset;
@@ -4729,6 +4847,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_noSeekStream = false;
         m_readStraight = -1;
         updateSeeking();
+        m_offsetBeforeEarly = -1;
+        m_ownSeekWatch = false;
+        m_ownSeekRan = false;
+        m_ownSeekTimer->stop();
         if (m_demuxerOffset != 0.0) {
             m_demuxerOffset = 0.0;
             mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
@@ -4915,6 +5037,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // of the seeks it holds).
         if (std::exchange(m_seekNotRunYet, false))
             qCDebug(lcSeek, "[%05lld] #%llu run by mpv", seekLogClock(), m_seekSerial);
+        else if (!m_seeking && std::exchange(m_ownSeekWatch, false)) {
+            qCDebug(lcSeek, "[%05lld] #%llu landed, and mpv seeks again on its own", seekLogClock(), m_seekSerial);
+            m_ownSeekRan = true;   // mpv's own, after one that landed (checkOwnSeek())
+            m_ownSeekClock.start();
+            m_ownSeekTimer->start();
+        }
         break;
 
     case MPV_EVENT_PLAYBACK_RESTART:

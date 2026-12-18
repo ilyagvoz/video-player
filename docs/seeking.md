@@ -236,6 +236,31 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   picture, and one that goes on growing plays on into what came
   (`tst_player` `tsSkipToAStoppedRecordingsEndLandsAtOnce`,
   `tsRecordingOpensAtOnceAndPlaysOnAsItGrows`).
+- **Any finished MPEG-TS file, at its very end** (`.ts`, `.m2ts`, `.mts`):
+  the same early landing hit ordinary files too. FFmpeg's TS seek goes by
+  the clock, not by keyframes, so near the end it can land after the last
+  keyframe; mpv then gets no picture for the exact seek and shows one from
+  further back (its "seeking to last frame"), sometimes only after the
+  seek has been read as landed. In the real app (Linux, mpv 0.37) a jump
+  on the bar to the end of a 60 s 1080p TS with a keyframe every 10 s
+  showed 52.6 s, Right from 58.8 s went back to 52.7 s, and a 120 s one
+  with 30 s between keyframes showed 107.8 s; headless, 20 of 40 such
+  jumps in ten TS, M2TS and MTS files landed 0.5 s to 22 s short. Now an
+  exact seek in any TS file with video that shows a picture more than
+  0.3 s before its target goes again from further back (the shortfall plus
+  1 s, doubling, up to six times and 60 s; it stops once two tries show
+  the same picture, as in a file whose sound runs on past its last
+  picture), and the offset goes back to what it was at the next seek. For
+  2 s after an exact seek to within 1 s of a TS file's end lands, the
+  player watches for mpv's own seek and reads the position again. Each
+  now lands on the last picture (within 0.03 s of the end in the real
+  app; `tst_player` `tsSeekToTheEndShowsTheLastPicture`). Seeks elsewhere
+  in a TS file, and other formats, are unchanged (the format check's 18
+  TS clips play as before). In an HEVC TS the offset that goes back is
+  the one the look at its keyframes (above) set, also when that look
+  answers while the retries run: else the seeks after the jump started
+  from where the file opened, and showed grey blocks again
+  (`hevcKeyframeLookDuringAnEarlyRetryIsKept`).
 - **ADPCM WAVs whose header misstates their bytes per second** (IMA and
   Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
   that figure alone, and FFmpeg's own encoder (every release up to 8.1)
@@ -860,7 +885,8 @@ can't do this: a player that sent each waiting seek 300 ms after the
 picture passed it in 9 runs of 24 on a busy machine, and in every run on a
 quiet one, where no seek waits; the pacing check failed it in every run.
 `tst_player` checks that exact seeks land in an MPEG-TS
-(`seek_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
+(`seek_gop10s.ts`), and on the last picture at a TS file's end
+(`tv_mpeg2_8s.ts`, `screen_recording_gop10s.ts`), the MP3 frame count (`vbr_noxing.mp3`), the
 target-while-seeking position, and the AVI frame count (`noindex.avi`).
 In a few milliseconds it checks that a skip to 1 s in a 6 s IMA ADPCM WAV
 with FFmpeg's header (written by the test, a different tone each second)

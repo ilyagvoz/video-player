@@ -7,6 +7,7 @@
 #include "Skip.h"
 #include "player/AmigaSound.h"
 #include "player/CloudFiles.h"
+#include "player/DiskLooks.h"
 #include "player/DssEnd.h"
 #include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
@@ -2374,6 +2375,59 @@ private slots:
         }
     }
 
+    // The look at an HEVC TS file's keyframes answers while an exact seek
+    // that landed short of its target is being made again from further
+    // back (MpvPlayer::seekAgainIfEarly(): a jump to a recording's end).
+    // Those retries put the offset back as it was with the next seek: the
+    // look's offset has to be what goes back, or every seek after shows
+    // grey blocks again. Here the retry went back 8 s, more than the look's
+    // 3 s (a keyframe every 2 s), so the look changes nothing at once.
+    void hevcKeyframeLookDuringAnEarlyRetryIsKept()
+    {
+        constexpr int kLookMs = 2000;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        const auto undo = qScopeGuard([] {
+            MpvPlayer::setFileLookDelayForTests(0);
+            mpvtesthooks::readNextTsLandingEarly(0);
+        });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(media("seek_hevc_opengop2s.ts"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+        const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
+        QCOMPARE(offset(), 0.0);
+
+        // Read as 7 s short of 7.7 s: made again from ceil(7 + 1) = 8 s back
+        // (from the file's start). Not in the file's last 2 s: there, with
+        // no offset yet, FFmpeg 8 (the Windows and Mac builds') decoded
+        // nothing up to the end (an exact seek to 9.9 s), mpv closed the
+        // file, and no landing came for the hook to stand in for. Here it
+        // shows the picture at 8 s, where the next one starts.
+        mpvtesthooks::readNextTsLandingEarly(7.0);
+        player.seekTo(7.7, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(player.getMpvProperty(QStringLiteral("time-pos")).isValid(),
+                 "mpv has no time after the first seek (the file closed?): no early landing, no test");
+        QCOMPARE(offset(), 8.0);
+        QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes ended before the retry: no test");
+
+        QVERIFY2(disklooks::waitForAll(kTimeoutMs), "the look never ended");
+        QCoreApplication::sendPostedEvents();   // its answer
+        QCOMPARE(offset(), 8.0);
+
+        const double target = 3.3;
+        player.seekTo(target, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(at - target) < 0.05, qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
+        // The look's, not the 0 the file opened with.
+        QCOMPARE(offset(), 3.0);
+    }
+
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
     // demuxer lands on the keyframe after the target, so the picture would
     // show up to 10 s too late. The player starts such seeks earlier
@@ -2395,6 +2449,97 @@ private slots:
             QVERIFY2(std::abs(at - target) < 0.15,
                      qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
         }
+    }
+
+    // The bar taken to the end of an ordinary MPEG-TS file (finished long
+    // ago), or Right past it, shows its last picture, paused. FFmpeg finds
+    // a place in a TS file by its clock, not by its keyframes: near the end
+    // that place came after the last keyframe, nothing could be shown from
+    // there, and mpv took the seek back to a picture before it: 0.8 s short
+    // in an MPEG-2 TV recording, the bar there and Right alike, and Right
+    // in a screen recording with a keyframe every 10 s (each try from 2, 4
+    // and 8 s further back came out further back still, 8 s short; from
+    // 16 s it lands). The player seeks again from further back
+    // (MpvPlayer::seekAgainIfEarly()), and an exact seek elsewhere in the
+    // file then lands as before.
+    void tsSeekToTheEndShowsTheLastPicture_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("right");   // Right from 3 s before the end; else the bar, from a third in
+        // mpv answered the read of its time as the seek landed with the
+        // target, then sought its last frame on its own and showed a
+        // picture before it (mpvtesthooks::readNextEndLandingAsTarget()):
+        // in about one run in two here.
+        QTest::addColumn<bool>("answeredFirst");
+        QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false;
+        QTest::newRow("TV recording, the bar, mpv's own seek after") << QStringLiteral("tv_mpeg2_8s.ts") << false
+                                                                     << true;
+        QTest::newRow("TV recording, Right") << QStringLiteral("tv_mpeg2_8s.ts") << true << false;
+        QTest::newRow("keyframe every 10 s, Right") << QStringLiteral("screen_recording_gop10s.ts") << true << false;
+    }
+
+    void tsSeekToTheEndShowsTheLastPicture()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, right);
+        QFETCH(bool, answeredFirst);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Written long ago, as any finished recording: read by mpv's own
+        // reader, not the app's stream for one still being written.
+        const QString path = dir.filePath(file);
+        QVERIFY(QFile::copy(media(file.toUtf8().constData()), path));
+        {
+            QFile old(path);
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        }
+        QVERIFY(localstreams::routeFor(path).url.isEmpty());
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setHoldAtEnd(true);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 5 && !restarted.isEmpty(), kTimeoutMs);
+        const double seconds = player.duration();
+        player.seekTo(right ? seconds - 3 : seconds / 3, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+
+        mpvtesthooks::readNextEndLandingAsTarget(answeredFirst);
+        const auto noneLeft = qScopeGuard([] { mpvtesthooks::readNextEndLandingAsTarget(false); });
+        if (right)
+            player.seekRelative(5, true);
+        else
+            player.seekTo(seconds, true);
+        const auto shortOfTheEnd = [&] { return seconds - player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
+        // Landed, and no seek for 0.4 s after: mpv may take the seek back
+        // on its own right after it said it landed, its time reading the
+        // target meanwhile (MpvPlayer::checkOwnSeek()), and the player then
+        // seeks again from further back, within 0.1 s here. (Not a wait
+        // for the place: the target read then passes for a moment.)
+        QElapsedTimer settling;
+        settling.start();
+        do {
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QTest::qWait(400);
+        } while (player.isSeeking() && settling.elapsed() < kTimeoutMs);
+        QVERIFY(!player.isSeeking());
+        QVERIFY2(std::abs(shortOfTheEnd()) < 0.1 && std::abs(player.shownPosition() - seconds) < 0.1,
+                 qPrintable(QStringLiteral("%1 s short of %2 s, %3 s shown")
+                                .arg(shortOfTheEnd()).arg(seconds).arg(player.shownPosition())));
+        QVERIFY(!mpvtesthooks::landingReadAsTargetLeft());   // the race was made
+
+        // An exact seek back into the middle lands where it was asked to.
+        const double middle = std::floor(seconds / 2) + 0.4;
+        player.seekTo(middle, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(at - middle) < 0.15, qPrintable(QStringLiteral("asked %1, shows %2").arg(middle).arg(at)));
     }
 
     // An IMA ADPCM WAV (dictaphones) whose header says 16000 bytes a second
@@ -10371,6 +10516,19 @@ private slots:
         QCOMPARE(qint64(*fourSubbands), qint64(30));
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc").repeated(30)), 30));
         QVERIFY(is(count("sbc", picture("silence_1s.msbc").repeated(30)), 30 * 133 * 120 / 16000.0));
+        // Joint stereo, as phones send it, and dual channel (BlueZ's
+        // sbcenc; FFmpeg writes neither): 344 frames of 128 samples at
+        // 44.1 kHz too, but 119 bytes each (the joint flags' byte) and 140
+        // (each channel's own bits), where plain stereo at that bitpool
+        // would take 118 and 76. Counted by the plain rule, each came to
+        // its first frame alone, 0.003 s.
+        const QByteArray joint = picture("silence_1s_joint.sbc");
+        const QByteArray dual = picture("silence_1s_dual.sbc");
+        QCOMPARE(joint.size(), 344 * 119);
+        QCOMPARE(dual.size(), 344 * 140);
+        QVERIFY(is(count("sbc", joint.repeated(30)), sbcSeconds));
+        QVERIFY(is(count("sbc", dual.repeated(30)), sbcSeconds));
+        QVERIFY(is(count("sbc", joint + dual + picture("silence_1s_44k.sbc")), 3 * 344 * 128 / 44100.0));
         // Each frame at its own rate, SBC and mSBC joined.
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc") + picture("silence_1s.msbc")),
                      1 + 133 * 120 / 16000.0));
