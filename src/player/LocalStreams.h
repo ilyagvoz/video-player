@@ -43,6 +43,8 @@ struct mpv_handle;
 /// and held whole the same way (isUnindexedFilm()); security cameras' .dav
 /// is read as it is, ahead into mpv's cache (isDahuaExport()).
 /// And Amiga IFF sound is read as an AIFF ("vpiff://", AmigaSound.h).
+/// And karaoke pictures (.cdg) play with the song beside them as their
+/// sound (Route::song).
 ///
 /// Which files go through one is decided on a thread of its own (OnLoad),
 /// never on the window's: reading a header can wait, as on a stalled
@@ -109,6 +111,12 @@ struct Route {
         qint64 pictureBytes = 0;   ///< from one picture's start to the next's
         bool isValid() const { return width > 0 && height > 0 && rate > 0 && pictureBytes > 0; }
     } rawPictures;
+    /// Karaoke pictures (CD+G, .cdg: media::isKaraokePictures()): the song
+    /// beside them (media::karaokeSongBeside()), played as their sound
+    /// (mpv's audio-files, for this file only), so the track's pictures
+    /// and song play, pause and skip as one. Empty: none, the pictures
+    /// play silent.
+    QString song;
 };
 
 /// How much of a file mpv holds with Route::holdAll: up to 512 MiB of what

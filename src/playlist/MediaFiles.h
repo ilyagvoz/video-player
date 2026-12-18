@@ -2,6 +2,7 @@
 
 #include "LeftOut.h"
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 
@@ -23,6 +24,39 @@ bool hasMediaExtension(const QString &fileName);
 
 /// The same for video formats only.
 bool hasVideoExtension(const QString &fileName);
+
+/// Karaoke discs as rippers save them ("MP3+G"): each track is two files of
+/// one name in one folder, its song (usually an MP3) and its CD+Graphics
+/// pictures (.cdg: the lyrics and screens, 300x216, no sound). The pictures
+/// are the track: a folder or a pick lists the .cdg alone (expandPaths()),
+/// and the player plays it with its song as its sound (MpvPlayer,
+/// LocalStreams.h), so skips move both. Pictures with no song beside them
+/// play silent: they are what there is of that track.
+///
+/// True if `fileName` is named as CD+G pictures (.cdg). Case-insensitive.
+bool isKaraokePictures(const QString &fileName);
+
+/// The type names a karaoke track's song may have, in the order one is
+/// chosen when the pictures have more than one beside them.
+const QStringList &karaokeSongExtensions();
+
+/// Of `names` (file names in one folder), the song of the pictures named
+/// `picturesName`: the same name with a song's type name, case and Unicode
+/// form aside ("Track 01.MP3" for "track 01.cdg"), the first type of
+/// karaokeSongExtensions() there. Empty if none. Looks at no disk.
+QString karaokeSongAmong(const QString &picturesName, const QStringList &names);
+
+/// The same for every name at once: of `names` (file names in one folder),
+/// each song karaokeSongAmong() would choose, by its name without the type
+/// name, case and Unicode form aside. One pass over `names`.
+QHash<QString, QString> karaokeSongsByName(const QStringList &names);
+
+/// The song beside the pictures at `picturesPath` (a .cdg), as
+/// karaokeSongAmong() chooses it, spelled in the pictures' folder as
+/// `picturesPath` writes it. Empty if there is none. Looks at the disk (on
+/// Windows and macOS one look per type name, then the folder's listing if
+/// none was there; elsewhere the listing): never on the window's thread.
+QString karaokeSongBeside(const QString &picturesPath);
 
 /// The videos in the folder of the video `file`, itself included, in natural
 /// order: no subfolders, audio or hidden files, nor another program's file

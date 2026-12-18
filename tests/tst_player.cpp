@@ -2159,6 +2159,64 @@ private slots:
         QVERIFY(!player.videoSize().isValid());
     }
 
+    // A karaoke disc's track as rippers save it ("MP3+G"): its CD+G
+    // pictures (.cdg, no sound) and its song beside them, one name. The
+    // pictures play with the song as their sound (LocalStreams.h,
+    // Route::song), so the window has the track's picture (300x216) and its
+    // sound, and a skip moves both. Pictures with no song play silent.
+    void karaokePicturesPlayWithTheirSong()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        const QString pictures = media("karaoke/Track 01.cdg");
+        player.pause();
+        player.load(pictures);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.currentFile(), pictures);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(300, 216), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(player.duration() - 4.0) < 0.1, kTimeoutMs);
+        const QVariantMap sound = player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        QVERIFY2(sound.value(QStringLiteral("external")).toBool(), "the song plays with the pictures");
+        QCOMPARE(QFileInfo(sound.value(QStringLiteral("external-filename")).toString()).fileName(),
+                 QStringLiteral("Track 01.mp3"));
+        QCOMPARE(sound.value(QStringLiteral("codec")).toString(), QStringLiteral("mp3"));
+
+        // A skip moves the song with the pictures.
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        restarted.clear();
+        player.seekTo(2.5, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kTimeoutMs);
+        const auto soundAt = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        QVERIFY2(QTest::qWaitFor([&] { return soundAt().isValid() && qAbs(soundAt().toDouble() - 2.5) < 0.15; }, 2000),
+                 qPrintable(QStringLiteral("the song is at '%1' after a skip to 2.5 s").arg(soundAt().toString())));
+        QVERIFY(qAbs(player.position() - 2.5) < 0.15);
+
+        // The same pictures with no song beside them: silent, but they play.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alone = dir.filePath(QStringLiteral("Track 01.cdg"));
+        QVERIFY(QFile::copy(pictures, alone));
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        loaded.clear();
+        player.load(alone);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && loaded.last().first().toString() == alone, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(300, 216), kTimeoutMs);
+        QVERIFY(!player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap().value(QStringLiteral("external")).toBool());
+        player.play();
+        const auto endedAlone = [&] {
+            for (const QList<QVariant> &end : std::as_const(ended)) {
+                if (end.at(1).toString() == alone)
+                    return end.at(0).value<MpvPlayer::EndReason>() == MpvPlayer::EndReason::Eof;
+            }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(endedAlone(), kTimeoutMs);
+    }
+
     void videoSizeFollowsNewFile()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -9930,7 +9988,7 @@ private slots:
             QVERIFY2(!medialength::countMpegVideo(media(other)), other);
         QVERIFY(!medialength::countMpegVideo(dir.filePath(QStringLiteral("none.m2v"))));
         // The other raw streams mpv gives no length but how far it has read.
-        for (const char *format : {"m4v", "h261", "h263", "obu", "ty", "truehd", "mlp"})
+        for (const char *format : {"m4v", "h261", "h263", "obu", "ty", "truehd", "mlp", "aptx", "aptx_hd", "sbc"})
             QVERIFY2(medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         for (const char *format : {"mpegvideo", "mjpeg", "h264", "hevc", "mpeg", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2", ""})
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
@@ -9938,12 +9996,13 @@ private slots:
         // not counted but estimated; not Filmstrip (read by mpv's reader of
         // raw pictures, which knows its length), nor FLIC (counted: estimated
         // first, it showed 1.6 s of 30), nor what has a length of its own.
-        for (const char *format : {"aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva"})
+        for (const char *format : {"loas", "msf", "musx", "mtv", "lvf", "pva"})
             QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
-        // (FLIC, TiVo's .ty, TrueHD and MLP are counted: countFlic(),
-        // countTiVo(), countTrueHd(); tiVoSkipsLand, trueHdShowsItsLength.)
+        // (FLIC, TiVo's .ty, TrueHD and MLP, aptX and SBC are counted:
+        // countFlic(), countTiVo(), countTrueHd(), countBluetoothSound();
+        // tiVoSkipsLand, trueHdShowsItsLength, bluetoothSoundShowsItsLength.)
         for (const char *format : {"filmstrip", "flic", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", "ty", "truehd",
-                                   "mlp", ""})
+                                   "mlp", "aptx", "aptx_hd", "sbc", ""})
             QVERIFY2(!medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
     }
 
@@ -10525,6 +10584,149 @@ private slots:
                  qPrintable(QString::number(player.duration(), 'f', 4)));
     }
 
+    // Raw aptX and aptX HD are timed as FFmpeg times them, by their size:
+    // 4-byte (6-byte) blocks of 4 samples at 48 kHz, whole blocks of a last
+    // packet cut short played too. SBC and mSBC by their frames, each as
+    // long as its header says, as FFmpeg's parser reads them: up to the
+    // first byte where no frame starts, short of a last frame cut off. The
+    // lengths are ffprobe's packets (FFmpeg 6.1) for the same bytes.
+    void bluetoothSoundIsTimed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song"));
+        const auto count = [&](const char *format, const QByteArray &bytes, const std::function<bool()> &goOn = {}) {
+            return writeFile(path, bytes) ? medialength::countRawVideo(QString::fromLatin1(format), path, goOn)
+                                          : std::nullopt;
+        };
+        const auto is = [](std::optional<double> s, double want) {
+            if (!s || std::abs(*s - want) > 1e-9)
+                qWarning("counted %.6f s, not %.6f s", s.value_or(-1), want);
+            return s && std::abs(*s - want) < 1e-9;
+        };
+        const QByteArray aptx = picture("silence_1s.aptx").repeated(30);
+        const QByteArray aptxHd = picture("silence_1s.aptxhd").repeated(30);
+        QCOMPARE(aptx.size(), 30 * 48000);
+        QCOMPARE(aptxHd.size(), 30 * 72000);
+        QVERIFY(is(count("aptx", aptx), 30));
+        QVERIFY(is(count("aptx_hd", aptxHd), 30));
+        // Cut 7 bytes short: 2 blocks of aptX (8 bytes) and of aptX HD
+        // (12 bytes) lost, 8 samples each.
+        QVERIFY(is(count("aptx", aptx.chopped(7)), (30 * 48000 - 8) / 48000.0));
+        QVERIFY(is(count("aptx_hd", aptxHd.chopped(7)), (30 * 48000 - 8) / 48000.0));
+        QVERIFY(!count("aptx", aptx.left(3)));
+        QVERIFY(!count("aptx_hd", aptxHd.left(5)));
+        QVERIFY(!count("aptx", {}));
+        QVERIFY(!count("aptx", aptx, [] { return false; }));
+
+        // 344 frames of 128 samples in each second at 44.1 kHz, as FFmpeg
+        // writes them; 375 at 48 kHz (mono); mSBC's 133 of 120 at 16 kHz.
+        const QByteArray sbc = picture("silence_1s_44k.sbc").repeated(30);
+        QVERIFY(!sbc.isEmpty());
+        const double sbcSeconds = 30 * 344 * 128 / 44100.0;
+        QVERIFY(is(count("sbc", sbc), sbcSeconds));
+        QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc").repeated(30)), 30));
+        QVERIFY(is(count("sbc", picture("silence_1s.msbc").repeated(30)), 30 * 133 * 120 / 16000.0));
+        // Joint stereo, as phones send it, and dual channel (BlueZ's
+        // sbcenc; FFmpeg writes neither): 344 frames of 128 samples at
+        // 44.1 kHz too, but 119 bytes each (the joint flags' byte) and 140
+        // (each channel's own bits), where plain stereo at that bitpool
+        // would take 118 and 76. Counted by the plain rule, each came to
+        // its first frame alone, 0.003 s.
+        const QByteArray joint = picture("silence_1s_joint.sbc");
+        const QByteArray dual = picture("silence_1s_dual.sbc");
+        QCOMPARE(joint.size(), 344 * 119);
+        QCOMPARE(dual.size(), 344 * 140);
+        QVERIFY(is(count("sbc", joint.repeated(30)), sbcSeconds));
+        QVERIFY(is(count("sbc", dual.repeated(30)), sbcSeconds));
+        QVERIFY(is(count("sbc", joint + dual + picture("silence_1s_44k.sbc")), 3 * 344 * 128 / 44100.0));
+        // Each frame at its own rate, SBC and mSBC joined.
+        QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc") + picture("silence_1s.msbc")),
+                     1 + 133 * 120 / 16000.0));
+        // A last frame the file's end cuts off isn't played.
+        QVERIFY(is(count("sbc", sbc.chopped(5)), sbcSeconds - 128 / 44100.0));
+        // Junk after 100 frames: FFmpeg plays no more. Before the first: nothing.
+        const qsizetype frame = picture("silence_1s_44k.sbc").size() / 344;
+        const QByteArray junk("\x01\x02\x03\x04\x05", 5);
+        QVERIFY(is(count("sbc", sbc.left(100 * frame) + junk + sbc.mid(100 * frame)), 100 * 128 / 44100.0));
+        QVERIFY(!count("sbc", junk + sbc));
+        // A frame's CRC broken: still timed (its sound is dropped, not its place).
+        QByteArray damaged = sbc;
+        damaged[100 * frame + 3] = char(damaged[100 * frame + 3] ^ 0xFF);
+        QVERIFY(is(count("sbc", damaged), sbcSeconds));
+        // mSBC's sync with other bytes after it is no frame.
+        QVERIFY(!count("sbc", QByteArray("\xAD\x01\x00", 3) + QByteArray(54, '\0')));
+        QVERIFY(!count("sbc", sbc.left(2)));
+        QVERIFY(!count("sbc", {}));
+        QVERIFY(!count("sbc", sbc, [] { return false; }));
+        QVERIFY(!count("sbc", picture("tone.flac")));
+        QVERIFY(!medialength::countBluetoothSound(QStringLiteral("sbc"), dir.filePath(QStringLiteral("none.sbc"))));
+        QVERIFY(!medialength::countBluetoothSound(QStringLiteral("loas"), path));
+    }
+
+    // Raw aptX, aptX HD, SBC and mSBC (Bluetooth captures) show their whole
+    // length soon after they open, and Right and Left move 5 s and land
+    // there. FFmpeg states no length for them, and mpv's was how far it had
+    // read; estimated from its bitrate, 30 s of aptX showed 0:19, and of SBC
+    // 0:02, then 0:09 (the app on Ubuntu, 18 December 2026).
+    void bluetoothSoundShowsItsLength_data()
+    {
+        QTest::addColumn<QString>("piece");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<double>("seconds");
+        QTest::newRow("aptX") << QStringLiteral("silence_1s.aptx") << QStringLiteral("song.aptx") << 30.0;
+        QTest::newRow("aptX HD") << QStringLiteral("silence_1s.aptxhd") << QStringLiteral("song.aptxhd") << 30.0;
+        QTest::newRow("SBC, 44.1 kHz") << QStringLiteral("silence_1s_44k.sbc") << QStringLiteral("song.sbc")
+                                       << 30 * 344 * 128 / 44100.0;
+        QTest::newRow("mSBC") << QStringLiteral("silence_1s.msbc") << QStringLiteral("call.msbc")
+                              << 30 * 133 * 120 / 16000.0;
+    }
+
+    void bluetoothSoundShowsItsLength()
+    {
+        QFETCH(QString, piece);
+        QFETCH(QString, name);
+        QFETCH(double, seconds);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        QVERIFY(writeFile(path, picture(qPrintable(piece)).repeated(30)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        QElapsedTimer opened;
+        opened.start();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // Soon: a count of 1 MB takes milliseconds.
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - seconds) < 0.001,
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        QVERIFY2(opened.elapsed() < 5000, qPrintable(QString::number(opened.elapsed())));
+        QVERIFY(player.canSeek());
+        for (const auto &[from, by] : {std::pair{3.0, 5.0}, std::pair{8.0, 5.0}, std::pair{13.0, -5.0},
+                                       std::pair{20.0, 5.0}, std::pair{27.0, -5.0}}) {
+            player.seekTo(from, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            player.seekRelative(by, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.shownPosition() - (from + by)) < 0.15,
+                     qPrintable(QStringLiteral("from %1 s by %2 s: at %3 s")
+                                    .arg(from).arg(by).arg(player.shownPosition())));
+        }
+        // Played from a second before its end, it ends there, and its
+        // length stays.
+        player.seekTo(seconds - 1, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(std::abs(player.duration() - seconds) < 0.001,
+                 qPrintable(QString::number(player.duration(), 'f', 4)));
+    }
+
     // What isn't such a stream, or can't be timed, isn't counted; nor is a
     // count told to stop.
     void rawVideoNotCounted()
@@ -10632,6 +10834,10 @@ private slots:
             {"H.261", QStringLiteral("h261_176x144_3s.h261"), QStringLiteral("h261"), 10},
             {"H.263", QStringLiteral("h263p_128x96_15fps_3s.h263"), QStringLiteral("h263"), 10},
             {"AV1", QStringLiteral("av1_64x36_3s.obu"), QStringLiteral("obu"), 10},
+            // A Bluetooth capture still being written: timed by its size
+            // (aptX) and its frames (SBC).
+            {"aptX", QStringLiteral("silence_1s.aptx"), QStringLiteral("aptx"), 30},
+            {"SBC", QStringLiteral("silence_1s_44k.sbc"), QStringLiteral("sbc"), 30},
         };
         for (const auto &f : films) {
             QTest::newRow(qPrintable(QStringLiteral("%1, a skip").arg(QLatin1String(f.name))))
