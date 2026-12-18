@@ -312,9 +312,16 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   as far each time, 2 s at least, with the limits above). From a keyframe
   before the target, mpv decodes on to it, or to the film's last picture
   and shows that (`MpvPlayer::seekAgainIfNoPicture()`, `tst_player`
-  `tsSkipIntoSoundPastThePictureShowsTheLastPicture`). At the file's very
-  end, where the sound has ended too, mpv's own seek and the watch for it
-  (above) are unchanged.
+  `tsSkipIntoSoundPastThePictureShowsTheLastPicture`). This takes in a
+  jump to the very end while the sound still plays there, as in a film
+  whose sound and picture end together: such a jump that shows no picture
+  now goes again from further back at once, before mpv seeks its last
+  frame on its own (in `tst_player` `tsSeekToTheEndShowsTheLastPicture`,
+  the TV recording and the film with a keyframe every 10 s, both with
+  sound, take this way). mpv's own seek and the watch for it (above) now
+  come only where no sound plays at the landing (a film with no sound, or
+  a jump past the sound's end), or once these tries have run out; the
+  rows with no sound there still go that way.
 - **ADPCM WAVs whose header misstates their bytes per second** (IMA and
   Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
   that figure alone, and FFmpeg's own encoder (every release up to 8.1)
