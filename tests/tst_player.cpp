@@ -9763,6 +9763,26 @@ private slots:
         QCOMPARE(localstreams::weaklyFoundFormat(write("e.vdr", QByteArray::fromHex("000001"))), QString());   // too short
         QCOMPARE(localstreams::weaklyFoundFormat(write("f.mp3", "2BIT")), QString());   // another name
         QCOMPARE(localstreams::routeFor(write("g.avr", "RIFF\x24\0\0\0WAVE")).lavfFormat, QString());
+        // SBC and mSBC: a whole frame, then the next one's header or the
+        // file's end (sbcFourSubbands(): 18-byte frames; mSBC's are 57).
+        const QByteArray sbc = sbcFourSubbands(4);
+        const QByteArray msbc = QByteArray("\xAD\x00\x00", 3) + QByteArray(54, '\0');
+        QCOMPARE(localstreams::weaklyFoundFormat(write("h.sbc", sbc.left(21))), QStringLiteral("sbc"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("i.SBC", sbc.left(18))), QStringLiteral("sbc"));   // one frame
+        QCOMPARE(localstreams::weaklyFoundFormat(write("j.msbc", msbc + msbc)), QStringLiteral("sbc"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("k.sbc", msbc + sbc)), QStringLiteral("sbc"));
+        QCOMPARE(localstreams::routeFor(write("l.sbc", sbc)).lavfFormat, QStringLiteral("sbc"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("m.sbc", sbc.left(17))), QString());   // cut short
+        QCOMPARE(localstreams::weaklyFoundFormat(write("n.sbc", sbc.left(18) + "junk")), QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("o.sbc", sbc.left(19))), QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("p.sbc", QByteArray("\x9c\x48\x00", 3) + sbc)),
+                 QString());   // a bitpool of 0
+        QCOMPARE(localstreams::weaklyFoundFormat(write("q.sbc", "<?xml version=\"1.0\"?>\n<Definitions>")), QString());
+        // AMR stays FFmpeg's guess: under its own name, whatever its bytes,
+        // and named .sbc but starting as AMR does.
+        QCOMPARE(localstreams::weaklyFoundFormat(write("r.amr", sbc)), QString());
+        QCOMPARE(localstreams::routeFor(write("s.amr", sbc)).lavfFormat, QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("t.sbc", QByteArray("#!AMR\n") + sbc)), QString());
     }
 
     // Raw Dirac (.drc: Dirac or SMPTE VC-2 pictures with no container, as
@@ -9880,6 +9900,13 @@ private slots:
     {
         QFile f(media(name));
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    // `frames` of raw SBC as BlueZ's sbcenc -s 4 -B 4 -b 20 writes silence
+    // at 32 kHz in stereo (sbc-tools 2.0): every frame the same, 18 bytes,
+    // 4 blocks of 4 subbands, 2,000 to a second.
+    static QByteArray sbcFourSubbands(int frames)
+    {
+        return QByteArray::fromHex("9c4814c4000000006d5b56d5b56d5b56d5b5").repeated(frames);
     }
     static bool writeFile(const QString &path, const QByteArray &bytes)
     {
@@ -10640,6 +10667,11 @@ private slots:
         QVERIFY(!sbc.isEmpty());
         const double sbcSeconds = 30 * 344 * 128 / 44100.0;
         QVERIFY(is(count("sbc", sbc), sbcSeconds));
+        // 30 s of SBC of 4 subbands (60,000 frames of 0.5 ms): all of 30 s,
+        // the length shown as 0:30, not 0:29.
+        const std::optional<double> fourSubbands = count("sbc", sbcFourSubbands(60000));
+        QVERIFY(fourSubbands);
+        QCOMPARE(qint64(*fourSubbands), qint64(30));
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc").repeated(30)), 30));
         QVERIFY(is(count("sbc", picture("silence_1s.msbc").repeated(30)), 30 * 133 * 120 / 16000.0));
         // Joint stereo, as phones send it, and dual channel (BlueZ's
@@ -10683,29 +10715,39 @@ private slots:
     // length soon after they open, and Right and Left move 5 s and land
     // there. FFmpeg states no length for them, and mpv's was how far it had
     // read; estimated from its bitrate, 30 s of aptX showed 0:19, and of SBC
-    // 0:02, then 0:09 (the app on Ubuntu, 18 December 2026).
+    // 0:02, then 0:09 (the app on Ubuntu, 18 December 2026). SBC of 4
+    // subbands (BlueZ's sbcenc -s 4 -B 4 -b 20) was read as AMR-NB, 30 s as
+    // 20 minutes of noise: mpv's guess at its bytes, as FFmpeg finds SBC by
+    // its name alone (LocalStreams.h, weaklyFoundFormat()).
     void bluetoothSoundShowsItsLength_data()
     {
-        QTest::addColumn<QString>("piece");
+        QTest::addColumn<QByteArray>("second");   // 1 s of it, joined 30 times
         QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("format");
         QTest::addColumn<double>("seconds");
-        QTest::newRow("aptX") << QStringLiteral("silence_1s.aptx") << QStringLiteral("song.aptx") << 30.0;
-        QTest::newRow("aptX HD") << QStringLiteral("silence_1s.aptxhd") << QStringLiteral("song.aptxhd") << 30.0;
-        QTest::newRow("SBC, 44.1 kHz") << QStringLiteral("silence_1s_44k.sbc") << QStringLiteral("song.sbc")
-                                       << 30 * 344 * 128 / 44100.0;
-        QTest::newRow("mSBC") << QStringLiteral("silence_1s.msbc") << QStringLiteral("call.msbc")
+        QTest::newRow("aptX") << picture("silence_1s.aptx") << QStringLiteral("song.aptx") << QStringLiteral("aptx")
+                              << 30.0;
+        QTest::newRow("aptX HD") << picture("silence_1s.aptxhd") << QStringLiteral("song.aptxhd")
+                                 << QStringLiteral("aptx_hd") << 30.0;
+        QTest::newRow("SBC, 44.1 kHz") << picture("silence_1s_44k.sbc") << QStringLiteral("song.sbc")
+                                       << QStringLiteral("sbc") << 30 * 344 * 128 / 44100.0;
+        QTest::newRow("SBC, 4 subbands") << sbcFourSubbands(2000) << QStringLiteral("headset.sbc")
+                                         << QStringLiteral("sbc") << 30.0;
+        QTest::newRow("mSBC") << picture("silence_1s.msbc") << QStringLiteral("call.msbc") << QStringLiteral("sbc")
                               << 30 * 133 * 120 / 16000.0;
     }
 
     void bluetoothSoundShowsItsLength()
     {
-        QFETCH(QString, piece);
+        QFETCH(QByteArray, second);
         QFETCH(QString, name);
+        QFETCH(QString, format);
         QFETCH(double, seconds);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(name);
-        QVERIFY(writeFile(path, picture(qPrintable(piece)).repeated(30)));
+        QVERIFY(!second.isEmpty());
+        QVERIFY(writeFile(path, second.repeated(30)));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -10716,6 +10758,7 @@ private slots:
         opened.start();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("file-format")).toString(), format);
         // Soon: a count of 1 MB takes milliseconds.
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - seconds) < 0.001,
                                   qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
