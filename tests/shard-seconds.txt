@@ -301,6 +301,7 @@ tst_window pointerOverAPlayingPictureBringsTheControlsBack 3.31
 tst_window muteAtZeroBringsTheSoundBack 3.23
 tst_window aSongPausedAtItsEndLeavesTheNextPaused 3.23
 tst_window noWelcomeScreenBetweenFiles 3.08
+tst_window aMediaKeyThatAlsoComesFromTheSystemCountsOnce 3.05
 tst_window previousGoesBackPastAFileThatCantPlay 2.98
 tst_window controlsStayTheWholeWaitAfterEachMove 2.95
 tst_window nextAsAFileEndsIsThatSameMove 2.91
@@ -320,7 +321,6 @@ tst_window volumePopupGivesTheWholeDelayAfterComingBack 2.08
 tst_window pictureDrawnDirectlyWithTheControlsOverIt 1.98
 tst_window clockThatStandsStillShowsUnknown 1.97
 tst_window volumeInReachAtEveryWidth 1.91
-tst_window aMediaKeyThatAlsoComesFromTheSystemCountsOnce 1.88
 tst_window addedMessageKeepsItsWordsInANarrowBar 1.81
 tst_window previousAtTheEndOfTheListPlaysTheFileBefore 1.81
 tst_window ctrlZStillUndoesLateInTheOffer 1.80

@@ -3377,27 +3377,59 @@ private slots:
     {
         // The window has the keys, and the system passes the same press on
         // too: one file on, not two; paused, not paused and played again.
+        // Also on a busy computer, slow to act on the first of the two (as
+        // CI's runners are at times): the other waits meanwhile, and is
+        // still its twin.
         using mediakeys::Command;
         m_window->openFiles({data("clip_30s.mp4"), data("clip_160x90.mp4"), data("chirp_30s.mp4")});
         MpvPlayer *player = m_window->player();
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25 && !player->isPaused(), 10000);
         QTRY_VERIFY(m_media->current);
+        const auto file = [player] { return QFileInfo(player->currentFile()).fileName(); };
+        // The window's thread held up for longer than the twin window, once,
+        // the next time `signal` comes: the work of acting on a press. Says
+        // whether it came.
+        const auto slowToAct = [](auto *sender, auto signal) {
+            auto connection = std::make_shared<QMetaObject::Connection>();
+            auto came = std::make_shared<bool>(false);
+            *connection = connect(sender, signal, sender, [connection, came] {
+                disconnect(*connection);
+                *came = true;
+                QThread::msleep(MediaKeys::kTwinMs + 100);
+            });
+            return came;
+        };
+        QAction *next = nullptr;
+        for (QAction *a : m_window->findChildren<QAction *>())
+            if (a->shortcuts().contains(QKeySequence(Qt::Key_MediaNext)))
+                next = a;
+        QVERIFY(next);
 
-        // The window's key first.
+        // The window's key first, slow to act; the system's report of the
+        // same press reaches the window's thread once it is done.
+        const auto nextActed = slowToAct(next, &QAction::triggered);
         pressKey(m_window.get(), Qt::Key_MediaNext);
+        QVERIFY(*nextActed);   // the window's key itself, not the system's after it
+        QCOMPARE(m_window->playlist()->currentIndex(), 1);
         m_media->current->press(Command::Next);
-        QTRY_COMPARE_WITH_TIMEOUT(QFileInfo(player->currentFile()).fileName(), QStringLiteral("clip_160x90.mp4"), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(file(), QStringLiteral("clip_160x90.mp4"), 10000);
         QTest::qWait(MediaKeys::kTwinMs);
         QCOMPARE(m_window->playlist()->currentIndex(), 1);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
 
-        // The system's first: Windows sends the play/pause key as Pause
-        // while it plays, the window sees Play/Pause.
+        // The system's first, slow to act: Windows sends the play/pause key
+        // as Pause while it plays, the window sees Play/Pause, and its key
+        // comes as soon as the window's thread is free.
+        const auto pauseActed = slowToAct(m_window->mediaKeys(), &MediaKeys::commandRequested);
         m_media->current->press(Command::Pause);
-        QTRY_VERIFY(player->isPaused());
+        QCoreApplication::sendPostedEvents(m_window->mediaKeys(), QEvent::MetaCall);
+        QVERIFY(*pauseActed);
+        QVERIFY(player->isPauseAsked());
         pressKey(m_window.get(), Qt::Key_MediaTogglePlayPause);
+        QTRY_VERIFY(player->isPaused());
         QTest::qWait(400);   // a second toggle shows by now
         QVERIFY(player->isPaused());
+        QVERIFY(player->isPauseAsked());
         // A later press of the key is a press of its own.
         QTest::qWait(MediaKeys::kTwinMs);
         pressKey(m_window.get(), Qt::Key_MediaTogglePlayPause);

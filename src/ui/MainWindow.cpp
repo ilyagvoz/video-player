@@ -694,11 +694,9 @@ void MainWindow::createActions()
     m_actUndo->setEnabled(false);
     m_playbackActions = {playPause, m_actPrevious, m_actNext, nullptr, back, forward, backLong,
                          forwardLong, nullptr, volUp, volDown, m_actMute};
-    // A media key of the window's own is seen before it acts
-    // (eventFilter(), QEvent::Shortcut): the system may pass the same press
-    // on to MediaKeys too, and it counts once.
-    for (QAction *action : {m_actPlayPause, m_actPlay, m_actPause, m_actPrevious, m_actNext})
-        action->installEventFilter(this);
+    // A media key of the window's own acts through MediaKeys (eventFilter(),
+    // QEvent::Shortcut, as the app's event filter sees it): the system may
+    // pass the same press on too, and it counts once.
 
     // F is full screen, as in most players; Fit has W ("window"), which no
     // common player or system uses. F11 and Alt+Enter are Windows' usual
@@ -3414,9 +3412,14 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     switch (event->type()) {
     case QEvent::Shortcut:
-        // A media key of the window's (a key, not Space or N): dropped if it
-        // is the twin of the same press the system passed on just before.
-        if (qobject_cast<QAction *>(watched)) {
+        // A media key of the window's (a key, not Space or N): acts here,
+        // as the action itself would, unless it is the twin of the same
+        // press the system passed on just before. MediaKeys knows when the
+        // action is done: the twin that comes after counts from then.
+        if (auto *action = qobject_cast<QAction *>(watched);
+            action && !static_cast<QShortcutEvent *>(event)->isAmbiguous()
+            && (action == m_actPlayPause || action == m_actPlay || action == m_actPause
+                || action == m_actPrevious || action == m_actNext)) {
             using mediakeys::Command;
             std::optional<Command> command;
             switch (static_cast<QShortcutEvent *>(event)->key()[0].key()) {
@@ -3427,8 +3430,10 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             case Qt::Key_MediaPrevious: command = Command::Previous; break;
             default: break;
             }
-            if (command && !m_mediaKeys->windowKey(*command))
+            if (command) {
+                m_mediaKeys->windowKey(*command, [action] { action->activate(QAction::Trigger); });
                 return true;
+            }
         }
         break;
     case QEvent::MouseMove:
