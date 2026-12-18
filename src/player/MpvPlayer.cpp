@@ -4091,19 +4091,17 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
         || m_starting || !readsStraightThrough())
         return false;
     const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
-    // Sound decoded again from its start for every seek (Seeking::fromStart:
-    // Olympus dictation in LP mode, Westwood's .aud): mpv's seek goes to the file's
-    // start, and its decoder decodes on from there to the place, mpv
-    // reading on through the file as it goes. No reading to wait for, only
-    // the start: once mpv has let go of it, the file is opened again from
-    // there first, as below.
-    if (m_seekSupport.fromStart)
-        return seekNeedsReopen(0.0, cache);
     // Before what mpv still holds of the file's start, once it has let go
     // of that (a file longer than it holds): the file is opened again from
     // its start first (checkReading(), startReach()). mpv itself would
     // answer "Cannot seek in this stream", and leave the sound where it was.
-    if (seekNeedsReopen(seconds, cache))
+    // Sound decoded again from its start for every seek (Seeking::fromStart:
+    // Olympus dictation in LP mode, Westwood's .aud) needs the start held
+    // whatever the place: mpv's seek goes there, and its decoder decodes on
+    // to the place. It still waits for the reading below: sent before mpv
+    // has read that far, the seek went to the length the file's header
+    // claims, short of the one counted as it read (CI, 18 December 2026).
+    if (seekNeedsReopen(m_seekSupport.fromStart ? 0.0 : seconds, cache))
         return true;
     const double readTo = cache.value(QStringLiteral("cache-end")).toDouble();
     if (cache.value(QStringLiteral("eof")).toBool()) {
@@ -4170,7 +4168,7 @@ void MpvPlayer::checkReading()
         emit positionChanged(position());
         return;
     }
-    const bool reached = all || fromStart || m_pendingTarget + kReadPastSeek <= readTo;
+    const bool reached = all || m_pendingTarget + kReadPastSeek <= readTo;
     if (readTo > m_readingLastEnd) {
         m_readingLastEnd = readTo;
         m_readingGrewClock.start();
@@ -4184,8 +4182,9 @@ void MpvPlayer::checkReading()
     // through it, out of sight, letting go of what lies behind, until it
     // holds the place (startReach()). Each step reads on by all it may
     // hold. One that read nothing new isn't made again: the seek goes as
-    // far as mpv has read, below.
-    if (!reached && readsNoFurther(cache) && readTo > m_reach.lastHop + kReadPastSeek) {
+    // far as mpv has read, below. Not for sound decoded again from its
+    // start, whose start mpv must keep.
+    if (!reached && !fromStart && readsNoFurther(cache) && readTo > m_reach.lastHop + kReadPastSeek) {
         startReach();
         hopOn(readTo);
         return;
