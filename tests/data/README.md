@@ -64,6 +64,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
        -c:v libx264 -preset veryslow -crf 51 -g 100 -keyint_min 100 \
        -sc_threshold 0 -pix_fmt yuv420p -an -f mpegts seek_gop10s.ts
 
+# 12 s MPEG-TS as a TV recording: H.264 160x90, 25 fps, B-frames, a
+# keyframe every second, and MP2 mono sound (tst_player: a recording that
+# grew and stopped, skipped to its end; and one that plays on as it grows)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=12" \
+       -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=12" \
+       -c:v libx264 -preset veryslow -crf 40 -g 25 -keyint_min 25 \
+       -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 32k -ac 1 \
+       -f mpegts tv_recording_12s.ts
+
 # 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
 # guess of its length from the first frames' bitrate is about 23 s
 ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1),0)':s=22050:d=12" \
@@ -379,6 +388,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |

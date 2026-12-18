@@ -19,6 +19,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <optional>
@@ -661,6 +662,46 @@ private slots:
         const Fix none = check(seek);
         QCOMPARE(none.packetSize, 188);
         QVERIFY(!none.needed());
+    }
+
+    // The length of a TS file as FFmpeg finds it as it opens it, from its
+    // first time to the end of its latest frame: for a recording that grew since it opened (the player's
+    // length, MpvPlayer::lookForTsGrowth()). Its start is found once, and
+    // a look given it reads only the end.
+    void aRecordingsLengthIsItsTimesSpan()
+    {
+        // 12 s, 25 fps: FFmpeg says 12.01 s, its sound starting 10 ms
+        // before its first picture.
+        const QString path = kData + QStringLiteral("/tv_recording_12s.ts");
+        qint64 start = -1;
+        const std::optional<double> whole = lengthOfFile(path, &start);
+        QVERIFY(whole);
+        QVERIFY2(std::abs(*whole - 12.01) < 0.005, qPrintable(QString::number(*whole)));
+        QVERIFY(start >= 0);
+        const std::optional<double> again = lengthOfFile(path, &start);
+        QVERIFY(again && *again == *whole);
+
+        // Its first half: shorter, from the same start.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(path);
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray bytes = in.readAll();
+        const QString half = dir.filePath(QStringLiteral("half.ts"));
+        {
+            QFile out(half);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            QVERIFY(out.write(bytes.left(bytes.size() / 2 / 188 * 188)) > 0);
+        }
+        qint64 halfStart = -1;
+        const std::optional<double> first = lengthOfFile(half, &halfStart);
+        QVERIFY(first);
+        QCOMPARE(halfStart, start);
+        QVERIFY2(*first > 4 && *first < 8, qPrintable(QString::number(*first)));
+
+        // No TS, or none there.
+        QVERIFY(!lengthOfFile(kData + QStringLiteral("/not_media.txt")));
+        QVERIFY(!lengthOfFile(dir.filePath(QStringLiteral("gone.ts"))));
     }
 
     // A file still being written to (a download coming in) is read as it

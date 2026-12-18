@@ -242,6 +242,14 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     // land (TsJoins.h).
     if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed())
         route.url = tsjoin::streamUrl(path);
+    // An MPEG-TS recording still being written (a TV or screen recording,
+    // one clock): read as it is, as raw video above, so that once it has
+    // stopped a skip to its end, or playback, meets that end at once
+    // (GrowingMatroska.h, tsStreamUrl()); its length is looked at as it
+    // grows (MpvPlayer::lookForTsGrowth()). (tsjoin's look leaves alone a
+    // file written so lately.)
+    else if (route.url.isEmpty() && tsjoin::isTsFileName(path) && growingmkv::isTsStillBeingWritten(path))
+        route.url = growingmkv::tsStreamUrl(path);
     // Read straight through, never seeked in by FFmpeg, and held whole by
     // mpv, which seeks among what it has read (kStraightReads).
     for (const StraightRead &kind : kStraightReads) {

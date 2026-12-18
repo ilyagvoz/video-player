@@ -4,6 +4,7 @@
 #include <QtGlobal>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 class QIODevice;
@@ -127,8 +128,9 @@ constexpr qint64 kNearClock = 10LL * 90000;
 constexpr qint64 kMostLookMs = 2000;
 
 /// A file last written to this recently may still be being written: a
-/// download still coming in. It is read as it is: mpv's own reader waits
-/// for more at its end, which the app's stream doesn't. (The player's own
+/// download or a recording still coming in. It is read as it is, through
+/// the app's stream that waits for more at its end while it grows
+/// (growingmkv::tsStreamUrl()), which this one doesn't. (The player's own
 /// wait for a download that has stalled, kDownloadStallMs in MpvPlayer.cpp,
 /// is as long.)
 constexpr qint64 kStillWritingMs = 30000;
@@ -171,6 +173,26 @@ void apply(const Fix &fix, qint64 at, char *bytes, qint64 n);
 /// as they are. The bytes read (fewer at the end of the file), or -1 if a
 /// read failed.
 qint64 read(QIODevice &file, const Fix &fix, qint64 at, char *buf, qint64 n, QByteArray &scratch);
+
+/// How far the file must read from its start, and back from its end, for
+/// lengthOfFile(): FFmpeg reads 250 KB back from a TS file's end for its
+/// length.
+constexpr qint64 kLengthLookBytes = 512 * 1024;
+
+/// The length of the TS file at `path` as FFmpeg finds it as it opens it,
+/// in seconds: from its earliest time (the first PTS of each stream, in
+/// its first kLengthLookBytes) to the end of the latest frame in its last
+/// kLengthLookBytes (wrapped times followed on; a video stream's last
+/// picture lasts as long as the step from the one before it). For a recording that grew
+/// after it opened, whose length mpv takes from where it has read (an
+/// estimate, the length at its opening, that mpv's reader moves on only as
+/// it reads past it: MpvPlayer::lookForTsGrowth()). `start`, if not null,
+/// holds the earliest time once found (in 90 kHz ticks; < 0: not yet): a
+/// file that grows keeps its start, and isn't read there again. Nothing if
+/// it can't be read, holds no TS, no time is found, or `goOn` said no
+/// (asked before each read). Call it off the window's thread.
+std::optional<double> lengthOfFile(const QString &path, qint64 *start = nullptr,
+                                   const std::function<bool()> &goOn = {});
 
 /// Registers the "vpts" protocol on this mpv core (call once). False if
 /// libmpv refused.

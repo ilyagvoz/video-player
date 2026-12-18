@@ -18,6 +18,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QThread>
@@ -432,6 +433,89 @@ private slots:
         QCOMPARE(growingmkv::wakesLeft(core), 0);
         QVERIFY2(waitsThenWakes(500, &took),
                  qPrintable(QStringLiteral("the read after an undone wake returned within %1 ms").arg(took)));
+        QCOMPARE(growingmkv::wakesLeft(), 0);
+    }
+
+    // The same stream reads an MPEG-TS recording ("vpgrowts", raw: all of
+    // it as it is), but its end waits for more only once the stream has
+    // seen the file grow since it opened, and from when the file grew, as
+    // its drive dates it:
+    // - just written as it opens, a read at its end returns at once
+    //   (FFmpeg reads to a TS file's end as it opens it, for its length: a
+    //   wait there made a fresh recording's first picture 2.9 s late);
+    // - grown while nobody read it, its writing dated seconds ago, the
+    //   reads take what came and its end at once (a recording stopped
+    //   while mpv read none of it: the skip to its end waited there);
+    // - grown, its date of writing unchanged (a share that keeps a file's
+    //   details a while), it counts as grown now: the read at its end
+    //   waits, until a seek's wake;
+    // - grown just now, the same.
+    void growingTsStreamWaitsOnlyOnceSeenToGrow()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("recording.ts"));
+        const QByteArray packet = QByteArray("\x47\x1f\xff\x10", 4) + QByteArray(184, '\xff');
+        const auto append = [&](int packets, const QDateTime &dated) {
+            QFile out(path);
+            if (!out.open(QIODevice::ReadWrite | QIODevice::Append) || out.write(packet.repeated(packets)) != packet.size() * packets)
+                return false;
+            return out.flush() && (!dated.isValid() || out.setFileTime(dated, QFileDevice::FileModificationTime));
+        };
+        QVERIFY(append(10, {}));
+        QVERIFY(growingmkv::isTsStillBeingWritten(path));
+        QVERIFY(growingmkv::isTsStreamUrl(growingmkv::tsStreamUrl(path)));
+        QVERIFY(growingmkv::isStreamUrl(growingmkv::tsStreamUrl(path)));
+        QVERIFY(!growingmkv::isTsStreamUrl(growingmkv::rawStreamUrl(path)));
+        auto *const core = reinterpret_cast<mpv_handle *>(quintptr(0x5ee3));
+        mpv_stream_cb_info stream{};
+        QCOMPARE(growingmkv::openForTests(core, growingmkv::tsStreamUrl(path), &stream), 0);
+        const auto close = qScopeGuard([&stream] { stream.close_fn(stream.cookie); });
+        char buf[65536];
+        QElapsedTimer clock;
+        const auto readAll = [&](qint64 bytes) {
+            for (qint64 got = 0; got < bytes;) {
+                const int64_t n = stream.read_fn(stream.cookie, buf, sizeof buf);
+                if (n <= 0)
+                    return false;
+                got += n;
+            }
+            return true;
+        };
+
+        // Written just now: all of it, then its end at once.
+        QVERIFY(readAll(packet.size() * 10));
+        clock.start();
+        QCOMPARE(stream.read_fn(stream.cookie, buf, sizeof buf), int64_t(0));
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QStringLiteral("the end took %1 ms").arg(clock.elapsed())));
+
+        // Grown while nobody read it, dated 10 s ago.
+        const QDateTime tenAgo = QDateTime::currentDateTime().addSecs(-10);
+        QVERIFY(append(5, tenAgo));
+        QVERIFY(readAll(packet.size() * 5));
+        clock.restart();
+        QCOMPARE(stream.read_fn(stream.cookie, buf, sizeof buf), int64_t(0));
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QStringLiteral("the end took %1 ms").arg(clock.elapsed())));
+
+        // A read at the end on a thread of its own, as mpv's reader: whether
+        // it still waits after 500 ms, until a seek's wake.
+        const auto waits = [&] {
+            std::atomic<int64_t> got{-2};
+            std::thread reader([&] { got = stream.read_fn(stream.cookie, buf, sizeof buf); });
+            QThread::msleep(500);
+            const bool waited = got.load() == -2;
+            growingmkv::wake(core);
+            reader.join();
+            return waited && got.load() == 0;
+        };
+        // Grown, dated as before (10 s ago).
+        QVERIFY(append(5, tenAgo));
+        QVERIFY(readAll(packet.size() * 5));
+        QVERIFY(waits());
+        // Grown just now.
+        QVERIFY(append(5, {}));
+        QVERIFY(readAll(packet.size() * 5));
+        QVERIFY(waits());
         QCOMPARE(growingmkv::wakesLeft(), 0);
     }
 

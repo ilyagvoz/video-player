@@ -178,13 +178,38 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   whole length, and skips past the join and back land where they were
   asked to (to 10, 21, 1, 15.5, 0.6 and 3 s, paused, each on its own
   piece's picture). Files with no join, with several programmes (a TV
-  recording), written in the last 30 s (a download still growing, which
-  mpv reads as it comes), or only in the cloud, open as before, and so
+  recording), written in the last 30 s (a download or recording still
+  growing, read as it comes: below), or only in the cloud, open as before, and so
   does a file whose look takes over 2 s (a slow network drive: mpv waits
   for the look before it opens the file); that answer is kept, so the
   next open doesn't wait again. A look stops at its next read once mpv
   no longer waits for it (Next, or the app quits). The file on disk is
   never changed.
+- **An MPEG-TS recording that grew while it was open, then stopped** (a
+  TV or screen recording, `.ts`, `.m2ts`, `.mts` and the other TS names):
+  mpv's own reader, once it had seen the file grow, waited at its end for
+  more of it ("File is apparently being appended to"), and the length
+  stayed FFmpeg's from the file as it opened, moved on only as mpv read
+  past it. In the real app (Linux, mpv 0.37) the first skip after a
+  30 s recording stopped took 14 s, and Right after Right stopped at
+  0:15, held there as at the end. A TS file written to within 30 s as
+  it opens (and not one with a join, above, which such a file never is)
+  is now read through the app's growing-file stream (`vpgrowts://`,
+  `src/player/GrowingMatroska.h`): its end waits for more only while the
+  file grows (written within the last 3 s, by its drive's date once a
+  read has seen it grow), and not before the stream has seen it grow at
+  all (FFmpeg reads to a TS file's end as it opens it: a wait there made
+  a fresh recording's first picture 2.9 s late). Its length is looked at
+  each second while it grows, from its first and last times as FFmpeg
+  counts them (`tsjoin::lengthOfFile()`). An exact seek that shows a
+  picture more than 0.3 s before its target goes again from further
+  back, as one that lands late does above: FFmpeg found a place after
+  the last keyframe, and mpv took the seek to the last frame before the
+  length it knew (0.5 to 0.9 s short from where mpv had read none of the
+  end). Each Right now lands in 20 to 30 ms, the last on the last
+  picture, and one that goes on growing plays on into what came
+  (`tst_player` `tsSkipToAStoppedRecordingsEndLandsAtOnce`,
+  `tsRecordingOpensAtOnceAndPlaysOnAsItGrows`).
 - **ADPCM WAVs whose header misstates their bytes per second** (IMA and
   Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
   that figure alone, and FFmpeg's own encoder (every release up to 8.1)

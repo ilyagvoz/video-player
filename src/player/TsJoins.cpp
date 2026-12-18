@@ -54,6 +54,7 @@ struct Stamps {
     int opcr = -1;   // the original clock reference, kept from a copy
     int pts = -1;    // the start of a PES packet: its frame's time shown
     int dts = -1;    // and decoded, where they differ
+    int streamId = -1;   // the PES packet's stream id, where it has a time (0xE0-0xEF: video)
 };
 
 Stamps stampsOf(const uchar *p)
@@ -96,6 +97,7 @@ Stamps stampsOf(const uchar *p)
         return s;
     const int timeFlags = pes[7] >> 6;
     const int headerLength = pes[8];
+    s.streamId = id;
     if (timeFlags == 2 && headerLength >= 5 && payload + 14 <= kTsPacket) {
         s.pts = payload + 9;
     } else if (timeFlags == 3 && headerLength >= 10 && payload + 19 <= kTsPacket) {
@@ -855,6 +857,80 @@ Fix checkFile(const QString &path, const std::function<bool()> &goOn)
         g_looked.erase(g_looked.begin());
     g_looked.push_back({path, size, written, fix});
     return fix;
+}
+
+std::optional<double> lengthOfFile(const QString &path, qint64 *start, const std::function<bool()> &goOn)
+{
+    QFile file;
+    if (!localstreams::openToRead(file, path, true))
+        return std::nullopt;
+    const QByteArray head = file.read(64 * 1024);
+    const auto [size, first] = packetsOf(head);
+    if (size == 0 || first < 0)
+        return std::nullopt;
+    qint64 from = start && *start >= 0 ? *start : -1;
+    if (from < 0) {
+        // The first time of each stream (its PID): the earliest of them.
+        std::vector<int> pids;
+        const bool read = forEachPacket(file, size, first, first + kLengthLookBytes, 256 * 1024, goOn,
+                                        [&](qint64, const uchar *p) {
+                                            const Stamps st = stampsOf(p);
+                                            const int pid = (p[1] & 0x1F) << 8 | p[2];
+                                            if (st.pts < 0 || std::find(pids.begin(), pids.end(), pid) != pids.end())
+                                                return true;
+                                            pids.push_back(pid);
+                                            const qint64 t = readTime(p + st.pts);
+                                            if (from < 0 || signedTicks(t - from) < 0)
+                                                from = t;
+                                            return true;
+                                        });
+        if (!read || from < 0)
+            return std::nullopt;
+        if (start)
+            *start = from;
+    }
+    // The latest time near the end, of each stream, from the start
+    // (B-frames come shown out of order, and a stream's last frame may come
+    // before another's), and in video the one before it: its last picture
+    // lasts as long as the step between them, as FFmpeg counts a stream's
+    // end. (A PES packet of sound holds a number of frames: the step
+    // between two is no frame's length.)
+    struct Last {
+        int pid;
+        bool video = false;
+        qint64 last = -1, before = -1;
+    };
+    std::vector<Last> lasts;
+    const qint64 end = file.size();
+    const bool read = forEachPacket(file, size, std::max(first, end - kLengthLookBytes), end, 256 * 1024, goOn,
+                                    [&](qint64, const uchar *p) {
+                                        const Stamps st = stampsOf(p);
+                                        if (st.pts < 0)
+                                            return true;
+                                        const int pid = (p[1] & 0x1F) << 8 | p[2];
+                                        auto it = std::find_if(lasts.begin(), lasts.end(),
+                                                               [pid](const Last &l) { return l.pid == pid; });
+                                        if (it == lasts.end())
+                                            it = lasts.insert(lasts.end(), Last{pid});
+                                        it->video = st.streamId >= 0xE0 && st.streamId <= 0xEF;
+                                        const qint64 t = signedTicks(readTime(p + st.pts) - from);
+                                        if (t > it->last) {
+                                            it->before = it->last;
+                                            it->last = t;
+                                        } else if (t < it->last && t > it->before) {
+                                            it->before = t;
+                                        }
+                                        return true;
+                                    });
+    qint64 latest = -1;
+    for (const Last &l : lasts) {
+        // A step of up to a second (a damaged time, far off, adds nothing).
+        const qint64 step = l.video && l.before >= 0 && l.last - l.before <= 90000 ? l.last - l.before : 0;
+        latest = std::max(latest, l.last + step);
+    }
+    if (!read || latest < 0)
+        return std::nullopt;
+    return double(latest) / 90000.0;
 }
 
 void setMostLookMsForTest(qint64 ms)
