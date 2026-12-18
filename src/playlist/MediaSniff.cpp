@@ -359,7 +359,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd"};
+                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "str", "ulw"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -635,6 +635,18 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     if (suffix == QLatin1String("fla"))
         return at(head, 0, "fLaC", 4)
                || (at(head, 0, "ID3", 3) && head.size() >= 10 && uchar(head[3]) >= 2 && uchar(head[3]) <= 4);
+    // Sega's Dreamcast streams (.str): "Sega Stream" at byte 213, after
+    // the header's counts, as FFmpeg's dcstr.c probes them. The many other
+    // programs' .str files (string tables, text or binary, and PlayStation
+    // films of CD sectors, which FFmpeg reads but no sample here proves)
+    // have no such mark there.
+    if (suffix == QLatin1String("str"))
+        return head.size() >= 224 && at(head, 213, "Sega Stream", 11);
+    // Sun's audio under Apple's name for µ-law sound (.ulw): ".snd", as
+    // FFmpeg's au.c probes it. Raw µ-law with no header has no rate to play
+    // it at, and nothing that tells it from any other bytes.
+    if (suffix == QLatin1String("ulw"))
+        return at(head, 0, ".snd", 4);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

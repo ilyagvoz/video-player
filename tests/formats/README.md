@@ -1461,6 +1461,74 @@ own); .pss (PlayStation 2 films: FFmpeg plays no sound from them); .dmskm
 (its container is unknown); .tpr and .nsr (not media); .dvx (other
 programs' files under the name).
 
+Added for the twenty-first group (18 December 2026): 10 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. Seven are names other players and lists give formats the app
+already played: MPlayerX's list of the types it opens
+(`MPlayerX/MPlayerX-Info.plist`: .mjp, raw Motion JPEG, opened as .mjpeg is
+(`localstreams::isMotionJpegFileName()`); .mpg2, an MPEG-2 program stream),
+IINA's (`iina/Info.plist`: .mpg3, MP3), Apple's own types on macOS
+(public.mpeg: .m75, an MPEG-1 system stream; public.ulaw-audio: .ulw, Sun's
+audio in µ-law), FFmpeg's name for IEC 61937 streams (.spdif: AC-3 in
+S/PDIF bursts, as its spdif muxer writes and its spdif reader finds by
+content) and VLC's list of sound names (`include/vlc_interface.h`: .amb,
+Richard Dobson's ambisonic B-format WAV: WAVE_FORMAT_EXTENSIBLE with no
+speaker mask and the ambisonic PCM subformat, which FFmpeg's riffdec.c
+reads as PCM; four channels, W X Y Z). Three are game formats both engines
+read and seek in: the Bitmap Brothers' JV films (.jv), Sega's Dreamcast
+streams (.str, Yamaha AICA ADPCM) and Konami's XMD sound (.xmd). FFmpeg
+has no muxer or encoder for those three, so their samples are written
+here: the JV film as 8x8 blocks each filled with one colour of a 256-colour
+picture (FFmpeg's test picture in RGB 3-3-2, its palette given with every
+frame so a seek lands on a whole picture), with 8-bit sound beside each
+frame; the Dreamcast stream as its 0x800-byte header ("Sega Stream" at
+213) and blocks of each channel's 4-bit codes, chosen one at a time as
+FFmpeg's adpcm_aica decoder will step through them; the XMD the same way,
+21-byte blocks of two history samples, a scale and 30 codes, chosen as
+FFmpeg's adpcm_xmd decoder predicts. Both decode as loud as the sine they
+were made from (-21.8 LUFS). In Ubuntu 26.04 (FFmpeg 8.0.1,
+mpv 0.41), each new sample plays to its end in the app; with the app's
+sound off (`aid=no`) all 9 with sound fail, and with its picture off
+(`vid=no`) all 4 videos; each cut to half its length fails; random bytes
+under each of the ten names play nothing in mpv. 30 s copies of each
+played at their own speed in the app, with the Right and Left keys moving
+5 s forward and back and the file playing on to its end. The Windows
+build's pinned libmpv under Wine played each sample with its sound and
+picture, and the 30 s copies there with Right and Left landing 5 s on and
+back.
+
+| Video | |
+|---|---|
+| raw Motion JPEG named .mjp | MPEG-2 program stream named .mpg2 (AC-3) |
+| MPEG-1 system stream named .m75 (MPEG Layer II) | Bitmap Brothers JV .jv (320x200, 8-bit PCM) |
+
+| Audio-only | |
+|---|---|
+| MP3 named .mpg3 | Sun audio named .ulw (µ-law, 8 kHz) |
+| S/PDIF stream .spdif (AC-3 in IEC 61937) | ambisonic B-format WAV .amb (4 channels) |
+| Sega Dreamcast stream .str (AICA ADPCM) | Konami XMD .xmd (XMD ADPCM) |
+
+Two of the names are other programs' too: many programs keep their string
+tables in .str files (text, or binary counts and strings), and PlayStation
+films of CD sectors use it, which FFmpeg reads but no sample here proves;
+and .ulw is also µ-law sound with no header, which has no rate to play it
+at. A folder lists an .str only where "Sega Stream" stands at byte 213, as
+FFmpeg's dcstr.c probes, and a .ulw only where Sun's ".snd" starts it, as
+au.c probes (`media::headProvesMedia()`), at any size: a game's string
+tables and a long call recorded as raw µ-law pass 16 MB. Picked by hand,
+such a file is still tried. `tst_playlist`
+(`twentyFirstGroupIsListedAndProvedByItsHead`) and
+`app_others_files_folder`, whose folder now holds two string tables and a
+headerless µ-law file, test it. `tst_player`
+(`rawMotionJpegPlaysEveryPicture`) plays raw Motion JPEG named .mjp.
+
+Not taken: .rl2 (RL2 films: FFmpeg states no length and estimates one
+from the sound's bitrate alone, so mpv showed 18 s for a 1 s film and
+144 s for a 30 s one); .fwse (Capcom's MT Framework sound: mpv can't seek
+in it); .iss (Funcom's sound: no seek); .tmv (8088flex films: after a
+seek the times start again at 0); .dnxhd, .dnxhr and .vc2 (raw streams with
+no times: no length, no seek); .dvb (other files under the name).
+
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.

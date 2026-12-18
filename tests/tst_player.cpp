@@ -9301,6 +9301,7 @@ private slots:
         QTest::addColumn<QString>("name");
         QTest::newRow("2.6 KB pictures, .mjpeg") << QStringLiteral("jpeg_160x90.mjpeg") << QStringLiteral("camera.mjpeg");
         QTest::newRow("0.5 KB pictures, .MJPG") << QStringLiteral("jpeg_64x36.mjpeg") << QStringLiteral("camera.MJPG");
+        QTest::newRow("2.6 KB pictures, .mjp (MPlayerX)") << QStringLiteral("jpeg_160x90.mjpeg") << QStringLiteral("camera.mjp");
     }
 
     void rawMotionJpegPlaysEveryPicture()

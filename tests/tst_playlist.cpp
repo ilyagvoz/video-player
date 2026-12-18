@@ -2701,6 +2701,121 @@ private slots:
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
     }
 
+    // The twenty-first group (18 December 2026): raw Motion JPEG, MPEG
+    // program streams and MPEG-1 under MPlayerX's (.mjp, .mpg2) and Apple's
+    // (.m75) names, the Bitmap Brothers' JV films (.jv); MP3, Sun's µ-law
+    // audio, IEC 61937 streams and ambisonic WAV under IINA's (.mpg3),
+    // Apple's (.ulw), FFmpeg's (.spdif) and VLC's (.amb) names, Dreamcast
+    // streams (.str) and Konami's XMD (.xmd). Many programs keep string
+    // tables in .str files, and µ-law with no header, which has no rate to
+    // play it at, is .ulw too: a folder lists those only where the media's
+    // first bytes start them ("Sega Stream" at byte 213, ".snd" at 0), at
+    // any size; picked by hand, each is still tried.
+    void twentyFirstGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"clip.mjp", "Clip.MJP", "clip.mpg2", "clip.m75", "clip.jv"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"song.mpg3", "song.ulw", "song.spdif", "song.amb", "song.str", "Song.STR", "song.xmd"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        // A Dreamcast stream's header as offered_clips.py writes it:
+        // channels, rate, codec, alignment, a zero, samples and their
+        // multiplier, then "Sega Stream" at 213.
+        QByteArray dcstr(213, '\0');
+        const char counts[] = "\x02\0\0\0\x44\xac\0\0\x04\0\0\0\0\x04\0\0\0\0\0\0\x40\x1f\0\0\x01\0\0\0";
+        dcstr.replace(0, 28, QByteArray(counts, 28));
+        dcstr += "Sega Stream";
+        dcstr += QByteArray(0x800 - dcstr.size(), '\0');
+        const QByteArray snd(".snd\0\0\0\x18\xff\xff\xff\xff\0\0\0\x01\0\0\x1f\x40\0\0\0\x01", 24);
+        const QByteArray textTable("STRINGTABLE\r\nBEGIN\r\n  IDS_OPEN \"Open\"\r\nEND\r\n");
+        const QByteArray binaryTable = QByteArray("\x03\0\0\0\x10\0\0\0\x1c\0\0\0\x28\0\0\0", 16)
+                                       + QByteArray("N\0e\0w\0 \0g\0a\0m\0e\0", 16) + QByteArray(300, '\0');
+        const QByteArray rawMulaw = QByteArray("\xff\xf0\xe8\xf0\xff\x70\x68\x70", 8).repeated(500);
+        QVERIFY(write("Theme.str", dcstr + QByteArray(2048, '\x11')));
+        QVERIFY(write("Bell.ulw", snd + QByteArray(2048, '\xff')));
+        QVERIFY(writeBig("Soundtrack.str", dcstr + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Meeting.ulw", snd + QByteArray(2048, '\xff')));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("clip.mjp", QByteArray("\xff\xd8\xff\xe0", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mpg2", QByteArray("\x00\x00\x01\xba\x44", 5) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.m75", QByteArray("\x00\x00\x01\xba\x21", 5) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.jv", QByteArray("JV00") + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.amb", QByteArray("RIFF\0\x10\0\0WAVEfmt ", 16) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.mpg3", QByteArray("\xff\xfb\x90\x64", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.spdif", QByteArray("\x72\xf8\x1f\x4e\x01\x00", 6) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.xmd", QByteArray("xmd\x01\x44\xac", 6) + QByteArray(2048, '\x11')));
+        // String tables and headerless µ-law; past 16 MB too.
+        QVERIFY(write("Menu.str", textTable));
+        QVERIFY(write("english.str", binaryTable));
+        QVERIFY(write("Beep.ulw", rawMulaw));
+        QVERIFY(writeBig("strings.str", binaryTable));
+        QVERIFY(writeBig("Call.ulw", rawMulaw));
+        QVERIFY(write("Cut.str", dcstr.left(223)));
+        QVERIFY(write("Cut.ulw", snd.left(3)));
+        const QStringList media = {"Bell.ulw", "Meeting.ulw", "Soundtrack.str", "Theme.str",  "clip.jv",
+                                   "clip.m75", "clip.mjp",    "clip.mpg2",      "song.amb",   "song.mpg3",
+                                   "song.spdif", "song.xmd"};
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"Menu.str", "english.str", "Beep.ulw", "strings.str", "Call.ulw", "Cut.str", "Cut.ulw"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and the heads: each byte of each mark pinned.
+        for (const char *name : {"str", "ulw"})
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+        QVERIFY(media::headProvesMedia(QStringLiteral("str"), dcstr));
+        QVERIFY(media::headProvesMedia(QStringLiteral("str"), dcstr.left(224)));
+        QVERIFY(media::headProvesMedia(QStringLiteral("ulw"), snd));
+        QVERIFY(media::headProvesMedia(QStringLiteral("ulw"), snd.left(4)));
+        for (const char *name : {"str", "ulw"})
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
+        QVERIFY(!media::headProvesMedia(QStringLiteral("str"), dcstr.left(223)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("str"), textTable));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("str"), binaryTable));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("str"), QByteArray(1, '\0') + dcstr));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("str"), snd));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ulw"), snd.left(3)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ulw"), rawMulaw));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ulw"), QByteArray(1, '\0') + snd));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ulw"), dcstr));
+        for (int i = 213; i < 224; ++i) {
+            QByteArray changed = dcstr;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("str"), changed), qPrintable(QString::number(i)));
+        }
+        for (int i = 0; i < 4; ++i) {
+            QByteArray changed = snd;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("ulw"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char *name : {"mjp", "mpg2", "m75", "jv", "mpg3", "spdif", "amb", "xmd"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly

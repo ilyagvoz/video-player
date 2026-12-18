@@ -201,7 +201,7 @@ bool isOggSoundFileName(const QString &path);
 bool isChainedOgg(const QString &path);
 
 /// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,
-/// IP cameras and old digital cameras save it.
+/// IP cameras and old digital cameras save it, or .mjp, MPlayerX's name.
 bool isMotionJpegFileName(const QString &path);
 
 /// Whether the file at `path` is raw Motion JPEG: JPEG pictures one after

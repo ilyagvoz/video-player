@@ -4201,6 +4201,157 @@ def wrap_dtswav(out, tmp):
                 + b"data" + struct.pack("<I", len(body)) + bytes(body))
 
 
+# ---- the twenty-first group (18 December 2026) ---------------------------------
+# Game sound and film formats FFmpeg reads and seeks in, which no free tool
+# writes: each is written here around FFmpeg's own sound and pictures, the
+# ADPCM coded by choosing, sample by sample, the code whose decoding (as
+# FFmpeg's adpcm.c decodes it, from the same state) comes nearest the sound.
+def _s16(path):
+    """The signed 16-bit little-endian samples in the file at `path`."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return list(struct.unpack("<%dh" % (len(data) // 2), data[:len(data) // 2 * 2]))
+
+
+# Yamaha's ADPCM as the Dreamcast's AICA chip plays it (FFmpeg's
+# adpcm_yamaha_expand_nibble()): a step that grows or shrinks with each code.
+_YAMAHA_DIFF = [1, 3, 5, 7, 9, 11, 13, 15, -1, -3, -5, -7, -9, -11, -13, -15]
+_YAMAHA_SCALE = [230, 230, 230, 230, 307, 409, 512, 614] * 2
+
+
+def _yamaha_codes(samples):
+    """The 4-bit codes for `samples`, from the decoder's first state."""
+    codes, pred, step = [], 0, 127
+    for x in samples:
+        best = None
+        for n in range(16):
+            d = step * _YAMAHA_DIFF[n]
+            p = max(-32768, min(32767, pred + int(d / 8)))   # C's division, toward zero
+            if best is None or abs(p - x) < best[0]:
+                best = (abs(p - x), n, p)
+        _, n, pred = best
+        step = max(127, min(24576, (step * _YAMAHA_SCALE[n]) >> 8))
+        codes.append(n)
+    return codes
+
+
+# Sega's Dreamcast streams (.str: FFmpeg's dcstr.c, "Sega Stream" at byte
+# 213 of a 2 KB header): the channel count, rate, codec 4 (AICA ADPCM),
+# each channel's bytes per block, the length in samples and a multiplier
+# of the channels; then blocks of each channel's codes in turn, two to a
+# byte, the first in the low nibble.
+def wrap_dcstr(out, tmp, rate=44100, channels=2, align=0x400):
+    """{tmp}: FFmpeg's 16-bit stereo PCM; {out}: the .str."""
+    pcm = _s16(tmp)
+    per = align * 2                                       # samples of a channel in a block
+    blocks = len(pcm) // channels // per
+    codes = [_yamaha_codes(pcm[c::channels][:blocks * per]) for c in range(channels)]
+    body = bytearray()
+    for b in range(blocks):
+        for c in range(channels):
+            run = codes[c][b * per:(b + 1) * per]
+            body += bytes(run[i] | run[i + 1] << 4 for i in range(0, per, 2))
+    head = struct.pack("<7I", channels, rate, 4, align, 0, blocks * per, 1).ljust(213, b"\0") + b"Sega Stream"
+    with open(out, "wb") as f:
+        f.write(head.ljust(0x800, b"\0") + bytes(body))
+
+
+# Konami's XMD (FFmpeg's xmd.c and adpcm.c): "xmd", the channel count, the
+# rate, the data's size; from byte 17, blocks of 21 bytes a channel, each
+# two whole samples, a scale and 30 4-bit codes, each sample predicted from
+# the two before it.
+def _xmd_block(s):
+    best = None
+    first = max(abs(s[k] - ((s[k - 1] * 3667 - s[k - 2] * 1642) >> 11)) for k in range(2, 32))
+    for scale in {max(1, -(-first * m // 7)) for m in (1, 2, 3, 4, 6)} | {max(1, first // 7)}:
+        if scale > 0xFFFF:
+            continue
+        h1, h0, err, codes = s[0], s[1], 0, []
+        for k in range(2, 32):
+            pred = (h0 * 3667 - h1 * 1642) >> 11
+            n = max(-8, min(7, round((s[k] - pred) / scale)))
+            v = (n * scale + pred + 32768) % 65536 - 32768       # the decoder keeps it in 16 bits
+            err += abs(v - s[k])
+            codes.append(n & 15)
+            h1, h0 = h0, v
+        if best is None or err < best[0]:
+            best = (err, scale, codes)
+    _, scale, codes = best
+    return struct.pack("<hhH", s[0], s[1], scale) + bytes(codes[k] | codes[k + 1] << 4 for k in range(0, 30, 2))
+
+
+def wrap_xmd(out, tmp, rate=44100, channels=2):
+    """{tmp}: FFmpeg's 16-bit stereo PCM; {out}: the .xmd."""
+    pcm = _s16(tmp)
+    body = bytearray()
+    for b in range(len(pcm) // channels // 32):
+        for c in range(channels):
+            body += _xmd_block([pcm[(b * 32 + k) * channels + c] for k in range(32)])
+    with open(out, "wb") as f:
+        f.write(b"xmd" + bytes([channels]) + struct.pack("<HI", rate, len(body)) + bytes(7) + bytes(body))
+
+
+# The Bitmap Brothers' JV films (.jv: FFmpeg's jvdec.c, their games' cut
+# scenes): "JV", their copyright line, the size, frame count
+# and each frame's milliseconds, the rate of the 8-bit sound; then a
+# 16-byte record a frame and the frames: sound, picture, and a 6-bit
+# palette. Each 8x8 block of the picture here is one colour (2 bits of
+# block type, 1, and 8 of colour, as jvdec.c reads them, high bit first):
+# FFmpeg's test picture, as 256-colour RGB 3-3-2.
+JV_SIZE = (320, 200)
+
+
+def wrap_jv(out, tmp, fps=25, rate=22050):
+    """{tmp}: FFmpeg's RGB 3-3-2 frames; {out}: its 8-bit sound, replaced by the .jv."""
+    w, h = JV_SIZE
+    with open(tmp, "rb") as f:
+        frames = f.read()
+    with open(out, "rb") as f:
+        sound = f.read()
+    count = len(frames) // (w * h)
+    per = rate // fps
+    palette = b"".join(bytes([(i >> 5) * 63 // 7, (i >> 2 & 7) * 63 // 7, (i & 3) * 63 // 3]) for i in range(256))
+    records, data = bytearray(), bytearray()
+    for n in range(count):
+        pic = frames[n * w * h:(n + 1) * w * h]
+        bits = 0
+        for y in range(0, h, 8):
+            for x in range(0, w, 8):
+                bits = bits << 10 | 1 << 8 | pic[(y + 4) * w + x + 4]   # type 1 (one colour), the colour
+        nbits = (w // 8) * (h // 8) * 10
+        video = (bits << (-nbits % 8)).to_bytes(-(-nbits // 8), "big")
+        snd = sound[n * per:(n + 1) * per].ljust(per, b"\x80")
+        pal = palette                                     # with each frame, so a seek has it
+        records += struct.pack("<III", len(snd) + len(video) + len(pal), len(snd), len(video)) + bytes([bool(pal), 0, 0, 0])
+        data += snd + video + pal
+    copyright = b" Compression by John M Phillips Copyright (C) 1995 The Bitmap Brothers Ltd."
+    head = (b"JV00" + copyright).ljust(80, b"\0") + struct.pack("<HHHH", w, h, count, 1000 // fps) + bytes(4)
+    head += struct.pack("<H", rate) + bytes(10)
+    with open(out, "wb") as f:
+        f.write(head + bytes(records) + bytes(data))
+
+
+# Ambisonic B-format sound (.amb: Richard Dobson's AMB format, as VLC's
+# list of sound names gives it): a WAV with WAVE_FORMAT_EXTENSIBLE, no
+# speaker positions (a channel mask of 0) and the ambisonic subformat, PCM's
+# GUID 00000001-0721-11D3-8644-C8C1CA000000, which FFmpeg's riffdec.c
+# reads as PCM. FFmpeg writes the extensible WAV; its mask and subformat
+# are set here.
+AMBISONIC_PCM = bytes.fromhex("010000002107d3118644c8c1ca000000")
+
+
+def wrap_amb(out, tmp):
+    """{tmp}: FFmpeg's 4-channel WAV, its sound W, X, Y, Z; {out}: the .amb."""
+    with open(tmp, "rb") as f:
+        wav = bytearray(f.read())
+    fmt = wav.index(b"fmt ")
+    assert struct.unpack_from("<H", wav, fmt + 8)[0] == 0xfffe, "FFmpeg wrote no WAVE_FORMAT_EXTENSIBLE"
+    struct.pack_into("<I", wav, fmt + 28, 0)
+    wav[fmt + 32:fmt + 48] = AMBISONIC_PCM
+    with open(out, "wb") as f:
+        f.write(wav)
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -4611,6 +4762,26 @@ def offered(g):
              steps=[["ffmpeg"] + v(320, 240, rate=30) + ["-c:v", "mpeg1video", "-q:v", "6", "-an", "-f", "mpeg", "{tmp}"],
                     ["ffmpeg"] + a(44100) + ["-c:a", "adpcm_adx", "-f", "adx", "{out}"],
                     wrap_sfd]),
+    ] + [
+        # Added 18 December 2026, the twenty-first group: names other
+        # players and lists give formats the app plays: MPlayerX's (.mjp:
+        # raw Motion JPEG; .mpg2: MPEG-2 program streams) and Apple's
+        # (.m75: MPEG, in macOS's public.mpeg type); and the Bitmap
+        # Brothers' game films, which FFmpeg reads and seeks in, written
+        # here (.jv)
+        dict(name="off_mjp", file="off_mjp.mjp", container="raw Motion JPEG, named .mjp", vc="Motion JPEG",
+             ac="(none)", size=(320, 180),
+             args=v() + ["-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", "-an", "-f", "mjpeg"]),
+        dict(name="off_mpg2", file="off_mpg2.mpg2", container="MPEG-2 program stream, named .mpg2", vc="MPEG-2",
+             ac="AC-3", size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "vob"]),
+        dict(name="off_m75", file="off_m75.m75", container="MPEG-1 system stream, named .m75", vc="MPEG-1",
+             ac="MPEG Layer II", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "mpeg1video", "-q:v", "6"] + MP2 + ["-f", "mpeg"]),
+        dict(name="off_jv", file="off_jv.jv", container="Bitmap Brothers JV (.jv)", vc="JV (8x8 blocks, 256 colours)",
+             ac="PCM 8-bit, 22.05 kHz", size=JV_SIZE,
+             steps=[["ffmpeg"] + v(*JV_SIZE) + ["-pix_fmt", "rgb8", "-f", "rawvideo", "{tmp}"],
+                    ["ffmpeg"] + a(22050, "mono") + ["-c:a", "pcm_u8", "-f", "u8", "{out}"],
+                    wrap_jv]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -5089,6 +5260,28 @@ def offered(g):
              ac="DTS, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "dca", "-strict", "-2", "-b:a", "1152k", "-f", "dts", "{tmp}"],
                     wrap_dtswav]),
+    ] + [
+        # Added 18 December 2026, the twenty-first group: IINA's name for MP3
+        # (.mpg3), Apple's for Sun audio (.ulw, in macOS's public.ulaw-audio
+        # type), FFmpeg's for S/PDIF streams (.spdif: IEC 61937, its muxer's
+        # name), VLC's for ambisonic WAV (.amb), and two game sound formats
+        # FFmpeg reads and seeks in, written here (.str: Sega's Dreamcast
+        # streams; .xmd: Konami's)
+        dict(name="off_mpg3", file="off_mpg3.mpg3", container="MP3, named .mpg3", ac="MP3",
+             args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
+        dict(name="off_ulw", file="off_ulw.ulw", container="Sun audio, named .ulw", ac="µ-law 8 kHz",
+             args=sound(8000, "mono") + ["-c:a", "pcm_mulaw", "-f", "au"]),
+        dict(name="off_spdif", file="off_spdif.spdif", container="S/PDIF stream (IEC 61937), .spdif",
+             ac="AC-3 in IEC 61937 bursts, 48 kHz",
+             args=sound(48000) + AC3 + ["-f", "spdif"]),
+        dict(name="off_amb", file="off_amb.amb", container="Ambisonic B-format WAV (.amb)",
+             ac="PCM 16-bit, 4 channels (W X Y Z), 48 kHz",
+             steps=[["ffmpeg"] + sound(48000, "4.0") + ["-c:a", "pcm_s16le", "-f", "wav", "{tmp}"], wrap_amb]),
+        dict(name="off_str", file="off_str.str", container="Sega Dreamcast stream (.str)",
+             ac="Yamaha AICA ADPCM, 44.1 kHz stereo",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_dcstr]),
+        dict(name="off_xmd", file="off_xmd.xmd", container="Konami XMD (.xmd)", ac="Konami XMD ADPCM, 44.1 kHz stereo",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_xmd]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

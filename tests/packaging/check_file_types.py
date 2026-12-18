@@ -186,6 +186,12 @@ ENGINES_CANT_PLAY = {}
 # .div, MP4 as .m4e, MPEG-TS as .hdv, raw H.263 as .263, Sofdec films
 # (.sfd), NSV sound as .nsa, FLAC as .fla, ADTS AAC as .aacp and DTS in WAV
 # as .dtswav, played to the end under Wine and by Ubuntu 26.04's libmpv.
+# The twenty-first group, on 18 December 2026: raw Motion JPEG as .mjp,
+# MPEG program streams as .mpg2, MPEG-1 as .m75, the Bitmap Brothers' JV
+# films (.jv), MP3 as .mpg3, Sun's µ-law audio as .ulw, IEC 61937 S/PDIF
+# streams (.spdif), ambisonic B-format WAV (.amb), Dreamcast streams (.str)
+# and Konami's XMD (.xmd), played to the end under Wine and by Ubuntu
+# 26.04's libmpv.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -210,6 +216,7 @@ PLAYED_ON_BOTH = set("""
     avf mpg4 lsf mpv2 axv wvp mpega axa fap sbg oxm
     mpeg1 mpeg2 ps mpeg4 mpv4 hdmov wmp vfw fxm mp2a m3a mp4a
     rmd div m4e hdv 263 sfd rmj nsa fla aacp dtswav
+    mjp mpg2 m75 jv mpg3 ulw spdif amb str xmd
     flic
 """.split())
 

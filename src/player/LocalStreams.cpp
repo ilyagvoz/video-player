@@ -666,7 +666,7 @@ bool isDahuaExport(const QString &path)
 bool isMotionJpegFileName(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QLatin1String("mjpeg") || suffix == QLatin1String("mjpg");
+    return suffix == QLatin1String("mjpeg") || suffix == QLatin1String("mjpg") || suffix == QLatin1String("mjp");
 }
 
 bool isSoundOnlyRoq(const QString &path)

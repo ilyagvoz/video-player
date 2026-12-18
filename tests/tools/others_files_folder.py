@@ -159,6 +159,15 @@ STRANGERS = {
     "arc.nsa": struct.pack(">HI", 2, 64) + b"bg\\title.png\0" + bytes(9) + b"voice\\01.ogg\0" + bytes(300),
     "Banner.fla": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504),
     "Sans.sfd": b"SplineFontDB: 3.2\nFontName: Sans\nFullName: Sans\nFamilyName: Sans\nWeight: Regular\n",
+    # Two programs' string tables (.str): one as text, one binary (a count,
+    # each string's offset, then the strings in UTF-16); and µ-law sound
+    # with no header (.ulw), from which no rate can be read: a slow wave
+    # around its silence, FF.
+    "Menu.str": b'STRINGTABLE\r\nBEGIN\r\n  IDS_OPEN "Open"\r\n  IDS_SAVE "Save"\r\nEND\r\n',
+    "english.str": struct.pack("<I", 3) + struct.pack("<3I", 16, 28, 40)
+                   + "New game".encode("utf-16-le")[:12] + "Load".encode("utf-16-le") + bytes(4)
+                   + "Options".encode("utf-16-le"),
+    "Beep.ulw": bytes([0xff, 0xf0, 0xe8, 0xf0, 0xff, 0x70, 0x68, 0x70]) * 500,
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
