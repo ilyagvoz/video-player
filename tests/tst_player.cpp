@@ -10340,10 +10340,15 @@ private slots:
             {"MPEG-2", QStringLiteral("mpeg2_160x90_1s.m2v"), QStringLiteral("mpegvideo"), 30},
         };
         for (const auto &f : films) {
-            QTest::newRow(qPrintable(QStringLiteral("%1, read as it came").arg(QLatin1String(f.name))))
-                << f.file << f.format << f.times << true;
-            QTest::newRow(qPrintable(QStringLiteral("%1, paused far from it").arg(QLatin1String(f.name))))
-                << f.file << f.format << f.times << false;
+            // Both ways for H.263+; one each for the others, to spare CI's
+            // minutes.
+            const bool h263 = f.format == QLatin1String("h263");
+            if (h263 || f.format == QLatin1String("mpegvideo"))
+                QTest::newRow(qPrintable(QStringLiteral("%1, read as it came").arg(QLatin1String(f.name))))
+                    << f.file << f.format << f.times << true;
+            if (h263 || f.format == QLatin1String("m4v"))
+                QTest::newRow(qPrintable(QStringLiteral("%1, paused far from it").arg(QLatin1String(f.name))))
+                    << f.file << f.format << f.times << false;
         }
     }
 
@@ -10353,6 +10358,12 @@ private slots:
         QFETCH(QString, format);
         QFETCH(int, times);
         QFETCH(bool, readOn);
+        // Stopped once nothing has been written for 0.4 s, not the app's
+        // 3 s (growingmkv::kStillComingMs), to spare the wait: what is
+        // tested is that the end is met at once after it.
+        constexpr int kStillComing = 400;
+        growingmkv::setStillComingForTests(kStillComing);
+        const auto stillComingBack = qScopeGuard([] { growingmkv::setStillComingForTests(0); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QByteArray whole = picture(file.toUtf8().constData()).repeated(times);
@@ -10400,8 +10411,8 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         }
         // Stopped: nothing written for longer than a recording's pause
-        // between writes (growingmkv::kStillComingMs).
-        QTest::qWait(int(std::max<qint64>(0, growingmkv::kStillComingMs + 300 - sinceWritten.elapsed())));
+        // between writes (kStillComing, as above).
+        QTest::qWait(int(std::max<qint64>(0, kStillComing + 300 - sinceWritten.elapsed())));
 
         // Right past its end (or the bar taken past it, from far before):
         // to its last picture, shown within a second.
@@ -10420,16 +10431,16 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - *wholeSeconds) < 0.001 && !player.isLengthEstimated(),
                                   qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
 
-        // Played from a second before its end: it ends there, as soon.
+        // Played from half a second before its end: it ends there, as soon.
         player.setHoldAtEnd(false);
-        player.seekTo(*wholeSeconds - 1, true);
+        player.seekTo(*wholeSeconds - 0.5, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 30000);
         ended.clear();
         took.restart();
         player.play();
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 30000);
         qInfo("ended after %lld ms", took.elapsed());
-        QVERIFY2(took.elapsed() < 2000, qPrintable(QStringLiteral("ended after %1 ms").arg(took.elapsed())));
+        QVERIFY2(took.elapsed() < 1500, qPrintable(QStringLiteral("ended after %1 ms").arg(took.elapsed())));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
     }
 

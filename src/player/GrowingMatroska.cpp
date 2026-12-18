@@ -186,9 +186,12 @@ void look(Stream &s)
         s.shown = std::max(s.shown, size);
 }
 
+std::atomic<int> g_stillComingForTests{0};   // setStillComingForTests()
+
 bool stillComing(const Stream &s)
 {
-    return Clock::now() - s.grewAt < std::chrono::milliseconds(kStillComingMs);
+    const int forTests = g_stillComingForTests.load();
+    return Clock::now() - s.grewAt < std::chrono::milliseconds(forTests > 0 ? forTests : kStillComingMs);
 }
 
 // mpv reads, seeks and asks for the size on one thread at a time, and
@@ -550,6 +553,11 @@ int wakesLeft(mpv_handle *mpv)
 int dropWakes()
 {
     return g_dropWakes.load();
+}
+
+void setStillComingForTests(int ms)
+{
+    g_stillComingForTests = std::max(0, ms);
 }
 
 int openForTests(mpv_handle *owner, const QString &uri, mpv_stream_cb_info *info)

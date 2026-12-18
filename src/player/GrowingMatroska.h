@@ -169,4 +169,9 @@ int wakesLeft(mpv_handle *mpv = nullptr);
 int dropWakes();
 int openForTests(mpv_handle *owner, const QString &uri, mpv_stream_cb_info *info);
 
+/// For tests: how long the stream's file may go without growing and still
+/// count as coming, in place of kStillComingMs (so that a test of a
+/// recording that has stopped needn't wait 3 s); 0 puts that back.
+void setStillComingForTests(int ms);
+
 } // namespace growingmkv
