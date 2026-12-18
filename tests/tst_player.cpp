@@ -222,7 +222,9 @@ double greyShare(const Picture &p)
 // The pictures mpv shows after exact seeks to `places` in the file at
 // `path`, with an mpv core of its own that starts each seek from the
 // file's start (hr-seek-demuxer-offset of 1000 s, nothing else set): the
-// film as it is there, whatever the file's keyframes. Empty on a failure.
+// film as it is there, whatever the file's keyframes. A place at or past
+// the end gives the last picture (keep-open: mpv holds it there). Empty on
+// a failure.
 std::vector<Picture> picturesFromTheStart(const QString &path, const std::vector<double> &places)
 {
     mpv_handle *mpv = mpv_create();
@@ -231,7 +233,7 @@ std::vector<Picture> picturesFromTheStart(const QString &path, const std::vector
     const auto destroy = qScopeGuard([&] { mpv_terminate_destroy(mpv); });
     for (const auto &[name, value] : {std::pair{"vo", "null"}, {"ao", "null"}, {"pause", "yes"}, {"config", "no"},
                                       {"terminal", "no"}, {"hwdec", "no"}, {"hr-seek", "yes"},
-                                      {"hr-seek-demuxer-offset", "1000"}}) {
+                                      {"hr-seek-demuxer-offset", "1000"}, {"keep-open", "yes"}}) {
         if (mpv_set_option_string(mpv, name, value) < 0)
             return {};
     }
@@ -2464,11 +2466,23 @@ private slots:
         // picture before it (mpvtesthooks::readNextEndLandingAsTarget()):
         // in about one run in two here.
         QTest::addColumn<bool>("answeredFirst");
-        QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false;
+        QTest::addColumn<bool>("asItOpens");   // the bar to the end with no seek before it
+        QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false << false;
         QTest::newRow("TV recording, the bar, mpv's own seek after") << QStringLiteral("tv_mpeg2_8s.ts") << false
-                                                                     << true;
-        QTest::newRow("TV recording, Right") << QStringLiteral("tv_mpeg2_8s.ts") << true << false;
-        QTest::newRow("keyframe every 10 s, Right") << QStringLiteral("screen_recording_gop10s.ts") << true << false;
+                                                                     << true << false;
+        QTest::newRow("TV recording, Right") << QStringLiteral("tv_mpeg2_8s.ts") << true << false << false;
+        QTest::newRow("keyframe every 10 s, Right") << QStringLiteral("screen_recording_gop10s.ts") << true << false
+                                                    << false;
+        // With no sound, mpv's time after a jump that showed no picture, and
+        // after its own seek that showed none either, reads the end: the
+        // picture from before the jump stayed, every time
+        // (MpvPlayer::checkOwnSeek()). With sound it did so in some jumps
+        // only (a full-HD camcorder film, 1 in 8 to 3 in 5). As it opens,
+        // three tries in a row show none (from 0, 2 and 4 s back).
+        QTest::newRow("keyframe every 5 s, no sound, Right") << QStringLiteral("ts_gop5s_no_sound.ts") << true
+                                                             << false << false;
+        QTest::newRow("keyframe every 5 s, no sound, the bar as it opens")
+            << QStringLiteral("ts_gop5s_no_sound.ts") << false << false << true;
     }
 
     void tsSeekToTheEndShowsTheLastPicture()
@@ -2476,6 +2490,7 @@ private slots:
         QFETCH(QString, file);
         QFETCH(bool, right);
         QFETCH(bool, answeredFirst);
+        QFETCH(bool, asItOpens);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         // Written long ago, as any finished recording: read by mpv's own
@@ -2488,6 +2503,9 @@ private slots:
             QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
         }
         QVERIFY(localstreams::routeFor(path).url.isEmpty());
+        // The last picture, decoded from the file's start.
+        const std::vector<Picture> last = picturesFromTheStart(path, {1000.0});
+        QCOMPARE(last.size(), size_t(1));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -2500,8 +2518,10 @@ private slots:
         QVERIFY(loaded.wait(kTimeoutMs));
         QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 5 && !restarted.isEmpty(), kTimeoutMs);
         const double seconds = player.duration();
-        player.seekTo(right ? seconds - 3 : seconds / 3, true);
-        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        if (!asItOpens) {
+            player.seekTo(right ? seconds - 3 : seconds / 3, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        }
 
         mpvtesthooks::readNextEndLandingAsTarget(answeredFirst);
         const auto noneLeft = qScopeGuard([] { mpvtesthooks::readNextEndLandingAsTarget(false); });
@@ -2526,6 +2546,11 @@ private slots:
                  qPrintable(QStringLiteral("%1 s short of %2 s, %3 s shown")
                                 .arg(shortOfTheEnd()).arg(seconds).arg(player.shownPosition())));
         QVERIFY(!mpvtesthooks::landingReadAsTargetLeft());   // the race was made
+        // And the picture is the last one: the time reads the end also
+        // when no picture came, and the one from before the jump stays.
+        const double off = pictureDifference(shownPicture(player.handle()), last.front());
+        QVERIFY2(off >= 0 && off < 2.0,
+                 qPrintable(QStringLiteral("the picture shown is %1 from the last one").arg(off)));
 
         // An exact seek back into the middle lands where it was asked to.
         const double middle = std::floor(seconds / 2) + 0.4;
