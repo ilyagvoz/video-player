@@ -213,7 +213,7 @@ How the time is kept down, all inside the one job:
   shares, three would wait for a place, and start in the busiest stretch).
   At most 16 busy tests run at once, as before. The share
   with `fitUsesTheFrameItGetsBackWhenItComes` starts first (`COST`), while
-  those shares, which mostly wait, hold 9 of the places: in the middle of
+  those shares, which mostly wait, hold 10 of the 19 places: in the middle of
   the run, 3 cores made it miss all three tries in 2 of 6 runs. The quiet tests at the end run in
   shares too: `tst_seek` in five, `tst_seek_keys_without_system` in two.
   `tst_launch` stays one test: as two shares side by side it failed its
@@ -290,6 +290,21 @@ How the time is kept down, all inside the one job:
   `LocalStreams.h` and `tst_player.cpp` (19 files, like #568) 21.5-22.2 s
   to 18.0-18.3 s; #561's change (70 steps, the cores busy throughout)
   25.7-25.9 s to 24.7-24.8 s; a build from nothing 69 s to 61 s.
+  CI builds in a new folder each time, so all 39 moc steps run on every
+  run, in the places the 4 other compiles leave, and a long file waits for
+  its own: on 15 runs of 18 December 2026 `tst_player`'s moc ended 3.5-30 s
+  into the build, later the more files there were to compile.
+  `tst_window.cpp` waits for its copy of the app's resources (rcc) as well.
+  Splitting `tst_player.cpp` into two or three files was measured and not
+  taken (18 December 2026, 4 cores here, each build in a new folder as on
+  CI). Alone, the longest part took 10.8 s or 8.1 s against 16.4 s for the
+  whole file, but the parts took 2.5-5 s more CPU in all. A change to
+  `tst_player.cpp` alone built in 16.2-16.7 s as two files and 14.5-15.1 s
+  as three, against 19.7-21.6 s; `LocalStreams.h` with it 23.7-24.3 s and
+  23.7-23.8 s against 28.7-32.6 s; `MpvPlayer.h` with it 46.5-50.6 s and
+  51.6-56.8 s against 42.3-43.0 s, the extra files taking the long files'
+  places so that `tst_window.cpp` started later. That last build kept the
+  4 cores 93 % busy: only fewer or cheaper files to compile shorten it.
 - **`MpvPlayer.h` includes as little as it can.** Half of the runs on
   16-17 December 2026 compiled 31-47 files again (40-60 s of the job, the
   cores busy throughout), and those runs had 18-82 s of room against
