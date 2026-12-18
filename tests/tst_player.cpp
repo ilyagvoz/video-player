@@ -9562,13 +9562,16 @@ private slots:
     // header bytes) and a Linux VDR recording (.vdr: MPEG packets with no
     // program stream around them; here a radio channel's, MP3 sound
     // alone). The app names FFmpeg's reader for them (LocalStreams.h,
-    // weaklyFoundFormat()), and they play to their end.
+    // weaklyFoundFormat()), and they play to their end. And µ-law with no
+    // header (.ulw, Apple's name for it), which FFmpeg can't find at all:
+    // read as FFmpeg's "mulaw" at 8 kHz, its whole second long.
     void weaklyFoundFormatsPlay_data()
     {
         QTest::addColumn<QString>("name");
         QTest::addColumn<QString>("format");
         QTest::newRow("AVR, 16-bit mono") << QStringLiteral("Snare 1.AVR") << QStringLiteral("avr");
         QTest::newRow("VDR radio recording") << QStringLiteral("001.vdr") << QStringLiteral("mpeg");
+        QTest::newRow("µ-law with no header") << QStringLiteral("Voicemail.ULW") << QStringLiteral("mulaw");
     }
 
     void weaklyFoundFormatsPlay()
@@ -9599,6 +9602,19 @@ private slots:
                 bytes += char(quint16(v) & 0xff);
             }
             length = 1.0;
+        } else if (format == QLatin1String("mulaw")) {
+            // 1 s of a 440 Hz tone, 8000 a second, G.711 µ-law
+            const auto mulaw = [](int v) {
+                const int sign = v < 0 ? 0x80 : 0;
+                v = std::min(std::abs(v), 32635) + 0x84;
+                int exponent = 7;
+                for (int mask = 0x4000; exponent > 0 && !(v & mask); mask >>= 1)
+                    --exponent;
+                return char(~(sign | exponent << 4 | ((v >> (exponent + 3)) & 0x0f)));
+            };
+            for (int i = 0; i < 8000; ++i)
+                bytes += mulaw(int(8000 * std::sin(2 * 3.14159265358979 * 440 * i / 8000)));
+            length = 1.0;
         } else {
             // tone.mp3's frames, past its ID3 tag, in MPEG-2 PES packets of
             // MPEG audio (stream C0), the first with its time (0.1 s)
@@ -9626,6 +9642,8 @@ private slots:
         }
         QCOMPARE(localstreams::weaklyFoundFormat(path), format);
         QCOMPARE(localstreams::routeFor(path).lavfFormat, format);
+        QCOMPARE(localstreams::routeFor(path).lavfOptions,
+                 format == QLatin1String("mulaw") ? QByteArray("sample_rate=8000") : QByteArray());
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -9636,6 +9654,11 @@ private slots:
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(), format, kTimeoutMs);
+        if (format == QLatin1String("mulaw")) {
+            // Its rate: at FFmpeg's own 44.1 kHz the second would last 0.18 s.
+            const double duration = player.getMpvProperty(QStringLiteral("duration")).toDouble();
+            QVERIFY2(std::abs(duration - length) < 0.05, qPrintable(QString::number(duration)));
+        }
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         // (Headless, the position is told now and then, not to the end.)
@@ -9664,6 +9687,14 @@ private slots:
         QCOMPARE(localstreams::weaklyFoundFormat(write("e.vdr", QByteArray::fromHex("000001"))), QString());   // too short
         QCOMPARE(localstreams::weaklyFoundFormat(write("f.mp3", "2BIT")), QString());   // another name
         QCOMPARE(localstreams::routeFor(write("g.avr", "RIFF\x24\0\0\0WAVE")).lavfFormat, QString());
+        // Sun's audio under the name (.ulw starting ".snd"): FFmpeg is sure
+        // of it, and reads its rate from its header.
+        const QString au = write("h.ulw", QByteArray(".snd\0\0\0\x18\xff\xff\xff\xff\0\0\0\x01\0\0\x1f\x40\0\0\0\x01", 24));
+        QCOMPARE(localstreams::weaklyFoundFormat(au), QString());
+        QCOMPARE(localstreams::routeFor(au).lavfFormat, QString());
+        QCOMPARE(localstreams::routeFor(au).lavfOptions, QByteArray());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("i.ulw", "\xff\xf0\xe8")), QString());   // too short
+        QCOMPARE(localstreams::weaklyFoundFormat(write("j.au", "\xff\xf0\xe8\xf0")), QString());   // another name
     }
 
     // Raw Dirac (.drc: Dirac or SMPTE VC-2 pictures with no container, as

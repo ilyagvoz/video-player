@@ -359,7 +359,8 @@ bool isProvedByItsHead(const QString &suffix)
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw"};
+                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw",
+                                        "amb", "mjp", "xmd"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -657,6 +658,29 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // it at, and nothing that tells it from any other bytes.
     if (suffix == QLatin1String("ulw"))
         return at(head, 0, ".snd", 4);
+    // Ambisonic B-format sound (.amb): a WAV, as FFmpeg's wavdec.c probes
+    // it: "RIFF" or "RIFX" with "WAVE" at byte 8, or, past 4 GB, "RF64" or
+    // "BW64" with "WAVE" and its "ds64" chunk at 12. Synthesizers' preset
+    // banks and renderers' lighting caches under the name are no WAV.
+    if (suffix == QLatin1String("amb")) {
+        if (head.size() <= 32 || !at(head, 8, "WAVE", 4))
+            return false;
+        return at(head, 0, "RIFF", 4) || at(head, 0, "RIFX", 4)
+               || ((at(head, 0, "RF64", 4) || at(head, 0, "BW64", 4)) && at(head, 12, "ds64", 4));
+    }
+    // Raw Motion JPEG under MPlayerX's name (.mjp): a JPEG's start of image
+    // and the marker after it, FF D8 FF, as the player reads it
+    // (localstreams::isRawMotionJpeg()). Plug-in packages under the name
+    // are XML or INI text.
+    if (suffix == QLatin1String("mjp"))
+        return at(head, 0, "\xff\xd8\xff", 3);
+    // Konami's XMD (FFmpeg's xmd.c probes it so): "xmd", 1 or 2 channels,
+    // a rate and a data size that aren't 0. Games' data files and disc
+    // images under the name have no such head.
+    if (suffix == QLatin1String("xmd"))
+        return head.size() >= 10 && at(head, 0, "xmd", 3) && (byte(head, 3) == 1 || byte(head, 3) == 2)
+               && (byte(head, 4) | byte(head, 5)) != 0
+               && (byte(head, 6) | byte(head, 7) | byte(head, 8) | byte(head, 9)) != 0;
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;

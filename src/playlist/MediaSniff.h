@@ -83,7 +83,10 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// Annodex and HotDocs' answer files or IBM i2 Analyst's Notebook's charts
 /// (.anx); SigmaTel's Motion Video and NIST Smokeview's or NuSMV's models
 /// (.smv); Dreamcast streams and many programs' own files (.str); Sun's
-/// audio and µ-law with no header (.ulw). Such a file is media only if its first bytes say so
+/// audio and µ-law with no header (.ulw); ambisonic WAV and synthesizers'
+/// preset banks or renderers' lighting caches (.amb), raw Motion JPEG and
+/// plug-in packages (.mjp), Konami's XMD and games' data or disc images
+/// (.xmd). Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
 /// `suffix` is in lower case, without the dot.
@@ -116,7 +119,10 @@ bool isProvedByItsHead(const QString &suffix);
 /// zeros, or ".ra" FD (.rmd), "NSVf" or "NSVs" (.nsa), "fLaC" or an
 /// ID3v2 tag of version 2 to 4 (.fla), an Ogg page's "OggS", version 0 and
 /// flags of 7 or less (.anx), "RIFF" with "WAVE" at byte 8 (.smv), "Sega
-/// Stream" at byte 213 (.str), and ".snd" (.ulw). True for any head under another
+/// Stream" at byte 213 (.str), ".snd" (.ulw), a WAV's "RIFF" or "RIFX" and
+/// "WAVE" at byte 8, or "RF64" or "BW64" with "WAVE" and "ds64" (.amb), FF D8
+/// FF (.mjp), and "xmd" with 1 or 2 channels, a rate and a size that aren't
+/// 0 (.xmd). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 

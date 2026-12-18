@@ -2827,10 +2827,12 @@ private slots:
     // audio, IEC 61937 streams and ambisonic WAV under IINA's (.mpg3),
     // Apple's (.ulw), FFmpeg's (.spdif) and VLC's (.amb) names, Dreamcast
     // streams (.str) and Konami's XMD (.xmd). Many programs keep string
-    // tables in .str files, and µ-law with no header, which has no rate to
-    // play it at, is .ulw too: a folder lists those only where the media's
-    // first bytes start them ("Sega Stream" at byte 213, ".snd" at 0), at
-    // any size; picked by hand, each is still tried.
+    // tables in .str files, µ-law with no header is .ulw too, synthesizers'
+    // preset banks and renderers' lighting caches are .amb, plug-in packages
+    // .mjp, games' data and disc images .xmd: a folder lists those only
+    // where the media's first bytes start them ("Sega Stream" at byte 213,
+    // ".snd" at 0, a WAV's header, a JPEG's FF D8 FF, "xmd" and its
+    // counts), at any size; picked by hand, each is still tried.
     void twentyFirstGroupIsListedAndProvedByItsHead()
     {
         for (const char *name : {"clip.mjp", "Clip.MJP", "clip.mpg2", "clip.m75", "clip.jv"}) {
@@ -2886,8 +2888,42 @@ private slots:
         QVERIFY(writeBig("Call.ulw", rawMulaw));
         QVERIFY(write("Cut.str", dcstr.left(223)));
         QVERIFY(write("Cut.ulw", snd.left(3)));
-        const QStringList media = {"Bell.ulw", "Meeting.ulw", "Soundtrack.str", "Theme.str",  "clip.jv",
-                                   "clip.m75", "clip.mjp",    "clip.mpg2",      "song.amb",   "song.mpg3",
+        // The media under the three other names past 16 MB, and as a big
+        // WAV is (RF64, its "ds64" chunk at 12).
+        const QByteArray wav = QByteArray("RIFF\x24\x10\0\0WAVEfmt \x10\0\0\0\x01\0\x04\0\x80\xbb\0\0", 28)
+                               + QByteArray(8, '\x11');
+        const QByteArray rf64 = QByteArray("RF64\xff\xff\xff\xffWAVEds64\x1c\0\0\0", 20) + QByteArray(28, '\x11');
+        const QByteArray jpeg("\xff\xd8\xff\xe0\0\x10JFIF\0", 11);
+        const QByteArray xmd("xmd\x02\x44\xac\x00\x50\x01\x00", 10);
+        QVERIFY(writeBig("Field recording.amb", wav + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Long field recording.amb", rf64 + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Camera.mjp", jpeg + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Stage.xmd", xmd + QByteArray(2048, '\x11')));
+        // Other programs' files under them: a synthesizer's preset bank and
+        // a renderer's lighting cache (.amb, binary; one a RIFF that is no
+        // WAV), plug-in packages as XML and as INI text (.mjp), a game's
+        // data and a disc image (.xmd), and one whose "xmd" has no
+        // channels; the cache and the disc image past 16 MB.
+        const QByteArray presetBank = QByteArray("RIFF\x00\x20\0\0PBNKhead", 16) + QByteArray(600, '\x40');
+        const QByteArray lightCache = QByteArray("\x02\0\0\0\x00\x01\0\0", 8)
+                                      + QByteArray("\x00\x00\x80\x3f\xcd\xcc\x4c\x3e", 8).repeated(80);
+        const QByteArray pluginXml("<?xml version=\"1.0\"?>\r\n<package name=\"Reverb\" version=\"2.1\">\r\n"
+                                   "  <file src=\"reverb.dll\"/>\r\n</package>\r\n");
+        const QByteArray pluginIni("[Package]\r\nName=Reverb\r\nVersion=2.1\r\nFiles=reverb.dll\r\n");
+        const QByteArray gameData = QByteArray("\x4b\x4f\x4e\x00\x10\x00\x00\x00", 8) + QByteArray(900, '\x5a');
+        QByteArray discImage(0x8000, '\0');
+        discImage += QByteArray("\x01" "CD001\x01\0", 8) + QByteArray(2040, '\x20');
+        const QByteArray xmdNoChannels = QByteArray("xmd\x00\x44\xac\x00\x50\x01\x00", 10) + QByteArray(600, '\x11');
+        QVERIFY(write("Pads.amb", presetBank));
+        QVERIFY(writeBig("Scene.amb", lightCache));
+        QVERIFY(write("Reverb.mjp", pluginXml));
+        QVERIFY(write("Delay.mjp", pluginIni));
+        QVERIFY(write("level1.xmd", gameData));
+        QVERIFY(writeBig("Disc.xmd", discImage));
+        QVERIFY(write("Empty.xmd", xmdNoChannels));
+        const QStringList media = {"Bell.ulw",  "Camera.mjp", "Field recording.amb", "Long field recording.amb",
+                                   "Meeting.ulw", "Soundtrack.str", "Stage.xmd", "Theme.str", "clip.jv",
+                                   "clip.m75",  "clip.mjp",   "clip.mpg2", "song.amb", "song.mpg3",
                                    "song.spdif", "song.xmd"};
         QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
         expanded.sort();
@@ -2899,7 +2935,9 @@ private slots:
         QCOMPARE(scanned, media);
 
         // Picked by hand, each is still tried.
-        for (const char *name : {"Menu.str", "english.str", "Beep.ulw", "strings.str", "Call.ulw", "Cut.str", "Cut.ulw"}) {
+        for (const char *name : {"Menu.str", "english.str", "Beep.ulw", "strings.str", "Call.ulw", "Cut.str", "Cut.ulw",
+                                 "Pads.amb", "Scene.amb", "Reverb.mjp", "Delay.mjp", "level1.xmd", "Disc.xmd",
+                                 "Empty.xmd"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
@@ -2932,8 +2970,77 @@ private slots:
             changed[i] = char(changed[i] ^ 0x01);
             QVERIFY2(!media::headProvesMedia(QStringLiteral("ulw"), changed), qPrintable(QString::number(i)));
         }
-        for (const char *name : {"mjp", "mpg2", "m75", "jv", "mpg3", "spdif", "amb", "xmd"})
+        for (const char *name : {"mpg2", "m75", "jv", "mpg3", "spdif"})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+
+        // .amb, .mjp and .xmd: each byte of each mark pinned.
+        for (const char *name : {"amb", "mjp", "xmd"})
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+        QVERIFY(media::headProvesMedia(QStringLiteral("amb"), wav));
+        QVERIFY(media::headProvesMedia(QStringLiteral("amb"), wav.left(33)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("amb"), wav.left(32)));
+        QVERIFY(media::headProvesMedia(QStringLiteral("amb"), rf64));
+        QByteArray rifx = wav, bw64 = rf64;
+        rifx.replace(0, 4, "RIFX");
+        bw64.replace(0, 4, "BW64");
+        QVERIFY(media::headProvesMedia(QStringLiteral("amb"), rifx));
+        QVERIFY(media::headProvesMedia(QStringLiteral("amb"), bw64));
+        QByteArray rf64NoDs64 = rf64;
+        rf64NoDs64.replace(12, 4, "fmt ");
+        QVERIFY(!media::headProvesMedia(QStringLiteral("amb"), rf64NoDs64));
+        for (const QByteArray &stranger : {presetBank, lightCache, pluginXml, gameData, xmd, QByteArray(jpeg + QByteArray(40, '\x11'))})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("amb"), stranger));
+        for (int i : {0, 1, 2, 3, 8, 9, 10, 11}) {
+            QByteArray changed = wav;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("amb"), changed), qPrintable(QString::number(i)));
+        }
+        for (int i = 12; i < 16; ++i) {
+            QByteArray changed = rf64;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("amb"), changed), qPrintable(QString::number(i)));
+        }
+
+        QVERIFY(media::headProvesMedia(QStringLiteral("mjp"), jpeg));
+        QVERIFY(media::headProvesMedia(QStringLiteral("mjp"), jpeg.left(3)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("mjp"), jpeg.left(2)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("mjp"), QByteArray(1, '\0') + jpeg));
+        for (const QByteArray &stranger : {pluginXml, pluginIni, wav, xmd})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("mjp"), stranger));
+        for (int i = 0; i < 3; ++i) {
+            QByteArray changed = jpeg;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("mjp"), changed), qPrintable(QString::number(i)));
+        }
+
+        QVERIFY(media::headProvesMedia(QStringLiteral("xmd"), xmd));
+        QByteArray mono = xmd;
+        mono[3] = '\x01';
+        QVERIFY(media::headProvesMedia(QStringLiteral("xmd"), mono));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("xmd"), xmd.left(9)));
+        for (const char channels : {'\x00', '\x03', '\x10'}) {
+            QByteArray changed = xmd;
+            changed[3] = channels;
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("xmd"), changed), qPrintable(QString::number(int(channels))));
+        }
+        QByteArray noRate = xmd, noSize = xmd;
+        noRate.replace(4, 2, QByteArray(2, '\0'));
+        noSize.replace(6, 4, QByteArray(4, '\0'));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("xmd"), noRate));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("xmd"), noSize));
+        // Any one byte of the rate, or of the size, is enough.
+        for (int i = 4; i < 10; ++i) {
+            QByteArray one = i < 6 ? noRate : noSize;
+            one[i] = '\x01';
+            QVERIFY2(media::headProvesMedia(QStringLiteral("xmd"), one), qPrintable(QString::number(i)));
+        }
+        for (const QByteArray &stranger : {gameData, discImage, xmdNoChannels, wav, jpeg})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("xmd"), stranger));
+        for (int i = 0; i < 3; ++i) {
+            QByteArray changed = xmd;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("xmd"), changed), qPrintable(QString::number(i)));
+        }
     }
 
     // Raw G.722 (.722) has no header: it is told by the low band codes

@@ -61,6 +61,10 @@ struct Route {
     /// FFmpeg's reader to open it with (mpv's demuxer-lavf-format); empty:
     /// FFmpeg's own guess. "mjpeg" for raw Motion JPEG (isRawMotionJpeg()).
     QString lavfFormat;
+    /// Options for that reader, in mpv's words (its demuxer-lavf-o:
+    /// "sample_rate=8000"); empty: none. Raw µ-law (.ulw with no header,
+    /// weaklyFoundFormat()) is read at 8 kHz.
+    QByteArray lavfOptions;
     /// The part of the picture its container says to show (ContainerCrop.h);
     /// invalid: all of it, or as mpv reads it itself.
     containercrop::Crop crop;
@@ -236,8 +240,14 @@ bool isRawMotionJpeg(const QString &path);
 ///   - .vdr, starting with an MPEG video or sound packet (00 00 01, then
 ///     E0-EF, C0-DF or BD): a Linux VDR recording, MPEG-2 packets one after
 ///     another with none of a program stream's pack headers, FFmpeg's
-///     "mpeg" (its program stream reader, which reads them).
-/// Reads the file's first 4 bytes, and only for those two names.
+///     "mpeg" (its program stream reader, which reads them);
+///   - .ulw not starting ".snd" (Sun's audio, which FFmpeg is sure of):
+///     µ-law with no header, as Apple's and telephone systems' .ulw sound
+///     is, which FFmpeg can't find at all, its "mulaw", read at 8 kHz,
+///     one channel (Route::lavfOptions). Any bytes play so: a folder lists
+///     such a file only where ".snd" starts it (media::headProvesMedia()),
+///     so only one picked by hand, or opened with the app, is read so.
+/// Reads the file's first 4 bytes, and only for those three names.
 QString weaklyFoundFormat(const QString &path);
 
 /// Whether `path` is named as raw Dirac video (.drc: Dirac or SMPTE VC-2

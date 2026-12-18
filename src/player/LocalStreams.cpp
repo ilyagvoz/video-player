@@ -74,7 +74,7 @@ QByteArray g_dictationHoldBack;
 QByteArray g_tiVoHold;
 QByteArray g_tiVoHoldBack;
 
-enum class WeakSuffix { None, Avr, Vdr };
+enum class WeakSuffix { None, Avr, Vdr, Ulw };
 
 // The names of weaklyFoundFormat()'s files.
 WeakSuffix weakSuffix(const QString &path)
@@ -84,6 +84,8 @@ WeakSuffix weakSuffix(const QString &path)
         return WeakSuffix::Avr;
     if (suffix == QLatin1String("vdr"))
         return WeakSuffix::Vdr;
+    if (suffix == QLatin1String("ulw"))
+        return WeakSuffix::Ulw;
     return WeakSuffix::None;
 }
 
@@ -209,6 +211,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.lavfFormat = QStringLiteral("mjpeg");
     else if (const QString weak = weaklyFoundFormat(path); !weak.isEmpty())
         route.lavfFormat = weak;
+    // Raw µ-law has no header to state its rate: 8 kHz, as telephones,
+    // answering machines and Apple's .ulw sound have it (FFmpeg's reader
+    // takes 44.1 kHz unless told; one channel is its own).
+    if (route.lavfFormat == QLatin1String("mulaw"))
+        route.lavfOptions = QByteArrayLiteral("sample_rate=8000");
     if (QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0 && isSoundOnlyRoq(path))
         route.url = realaudio1::streamUrl(path);   // read as it is, with no seek
     if (isIamfFileName(path))
@@ -722,6 +729,8 @@ QString weaklyFoundFormat(const QString &path)
         return {};
     if (kind == WeakSuffix::Avr)
         return head == "2BIT" ? QStringLiteral("avr") : QString();
+    if (kind == WeakSuffix::Ulw)
+        return head == ".snd" ? QString() : QStringLiteral("mulaw");
     const quint8 id = quint8(head[3]);
     const bool packet = head.startsWith(QByteArray("\x00\x00\x01", 3))
                         && ((id >= 0xe0 && id <= 0xef) || (id >= 0xc0 && id <= 0xdf) || id == 0xbd);
@@ -1017,6 +1026,9 @@ void OnLoad::run()
                     if (!route.lavfFormat.isEmpty())
                         mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-format",
                                                 route.lavfFormat.toUtf8().constData());
+                    if (!route.lavfOptions.isEmpty())
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-o",
+                                                route.lavfOptions.constData());
                     if (!route.streamBuffer.isEmpty())
                         mpv_set_property_string(m_client, "file-local-options/stream-buffer-size",
                                                 route.streamBuffer.constData());

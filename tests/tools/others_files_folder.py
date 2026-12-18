@@ -182,6 +182,18 @@ STRANGERS = {
                    + "New game".encode("utf-16-le")[:12] + "Load".encode("utf-16-le") + bytes(4)
                    + "Options".encode("utf-16-le"),
     "Beep.ulw": bytes([0xff, 0xf0, 0xe8, 0xf0, 0xff, 0x70, 0x68, 0x70]) * 500,
+    # A synthesizer's preset bank (a RIFF of its own, no WAV) and a
+    # renderer's lighting cache (.amb, both binary); plug-in packages as XML
+    # and as INI text (.mjp); a game's data file, a disc image (ISO 9660's
+    # "CD001" at 32 KB) and one whose "xmd" has no channels (.xmd).
+    "Pads.amb": b"RIFF" + struct.pack("<I", 616) + b"PBNKhead" + bytes([0x40]) * 600,
+    "Scene.amb": struct.pack("<II", 2, 256) + struct.pack("<ff", 1.0, 0.2) * 80,
+    "Reverb.mjp": b'<?xml version="1.0"?>\r\n<package name="Reverb" version="2.1">\r\n'
+                  b'  <file src="reverb.dll"/>\r\n</package>\r\n',
+    "Delay.mjp": b"[Package]\r\nName=Delay\r\nVersion=2.1\r\nFiles=delay.dll\r\n",
+    "level1.xmd": b"KON\0" + struct.pack("<I", 16) + bytes([0x5a]) * 900,
+    "Disc.xmd": bytes(0x8000) + b"\x01CD001\x01\0" + b" " * 2040,
+    "Empty.xmd": b"xmd\0" + struct.pack("<HI", 44100, 0x15000) + bytes([0x11]) * 600,
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
