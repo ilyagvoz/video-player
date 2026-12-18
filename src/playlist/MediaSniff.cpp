@@ -359,7 +359,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "str", "ulw"};
+                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -635,6 +635,16 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     if (suffix == QLatin1String("fla"))
         return at(head, 0, "fLaC", 4)
                || (at(head, 0, "ID3", 3) && head.size() >= 10 && uchar(head[3]) >= 2 && uchar(head[3]) <= 4);
+    // Annodex (.anx): Ogg, its first page "OggS", version 0 and header
+    // flags of 7 or less, as FFmpeg's oggdec.c probes it. HotDocs' answer
+    // files and IBM i2 Analyst's Notebook's charts under the name are XML.
+    if (suffix == QLatin1String("anx"))
+        return at(head, 0, "OggS\0", 5) && head.size() > 5 && byte(head, 5) <= 7;
+    // SigmaTel's Motion Video (.smv): a WAV first, "RIFF" and "WAVE" at
+    // byte 8, as FFmpeg's wavdec.c probes it (its pictures follow the WAV's
+    // data). NIST Smokeview's fire simulations and NuSMV's models are text.
+    if (suffix == QLatin1String("smv"))
+        return at(head, 0, "RIFF", 4) && at(head, 8, "WAVE", 4);
     // Sega's Dreamcast streams (.str): "Sega Stream" at byte 213, after
     // the header's counts, as FFmpeg's dcstr.c probes them. The many other
     // programs' .str files (string tables, text or binary, and PlayStation

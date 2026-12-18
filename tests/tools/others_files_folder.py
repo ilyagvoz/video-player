@@ -159,6 +159,20 @@ STRANGERS = {
     "arc.nsa": struct.pack(">HI", 2, 64) + b"bg\\title.png\0" + bytes(9) + b"voice\\01.ogg\0" + bytes(300),
     "Banner.fla": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504),
     "Sans.sfd": b"SplineFontDB: 3.2\nFontName: Sans\nFullName: Sans\nFamilyName: Sans\nWeight: Regular\n",
+    # A HotDocs answer file and an IBM i2 Analyst's Notebook chart (.anx,
+    # both XML), a NIST Smokeview case as FDS writes it and a NuSMV model
+    # (.smv, both text).
+    "Client intake.anx": b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
+                         b'<AnswerSet title="Client intake" version="1.1">\r\n'
+                         b'<Answer name="Client Name TE"><TextValue>Jane Example</TextValue></Answer>\r\n'
+                         b"</AnswerSet>\r\n",
+    "Network chart.anx": b'<?xml version="1.0" encoding="UTF-8"?>\n<Chart IdReferenceLinking="true">\n'
+                         b'<ChartItemCollection><ChartItem Label="Person A"><End><Entity EntityId="E1" '
+                         b'Identity="Person A"/></End></ChartItem></ChartItemCollection>\n</Chart>\n',
+    "room_fire.smv": b"TITLE\n Room fire test\n\nFDSVERSION\n FDS6.9.1-0-g889da6ae0-release\n\nENDF\n room_fire.end\n\n"
+                     b"INPF\n room_fire.fds\n\nNMESHES\n     1\n\nGRID   MESH1\n   40    20    20     0\n" * 20,
+    "mutex.smv": b"MODULE main\nVAR\n  s0 : {noncritical, trying, critical};\n  turn : boolean;\nASSIGN\n"
+                 b"  init(s0) := noncritical;\nLTLSPEC G !(s0 = critical & turn)\n",
     # Two programs' string tables (.str): one as text, one binary (a count,
     # each string's offset, then the strings in UTF-16); and µ-law sound
     # with no header (.ulw), from which no rate can be read: a slow wave

@@ -244,7 +244,7 @@ bool startsLateFile(const QString &path)
 
 bool isMatroskaFileName(const QString &path)
 {
-    static const char *const kSuffixes[] = {"mkv", "mk3d", "mka", "webm", "weba"};
+    static const char *const kSuffixes[] = {"mkv", "mk3d", "mka", "webm", "weba", "webmv", "webma"};
     const QString suffix = QFileInfo(path).suffix().toLower();
     for (const char *s : kSuffixes) {
         if (suffix == QLatin1String(s))

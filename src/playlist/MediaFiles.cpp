@@ -106,6 +106,14 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // MPC-BE (.sfd: Sofdec, MPEG-1 with CRI's ADX sound, games' film
         // scenes)
         "rmd", "div", "m4e", "hdv", "263", "sfd",
+        // HD DVD's program streams and WebM under the names MKVToolNix's
+        // mkvmerge takes them by (.evob, .webmv), Annodex's own
+        // files (.anx: Ogg with a Skeleton and a CMML text stream, as
+        // freedesktop.org's MIME database names them); and a format of its
+        // own: SigmaTel's Motion Video (.smv: cheap MP3 and video players'
+        // films, JPEG pictures after a WAV of IMA ADPCM). .anx and .smv are
+        // other programs' names too (sharedExtensions()).
+        "evob", "webmv", "anx", "smv",
         // Motion JPEG, MPEG program streams and MPEG-1 under the names other
         // players and lists give them: MPlayerX (.mjp: raw Motion JPEG;
         // .mpg2), Apple's macOS (.m75: its public.mpeg type); and the Bitmap
@@ -230,6 +238,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Media Player's for a DTS CD's tracks as WAV (.dtswav: DTS in a
         // WAV's 16-bit samples)
         "rmj", "nsa", "fla", "aacp", "dtswav",
+        // Dolby Digital Plus, Dolby TrueHD, DTS-HD and WebM sound under the
+        // names MKVToolNix's mkvmerge takes them by (.eb3; .truehd,
+        // .true-hd; .dts-hd; .webma)
+        "eb3", "truehd", "true-hd", "dts-hd", "webma",
         // MP3, Sun audio and S/PDIF streams under the names other players and
         // lists give them: IINA (.mpg3), Apple's macOS (.ulw: its
         // public.ulaw-audio type), FFmpeg (.spdif: IEC 61937, its muxer's
@@ -324,10 +336,12 @@ QString baseName(const QString &path);
 // (Windows Media Photo's pictures, now JPEG XR), .fxm (Fuxoft's ZX
 // Spectrum AY music, which neither engine reads), .rmd (R Markdown's
 // notebooks), .nsa (NScripter's and ONScripter's game archives), .fla
-// (Adobe Flash's and Animate's projects), .sfd (FontForge's fonts), .str
-// (a name many programs give files of their own, and PlayStation's films,
-// which no sample here proves) and .ulw (µ-law sound with no header, from
-// which no rate can be read): there a file is media only
+// (Adobe Flash's and Animate's projects), .sfd (FontForge's fonts), .anx
+// (HotDocs' answer files, IBM i2 Analyst's Notebook's charts), .smv
+// (NIST Smokeview's fire simulations, NuSMV's models), .str (a name many
+// programs give files of their own, and PlayStation's films, which no
+// sample here proves) and .ulw (µ-law sound with no header, from which no
+// rate can be read): there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
@@ -339,7 +353,8 @@ const QSet<QString> &sharedExtensions()
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
                                                          "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf",
                                                          "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "str", "ulw"};   // never destroyed, as above
+                                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd",
+                                                         "anx", "smv", "str", "ulw"};   // never destroyed, as above
     return set;
 }
 
@@ -368,14 +383,16 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // states (.fst: a sampler's state can hold its sounds), PostScript (.ps: a
 // print job of pictures passes 16 MB) and Windows Media Photo's pictures
 // (.wmp: a camera's HDR photo can), visual novels' game archives (.nsa:
-// a game's pictures and voices, hundreds of megabytes) and Flash projects
-// (.fla: with their pictures and sounds), µ-law sound with no header
-// (.ulw: half an hour at 8 kHz passes 16 MB) and Dreamcast streams and the
-// many other programs' files named .str (a game's whole soundtrack, a
-// PlayStation film): game sound, Playdate video,
+// a game's pictures and voices, hundreds of megabytes), Flash projects
+// (.fla: with their pictures and sounds), Analyst's Notebook's charts
+// (.anx: an investigation's chart of thousands of people and links),
+// Smokeview's simulations (.smv: a case of many meshes and obstructions),
+// µ-law sound with no header (.ulw: half an hour at 8 kHz passes 16 MB)
+// and Dreamcast streams and the many other programs' files named .str (a
+// game's whole soundtrack, a PlayStation film): game sound, Playdate video,
 // samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker
-// songs, and films and songs saved under other players' names come a few
-// files to a folder too. Not R Markdown's notebooks (.rmd) or FontForge's
+// songs, cheap players' films, and films and songs saved under other
+// players' names come a few files to a folder too. Not R Markdown's notebooks (.rmd) or FontForge's
 // fonts (.sfd), which are text and small.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
@@ -385,7 +402,8 @@ bool lookedInsideAtAnySize(const QString &suffix)
            || suffix == QLatin1String("722") || suffix == QLatin1String("iff")
            || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm") || suffix == QLatin1String("fst")
            || suffix == QLatin1String("ps") || suffix == QLatin1String("wmp") || suffix == QLatin1String("nsa")
-           || suffix == QLatin1String("fla") || suffix == QLatin1String("ulw") || suffix == QLatin1String("str");
+           || suffix == QLatin1String("fla") || suffix == QLatin1String("anx") || suffix == QLatin1String("smv")
+           || suffix == QLatin1String("ulw") || suffix == QLatin1String("str");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

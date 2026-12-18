@@ -80,8 +80,10 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// Spectrum AY music (.fxm); RealMedia and R Markdown's notebooks (.rmd);
 /// Nullsoft Streaming Audio and NScripter's game archives (.nsa); FLAC
 /// and Flash's projects (.fla); Sofdec films and FontForge's fonts (.sfd);
-/// Dreamcast streams and many programs' own files (.str); Sun's audio and
-/// µ-law with no header (.ulw). Such a file is media only if its first bytes say so
+/// Annodex and HotDocs' answer files or IBM i2 Analyst's Notebook's charts
+/// (.anx); SigmaTel's Motion Video and NIST Smokeview's or NuSMV's models
+/// (.smv); Dreamcast streams and many programs' own files (.str); Sun's
+/// audio and µ-law with no header (.ulw). Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
 /// `suffix` is in lower case, without the dot.
@@ -111,9 +113,10 @@ bool isProvedByItsHead(const QString &suffix);
 /// object's GUID (.lsf, .wmp), and a pack header's start code with MPEG-1's
 /// or MPEG-2's marker bits after it (.ps, .sfd), and "FLV", a version from 0 to
 /// 4 and a data offset past its header (.fxm), ".RMF" or ".RMP" and two
-/// zeros, or ".ra" FD (.rmd), "NSVf" or "NSVs" (.nsa), and "fLaC" or an
-/// ID3v2 tag of version 2 to 4 (.fla), "Sega Stream" at byte 213 (.str),
-/// and ".snd" (.ulw). True for any head under another
+/// zeros, or ".ra" FD (.rmd), "NSVf" or "NSVs" (.nsa), "fLaC" or an
+/// ID3v2 tag of version 2 to 4 (.fla), an Ogg page's "OggS", version 0 and
+/// flags of 7 or less (.anx), "RIFF" with "WAVE" at byte 8 (.smv), "Sega
+/// Stream" at byte 213 (.str), and ".snd" (.ulw). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 

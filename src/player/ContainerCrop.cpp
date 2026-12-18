@@ -558,7 +558,7 @@ bool Crop::isValid() const
 
 bool mayHaveCrop(const QString &path)
 {
-    static const char *const kSuffixes[] = {"mp4", "m4v", "mov", "qt", "3gp", "3g2", "mkv", "mk3d", "webm"};
+    static const char *const kSuffixes[] = {"mp4", "m4v", "mov", "qt", "3gp", "3g2", "mkv", "mk3d", "webm", "webmv"};
     const QString suffix = QFileInfo(path).suffix().toLower();
     for (const char *s : kSuffixes) {
         if (suffix == QLatin1String(s))
