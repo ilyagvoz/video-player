@@ -601,6 +601,13 @@ private:
     /// (and held there, as at an end). Looked at again as it grows, its
     /// length is the file's (tsjoin::lengthOfFile()).
     void lookForTsGrowth();
+    /// An MPEG-TS file with HEVC video (applyFileFormat()): FFmpeg finds
+    /// no keyframe in it to start a seek from, and Ubuntu's HEVC decoder
+    /// (FFmpeg 6.1) shows the pictures before the next one as grey blocks
+    /// (tsjoin::keyframeGap()). Its keyframes are looked for on a thread,
+    /// and exact seeks then start further back than the longest gap
+    /// between them (hr-seek-demuxer-offset, kKeyframeGapMargin more).
+    void lookForKeyframeGap();
     /// The same for an MP3 or AVI found cut short (countFramesIfNeeded()):
     /// counted again once its size reaches the bytes its header states.
     void lookForSoundGrowth();
@@ -1031,6 +1038,7 @@ private:
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
+    bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
     bool m_pictureOff = false;       // setVideoOn(false): files play as sound alone

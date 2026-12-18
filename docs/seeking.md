@@ -148,6 +148,32 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   earlier (mpv's `hr-seek-demuxer-offset`: the lateness plus 1 s, doubling,
   at most 60 s, for that file only). From then on that file's seeks land on
   the first try.
+- **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
+  output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
+  whatever picture its search finds, in any FFmpeg (8.0 and its newest code
+  too). FFmpeg 6.1's HEVC decoder (Ubuntu 24.04's) makes up the pictures
+  that one refers to as flat grey, and shows everything up to the next
+  random-access picture broken: an exact seek into the middle of a gap
+  showed grey blocks (88-97 % of the picture, measured with open and closed
+  GOPs, random-access pictures 0.5, 1, 2 and 5 s apart, and interlaced
+  video), held there while paused. FFmpeg 8 (the Windows and Mac builds')
+  shows none of them, so the seek landed late, at that picture, and the
+  rule above sought again, up to three times. As such a file opens, the
+  player reads its first random-access pictures (by its programme tables
+  and each picture's first slice: `tsjoin::keyframeGap()`, at most 5
+  pictures or 64 MB, on a thread of its own) and starts exact seeks 1 s
+  further back than the longest gap between them, so the decoder passes
+  one before the target: the picture is the film's, the same as a decode
+  from the file's start shows there, on the first try
+  (`exactSeekInHevcTransportStreamShowsTheFilm`). The price is decoding
+  from further back: an exact 5 s skip in a 1080p file with 5 s between
+  random-access pictures took 0.6-0.8 s, where the same video in Matroska
+  (which has an index) took 0.4-0.6 s, on a busy 4-core Linux box with
+  FFmpeg 6.1; with 1 s between them, as in broadcasts, 0.26-0.34 s.
+  Keyframe seeks (the pictures shown while the bar is dragged or a key
+  tapped fast) take no offset, and with FFmpeg 6.1 may still show grey;
+  the exact seek after them shows the film. A seek made before the look
+  has answered (it reads a few MB) goes as before.
 - **MPEG-TS joined byte-wise from pieces whose clocks start again** (a
   stream download stitched together after an ad break or a restart; `cat
   a.ts b.ts`): FFmpeg reads a TS file's length from the times at its head

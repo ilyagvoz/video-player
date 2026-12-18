@@ -336,6 +336,13 @@ constexpr qint64 kReadingStillMs = 2000;
 constexpr qint64 kReachHopWaitMs = 2000;
 constexpr double kHoldsAllItMay = 0.9;
 
+// In an MPEG-TS file with HEVC video, exact seeks start this much further
+// back than the longest gap between its keyframes (lookForKeyframeGap()):
+// FFmpeg's search lands on a picture by when it is decoded, which comes
+// before when it is shown (B-frames), and up to a picture after the time
+// asked.
+constexpr double kKeyframeGapMargin = 1.0;
+
 // An exact seek that shows a picture more than this after its target landed
 // on a later keyframe: the demuxer (MPEG-TS, MPEG-PS) can't find the one
 // before the target. Seeks then start this much earlier (mpv's
@@ -2240,6 +2247,9 @@ void MpvPlayer::applyFileFormat(const QString &format)
     }
     updateSeeking();
     countFramesIfNeeded(format);
+    // (mpv answers in the order asked: the tracks came first.)
+    if (format == QLatin1String("mpegts") && m_hevcVideo)
+        lookForKeyframeGap();
     // A seek that waited for it (seekTo()) goes now, as asked: cut to the
     // length only if that is one to cut to.
     if (!std::exchange(m_seekWaitsForFormat, false) || !m_seekPending)
@@ -2697,6 +2707,49 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
         qInfo("mpv: the file has grown: what is there lasts %.1f s", *seconds);
         setDurationOverride(*seconds);
     }
+}
+
+void MpvPlayer::lookForKeyframeGap()
+{
+    // HEVC in MPEG-TS: FFmpeg's TS reader keeps no list of keyframes, and
+    // lands a seek on whatever picture is at the place its search finds.
+    // FFmpeg 6.1's HEVC decoder (Ubuntu 24.04's) makes up the pictures that
+    // one refers to as flat grey, and shows every picture up to the next
+    // random-access one broken: an exact seek in the middle of a 5 s gap
+    // showed grey blocks where the film was, paused there until it was
+    // played on to that picture. FFmpeg 8 (the Windows and Mac builds') shows
+    // none of them, and the seek lands late, at that picture, so it was
+    // made again from further back (kLateSeek), up to three times. Started
+    // further back than the longest gap, the decoder passes a random-access
+    // picture before the target, and from there it shows the film as it
+    // is, at once, with either FFmpeg (tst_player
+    // exactSeekInHevcTransportStreamShowsTheFilm). Keyframe seeks, which
+    // take no offset, may still show grey pictures with FFmpeg 6.1 (while
+    // the seek bar is dragged); the exact seek after them shows the film.
+    if (m_currentFile.contains(QLatin1String("://")))
+        return;
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    disklooks::start(disklooks::kKeyframesName, [self, box, path = m_currentFile, generation = m_fileGeneration,
+                                                 live = m_liveGeneration] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const std::optional<double> gap
+            = tsjoin::keyframeGapOfFile(path, [&] { return live->load() == generation; });
+        QMetaObject::invokeMethod(box, [self, generation, gap] {
+            if (!self || self->m_fileGeneration != generation || !gap)
+                return;
+            const double offset = std::min(kMaxDemuxerOffset, *gap + kKeyframeGapMargin);
+            if (offset <= self->m_demuxerOffset)
+                return;
+            self->m_demuxerOffset = offset;
+            mpv_set_property(self->m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &self->m_demuxerOffset);
+            qInfo("mpv: HEVC in MPEG-TS with keyframes up to %.1f s apart: exact seeks start %.1f s earlier", *gap,
+                  offset);
+        });
+    });
 }
 
 void MpvPlayer::lookForTsGrowth()
@@ -4507,8 +4560,16 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
-            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data)
-                m_audioOnlyCodec = audioOnlyCodec(nodeToVariant(static_cast<mpv_node *>(prop->data)).toList());
+            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data) {
+                const QVariantList tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
+                m_audioOnlyCodec = audioOnlyCodec(tracks);
+                m_hevcVideo = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
+                    const QVariantMap track = t.toMap();
+                    return track.value(QStringLiteral("type")).toString() == QLatin1String("video")
+                           && track.value(QStringLiteral("selected")).toBool()
+                           && track.value(QStringLiteral("codec")).toString() == QLatin1String("hevc");
+                });
+            }
             updateSeeking();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
@@ -4627,6 +4688,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_formatAsked = false;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
+        m_hevcVideo = false;
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;

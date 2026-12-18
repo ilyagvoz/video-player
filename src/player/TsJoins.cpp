@@ -549,6 +549,76 @@ int programsIn(const QByteArray &head, int size, qint64 first)
     return 0;
 }
 
+// Where the table section that starts in the TS packet `p` (a packet of a
+// table's PID) begins, after its pointer field: -1 if none starts there,
+// or the packet is scrambled or damaged.
+int sectionStart(const uchar *p)
+{
+    const int control = (p[3] >> 4) & 3;
+    if (!(p[1] & 0x40) || !(control & 1) || (p[3] & 0xC0))
+        return -1;
+    int payload = 4;
+    if (control & 2)
+        payload = 5 + p[4];
+    if (payload >= kTsPacket)
+        return -1;
+    const int section = payload + 1 + p[payload];
+    return section + 3 <= kTsPacket ? section : -1;
+}
+
+// The PID of the first HEVC video stream (stream type 0x24) of the first
+// programme of the file whose first bytes are `head` (packets of `size`
+// from `first`): its programme table (PAT) names the programme's map
+// (PMT), whose list of streams names it. -1 if the map that comes first
+// lists none, or no table is there. (A table longer than one packet, as no
+// TV programme's is, is read as far as its first packet goes.)
+int hevcPidIn(const QByteArray &head, int size, qint64 first)
+{
+    const int sync = syncOffset(size);
+    const auto *b = reinterpret_cast<const uchar *>(head.constData());
+    const auto pidOf = [](const uchar *p) { return (p[1] & 0x1F) << 8 | p[2]; };
+    int mapPid = -1;
+    for (qint64 at = first; mapPid < 0 && at + size <= head.size(); at += size) {
+        const uchar *p = b + at + sync;
+        if (p[0] != kSync || pidOf(p) != 0)
+            continue;
+        const int s = sectionStart(p);
+        if (s < 0 || s + 8 > kTsPacket || p[s] != 0x00)
+            continue;
+        const int length = (p[s + 1] & 0x0F) << 8 | p[s + 2];
+        const int stop = std::min(kTsPacket, s + 3 + length - 4);
+        // The programmes, 4 bytes each (programme 0 is the network's).
+        for (int e = s + 8; e + 4 <= stop; e += 4) {
+            if ((p[e] << 8 | p[e + 1]) != 0) {
+                mapPid = (p[e + 2] & 0x1F) << 8 | p[e + 3];
+                break;
+            }
+        }
+    }
+    if (mapPid < 0)
+        return -1;
+    for (qint64 at = first; at + size <= head.size(); at += size) {
+        const uchar *p = b + at + sync;
+        if (p[0] != kSync || pidOf(p) != mapPid)
+            continue;
+        const int s = sectionStart(p);
+        if (s < 0 || s + 12 > kTsPacket || p[s] != 0x02)
+            continue;
+        const int length = (p[s + 1] & 0x0F) << 8 | p[s + 2];
+        const int stop = std::min(kTsPacket, s + 3 + length - 4);
+        // After the programme's own descriptors, each stream: its type,
+        // its PID and its descriptors.
+        const int info = (p[s + 10] & 0x0F) << 8 | p[s + 11];
+        for (int e = s + 12 + info; e + 5 <= stop;) {
+            if (p[e] == 0x24)
+                return (p[e + 1] & 0x1F) << 8 | p[e + 2];
+            e += 5 + ((p[e + 3] & 0x0F) << 8 | p[e + 4]);
+        }
+        return -1;
+    }
+    return -1;
+}
+
 // The packet size of the file whose first bytes are `head`, and where its
 // first packet starts: the earliest place where eight packets of one of
 // the sizes line up.
@@ -933,6 +1003,96 @@ std::optional<double> lengthOfFile(const QString &path, qint64 *start, const std
     if (!read || latest < 0)
         return std::nullopt;
     return double(latest) / 90000.0;
+}
+
+std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &goOn)
+{
+    const qint64 start = file.pos();
+    const auto done = [&](std::optional<double> gap) {
+        file.seek(start);
+        return gap;
+    };
+    const qint64 size = file.size();
+    if (file.isSequential() || size <= 0 || !file.seek(0))
+        return done(std::nullopt);
+    if (goOn && !goOn())
+        return done(std::nullopt);
+    const QByteArray head = file.read(std::min<qint64>(size, 256 * 1024));
+    const auto [packet, first] = packetsOf(head);
+    if (packet == 0 || first < 0)
+        return done(std::nullopt);
+    const int pid = hevcPidIn(head, packet, first);
+    if (pid < 0)
+        return done(std::nullopt);
+
+    // The time of each random-access picture, in the order they come. A
+    // picture is known by its first slice (a NAL unit of type 0-31; before
+    // it come the access unit delimiter, the parameter sets and SEI), which
+    // may lie in a later TS packet than its PES header, and a start code
+    // (00 00 01) across two packets.
+    std::vector<qint64> keys;
+    qint64 time = -1;        // the PTS of the picture being read; -1: none
+    bool open = false;       // its first slice is still to come
+    quint32 recent = ~0u;    // its last bytes read, for start codes
+    bool nalHeader = false;  // the next byte is a NAL unit's header
+    forEachPacket(file, packet, first, first + kKeyframeLookBytes, 1024 * 1024, goOn,
+                  [&](qint64, const uchar *p) {
+                      const int control = (p[3] >> 4) & 3;
+                      if (((p[1] & 0x1F) << 8 | p[2]) != pid || (p[3] & 0xC0) || !(control & 1))
+                          return true;
+                      int at = control & 2 ? 5 + p[4] : 4;
+                      if (p[1] & 0x40) {
+                          // A PES packet starts: a picture, after its header.
+                          open = false;
+                          if (at + 9 > kTsPacket || p[at] != 0 || p[at + 1] != 0 || p[at + 2] != 1
+                              || (p[at + 6] & 0xC0) != 0x80)
+                              return true;
+                          const Stamps s = stampsOf(p);
+                          time = s.pts >= 0 ? readTime(p + s.pts) : -1;
+                          at += 9 + p[at + 8];
+                          open = true;
+                          recent = ~0u;
+                          nalHeader = false;
+                      }
+                      for (; open && at < kTsPacket; ++at) {
+                          const uchar c = p[at];
+                          if (nalHeader) {
+                              nalHeader = false;
+                              const int type = (c >> 1) & 0x3F;
+                              if (type < 32) {
+                                  open = false;
+                                  // 16-23: BLA, IDR, CRA, and the reserved IRAP types.
+                                  if (type >= 16 && type <= 23 && time >= 0) {
+                                      keys.push_back(time);
+                                      return keys.size() < size_t(kKeyframesLooked);
+                                  }
+                              }
+                          }
+                          recent = recent << 8 | c;
+                          if ((recent & 0xFFFFFF) == 0x000001)
+                              nalHeader = true;
+                      }
+                      return true;
+                  });
+    qint64 longest = 0;
+    for (size_t i = 1; i < keys.size(); ++i) {
+        const qint64 d = signedTicks(keys[i] - keys[i - 1]);
+        if (d > 0 && d <= kForwardJump)
+            longest = std::max(longest, d);
+    }
+    if (longest <= 0)
+        return done(std::nullopt);
+    return done(double(longest) / 90000.0);
+}
+
+std::optional<double> keyframeGapOfFile(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    QFile file;
+    if (!localstreams::openToRead(file, path))
+        return std::nullopt;
+    return keyframeGap(file, goOn);
 }
 
 void setMostLookMsForTest(qint64 ms)
