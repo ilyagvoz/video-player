@@ -9765,6 +9765,111 @@ private slots:
         QVERIFY2(furthest > length / 4, qPrintable(QStringLiteral("played to %1 s of %2").arg(furthest).arg(length)));
     }
 
+    // µ-law in a file with a header of its own, named .ulw (Apple's name
+    // for µ-law sound): FFmpeg finds the file by its header and reads its
+    // rate and channels from it, so the app leaves FFmpeg's guess alone.
+    // Read as headerless µ-law at 8 kHz, one channel, a 16 kHz stereo WAV
+    // played four times as long, a 22.05 kHz AIFF-C 2.76 times.
+    void ulawWithAHeaderNamedUlwKeepsItsRate_data()
+    {
+        QTest::addColumn<QString>("container");
+        QTest::addColumn<int>("rate");
+        QTest::addColumn<int>("channels");
+        QTest::newRow("WAV, 16 kHz stereo") << QStringLiteral("wav") << 16000 << 2;
+        QTest::newRow("AIFF-C, 22.05 kHz mono") << QStringLiteral("aiff") << 22050 << 1;
+        QTest::newRow("Core Audio, 16 kHz mono") << QStringLiteral("caf") << 16000 << 1;
+    }
+
+    void ulawWithAHeaderNamedUlwKeepsItsRate()
+    {
+        QFETCH(QString, container);
+        QFETCH(int, rate);
+        QFETCH(int, channels);
+        // 1 s of a 440 Hz tone, G.711 µ-law, the same in each channel
+        const auto mulaw = [](int v) {
+            const int sign = v < 0 ? 0x80 : 0;
+            v = std::min(std::abs(v), 32635) + 0x84;
+            int exponent = 7;
+            for (int mask = 0x4000; exponent > 0 && !(v & mask); mask >>= 1)
+                --exponent;
+            return char(~(sign | exponent << 4 | ((v >> (exponent + 3)) & 0x0f)));
+        };
+        QByteArray sound;
+        for (int i = 0; i < rate; ++i) {
+            const char c = mulaw(int(8000 * std::sin(2 * 3.14159265358979 * 440 * i / rate)));
+            for (int ch = 0; ch < channels; ++ch)
+                sound += c;
+        }
+        const auto le = [](quint64 v, int bytes) {
+            QByteArray b;
+            for (int i = 0; i < bytes; ++i)
+                b += char(v >> (8 * i));
+            return b;
+        };
+        const auto be = [](quint64 v, int bytes) {
+            QByteArray b;
+            for (int i = bytes - 1; i >= 0; --i)
+                b += char(v >> (8 * i));
+            return b;
+        };
+        QByteArray bytes;
+        if (container == QLatin1String("wav")) {
+            // WAVE_FORMAT_MULAW (7), 8 bits a sample
+            const QByteArray fmt = le(7, 2) + le(channels, 2) + le(rate, 4) + le(rate * channels, 4) + le(channels, 2)
+                                   + le(8, 2) + le(0, 2);
+            const QByteArray body = "WAVE" + QByteArray("fmt ") + le(fmt.size(), 4) + fmt + "data"
+                                    + le(sound.size(), 4) + sound;
+            bytes = "RIFF" + le(body.size(), 4) + body;
+        } else if (container == QLatin1String("aiff")) {
+            // AIFF-C, compression "ulaw"; the rate as an 80-bit extended
+            int top = 0;
+            while ((quint64(rate) >> (top + 1)) != 0)
+                ++top;
+            const QByteArray extended = be(16383 + top, 2) + be(quint64(rate) << (63 - top), 8);
+            QByteArray name("\x06\xb5-law 2:1", 8);   // a Pascal string ("µ-law 2:1" in Mac Roman), of even length
+            const QByteArray comm = be(channels, 2) + be(rate, 4) + be(16, 2) + extended + "ulaw" + name;
+            const QByteArray ssnd = be(0, 4) + be(0, 4) + sound;
+            const QByteArray body = "AIFC" + QByteArray("FVER") + be(4, 4) + be(0xA2805140, 4) + "COMM"
+                                    + be(comm.size(), 4) + comm + "SSND" + be(ssnd.size(), 4) + ssnd;
+            bytes = "FORM" + be(body.size(), 4) + body;
+        } else {
+            // Core Audio Format: its "desc" chunk, then "data"
+            double r = rate;
+            quint64 bits;
+            std::memcpy(&bits, &r, sizeof bits);
+            const QByteArray desc = be(bits, 8) + "ulaw" + be(0, 4) + be(channels, 4) + be(1, 4) + be(channels, 4)
+                                    + be(8, 4);
+            bytes = "caff" + be(1, 2) + be(0, 2) + "desc" + be(desc.size(), 8) + desc + "data"
+                    + be(4 + sound.size(), 8) + be(0, 4) + sound;
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("Recording.ulw"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(bytes), bytes.size());
+        }
+        QCOMPARE(localstreams::weaklyFoundFormat(path), QString());
+        QCOMPARE(localstreams::routeFor(path).lavfFormat, QString());
+        QCOMPARE(localstreams::routeFor(path).lavfOptions, QByteArray());
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString().contains(container),
+                                 kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("duration")).toDouble() > 0, kTimeoutMs);
+        const double duration = player.getMpvProperty(QStringLiteral("duration")).toDouble();
+        QVERIFY2(std::abs(duration - 1.0) < 0.05, qPrintable(QString::number(duration)));
+        // (The decoder's output is known only once its first sound is.)
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-params/samplerate")).toInt(), rate,
+                                  kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("audio-params/channel-count")).toInt(), channels);
+    }
+
     // Named so, but not starting as such a file does: FFmpeg's own guess
     // (an AVR named file that is a WAV, a .vdr that is a whole program
     // stream, with its pack headers, which FFmpeg is sure of).
@@ -9795,6 +9900,16 @@ private slots:
         QCOMPARE(localstreams::routeFor(au).lavfOptions, QByteArray());
         QCOMPARE(localstreams::weaklyFoundFormat(write("i.ulw", "\xff\xf0\xe8")), QString());   // too short
         QCOMPARE(localstreams::weaklyFoundFormat(write("j.au", "\xff\xf0\xe8\xf0")), QString());   // another name
+        // µ-law in a WAV, Wave64, AIFF-C, Core Audio or NIST SPHERE file
+        // named .ulw: FFmpeg finds each by its header and reads its rate.
+        int n = 0;
+        for (const char *own : {"RIFF", "RIFX", "RF64", "BW64", "riff", "FORM", "caff", "NIST"}) {
+            const QString path = write(QStringLiteral("own%1.ulw").arg(++n), QByteArray(own, 4) + QByteArray(60, '\xff'));
+            QCOMPARE(localstreams::weaklyFoundFormat(path), QString());
+            QCOMPARE(localstreams::routeFor(path).lavfOptions, QByteArray());
+        }
+        QCOMPARE(localstreams::weaklyFoundFormat(write("k.ulw", QByteArray("RIF", 3) + QByteArray(60, '\xff'))),
+                 QStringLiteral("mulaw"));   // none of those headers
         // SBC and mSBC: a whole frame, then the next one's header or the
         // file's end (sbcFourSubbands(): 18-byte frames; mSBC's are 57).
         const QByteArray sbc = sbcFourSubbands(4);

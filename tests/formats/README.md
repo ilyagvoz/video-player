@@ -1621,13 +1621,17 @@ call recorded as raw µ-law, an ambisonic field recording and a camera's
 Motion JPEG pass 16 MB. Picked by hand, such a file is still tried, and a
 .ulw with no header plays as µ-law at 8 kHz, one channel, as telephones
 and old Macs record it (FFmpeg can't find it by itself:
-`localstreams::weaklyFoundFormat()`); the second .ulw sample is one.
+`localstreams::weaklyFoundFormat()`); the second .ulw sample is one. A
+.ulw that starts with a header FFmpeg reads a rate from (Sun's audio, a
+WAV, Wave64, AIFF-C, Core Audio or NIST SPHERE file holding µ-law) keeps
+FFmpeg's own reader, and so its rate and channels.
 `tst_playlist` (`twentyFirstGroupIsListedAndProvedByItsHead`) and
 `app_others_files_folder`, whose folder now holds two string tables, a
 headerless µ-law file and seven other programs' .amb, .mjp and .xmd
 files, test it. `tst_player` (`rawMotionJpegPlaysEveryPicture`) plays raw
-Motion JPEG named .mjp, and (`weaklyFoundFormatsPlay`) a .ulw with no
-header at its 8 kHz length.
+Motion JPEG named .mjp, (`weaklyFoundFormatsPlay`) a .ulw with no
+header at its 8 kHz length, and (`ulawWithAHeaderNamedUlwKeepsItsRate`)
+µ-law WAV, AIFF-C and Core Audio files named .ulw at their own rates.
 
 Not taken: .rl2 (RL2 films: FFmpeg states no length and estimates one
 from the sound's bitrate alone, so mpv showed 18 s for a 1 s film and

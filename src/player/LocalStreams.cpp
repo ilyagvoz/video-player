@@ -771,8 +771,21 @@ QString weaklyFoundFormat(const QString &path)
         return {};
     if (kind == WeakSuffix::Avr)
         return head == "2BIT" ? QStringLiteral("avr") : QString();
-    if (kind == WeakSuffix::Ulw)
-        return head == ".snd" ? QString() : QStringLiteral("mulaw");
+    if (kind == WeakSuffix::Ulw) {
+        // µ-law in a file with a header of its own, whose rate and channels
+        // FFmpeg reads from it: Sun's audio (".snd", au.c), WAV ("RIFF",
+        // "RIFX", "RF64" or "BW64", wavdec.c), Sony's Wave64 ("riff",
+        // w64.c), AIFF-C ("FORM", aiffdec.c), Apple's Core Audio Format
+        // ("caff", cafdec.c) and NIST SPHERE ("NIST", nistspheredec.c).
+        // Read as raw µ-law at 8 kHz, a 16 kHz stereo WAV played four times
+        // as long, its header a click.
+        static const char *const kOwnHeaders[] = {".snd", "RIFF", "RIFX", "RF64", "BW64", "riff", "FORM", "caff", "NIST"};
+        for (const char *own : kOwnHeaders) {
+            if (head == QByteArray(own, 4))
+                return {};
+        }
+        return QStringLiteral("mulaw");
+    }
     const quint8 id = quint8(head[3]);
     const bool packet = head.startsWith(QByteArray("\x00\x00\x01", 3))
                         && ((id >= 0xe0 && id <= 0xef) || (id >= 0xc0 && id <= 0xdf) || id == 0xbd);

@@ -241,12 +241,15 @@ bool isRawMotionJpeg(const QString &path);
 ///     E0-EF, C0-DF or BD): a Linux VDR recording, MPEG-2 packets one after
 ///     another with none of a program stream's pack headers, FFmpeg's
 ///     "mpeg" (its program stream reader, which reads them);
-///   - .ulw not starting ".snd" (Sun's audio, which FFmpeg is sure of):
-///     µ-law with no header, as Apple's and telephone systems' .ulw sound
-///     is, which FFmpeg can't find at all, its "mulaw", read at 8 kHz,
-///     one channel (Route::lavfOptions). Any bytes play so: a folder lists
-///     such a file only where ".snd" starts it (media::headProvesMedia()),
-///     so only one picked by hand, or opened with the app, is read so;
+///   - .ulw starting with none of the headers that FFmpeg finds and reads
+///     a rate from (".snd": Sun's audio; "RIFF", "RIFX", "RF64", "BW64":
+///     WAV; "riff": Wave64; "FORM": AIFF-C; "caff": Core Audio; "NIST":
+///     NIST SPHERE): µ-law with no header, as Apple's and telephone
+///     systems' .ulw sound is, which FFmpeg can't find at all, its
+///     "mulaw", read at 8 kHz, one channel (Route::lavfOptions). Any bytes
+///     play so: a folder lists a .ulw only where ".snd" starts it
+///     (media::headProvesMedia()), so only one picked by hand, or opened
+///     with the app, is read so;
 ///   - .sbc and .msbc, starting with a whole SBC or mSBC frame (9C, or
 ///     AD 00 00) and the next frame's header, or the file's end: Bluetooth
 ///     sound as captured, FFmpeg's "sbc". FFmpeg finds that reader by the
