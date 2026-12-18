@@ -197,6 +197,12 @@ ENGINES_CANT_PLAY = {}
 # streams (.spdif), ambisonic B-format WAV (.amb), Dreamcast streams (.str)
 # and Konami's XMD (.xmd), played to the end, with Right and Left landing
 # on 30 s copies, under Wine and by Ubuntu 26.04's libmpv.
+# The twenty-second group, on 18 December 2026: DVD-flavoured MPEG-2
+# program streams (.dvd), Silicon Graphics' movies (.mv, .movie),
+# Simbiosis Interactive's IMAX films (.imx), Youku's downloads (.kux),
+# Konami's MTAF (.mtaf), Computerized Speech Lab's speech files (.nsp)
+# and Ensoniq PARIS under its other name (.paf), played to the end, with Right and Left
+# landing on 30 s copies, under Wine and by Ubuntu 26.04's libmpv.
 # Karaoke discs' CD+G pictures (.cdg), on 18 December 2026: the sample alone
 # (silent) played to the end under Wine and by Ubuntu 26.04's libmpv (the
 # format check), and a track's pictures with its MP3 beside them as their
@@ -228,6 +234,7 @@ PLAYED_ON_BOTH = set("""
     rmd div m4e hdv 263 sfd rmj nsa fla aacp dtswav
     evob webmv anx smv eb3 truehd true-hd dts-hd webma
     mjp mpg2 m75 jv mpg3 ulw spdif amb str xmd
+    dvd mv movie imx kux mtaf nsp paf
     cdg
     flic
 """.split())
