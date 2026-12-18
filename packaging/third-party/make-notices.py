@@ -47,7 +47,7 @@ MAC_VERSION_VARS = {
     "mpv": ["MPV_VER", "MPV_COMMIT"], "ffmpeg": ["FFMPEG_VER"], "dav1d": ["DAV1D_VER"],
     "libplacebo": ["LIBPLACEBO_VER", "LIBPLACEBO_COMMIT"], "libass": ["LIBASS_VER"],
     "harfbuzz": ["HARFBUZZ_VER"], "freetype": ["FREETYPE_VER"], "fribidi": ["FRIBIDI_VER"],
-    "libopenmpt": ["LIBOPENMPT_VER"],
+    "libopenmpt": ["LIBOPENMPT_VER"], "libogg": ["LIBOGG_VER"], "libvorbis": ["LIBVORBIS_VER"],
 }
 
 COMMON = {
@@ -96,7 +96,8 @@ GPL parts (LGPL 2.1 or later).
 Each part of the video engine is built from the exact source release or
 git commit named below, checked by its SHA-256 checksum or git commit, by
 the script packaging/macos/build-libmpv.sh of Video Player's own source
-code. One change is made to FFmpeg, described under FFmpeg below.
+code. Changes are made to FFmpeg and to libvorbis's configure script,
+described under each below.
 
 The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
 License, version 3. Qt's libraries are included unmodified, as separate
