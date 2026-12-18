@@ -207,6 +207,17 @@ std::optional<double> countAv1Obu(const QString &path, const std::function<bool(
 /// rest, asking `goOn` at each. Nothing if it isn't FLIC as FFmpeg reads it.
 std::optional<double> countFlic(const QString &path, const std::function<bool()> &goOn = {});
 
+/// The length of a raw Dolby TrueHD or MLP stream (.thd, .truehd, .mlp:
+/// FFmpeg's "truehd" and "mlp"), as FFmpeg times it: its access units from
+/// the first major sync on, each 40 samples at the stream's base rate
+/// (1/1200 s in the 48 kHz family, 1/1102.5 s in the 44.1 kHz one), less
+/// those FFmpeg's parser drops (a major sync whose CRC fails, a unit whose
+/// parity fails or that the file's end cuts off, and those up to the next
+/// major sync after a drop). Reads the first bytes of each unit (a few
+/// hundred bytes to a few KB apart: about the whole file), asking `goOn`
+/// at each. Nothing if it holds no major sync FFmpeg reads.
+std::optional<double> countTrueHd(const QString &path, const std::function<bool()> &goOn = {});
+
 /// The length of a TiVo recording (.ty, FFmpeg's "ty"), as mpv shows it:
 /// from its first picture's time to its last's, and that picture's own
 /// time (its frame rate from the first sequence header). Reads the record
@@ -216,11 +227,12 @@ std::optional<double> countFlic(const QString &path, const std::function<bool()>
 std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn = {});
 
 /// The count above that fits mpv's file-format for the file: "mpegvideo"
-/// (countMpegVideo()), "m4v", "h261", "h263", "obu", "flic" (countFlic())
-/// or "ty" (countTiVo()). Nothing for others. `perPicture`, where given:
+/// (countMpegVideo()), "m4v", "h261", "h263", "obu", "flic" (countFlic()),
+/// "ty" (countTiVo()), or "truehd" and "mlp" (countTrueHd()). Nothing for
+/// others. `perPicture`, where given:
 /// how long each of the last pictures lasts in the count (H.263's after its
 /// first ones at 25 a second, MPEG-4 Part 2's last frame, MPEG-1/2's on
-/// average), or 0 where that isn't known (AV1, FLIC, TiVo). With
+/// average), or 0 where that isn't known (AV1, FLIC, TiVo, TrueHD). With
 /// countRawPictureStarts(), the length of what a recording still being
 /// written got since its count.
 std::optional<double> countRawVideo(const QString &format, const QString &path,
@@ -240,9 +252,10 @@ std::optional<qint64> countRawPictureStarts(const QString &format, const QString
 /// True for FFmpeg's raw video streams (mpv's file-format) that state no
 /// length and have no times of their own, but that FFmpeg seeks in by
 /// timing their pictures as it reads them: MPEG-4 Part 2 ("m4v"), H.261,
-/// H.263 and AV1 as OBUs ("obu"); and FLIC ("flic"), whose reader numbers
+/// H.263 and AV1 as OBUs ("obu"); FLIC ("flic"), whose reader numbers
 /// its pictures as it reads them, and finds a place by reading on from the
-/// first. mpv's length is then how far it has read,
+/// first; and raw Dolby TrueHD and MLP sound ("truehd", "mlp"), timed by
+/// their access units the same way. mpv's length is then how far it has read,
 /// a second or so ahead of playback (mpv 0.37 and 0.41), so a seek cut to
 /// it fell short: the player counts their length as FFmpeg times them
 /// (countRawVideo()), estimating it from the bitrate meanwhile (MpvPlayer).
@@ -254,8 +267,8 @@ bool rawWithNoLength(const QString &format);
 /// True for the sound and films (mpv's file-format) that FFmpeg states no
 /// length for and reads with no index, so that mpv's length is how far it
 /// has read, as in rawWithNoLength()'s streams, but that aren't counted:
-/// raw TrueHD, MLP, aptX, SBC and LOAS; MSF, MUSX, MTV, LVF and PVA (the
-/// list in MediaLength.cpp); not FLIC or TiVo, which are counted. The
+/// raw aptX, SBC and LOAS; MSF, MUSX, MTV, LVF and PVA (the list in
+/// MediaLength.cpp); not FLIC, TiVo, TrueHD or MLP, which are counted. The
 /// player estimates their length from the bitrate, and a seek isn't cut to
 /// it (MpvPlayer).
 bool lengthIsHowFarRead(const QString &format);
