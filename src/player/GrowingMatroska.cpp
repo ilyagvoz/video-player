@@ -28,6 +28,7 @@ namespace {
 
 constexpr char kProtocol[] = "vpgrowmkv";
 constexpr char kRawProtocol[] = "vpgrowraw";   // raw video, all of it as it is
+constexpr char kTsProtocol[] = "vpgrowts";     // MPEG-TS, the same, still coming only once seen to grow
 
 using Clock = std::chrono::steady_clock;
 
@@ -124,6 +125,9 @@ struct Stream {
     mpv_handle *owner = nullptr;   // the core it was registered on (wake())
     WholeParts parts;
     bool raw = false;       // raw video (kRawProtocol): all of it may be read, no parts
+    bool ts = false;        // MPEG-TS (kTsProtocol): raw, still coming only once seen to grow
+    QString path;           // ... whose time of writing a look that sees it grow reads
+    QDateTime writtenAt;    // that time, at the last such look
     qint64 pos = 0;         // where mpv reads next
     qint64 shown = 0;       // what mpv may read: the whole parts, or all once it stops growing
     qint64 lastSize = -1;   // the file's size at the last look
@@ -173,6 +177,19 @@ void look(Stream &s)
     if (size > s.lastSize) {
         if (s.lastSize >= 0)
             s.grewAt = Clock::now();
+        // MPEG-TS: when it grew, as its drive says, not when a read first
+        // met what came: the rest of a recording written while mpv read
+        // nothing (paused far from its end) is no recording still coming,
+        // and a skip to its end waited kStillComingMs there. Only a time of
+        // writing that moved on with the size, and isn't in the future
+        // (a share that keeps a file's details a while): else now.
+        if (s.ts && s.lastSize >= 0) {
+            const QDateTime written = QFileInfo(s.path).lastModified();
+            const qint64 msAgo = written.msecsTo(QDateTime::currentDateTimeUtc());
+            if (written.isValid() && written != s.writtenAt && msAgo >= 0)
+                s.grewAt = Clock::now() - std::chrono::milliseconds(std::min<qint64>(msAgo, kWrittenWithinMs));
+            s.writtenAt = written;
+        }
         s.lastSize = size;
     }
     // A file that shrank (written anew?): what was shown stays shown, as
@@ -314,12 +331,15 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
     const QByteArray url(uri);
     const QByteArray prefix = QByteArray(kProtocol) + "://";
     const QByteArray rawPrefix = QByteArray(kRawProtocol) + "://";
-    const bool raw = url.startsWith(rawPrefix);
+    const QByteArray tsPrefix = QByteArray(kTsProtocol) + "://";
+    const bool ts = url.startsWith(tsPrefix);
+    const bool raw = ts || url.startsWith(rawPrefix);
     if (!raw && !url.startsWith(prefix))
         return MPV_ERROR_LOADING_FAILED;
     auto *s = new Stream;
     s->raw = raw;
-    const QString path = QUrl::fromPercentEncoding(url.mid(raw ? rawPrefix.size() : prefix.size()));
+    const QString path = QUrl::fromPercentEncoding(
+        url.mid(ts ? tsPrefix.size() : raw ? rawPrefix.size() : prefix.size()));
     if (!localstreams::openToRead(s->file, path)) {
         delete s;
         return MPV_ERROR_LOADING_FAILED;
@@ -329,6 +349,17 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
     const qint64 msAgo = std::clamp<qint64>(QFileInfo(path).lastModified().msecsTo(QDateTime::currentDateTimeUtc()),
                                             0, kWrittenWithinMs);
     s->grewAt = Clock::now() - std::chrono::milliseconds(msAgo);
+    // MPEG-TS: still coming only once a look has seen it grow. FFmpeg reads
+    // a TS file's last quarter MB as it opens it, for its length, up to its
+    // end: a wait there for more of a file written just now made the first
+    // picture of a recording 2.9 s late (the real app, Linux). mpv's own
+    // reader waits at no end before it has seen the file grow either.
+    if (ts) {
+        s->ts = true;
+        s->path = path;
+        s->writtenAt = QFileInfo(path).lastModified();
+        s->grewAt = Clock::now() - std::chrono::hours(1);
+    }
     look(*s);
     quintptr id = 0;
     {
@@ -485,10 +516,24 @@ bool isRawVideoStillBeingWritten(const QString &path)
     return !std::all_of(head.begin() + 4, head.end(), isLetter);
 }
 
+bool isTsStillBeingWritten(const QString &path)
+{
+    // MPEG-TS has no header to tell a recording from a whole film by: each
+    // packet stands alone. One written to lately goes through the stream.
+    // A time of writing in the future (a camera's clock set wrong) is no
+    // recent one, as for tsjoin::checkFile().
+    const QFileInfo info(path);
+    if (!info.isFile())
+        return false;
+    const qint64 age = info.lastModified().msecsTo(QDateTime::currentDateTimeUtc());
+    return age >= 0 && age < kWrittenWithinMs;
+}
+
 bool registerProtocol(mpv_handle *mpv)
 {
     return mpv_stream_cb_add_ro(mpv, kProtocol, mpv, streamOpen) >= 0
-           && mpv_stream_cb_add_ro(mpv, kRawProtocol, mpv, streamOpen) >= 0;
+           && mpv_stream_cb_add_ro(mpv, kRawProtocol, mpv, streamOpen) >= 0
+           && mpv_stream_cb_add_ro(mpv, kTsProtocol, mpv, streamOpen) >= 0;
 }
 
 QString streamUrl(const QString &path)
@@ -501,10 +546,20 @@ QString rawStreamUrl(const QString &path)
     return QLatin1String(kRawProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
 }
 
+QString tsStreamUrl(const QString &path)
+{
+    return QLatin1String(kTsProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+bool isTsStreamUrl(const QString &url)
+{
+    return url.startsWith(QLatin1String(kTsProtocol) + QLatin1String("://"));
+}
+
 bool isStreamUrl(const QString &url)
 {
     return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"))
-           || url.startsWith(QLatin1String(kRawProtocol) + QLatin1String("://"));
+           || url.startsWith(QLatin1String(kRawProtocol) + QLatin1String("://")) || isTsStreamUrl(url);
 }
 
 void wake(mpv_handle *mpv, bool afterADrop)

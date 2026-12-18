@@ -13686,6 +13686,202 @@ private slots:
                                   qPrintable(QString::number(seeker.position())), kTimeoutMs);
     }
 
+    // A TV or screen recording saved as MPEG-TS that grew while it was
+    // open, then stopped (nothing written for a while): Right past its end
+    // shows its last picture at once, and the bar spans all of it, whether
+    // mpv read what came as it came (paused near the old end) or not
+    // (paused far from it). Before, mpv's own reader, once it had seen the
+    // file grow, waited at its end for more of it ("File is apparently
+    // being appended to"): the skip from far before landed 14 s later, and
+    // short of the end (20 s of 25: FFmpeg's length, from the file as it
+    // opened, grew only as mpv read past it, and a seek went no further);
+    // and from near the old end Right went no further than that (12.7 s of
+    // 25), held there as at an end. In the real app, Right after Right
+    // stopped at 15 s of a 30 s recording. Such a recording is now read
+    // through the app's stream that waits at its end only while the file
+    // still grows (GrowingMatroska.h, tsStreamUrl()), and its length is
+    // looked at as it grows (MpvPlayer::lookForTsGrowth()). Played to its
+    // end, it ends there as soon.
+    void tsSkipToAStoppedRecordingsEndLandsAtOnce_data()
+    {
+        QTest::addColumn<bool>("readOn");   // mpv read what came since as it came
+        QTest::newRow("read as it came") << true;
+        QTest::newRow("paused far from it") << false;
+    }
+
+    void tsSkipToAStoppedRecordingsEndLandsAtOnce()
+    {
+        QFETCH(bool, readOn);
+        // Stopped once nothing has been written for 1.2 s, not the app's
+        // 3 s (growingmkv::kStillComingMs), to spare the wait: what is
+        // tested is that the end is met at once after it. (Over a second:
+        // a stream that took a growth it met only at the skip for one just
+        // now waited that long there.)
+        constexpr int kStillComing = 1200;
+        growingmkv::setStillComingForTests(kStillComing);
+        const auto stillComingBack = qScopeGuard([] { growingmkv::setStillComingForTests(0); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // 12 s of H.264 with B-frames, a keyframe every second, and MP2
+        // sound, as a TV recording.
+        const QByteArray whole = picture("tv_recording_12s.ts");
+        const qsizetype cut = whole.size() / 2 / 188 * 188;
+
+        // Its whole length as mpv says it, from the whole file written long
+        // ago (read as any file is).
+        double wholeSeconds = 0;
+        {
+            const QString old = dir.filePath(QStringLiteral("whole.ts"));
+            QVERIFY(writeFile(old, whole));
+            QFile file(old);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+            file.close();
+            QVERIFY(localstreams::routeFor(old).url.isEmpty());
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            player.pause();
+            player.load(old);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10, kTimeoutMs);
+            wholeSeconds = player.duration();
+        }
+
+        const QString path = dir.filePath(QStringLiteral("recording.ts"));
+        QVERIFY(writeFile(path, whole.left(cut)));
+        QVERIFY(growingmkv::isTsStreamUrl(localstreams::routeFor(path).url));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setHoldAtEnd(true);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 3, kTimeoutMs);
+        const double firstSeconds = player.duration();
+        QVERIFY2(firstSeconds < wholeSeconds - 5, qPrintable(QString::number(firstSeconds)));
+        // Paused a second before the old end, where mpv has read to it, or
+        // half a second in.
+        player.seekTo(readOn ? firstSeconds - 1 : 0.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        // The rest written.
+        {
+            QFile grows(path);
+            QVERIFY(grows.open(QIODevice::Append));
+            QCOMPARE(grows.write(whole.mid(cut)), whole.size() - cut);
+        }
+        QElapsedTimer sinceWritten;
+        sinceWritten.start();
+        // Its length grows to all of it within a look or two (a second each).
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - wholeSeconds) < 0.1,
+                                  qPrintable(QStringLiteral("%1 s of %2 s").arg(player.duration()).arg(wholeSeconds)),
+                                  5000);
+        if (readOn) {
+            // Right into what came: past the old end.
+            player.seekRelative(5, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(player.shownPosition() > firstSeconds + 3,
+                     qPrintable(QStringLiteral("at %1 s, %2 s at first").arg(player.shownPosition()).arg(firstSeconds)));
+            player.seekTo(wholeSeconds - 2, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        }
+        // Stopped: nothing written for longer than a recording's pause
+        // between writes (kStillComing, as above).
+        QTest::qWait(int(std::max<qint64>(0, kStillComing + 300 - sinceWritten.elapsed())));
+
+        // Right past its end (or the bar taken past it, from far before):
+        // to its last picture, shown within a second. (From far before,
+        // where mpv has read none of the end, FFmpeg finds a place by the
+        // file's clock, here after its last keyframe, and mpv took the seek
+        // back to the last frame before the length it knows: 0.8 s before
+        // the last picture, until the seek went again from further back.)
+        QElapsedTimer took;
+        took.start();
+        if (readOn)
+            player.seekRelative(5, true);
+        else
+            player.seekTo(wholeSeconds + 3, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 30000);
+        const qint64 ms = took.elapsed();
+        qInfo("landed after %lld ms, at %.3f s", ms, player.shownPosition());
+        QVERIFY2(ms < 1000, qPrintable(QStringLiteral("landed after %1 ms").arg(ms)));
+        QVERIFY2(std::abs(player.shownPosition() - wholeSeconds) < 0.1,
+                 qPrintable(QStringLiteral("at %1 s of %2 s").arg(player.shownPosition()).arg(wholeSeconds)));
+
+        // Played from half a second before its end: it ends there, as soon.
+        player.setHoldAtEnd(false);
+        player.seekTo(wholeSeconds - 0.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 30000);
+        ended.clear();
+        took.restart();
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 30000);
+        qInfo("ended after %lld ms", took.elapsed());
+        QVERIFY2(took.elapsed() < 1500, qPrintable(QStringLiteral("ended after %1 ms").arg(took.elapsed())));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
+    // A TS recording read through the app's stream (as above) opens at
+    // once, also one written to just now: FFmpeg reads to its end as it
+    // opens it (for its length), and the stream waits for more there only
+    // once it has seen the file grow. A wait there for any file written
+    // within the last 3 s made its first picture 2.9 s late in the real
+    // app. And one that goes on growing as it plays plays on into what came.
+    void tsRecordingOpensAtOnceAndPlaysOnAsItGrows()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray whole = picture("tv_recording_12s.ts");
+        const qsizetype piece = whole.size() / 12 / 188 * 188;   // about a second of it
+        const QString path = dir.filePath(QStringLiteral("recording.ts"));
+        {
+            // Written just now, as it opens.
+            QVERIFY(writeFile(path, whole.left(piece * 5)));
+            QVERIFY(growingmkv::isTsStreamUrl(localstreams::routeFor(path).url));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QElapsedTimer took;
+            took.start();
+            player.pause();
+            player.load(path);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            qInfo("loaded after %lld ms", took.elapsed());
+            QVERIFY2(took.elapsed() < 1500, qPrintable(QStringLiteral("loaded after %1 ms").arg(took.elapsed())));
+        }
+
+        // The recording goes on: a second of it written every 0.25 s, from
+        // before it opens.
+        qsizetype written = piece * 2;
+        QVERIFY(writeFile(path, whole.left(written)));
+        QTimer writer;
+        writer.setInterval(250);
+        connect(&writer, &QTimer::timeout, [&] {
+            QFile grows(path);
+            if (written >= whole.size() || !grows.open(QIODevice::Append))
+                return;
+            const qsizetype n = std::min(piece, whole.size() - written);
+            grows.write(whole.mid(written, n));
+            written += n;
+        });
+        writer.start();
+        QTest::qWait(300);
+        QVERIFY(growingmkv::isTsStreamUrl(localstreams::routeFor(path).url));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 1, kTimeoutMs);
+        const double firstSeconds = player.duration();
+        // Plays on past what was there as it opened, and the bar with it.
+        QTRY_VERIFY2_WITH_TIMEOUT(player.position() > firstSeconds + 3,
+                                  qPrintable(QStringLiteral("at %1 s, %2 s at first").arg(player.position()).arg(firstSeconds)),
+                                  kTimeoutMs);
+        QVERIFY2(player.duration() > firstSeconds + 5, qPrintable(QString::number(player.duration())));
+        player.pause();
+    }
+
     // An MPEG-TS file joined byte-wise from pieces whose clocks start again
     // at each join (a stream download stitched together; here the test
     // data's 2 s at 640x360, then 20 s at 480x360, each piece's times from
@@ -13708,9 +13904,10 @@ private slots:
                 && file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-seconds),
                                     QFileDevice::FileModificationTime);
         };
-        // Just written, it may still be growing (a download): read as it is.
+        // Just written, it may still be growing (a download): read as it
+        // is, through the stream that waits at its end only once it grows.
         QVERIFY(writtenAgo(0));
-        QVERIFY(localstreams::routeFor(joined).url.isEmpty());
+        QCOMPARE(localstreams::routeFor(joined).url, growingmkv::tsStreamUrl(joined));
         QVERIFY(writtenAgo(60));
         QVERIFY(tsjoin::checkFile(joined).needed());
         QCOMPARE(localstreams::routeFor(joined).url, tsjoin::streamUrl(joined));

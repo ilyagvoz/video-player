@@ -62,6 +62,16 @@ struct mpv_stream_cb_info;
 /// tst_player under Wine 9.0: the growing raw video tests, whose skips
 /// waited 17.5 s each through mpv's own reader, pass with no such wait:
 /// 20 rows in 28 s).
+///
+/// MPEG-TS recordings still being written (a TV or screen recording) go
+/// through it the same way ("vpgrowts://", tsStreamUrl()), but their end
+/// waits only once the stream has seen the file grow, and from when it
+/// grew, as its drive dates it: FFmpeg reads to a TS file's end as it
+/// opens it. In the real app a skip to the end of a 30 s recording that
+/// had grown and stopped took 14 s through mpv's own reader; now 20 to
+/// 30 ms (with MpvPlayer::lookForTsGrowth() for its length; tst_player
+/// tsSkipToAStoppedRecordingsEndLandsAtOnce, tst_matroska_start
+/// growingTsStreamWaitsOnlyOnceSeenToGrow).
 namespace growingmkv {
 
 /// How long a file still being written may go without growing and still
@@ -128,14 +138,30 @@ bool isRawVideoFileName(const QString &path);
 /// window's thread (a slow drive).
 bool isRawVideoStillBeingWritten(const QString &path);
 
-/// Registers the "vpgrowmkv" and "vpgrowraw" protocols on this mpv core
-/// (call once). False if libmpv refused either.
+/// Whether the MPEG-TS file at `path` (named so: tsjoin::isTsFileName())
+/// may be a recording still being written: written to within
+/// kWrittenWithinMs. Read through the stream all of it as it is, as raw
+/// video (tsStreamUrl()). Never call it on the window's thread (a slow
+/// drive).
+bool isTsStillBeingWritten(const QString &path);
+
+/// Registers the "vpgrowmkv", "vpgrowraw" and "vpgrowts" protocols on this
+/// mpv core (call once). False if libmpv refused any.
 bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv's loadfile for the Matroska file at `path`; and for
 /// the raw video recording at `path`, read as it is (rawStreamUrl()).
 QString streamUrl(const QString &path);
 QString rawStreamUrl(const QString &path);
+/// ... and for the MPEG-TS recording at `path`, read as it is, as raw
+/// video; but its end waits for more only once the stream has seen the
+/// file grow since it opened (FFmpeg reads to a TS file's end as it opens
+/// it, for its length).
+QString tsStreamUrl(const QString &path);
+
+/// True if mpv opened `url` through this stream as an MPEG-TS recording
+/// (tsStreamUrl()): its length is looked at again as it grows (MpvPlayer).
+bool isTsStreamUrl(const QString &url);
 
 /// True if mpv opened `url` (its stream-open-filename) through this stream,
 /// either kind.

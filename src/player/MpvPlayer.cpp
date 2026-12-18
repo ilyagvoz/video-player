@@ -676,6 +676,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_cutGrowthTimer->setSingleShot(true);
     m_cutGrowthTimer->setInterval(kCutGrowthLookMs);
     connect(m_cutGrowthTimer, &QTimer::timeout, this, &MpvPlayer::lookForCutGrowth);
+    m_tsLookTimer = new QTimer(this);
+    m_tsLookTimer->setSingleShot(true);
+    m_tsLookTimer->setInterval(kCutGrowthLookMs);
+    connect(m_tsLookTimer, &QTimer::timeout, this, &MpvPlayer::lookForTsGrowth);
 
     observeProperties();
 
@@ -2156,6 +2160,25 @@ void MpvPlayer::endSeek(bool landed)
         sendSeek(m_seekTarget, true);
         return;
     }
+    // The same for one that showed a picture well before its target, in an
+    // MPEG-TS recording (lookForTsGrowth()): FFmpeg found a place after the
+    // last keyframe before the target, nothing could be shown from there,
+    // and mpv took the seek back to the last frame before the length it
+    // knows (FFmpeg's, from the file as it opened, moved on only as mpv
+    // read). A skip to the end of one that had stopped showed 0.5 to 0.8 s
+    // before the last picture from where mpv had read none of it, and 2 s
+    // before it in one with B-frames read as it came (tst_player
+    // tsSkipToAStoppedRecordingsEndLandsAtOnce).
+    if (landed && m_seekExact && !m_seekPending && m_tsRecording && m_fileHadVideo
+        && m_seekTarget - m_position > kLateSeek && m_lateRetries < 3 && m_demuxerOffset < kMaxDemuxerOffset) {
+        const double early = m_seekTarget - m_position;
+        m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(early + 1.0)));
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+        qInfo("mpv: an exact seek landed %.1f s early; seeking from %.0f s earlier", early, m_demuxerOffset);
+        ++m_lateRetries;
+        sendSeek(m_seekTarget, true);
+        return;
+    }
     m_seeking = false;
     m_endMayBeStale = false;
     m_seekWatchdog->stop();
@@ -2674,6 +2697,59 @@ void MpvPlayer::applyCutGrowth(qint64 bytes, std::optional<double> seconds)
         qInfo("mpv: the file has grown: what is there lasts %.1f s", *seconds);
         setDurationOverride(*seconds);
     }
+}
+
+void MpvPlayer::lookForTsGrowth()
+{
+    // One look at a time, as lookForCutGrowth(): its size, and its length
+    // (a few hundred KB of its end read) only once it has grown.
+    if (!m_tsRecording || m_tsLookRunningFor == m_fileGeneration)
+        return;
+    m_tsLookRunningFor = m_fileGeneration;
+    QPointer<MpvPlayer> self(this);
+    QObject *box = fileLookPostbox();
+    disklooks::start(disklooks::kCutGrowthName, [self, box, path = m_currentFile, generation = m_fileGeneration,
+                                                 before = m_tsLookBytes, start = m_tsStart,
+                                                 live = m_liveGeneration]() mutable {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const QFileInfo info(path);
+        const qint64 bytes = info.isFile() ? info.size() : -1;
+        std::optional<double> length;
+        if (bytes > before)
+            length = tsjoin::lengthOfFile(path, &start, [&] { return live->load() == generation; });
+        QMetaObject::invokeMethod(box, [self, generation, bytes, before, length, start] {
+            if (!self)
+                return;
+            if (self->m_tsLookRunningFor == generation)
+                self->m_tsLookRunningFor = 0;
+            if (self->m_fileGeneration != generation || !self->m_tsRecording)
+                return;
+            self->m_tsStart = start;
+            if (bytes > before && before >= 0)
+                self->m_tsGrewClock.restart();
+            if (length) {
+                self->m_tsLookBytes = bytes;
+                // Longer than mpv's: the file's, from now on (applyDuration()
+                // takes no shorter one of mpv's).
+                if (*length > self->m_duration + 0.001) {
+                    if (before >= 0)
+                        qInfo("mpv: the recording has grown: it lasts %.1f s", *length);
+                    else
+                        qInfo("mpv: the recording lasts %.1f s by its first and last times", *length);
+                    self->m_lengthReadNow = std::max(self->m_lengthReadNow, *length);
+                    self->applyDuration(*length);
+                }
+            }
+            // Looked at for as long as it may still be written: once it has
+            // not grown for that long (growingmkv::kWrittenWithinMs), it is
+            // whole.
+            if (self->m_tsGrewClock.elapsed() < growingmkv::kWrittenWithinMs)
+                self->m_tsLookTimer->start();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void MpvPlayer::lookForSoundGrowth()
@@ -4423,6 +4499,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_noSeekStream = realaudio1::isStreamUrl(openedAs);
             m_readStraight = readStraightUrl(openedAs) ? 1 : 0;
             updateSeeking();
+            if (growingmkv::isTsStreamUrl(openedAs)) {
+                m_tsRecording = true;
+                m_tsGrewClock.start();
+                lookForTsGrowth();
+            }
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -4593,6 +4674,10 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_cameWhole = false;
         m_endMetBeforeWhole = true;
         m_cutGrowthTimer->stop();
+        m_tsRecording = false;
+        m_tsLookTimer->stop();
+        m_tsLookBytes = -1;
+        m_tsStart = -1;
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
         break;
@@ -4708,6 +4793,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_cutShortStated = -1;
         m_soundCutStated = -1;
         m_cutGrowthTimer->stop();
+        m_tsRecording = false;
+        m_tsLookTimer->stop();
         leaveDownloadEdge(true);
         if (cutShort)
             emit fileIncomplete(path);

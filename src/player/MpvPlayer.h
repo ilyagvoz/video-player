@@ -594,6 +594,13 @@ private:
     /// grows with it, and once it is whole, it has the length it states.
     void lookForCutGrowth();
     void applyCutGrowth(qint64 bytes, std::optional<double> seconds);
+    /// An MPEG-TS recording read through the app's stream as it grows
+    /// (growingmkv::tsStreamUrl()): mpv's length is FFmpeg's from its first
+    /// and last times as it opened, and grows only as mpv reads past it,
+    /// so a skip into what was written since went no further than that
+    /// (and held there, as at an end). Looked at again as it grows, its
+    /// length is the file's (tsjoin::lengthOfFile()).
+    void lookForTsGrowth();
     /// The same for an MP3 or AVI found cut short (countFramesIfNeeded()):
     /// counted again once its size reaches the bytes its header states.
     void lookForSoundGrowth();
@@ -994,6 +1001,12 @@ private:
     qint64 m_cutLookBytes = 0;            // its size when last looked at
     qint64 m_cutLookHint = -1;            // where its clusters last counted start (scanCutShort())
     quint64 m_cutLookRunningFor = 0;      // the file generation whose look runs; 0: none
+    QTimer *m_tsLookTimer = nullptr;      // lookForTsGrowth()
+    bool m_tsRecording = false;           // the file playing is read so (growingmkv::tsStreamUrl())
+    qint64 m_tsLookBytes = -1;            // its size at the last look that found its length
+    qint64 m_tsStart = -1;                // its earliest time, once found (tsjoin::lengthOfFile())
+    quint64 m_tsLookRunningFor = 0;       // the file generation whose look runs; 0: none
+    QElapsedTimer m_tsGrewClock;          // since a look found it bigger (or it opened)
     qint64 m_readOnBytes = 0;             // its size when mpv last read on (readOnIfMpvHeldAnOldEnd())
     bool m_readAheadLimited = false;      // limitReadAhead(), for the file playing
     bool m_edgeHeld = false;              // holdAtDownloadEdge(), for the file playing
