@@ -3016,6 +3016,90 @@ private slots:
         }
     }
 
+    // FLAC in Ogg (.oga; MpvPlayer.cpp, kOggFlacOffset): FFmpeg's list of
+    // places in such a file pairs the start of each page it has read with
+    // the times of the page's later packets too, so a skip into what it has
+    // read started at a page and counted on from a later time. The sound
+    // then played from up to a page (1 s as FFmpeg writes them) before the
+    // place asked for, while the clock showed that place: a skip to 2.9 s
+    // played from 2.04 s, one to 5.7 s from 5.05 s. mpv reads the whole
+    // song ahead first, as it reads a stretch ahead while playing; then
+    // each skip, its sound written to a file (mpv's ao=pcm), as fast as mpv
+    // decodes: every second's tone must be where the clock says.
+    void oggFlacSkipLandsWhereTheClockSays()
+    {
+        const QString song = media("steps_8s.oga");
+        for (const double target : {2.9, 5.7}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString out = dir.filePath(QStringLiteral("heard.raw"));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            // gapless-audio=no, as in imaAdpcmSkipLandsWhereTheClockSays().
+            for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                              {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                              {"audio-channels", "mono"}, {"audio-samplerate", "8000"},
+                                              {"gapless-audio", "no"}, {"demuxer-readahead-secs", "20"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.setHoldAtEnd(true);
+            player.pause();
+            player.load(song);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 8.0) < 0.01 && !restarted.isEmpty(),
+                                      qPrintable(QString::number(player.duration())), kTimeoutMs);
+            // The whole song read before the skip.
+            QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                         .toMap()
+                                         .value(QStringLiteral("eof"))
+                                         .toBool(),
+                                     kTimeoutMs);
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - target) < 0.05, qPrintable(QString::number(player.position())));
+            player.setHoldAtEnd(false);
+            player.play();
+            QVERIFY(ended.wait(kTimeoutMs));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+            // From the target to the end, all of it: sound from before the
+            // target makes it longer.
+            std::vector<qint16> heard;
+            const auto seconds = [&] {
+                QFile file(out);
+                if (!file.open(QIODevice::ReadOnly))
+                    return 0.0;
+                const QByteArray bytes = file.readAll();
+                heard.resize(size_t(bytes.size() / 2));
+                std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+                return heard.size() / 8000.0;
+            };
+            const double left = 8.0 - target;
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - left) < 0.05,
+                                      qPrintable(QStringLiteral("skipped to %1 s, heard %2 s, not %3")
+                                                     .arg(target).arg(heard.size() / 8000.0).arg(left)),
+                                      3000);
+            // Each second's tone where the clock says it is, judged in its
+            // middle (0.2 s from 0.1 s after the turn of a second), and the
+            // tone of the second skipped into, from the target on.
+            const double first = toneAt(heard, 0.0, std::ceil(target) - target - 0.02);
+            QVERIFY2(std::abs(first - stepTone(int(target))) < 40,
+                     qPrintable(QStringLiteral("skipped to %1 s: %2 Hz at once; second %3 has %4 Hz")
+                                    .arg(target).arg(first).arg(int(target)).arg(stepTone(int(target)))));
+            for (int second = int(target) + 1; second < 8; ++second) {
+                const double from = second + 0.1 - target;
+                const double tone = toneAt(heard, from, 0.2);
+                QVERIFY2(std::abs(tone - stepTone(second)) < 30,
+                         qPrintable(QStringLiteral("skipped to %1 s: %2 s after it, %3 Hz; second %4 has %5 Hz")
+                                        .arg(target).arg(from).arg(tone).arg(second).arg(stepTone(second))));
+            }
+        }
+    }
+
     // Which WAV headers are put right: only IMA and Microsoft ADPCM whose
     // bytes-per-second figure is more than 2% off what their blocks make.
     void wavHeaderFixOnlyForWrongAdpcmHeaders()

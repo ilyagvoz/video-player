@@ -369,6 +369,25 @@ constexpr int kKeyframeLookWaitMs = 3000;
 // pictures, 10.4 s at 24 a second) with kKeyframeGapMargin.
 constexpr double kUnknownGapOffset = 12.0;
 
+// FLAC in Ogg (.oga): FFmpeg's Ogg reader (6.1 to 9.1 and its master)
+// times only the packet that ends a page; it times the others by counting
+// on from where it was asked to start. Each packet it has read goes into
+// FFmpeg's list of places (its generic index) with the place of its page,
+// so once a stretch has been played every entry but one per page is a
+// later time paired with the start of an earlier stretch. A seek back into
+// it, or forward into what mpv has read ahead, starts at the page and
+// counts from the entry's time: the sound plays from the page's start,
+// up to a page (1 s as FFmpeg writes them, 0.34 s as the flac tool does)
+// before the place asked for, while the clock shows that place, and the
+// clock steps back to the sound at the next page. Exact seeks there start
+// this much earlier (mpv's hr-seek-demuxer-offset): mpv decodes that
+// mis-timed page and drops it as before the target, and lands by the next
+// page's own time (tst_player oggFlacSkipBackLandsWhereTheClockSays). Ogg
+// Vorbis and Opus time a page's first packet themselves, and FLAC files
+// aren't read through Ogg: neither needs it. Decoding 2 s more of FLAC
+// takes about a millisecond.
+constexpr double kOggFlacOffset = 2.0;
+
 // kKeyframeLookWaitMs, or a test's (mpvtesthooks::setKeyframeLookWaitLimit()).
 int keyframeLookWaitMs()
 {
@@ -2573,6 +2592,7 @@ void MpvPlayer::applyFileFormat(const QString &format)
     }
     updateSeeking();
     countFramesIfNeeded(format);
+    useOggFlacOffset();
     // HEVC in MPEG-TS: its keyframes are looked for. Any other file's
     // place in the queue for that look (FILE_LOADED) ends here, and an
     // exact seek waiting for it goes.
@@ -3141,6 +3161,17 @@ void MpvPlayer::endKeyframeWait(bool answered)
     m_waitedSeekGoes = false;
     if (!m_seeking)
         emit positionChanged(position());   // not made (the file can't be seeked in)
+}
+
+void MpvPlayer::useOggFlacOffset()
+{
+    // Once both are known, the file's format (applyFileFormat()) and its
+    // sound's codec (the track list), whichever comes last: kOggFlacOffset.
+    if (m_fileFormat != QLatin1String("ogg") || !m_flacSound || m_demuxerOffset >= kOggFlacOffset)
+        return;
+    m_demuxerOffset = kOggFlacOffset;
+    mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    qCDebug(lcSeek, "[%05lld] FLAC in Ogg: exact seeks start %.0f s earlier", seekLogClock(), m_demuxerOffset);
 }
 
 void MpvPlayer::useUnknownGapOffset()
@@ -5007,6 +5038,13 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                            && track.value(QStringLiteral("selected")).toBool()
                            && track.value(QStringLiteral("codec")).toString() == QLatin1String("hevc");
                 });
+                m_flacSound = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
+                    const QVariantMap track = t.toMap();
+                    return track.value(QStringLiteral("type")).toString() == QLatin1String("audio")
+                           && track.value(QStringLiteral("selected")).toBool()
+                           && track.value(QStringLiteral("codec")).toString() == QLatin1String("flac");
+                });
+                useOggFlacOffset();
             }
             updateSeeking();
             if (m_videoTrack)
@@ -5131,6 +5169,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_audioOnlyCodec.clear();
         m_videoTrack.reset();
         m_hevcVideo = false;
+        m_flacSound = false;
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;
