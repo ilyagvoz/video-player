@@ -1624,16 +1624,6 @@ bool MpvPlayer::showsMovingPicture() const
            && !video.value(QStringLiteral("image")).toBool();
 }
 
-MpvPlayer::VideoTrack MpvPlayer::videoTrack() const
-{
-    const QVariantMap video = getMpvProperty(QStringLiteral("current-tracks/video")).toMap();
-    if (video.isEmpty())
-        return VideoTrack::None;
-    if (video.value(QStringLiteral("albumart")).toBool() || video.value(QStringLiteral("image")).toBool())
-        return VideoTrack::Still;
-    return VideoTrack::Moving;
-}
-
 void MpvPlayer::seekTo(double seconds, bool exact)
 {
     // The read on's own seek (readOnFromHere()), or another that takes the
@@ -4517,9 +4507,24 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
-            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data)
-                m_audioOnlyCodec = audioOnlyCodec(nodeToVariant(static_cast<mpv_node *>(prop->data)).toList());
+            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data) {
+                const QVariantList tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
+                m_audioOnlyCodec = audioOnlyCodec(tracks);
+                m_videoTrack = VideoTrack::None;
+                for (const QVariant &t : tracks) {
+                    const QVariantMap track = t.toMap();
+                    if (track.value(QStringLiteral("type")).toString() != QLatin1String("video")
+                        || !track.value(QStringLiteral("selected")).toBool())
+                        continue;
+                    m_videoTrack = track.value(QStringLiteral("albumart")).toBool()
+                                           || track.value(QStringLiteral("image")).toBool()
+                                       ? VideoTrack::Still
+                                       : VideoTrack::Moving;
+                }
+            }
             updateSeeking();
+            if (m_videoTrack)
+                emit videoTrackKnown();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -4637,6 +4642,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_formatAsked = false;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
+        m_videoTrack.reset();
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;

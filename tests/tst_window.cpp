@@ -5732,14 +5732,19 @@ private slots:
             return nullptr;
         };
         const int x = seek->width() * 9 / 10;
+        const QPoint onBar = seek->mapToGlobal(QPoint(x, seek->height() / 2));
         const auto timeThere = [&] { return ControlBar::formatTime(seek->valueAt(x) / 1000.0); };
-        // The pointer's move, and the pointer itself there, as the app
-        // reads it when the length changes.
-        QTest::mouseMove(host.windowHandle(), seek->mapTo(&host, QPoint(x, seek->height() / 2)));
-        QTRY_VERIFY(tip());
-        QCursor::setPos(seek->mapToGlobal(QPoint(x, seek->height() / 2)));
-        QTRY_COMPARE(QCursor::pos(), seek->mapToGlobal(QPoint(x, seek->height() / 2)));
-        QCOMPARE(tip()->text(), timeThere());
+        // The pointer itself (the X server's), as a hand moves it: Qt is
+        // told it came onto the bar and moved there, as the app reads it
+        // when the length changes.
+        const auto pointTo = [](QPoint at) {
+            QCursor::setPos(at - QPoint(3, 0));
+            QTRY_COMPARE(QCursor::pos(), at - QPoint(3, 0));
+            QCursor::setPos(at);
+            QTRY_COMPARE(QCursor::pos(), at);
+        };
+        pointTo(onBar);
+        QTRY_VERIFY(tip() && tip()->text() == timeThere());
         const QString before = tip()->text();   // about 3:36
 
         // The next song, its length known at once.
@@ -5758,17 +5763,14 @@ private slots:
         QTest::qWait(50);
         if (QLabel *shown = tip())
             QCOMPARE(shown->text(), timeThere());
-        QTest::mouseMove(host.windowHandle(), seek->mapTo(&host, QPoint(x + 1, seek->height() / 2)));
-        QTest::mouseMove(host.windowHandle(), seek->mapTo(&host, QPoint(x, seek->height() / 2)));
+        pointTo(onBar);
         QTRY_VERIFY(tip());
         QCOMPARE(tip()->text(), timeThere());
         QVERIFY(tip()->text() != before);   // about 2:42
 
         // Off the bar, a new length brings no tip.
-        QTest::mouseMove(host.windowHandle(), QPoint(500, 20));
+        pointTo(host.mapToGlobal(QPoint(500, 20)));
         QTRY_VERIFY(!tip());
-        QCursor::setPos(host.mapToGlobal(QPoint(500, 20)));
-        QTRY_COMPARE(QCursor::pos(), host.mapToGlobal(QPoint(500, 20)));
         bar->setDuration(240);
         QTest::qWait(50);
         QVERIFY(!tip());

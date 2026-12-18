@@ -453,6 +453,13 @@ MainWindow::MainWindow(QWidget *parent)
         showControls();
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
+    connect(m_player, &MpvPlayer::videoTrackKnown, this, [this] {
+        // Of the file loaded, not of one before the file now asked for.
+        if (m_loadPending || m_player->isStarting())
+            return;
+        m_videoTrack = m_player->videoTrack();
+        updatePictureState();
+    });
     connect(m_player, &MpvPlayer::positionChanged, this, [this](double seconds) {
         // Whether it waits at its end first: the time then reads as all of
         // the length, from the first report there on (ControlBar::setAtEnd()).
@@ -2858,7 +2865,8 @@ void MainWindow::onFileLoaded(const QString &path)
         m_player->seek(m_resumeAt);
     m_resumeAt = -1;
     m_resumePath.clear();
-    // Whether a picture is to come at all: a song shows its card at once
+    // Whether a picture is to come at all, if mpv has said yet (else
+    // videoTrackKnown(), a moment later): a song shows its card at once
     // (updatePictureState()).
     m_videoTrack = m_player->videoTrack();
     m_pictureTimer->start();
@@ -3239,14 +3247,16 @@ void MainWindow::updatePictureState()
     } else if (picture && m_player->isVideoSizeSettled()) {
         // This file's own picture (a film, a cover) shows.
         m_empty->hide();
-    } else if ((soundCardBefore || m_afterSong) && m_videoTrack != MpvPlayer::VideoTrack::Moving) {
+    } else if ((soundCardBefore && m_videoTrack != MpvPlayer::VideoTrack::Moving)
+               || (m_afterSong && m_videoTrack && *m_videoTrack != MpvPlayer::VideoTrack::Moving)) {
         // A song after a song (its card, or its cover): no picture that
-        // moves, as mpv picked its tracks when it loaded. Its card shows at
-        // once, with no wait for a picture, until its cover, if it has one,
-        // shows. (A film after a song: black until its picture, as any
-        // film starts. The first file, and one after a film, keep that
-        // wait too: a picture that mpv finds only after the load would
-        // show the card over the film's start.)
+        // moves, as mpv picked its tracks when it loaded. Its card shows
+        // with no wait for a picture, until its cover, if it has one, shows:
+        // at once if its card was up as it started, else once mpv has said
+        // so. (A film after a song: black until its picture, as any film
+        // starts. The first file, and one after a film, keep that wait too:
+        // a picture that mpv finds only after the load would show the card
+        // over the film's start.)
         showSoundCard(m_player->currentFile());
     } else if (picture || m_pictureTimer->isActive() || !m_player->isVideoSizeSettled()) {
         // A picture, or one still to come: until mpv has shown the file's
