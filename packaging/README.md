@@ -81,8 +81,9 @@ libmpv, FFmpeg and friends are built for the macOS of the machine that
 installs them (macOS 26 on GitHub's `macos-latest`), so an app that bundles
 them refuses to start on older Macs. So
 [`macos/build-libmpv.sh`](macos/build-libmpv.sh) builds libmpv from source,
-with every library under it (FFmpeg, dav1d, libopenmpt, libplacebo, libass,
-HarfBuzz, FreeType, FriBidi) built for macOS 13 and linked into one
+with every library under it (FFmpeg, dav1d, libopenmpt with libogg and
+libvorbis, libplacebo, libass, HarfBuzz, FreeType, FriBidi) built for macOS 13
+and linked into one
 `libmpv.2.dylib`, the same shape as the Windows `libmpv-2.dll`. It and the
 app are built for Apple Silicon only: macOS is ending support for Intel
 apps. mpv's macOS code includes some Swift, which is compiled with the same
@@ -92,6 +93,11 @@ id): its render API draws with the gpu-next renderer, which applies Dolby
 Vision (docs/hdr.md). One small patch is applied to FFmpeg's `configure`: its check for
 libopenmpt (tracker music: .mod, .xm, .it, .s3m) links `-lstdc++`, which
 macOS doesn't have; libopenmpt's own pkg-config file names `-lc++` instead.
+libopenmpt is built with macOS's own zlib (for Jazz Jackrabbit 2's .j2b
+music) and with libogg and libvorbis (for the Ogg Vorbis sounds inside
+OggMod's .oxm and MO3 modules); libvorbis's `configure` loses its
+`-force_cpusubtype_ALL` option, from the PowerPC days, as in Homebrew's
+libvorbis formula.
 
 ```sh
 brew install meson ninja pkgconf nasm
