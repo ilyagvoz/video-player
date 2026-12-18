@@ -6845,7 +6845,9 @@ private slots:
         if (grows && underWine())
             VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
                     "its end, until a seek, however it grows (see above)");
-        mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, whileHeld);
+        // The jump to the end comes as the film crawls (below), and the film
+        // plays on to its end in the pause, at four times its speed.
+        mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, whileHeld, grows ? 0 : 4.0);
         const auto noPause = qScopeGuard([] { mpvtesthooks::setPauseBeforeDrop(0, false); });
         QFile in(media("clip_30s_sound.mp4"));
         QVERIFY(in.open(QIODevice::ReadOnly));
@@ -6891,7 +6893,29 @@ private slots:
         // Seconds before that end, playing (within what mpv read: no drop).
         player.seek(oldEnd - (grows ? 4 : 1.5));
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        // mpv's reader looks for the file's end again after that seek: until
+        // it has met it, a jump past what mpv read is one in the file, with
+        // nothing to drop (MpvPlayer::readOnForASeek()).
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
         QCOMPARE(mpvtesthooks::pausesBeforeDropThatMetTheEnd(), 0);
+        if (!grows) {
+            // Crawling until the jump (a twentieth of its speed: 26 s for
+            // the 1.3 s to its end), so the film can't meet its end before
+            // the jump has come, however late this thread gets there on a
+            // busy computer: at its own speed, one that got there 1.3 s
+            // late ended the film first, and nothing was dropped (CI,
+            // 18 December 2026). The pause sets it going again. Set at
+            // once, not queued: mpv runs what is sent at once ahead of what
+            // waits in its queue, so a crawl queued here ran after the
+            // pause's own speed on a busy computer, and the film crawled
+            // through the pause.
+            double crawl = 0.05;
+            QVERIFY(mpv_set_property(player.handle(), "speed", MPV_FORMAT_DOUBLE, &crawl) >= 0);
+        }
         player.play();
         if (grows) {
             // More comes: at its next look the player has mpv read on from
@@ -6940,7 +6964,9 @@ private slots:
     void aStopOrUnholdQueuedBeforeADropDropsNothing()
     {
         QFETCH(bool, stops);
-        mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, true);
+        // The film crawls until the jump (below), and plays on to its end in
+        // the pause, at four times its speed.
+        mpvtesthooks::setPauseBeforeDrop(kTimeoutMs, true, 4.0);
         const auto noPause = qScopeGuard([] {
             mpvtesthooks::setPauseBeforeDrop(0, false);
             mpvtesthooks::holdQueuedUntilADrop(false);
@@ -6978,6 +7004,16 @@ private slots:
         // A stop comes mid-film; the hold is taken back near its end.
         player.seek(player.duration() - (stops ? 4 : 1.5));
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        // As above (aDropAsTheFilmEndsEndsItOrPlaysOn): mpv has met the
+        // file's end again, and the film can't meet it before the jump
+        // (its crawl set at once, as there).
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                     .toMap()
+                                     .value(QStringLiteral("eof"))
+                                     .toBool(),
+                                 kTimeoutMs);
+        double crawl = 0.05;
+        QVERIFY(mpv_set_property(player.handle(), "speed", MPV_FORMAT_DOUBLE, &crawl) >= 0);
         player.play();
         mpvtesthooks::holdQueuedUntilADrop(true);
         if (stops)
