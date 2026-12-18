@@ -195,8 +195,8 @@ ENGINES_CANT_PLAY = {}
 # MPEG program streams as .mpg2, MPEG-1 as .m75, the Bitmap Brothers' JV
 # films (.jv), MP3 as .mpg3, Sun's µ-law audio as .ulw, IEC 61937 S/PDIF
 # streams (.spdif), ambisonic B-format WAV (.amb), Dreamcast streams (.str)
-# and Konami's XMD (.xmd), played to the end under Wine and by Ubuntu
-# 26.04's libmpv.
+# and Konami's XMD (.xmd), played to the end, with Right and Left landing
+# on 30 s copies, under Wine and by Ubuntu 26.04's libmpv.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
