@@ -528,6 +528,10 @@ private:
     /// that far yet: true if it is to wait until mpv has (seekTo()). The
     /// length is then how far mpv has read.
     bool seekWaitsForReading(double seconds);
+    /// A seek sent to mpv is running, not one waiting to be sent (for mpv's
+    /// reading, the file's format, its keyframes or first picture, or a
+    /// reach not yet at its seek).
+    bool decodesForASeek() const;
     /// The file playing is read straight through, never seeked in by
     /// FFmpeg (a chained Ogg recording, PS2 music, xWMA or Olympus
     /// dictation, LocalStreams.h): mpv seeks only among what it has read of it.

@@ -3544,6 +3544,77 @@ private slots:
               clock.elapsed() - startedMs, readAtSeek);
     }
 
+    // A key held down near the end of an hour of Olympus LP dictation,
+    // whose every seek decodes the sound again from the file's start
+    // (medialength::soundFromStart()): the window is never kept waiting on
+    // mpv, and once the key is let go the seeks settle on the last place
+    // asked for, one decode from the start at a time (MpvPlayer::seekTo()).
+    // Each repeat (every 33 ms, MainWindow::seekBy()) started a new decode
+    // from the start, replacing the one running, and each call waited for
+    // mpv, which answers nothing as it decodes: the window stood still for
+    // up to 8 s, and seeks went on landing seconds after the key was let go
+    // (the second look at #586); here each repeat waited up to 170 ms. Each
+    // repeat now asks nothing of mpv while a decode runs, and the window
+    // waits no more than 250 ms at a time, as in tst_big_folder. (Past all
+    // mpv holds, aDictationLongerThanWhatIsHeldSeeksAnywhere.)
+    void aKeyHeldInLongDictationKeepsTheWindowAnswering()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("hour.dss"));
+        QVERIFY(writeLongDss(path, dssend::kCodecLp, 44, 2727));   // 3600 s, all held
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        constexpr double kFrom = 3500;
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > kFrom, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        restarted.clear();
+        player.seekTo(kFrom, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), 3 * kTimeoutMs);
+
+        constexpr qint64 kStallMs = 250;
+        qint64 longestGap = 0;
+        QElapsedTimer beat;
+        beat.start();
+        QTimer heart;
+        heart.setInterval(10);
+        connect(&heart, &QTimer::timeout, &player, [&] { longestGap = std::max(longestGap, beat.restart()); });
+        heart.start();
+        qint64 longestCall = 0;
+        int repeats = 0;
+        QElapsedTimer held;
+        held.start();
+        while (held.elapsed() < 2000) {
+            QElapsedTimer call;
+            call.start();
+            player.seekRelative(-5, /*exact=*/false);   // a repeat of a held Left
+            longestCall = std::max(longestCall, call.elapsed());
+            ++repeats;
+            QTest::qWait(33);
+        }
+        const double target = player.position();   // the last place asked for
+        QVERIFY2(std::abs(target - (kFrom - 5.0 * repeats)) < 0.5,
+                 qPrintable(QStringLiteral("%1 repeats from %2 s shown at %3 s").arg(repeats).arg(kFrom).arg(target)));
+        QElapsedTimer settle;
+        settle.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+        const qint64 settledMs = settle.elapsed();
+        heart.stop();
+        qInfo("%d repeats: the longest call took %lld ms, the longest wait between beats %lld ms; settled %lld ms "
+              "after the key",
+              repeats, longestCall, longestGap, settledMs);
+        QVERIFY2(longestCall <= 100, qPrintable(QStringLiteral("a repeat took %1 ms").arg(longestCall)));
+        QVERIFY2(longestGap <= kStallMs, qPrintable(QStringLiteral("the window waited %1 ms").arg(longestGap)));
+        QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && std::abs(sound().toDouble() - target) < 0.15,
+                                  qPrintable(QStringLiteral("sound at '%1', not %2 s").arg(sound().toString()).arg(target)),
+                                  2000);
+    }
+
     // A dictation's length, shown as it opens, is all of it: the frames its
     // blocks state, at the rate FFmpeg's reader gives
     // (MpvPlayer::countDictationLength()), though mpv holds only part of a
@@ -3650,13 +3721,28 @@ private slots:
     // and playing; the place shown never drops to 0:00 on the way (the file
     // is opened again from its start, out of sight), the list's file is not
     // said to end or load again, and pause and volume stay as they were.
+    void aDictationLongerThanWhatIsHeldSeeksAnywhere_data()
+    {
+        QTest::addColumn<int>("codec");
+        QTest::addColumn<int>("frames");
+        QTest::addColumn<int>("times");
+        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
+        QTest::newRow("SP") << int(dssend::kCodecSp) << 506 << 100;
+        // LP, each seek decoded again from the start (medialength::
+        // soundFromStart()): from a file opened again, as mpv reads on
+        // through it. 20 minutes.
+        QTest::newRow("LP") << int(dssend::kCodecLp) << 44 << 909;
+    }
+
     void aDictationLongerThanWhatIsHeldSeeksAnywhere()
     {
+        QFETCH(int, codec);
+        QFETCH(int, frames);
+        QFETCH(int, times);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("long.dss"));
-        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
-        QVERIFY(writeLongDss(path, dssend::kCodecSp, 506, 100));
+        QVERIFY(writeLongDss(path, codec, frames, times));
         // About 170 s ahead and 40 s behind (mpv keeps about 24 KB a second
         // of SP).
         localstreams::setDictationHoldForTests("4MiB", "1MiB");
@@ -3687,7 +3773,7 @@ private slots:
         };
         player.pause();
         player.load(path);
-        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1200, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1195, kTimeoutMs);
         QTRY_COMPARE_WITH_TIMEOUT(player.volume(), 37.0, kTimeoutMs);
         QVERIFY(player.isPaused());
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))

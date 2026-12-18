@@ -1743,6 +1743,36 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     m_readOnIsNext = std::exchange(m_askingReadOn, false);
     if (!std::isfinite(seconds))
         return;
+    // Sound decoded again from the file's start for every seek (fromStart,
+    // sendSeek()), while mpv decodes for one already sent: the new one waits
+    // for it to land, and only the newest waits (endSeek() sends it then, as
+    // any seek). mpv answers nothing else as it decodes a file it holds from
+    // its start, so nothing is asked of it here: the window would wait for
+    // the answer. Each repeat of a held key replaced the running decode
+    // with one from the start again, and the window waited on mpv for each:
+    // in an hour of Olympus LP dictation or Westwood's .aud, a held Left
+    // left the window unanswered for up to 8 s on Linux and 9 s under Wine,
+    // and skips ran on for 13 s after the key was let go (the second look at
+    // #586). The place shown is the newest target meanwhile, and the next
+    // skip counts from it (seekBase()).
+    if (m_seekSupport.fromStart && m_seekSupport.canSeek && decodesForASeek()) {
+        double target = std::max(0.0, seconds);
+        if (m_duration > 0 && !m_durationEstimated)
+            target = std::min(target, m_duration);   // decided again as it goes (above all, past the length)
+        if (target != m_seekTarget)
+            m_seekForward = target > m_seekTarget;
+        qCDebug(lcSeek, "[%05lld] asked: %.3f s exact, waits for the decode from the start for %.3f s", seekLogClock(),
+                target, m_seekTarget);
+        m_seekTarget = target;
+        m_lastSeekWasKeyframe = false;
+        m_seekHeld = false;
+        m_resumeHeld = false;
+        m_seekPending = true;
+        m_pendingTarget = std::max(0.0, seconds);
+        m_pendingExact = true;
+        emit positionChanged(position());
+        return;
+    }
     // A seek is cut to the length (below). Past the length the player has
     // heard of, mpv may hold more: in a long recording read straight
     // through (LocalStreams.h, Route::holdAll), its length grows as mpv
@@ -2426,7 +2456,12 @@ void MpvPlayer::endSeek(bool landed)
         m_lastSeekWasKeyframe = false;
     if (m_seekPending) {
         m_seekPending = false;
-        startSeek(m_pendingTarget, m_pendingExact);
+        // One that waited for a decode from the start (seekTo()): decided
+        // now as any seek, mpv free to answer.
+        if (m_seekSupport.fromStart)
+            seekTo(m_pendingTarget, m_pendingExact);
+        else
+            startSeek(m_pendingTarget, m_pendingExact);
     }
     if (!m_seeking)
         emit positionChanged(position());
@@ -4114,7 +4149,22 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
         m_lengthReadNow = readTo;
         applyDuration(readTo);
     }
+    // Decoded from the start, in a file longer than all mpv may hold of it
+    // (dictation past about an hour and a half, LocalStreams.h,
+    // kDictationHoldBytes): mpv reads on through the file as it decodes up to
+    // the place, so the seek goes once it holds all it may, from the start.
+    // Not stepping on to the place (startReach(), hopOn()), which would let
+    // go of the start.
+    if (m_seekSupport.fromStart && readsNoFurther(cache))
+        return false;
     return seconds + kReadPastSeek > readTo;
+}
+
+bool MpvPlayer::decodesForASeek() const
+{
+    // In a reach (startReach()), once its seek has been sent (Reach::landing).
+    return m_seeking && !m_readingWait->isActive() && !m_seekWaitsForFormat && !m_seekWaitsForKeyframes
+           && !m_seekWaitsForFirstPicture && (!m_reach.active || m_reach.landing);
 }
 
 bool MpvPlayer::readsStraightThrough()
@@ -4168,7 +4218,7 @@ void MpvPlayer::checkReading()
         emit positionChanged(position());
         return;
     }
-    const bool reached = all || m_pendingTarget + kReadPastSeek <= readTo;
+    const bool reached = all || m_pendingTarget + kReadPastSeek <= readTo || (fromStart && readsNoFurther(cache));
     if (readTo > m_readingLastEnd) {
         m_readingLastEnd = readTo;
         m_readingGrewClock.start();
@@ -4183,7 +4233,8 @@ void MpvPlayer::checkReading()
     // holds the place (startReach()). Each step reads on by all it may
     // hold. One that read nothing new isn't made again: the seek goes as
     // far as mpv has read, below. Not for sound decoded again from its
-    // start, whose start mpv must keep.
+    // start, whose start mpv must keep: its seek goes once mpv holds all it
+    // may (reached, above), and mpv reads on as it decodes.
     if (!reached && !fromStart && readsNoFurther(cache) && readTo > m_reach.lastHop + kReadPastSeek) {
         startReach();
         hopOn(readTo);
