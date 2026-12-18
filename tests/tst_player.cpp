@@ -2629,12 +2629,15 @@ private slots:
         // mpv answered the read of its time as the seek landed with the
         // target, then sought its last frame on its own and showed a
         // picture before it (mpvtesthooks::readNextEndLandingAsTarget()):
-        // in about one run in two here. In a film with sound that landing,
-        // with no picture and the sound still playing, now goes again from
-        // further back at once (MpvPlayer::seekAgainIfNoPicture()), before
-        // mpv seeks on its own; the rows with no sound below still reach
-        // mpv's own seek and the player's watch for it
-        // (MpvPlayer::checkOwnSeek()).
+        // in about one run in two here. Where mpv still has sound at that
+        // landing, with no picture, the player now goes again from further
+        // back at once (MpvPlayer::seekAgainIfNoPicture()), before mpv
+        // seeks on its own. The TV recording's sound ends 66 ms before its
+        // picture, so its rows take either way: the retry while mpv's sound
+        // clock still runs, mpv's own seek and the player's watch for it
+        // (MpvPlayer::checkOwnSeek()) once mpv reports the sound as ended
+        // (often under load). The rows with no sound below always reach
+        // mpv's own seek and that watch.
         QTest::addColumn<bool>("answeredFirst");
         QTest::addColumn<bool>("asItOpens");   // the bar to the end with no seek before it
         QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false << false;

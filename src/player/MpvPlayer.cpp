@@ -2498,14 +2498,16 @@ bool MpvPlayer::seekAgainIfNoPicture()
     // (tst_player tsSkipIntoSoundPastThePictureShowsTheLastPicture). Twice
     // as far back each time, 2 s at least, with the same limits. Only while
     // the sound plays (mpv's audio-pts is there only then). That takes in
-    // a jump to the very end of a film whose sound lasts to it (the bar to
-    // the end of a TV recording): with no picture and the sound still
-    // playing, the player seeks again here, before mpv seeks its last frame
-    // on its own, so the watch for that (checkOwnSeek()) isn't reached.
-    // Where no sound plays at the landing (a film with no sound, or past
-    // the sound's end), or the tries here have run out, mpv seeks its last
-    // frame on its own, and the player seeks again after that
-    // (checkOwnSeek()).
+    // a jump to the very end of a film whose sound lasts to it (Right to
+    // the end of tst_player's film with a keyframe every 10 s): with no
+    // picture and the sound still playing, the player seeks again here,
+    // before mpv seeks its last frame on its own, so the watch for that
+    // (checkOwnSeek()) isn't reached. Where no sound plays at the landing
+    // (a film with no sound, or past the sound's end), or the tries here
+    // have run out, mpv seeks its last frame on its own, and the player
+    // seeks again after that (checkOwnSeek()). A film whose sound ends just
+    // before its picture (the TV recording, by 66 ms) can go either way,
+    // as mpv does or doesn't still report audio-pts at the landing.
     if (!m_seekExact || m_seekPending || !m_fileHadVideo || m_pictureOff || !isMpegTs()
         || m_earlyRetries >= kMaxEarlyRetries || m_demuxerOffset >= kMaxDemuxerOffset)
         return false;
