@@ -10364,6 +10364,11 @@ private slots:
         QVERIFY(!sbc.isEmpty());
         const double sbcSeconds = 30 * 344 * 128 / 44100.0;
         QVERIFY(is(count("sbc", sbc), sbcSeconds));
+        // 30 s of SBC of 4 subbands (60,000 frames of 0.5 ms): all of 30 s,
+        // the length shown as 0:30, not 0:29.
+        const std::optional<double> fourSubbands = count("sbc", sbcFourSubbands(60000));
+        QVERIFY(fourSubbands);
+        QCOMPARE(qint64(*fourSubbands), qint64(30));
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc").repeated(30)), 30));
         QVERIFY(is(count("sbc", picture("silence_1s.msbc").repeated(30)), 30 * 133 * 120 / 16000.0));
         // Each frame at its own rate, SBC and mSBC joined.
