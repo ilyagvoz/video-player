@@ -82,6 +82,12 @@ constexpr int kSeekBurstMs = 200;
 constexpr int kSeekSettleMs = 250;
 // How long "This file can't be skipped through" shows after a seek key.
 constexpr int kCantSeekMessageMs = 2500;
+// A press on the picture this soon after the window became the active one
+// is the click that made it so, where the system makes the window active
+// before it hands on the click: it only brings the window forward
+// (pressBringsWindowForward()). Too short for a person to switch windows by
+// the keyboard and then click.
+constexpr int kBringForwardMs = 300;
 // The note that playback waits for more of a download shows while it waits
 // (onWaitingForDownload()), and goes as it plays on or ends: as good as for
 // ever, a while that a download still growing may take.
@@ -3458,7 +3464,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         if ((watched == m_video || watched == m_empty) && m_controls->hasKeyboardFocus())
             m_area->setFocus(Qt::MouseFocusReason);
         if ((watched == m_video || watched == m_empty)
-            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !m_player->isIdle()) {
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !m_player->isIdle()
+            && !pressBringsWindowForward()) {
             // Wait to see whether it becomes a double click (fullscreen).
             m_clickTimer->start();
         }
@@ -3477,12 +3484,24 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+bool MainWindow::pressBringsWindowForward() const
+{
+    // Asked twice for one press (the filter on the picture and the one on
+    // the whole app): it changes nothing, so both get the same answer.
+    return !isActiveWindow() || (m_activatedAt.isValid() && m_activatedAt.elapsed() < kBringForwardMs);
+}
+
 void MainWindow::changeEvent(QEvent *event)
 {
     if (event->type() == QEvent::WindowStateChange) {
         m_controls->setFullscreen(isFullScreen());
         m_actFullscreen->setChecked(isFullScreen());
         updateWindowItems();
+    } else if (event->type() == QEvent::ActivationChange) {
+        if (isActiveWindow())
+            m_activatedAt.start();
+        else
+            m_activatedAt.invalidate();
     }
     QMainWindow::changeEvent(event);
 }

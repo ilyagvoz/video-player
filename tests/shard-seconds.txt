@@ -308,6 +308,7 @@ tst_window nextAsAFileEndsIsThatSameMove 2.91
 tst_window inputThatReachesThePictureWindowStillActs 2.88
 tst_window dropAfterTheListEndedListsOnlyNewFiles 2.88
 tst_window undoIntoTheLastStretchOfALongGopRecordingLands 2.62
+tst_window aClickThatBringsTheWindowForwardDoesNotPause 2.59
 tst_window volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen 2.58
 tst_window controlsFadeAndReturn 2.51
 tst_window nextOnceTheNextFileHasStartedIsOneMore 2.47

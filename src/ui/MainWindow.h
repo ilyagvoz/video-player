@@ -299,6 +299,13 @@ private:
     /// keyboard, so Space, the arrows and M work at once, with no click on
     /// it first. Neither moves nor resizes it.
     void takeKeyboardAfterDrop();
+    /// A left press on the picture now brings the window forward: another
+    /// window is the active one (the system makes this one active after it
+    /// hands on the click), or this one became it a moment ago (before). As
+    /// in most apps that click only brings the window forward: it doesn't
+    /// pause what plays, or play a finished list again. A double click is
+    /// still fullscreen.
+    bool pressBringsWindowForward() const;
     /// Opens or closes the playlist panel, with its button, menu item and
     /// the picture's part of the window; setPlaylistVisible() also
     /// remembers it, and moves the keyboard and the controls as a person's
@@ -580,6 +587,7 @@ private:
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click
+    QElapsedTimer m_activatedAt;  // since the window became the active one
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
     QTimer *m_idleTimer;        // grace period before "stopped" shows
     QTimer *m_listChangedTimer = nullptr;  // the list changed: once, what shows with nothing loaded
