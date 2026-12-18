@@ -4666,6 +4666,11 @@ void MpvPlayer::holdEndForSeek(bool hold)
     if (hold == m_seekHoldsEnd)
         return;
     m_seekHoldsEnd = hold;
+    // Let go with nothing else holding the file's end (the last of a list,
+    // a download's edge, a drop): an end mpv says from now on, in this file,
+    // is one it ends the file at, keep-open no longer held, and says so
+    // (END_FILE), as it did before the seek's hold (applyEndReached()).
+    m_seekHoldLetGo = !hold && !m_holdAtEnd && !m_edgeHeld && m_dropHolds == 0;
     // Queued, as the seek is: mpv takes it before the seek sent after it.
     applyKeepOpen(false);
 }
@@ -5030,6 +5035,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_loopEntry = -1;   // the last file's (MPV_EVENT_LOG_MESSAGE)
         m_lastStop = StoppedEnd{};
         resetSeeking();
+        m_seekHoldLetGo = false;   // the last file's (holdEndForSeek())
 #ifdef VP_TEST_HOOKS
         if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
             held->second.heldRestarts = 0;   // the last file's (holdPlaybackRestartsForTests())
@@ -5527,6 +5533,22 @@ void MpvPlayer::applyEndReached(bool v)
     if (v && m_seekHoldsEnd && !m_holdAtEnd && m_seeking) {
         qCDebug(lcSeek, "[%05lld] #%llu met the file's end, held for the seek: the seek decides", seekLogClock(),
                 m_seekSerial);
+        return;
+    }
+    // The end an exact seek met, its hold let go as it landed, or met as
+    // it landed: mpv ends the file there, the hold no longer in force,
+    // and says so (endOfFile), as with no hold at all. Not said as an end
+    // held, too: in the window, with more files after it, that went on to
+    // the next as at a film played to its end, and played it, the Pause
+    // lost (paused, the bar into the last second of a recording with
+    // keyframes 10 s apart, past its last keyframe: the next files played,
+    // a short one on into the one after it; tst_window
+    // reviewPausedJumpIntoTheLastSecondKeepsThePause, tst_player
+    // exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore). Said as
+    // ever where something else holds the end now (the last of a list).
+    if (v && m_seekHoldLetGo && !m_seekHoldsEnd && !m_holdAtEnd && !m_edgeHeld && m_dropHolds == 0) {
+        qCDebug(lcSeek, "[%05lld] #%llu met the file's end, its hold for the seek let go: mpv ends the file",
+                seekLogClock(), m_seekSerial);
         return;
     }
     if (v && m_endMayBeStale && m_seeking) {

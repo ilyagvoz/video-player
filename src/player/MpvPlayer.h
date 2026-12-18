@@ -863,6 +863,9 @@ private:
     // and mpv met the file's end: with nothing to hold it, the file ended,
     // and the list went on to the next one.
     bool m_seekHoldsEnd = false;
+    // That hold let go, with nothing else holding the end, in this file:
+    // mpv ends the file at an end it says from now on (applyEndReached()).
+    bool m_seekHoldLetGo = false;
     // Stops and keep-open changes queued for mpv that it hasn't run yet;
     // and whether, a stop run, the file it ends may still be there (until
     // mpv says that a file ended, or started): no drop meanwhile

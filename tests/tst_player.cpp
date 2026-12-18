@@ -2675,6 +2675,61 @@ private slots:
         QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
     }
 
+    // An exact seek into the last second of that film, past its last
+    // keyframe, the end not held (more files after it in the list): mpv
+    // ends the file there, as before the hold for such seeks, and says so
+    // (endOfFile, as a film played to its end), with the Pause asked kept.
+    // With the seek's hold, the end mpv met was said as an end held too
+    // (reachedEnd, as at the last file of a list): the window took that
+    // for a film played to its end, went on to the next file and played
+    // it, though paused (tst_window
+    // reviewPausedJumpIntoTheLastSecondKeepsThePause).
+    void exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore_data()
+    {
+        QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("asItOpens");
+        QTest::addColumn<bool>("playing");
+        QTest::newRow("open, paused, 24.5 s") << 24.5 << false << false;
+        QTest::newRow("open, paused, 24.95 s") << 24.95 << false << false;
+        QTest::newRow("open, playing, 24.5 s") << 24.5 << false << true;
+        QTest::newRow("as it opens, paused, 24.95 s") << 24.95 << true << false;
+    }
+
+    void exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore()
+    {
+        QFETCH(double, target);
+        QFETCH(bool, asItOpens);
+        QFETCH(bool, playing);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy reachedEnd(&player, &MpvPlayer::reachedEnd);
+        if (asItOpens)
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] { player.seekTo(target, true); });
+        if (playing)
+            player.play();
+        else
+            player.pause();
+        player.load(media("seek_gop10s.ts"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        if (!asItOpens) {
+            QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 20 && !restarted.isEmpty(), kTimeoutMs);
+            player.seekTo(target, true);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        // As it opens, mpv may call it a failure (as before the hold, 1 run
+        // in 3 here): the window goes on to the next file either way.
+        if (!asItOpens)
+            QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        // mpv's word on an end comes after END_FILE at the latest: a moment
+        // for one that would still come.
+        QTest::qWait(300);
+        QVERIFY2(reachedEnd.isEmpty(), "the end was said as one held, too");
+        QCOMPARE(player.isPauseAsked(), !playing);
+    }
+
     // The bar taken to the end of an ordinary MPEG-TS file (finished long
     // ago), or Right past it, shows its last picture, paused. FFmpeg finds
     // a place in a TS file by its clock, not by its keyframes: near the end
