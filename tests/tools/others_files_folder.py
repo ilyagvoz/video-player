@@ -151,6 +151,14 @@ STRANGERS = {
     # "FXSM", the load address less 6, the three voices' addresses, then
     # their bytes. Neither engine reads it.
     "Axel F.fxm": b"FXSM" + struct.pack("<HHHH", 0x8000, 0x8006, 0x8040, 0x8080) + bytes([0x84, 0x30, 0x0c]) * 600,
+    # An R Markdown notebook (.rmd), an NScripter game archive (.nsa: its
+    # count of files, where the data starts, then each name and size), an
+    # Adobe Flash project (.fla: an Office compound file, CS4 and older)
+    # and a FontForge font (.sfd).
+    "analysis.Rmd": b'---\ntitle: "Survey"\noutput: html_document\n---\n\n```{r}\nsummary(cars)\n```\n',
+    "arc.nsa": struct.pack(">HI", 2, 64) + b"bg\\title.png\0" + bytes(9) + b"voice\\01.ogg\0" + bytes(300),
+    "Banner.fla": bytes.fromhex("d0cf11e0a1b11ae1") + bytes(504),
+    "Sans.sfd": b"SplineFontDB: 3.2\nFontName: Sans\nFullName: Sans\nFamilyName: Sans\nWeight: Regular\n",
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
