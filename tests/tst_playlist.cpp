@@ -1399,7 +1399,12 @@ private slots:
                                  "Show.ty", "Show.ty+", "render.FLM", "jm.h26l",
                                  // cheap MP4 players' films, DVB cards' recordings
                                  // (17 December 2026)
-                                 "clip.MTV", "Tatort.pva"}) {
+                                 "clip.MTV", "Tatort.pva",
+                                 // HD DVD and WebM under mkvmerge's names,
+                                 // Annodex; cheap players' SMV,
+                                 // karaoke discs' CD+G (18 December 2026)
+                                 "FEATURE_1.EVOB", "clip.webmv", "talk.anx", "MOVIE01.SMV",
+                                 "Track 01.cdg"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -1447,7 +1452,10 @@ private slots:
                                  // Amiga sound, BW64, Psion's voice notes, MIDI
                                  // as .smf (17 December 2026)
                                  "kick.8svx", "kick.SVX", "kick.iff", "kick.16sv", "master.bw64", "memo.wve",
-                                 "song.smf"}) {
+                                 "song.smf",
+                                 // Dolby, DTS and WebM sound under mkvmerge's
+                                 // names (18 December 2026)
+                                 "film.eb3", "film.truehd", "film.TRUE-HD", "film.dts-hd", "song.webma"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }

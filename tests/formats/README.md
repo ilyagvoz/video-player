@@ -1394,6 +1394,72 @@ check (`installer_file_types`); taken out of the installers' list or
 offered types' count (`generate_clips.py --check-offered`). `tst_player`
 `flicShowsItsLength` has a .flic row.
 
+Added for the twentieth group (18 December 2026): 10 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. Seven are names MKVToolNix's mkvmerge takes formats the app
+already played by (`mkvmerge --list-types`, MKVToolNix in Ubuntu 26.04):
+.evob (HD DVD's MPEG program streams), .webmv and .webma (WebM, and WebM
+sound), .eb3 (raw E-AC-3), .truehd and .true-hd (raw Dolby TrueHD) and
+.dts-hd (raw DTS). One is freedesktop.org's shared MIME database's name
+for Annodex (.anx, application/annodex: Ogg with a Skeleton and a CMML
+text stream). Two are formats of their own, through readers both engines
+already carry: SigmaTel's Motion Video (.smv, cheap MP3 and video
+players' films: JPEG pictures, several to a JPEG, after a WAV of IMA
+ADPCM, which FFmpeg's wavdec.c reads; multimedia.cx's SMV page has the
+layout) and CD+Graphics (.cdg, karaoke discs' pictures: FFmpeg's cdg.c,
+whose own name it is; VLC lists it beside its subtitles). FFmpeg has no
+SMV or CD+G muxer, so those two samples are written here: the SMV byte by
+byte around FFmpeg's JPEGs and IMA ADPCM, the CD+G as 300 packets a second
+(a Memory Preset each second, where a skip lands, a white border, the 16
+colours, then tile blocks drawing a bar). The .anx sample is the .axv one
+with a CMML stream added, which FFmpeg lists as a stream of no known kind
+and mpv leaves alone. In Ubuntu 26.04 (FFmpeg 8.0.1, mpv 0.41), each new
+sample plays to its end in the app; with the app's sound off (`aid=no`)
+all 9 with sound fail, and with its picture off (`vid=no`) all 5 videos;
+each cut to half its length fails. 30 s copies of each played at their
+own speed in the app, the Right and Left keys moving 5 s forward and back
+(five Right, four Left, four Right from a pause) and the file playing on
+to its end. In the .evob, as in the same file named .vob, a skip lands on
+the next keyframe, 0.2 to 0.28 s past the time asked (FFmpeg finds the
+keyframe after the target in a program stream; the app seeks again only
+when that is over 0.3 s late, `docs/seeking.md`). The Windows build's
+pinned libmpv under Wine played each sample with its sound and picture,
+and the 30 s copies there with Right and Left landing as in Ubuntu.
+Raw TrueHD (.truehd, .true-hd, and .thd before them) has no length in it:
+the seek bar shows what has played until the file ends, where FFmpeg
+guessed 2 to 5 s for a 30 s file.
+
+| Video | |
+|---|---|
+| MPEG-2 program stream named .evob (MPEG-2, DTS) | WebM named .webmv (VP9, Opus) |
+| Annodex .anx (Theora, Vorbis, with Skeleton and CMML streams) | SigmaTel Motion Video .smv (JPEG, 5 frames to a picture, IMA ADPCM) |
+| CD+Graphics .cdg (16 colours, written byte by byte) | |
+
+| Audio-only | |
+|---|---|
+| raw E-AC-3 named .eb3 (5.1) | raw Dolby TrueHD named .truehd |
+| raw Dolby TrueHD named .true-hd | raw DTS named .dts-hd |
+| WebM sound named .webma (Opus) | |
+
+None of the names is known as another program's. A CD+G file is a disc
+track's pictures; its song is a file of its own beside it (an MP3 with
+the same name, "MP3+G"), so a karaoke folder lists both, and the pictures
+play without the song. A new name taken out of the Open dialog's list
+(.smv) failed `tst_playlist` (`rarerFilesPeopleKeep`, whose rows hold all
+ten) and the installers' check (`installer_file_types`); one taken out of
+the installers' list (.true-hd) or `PLAYED_ON_BOTH` (.anx) failed that
+check; a sample taken out (.eb3) failed the offered types' count
+(`generate_clips.py --check-offered`). The .webmv and .webma names
+join Matroska's for the player's own Matroska reading
+(`tst_matroska_start`, `tst_container_crop`).
+
+Not taken: .x264 and .x265 (mkvmerge's names for raw H.264 and HEVC: the
+app can't seek in raw H.264, H.265 or H.266, by design); .thd+ac3
+(TrueHD with AC-3 between its frames, as Blu-ray discs carry it: FFmpeg's
+TrueHD reader stopped at 5 s of a 30 s file, "Invalid nonrestart_substr",
+and read as AC-3 or E-AC-3 it played nothing). CMAF's .cmfv and .cmfa
+are still in no list that could be read.
+
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.

@@ -84,7 +84,8 @@ QSize quickTimeSize(const QString &path)
 QSize readHeader(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    if (suffix == QLatin1String("mkv") || suffix == QLatin1String("webm") || suffix == QLatin1String("mk3d"))
+    if (suffix == QLatin1String("mkv") || suffix == QLatin1String("webm") || suffix == QLatin1String("mk3d")
+        || suffix == QLatin1String("webmv"))
         return matroskaSize(path);
 #ifdef Q_OS_MACOS
     static const QStringList kQuickTime = {QStringLiteral("mov"), QStringLiteral("mp4"), QStringLiteral("m4v"),

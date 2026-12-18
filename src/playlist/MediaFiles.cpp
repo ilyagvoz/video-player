@@ -98,6 +98,15 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Windows), and freedesktop.org's MIME database (.fxm: JavaFX's
         // name for FLV)
         "mpeg1", "mpeg2", "mpeg4", "ps", "mpv4", "hdmov", "wmp", "vfw", "fxm",
+        // HD DVD's program streams and WebM under the names MKVToolNix's
+        // mkvmerge takes them by (.evob, .webmv), Annodex's own
+        // files (.anx: Ogg with a Skeleton and a CMML text stream, as
+        // freedesktop.org's MIME database names them); and two
+        // formats of their own: SigmaTel's Motion Video (.smv: cheap MP3
+        // and video players' films, JPEG pictures after a WAV of IMA ADPCM)
+        // and CD+Graphics (.cdg: karaoke discs' pictures, as rippers save
+        // them beside the song)
+        "evob", "webmv", "anx", "smv", "cdg",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -208,6 +217,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // MPEG audio and MP4 sound under the names the Apache web server's
         // mime.types gives them (.mp2a, .m3a, .mp4a)
         "mp2a", "m3a", "mp4a",
+        // Dolby Digital Plus, Dolby TrueHD, DTS-HD and WebM sound under the
+        // names MKVToolNix's mkvmerge takes them by (.eb3; .truehd,
+        // .true-hd; .dts-hd; .webma)
+        "eb3", "truehd", "true-hd", "dts-hd", "webma",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
     return videoOnly ? video : all;
