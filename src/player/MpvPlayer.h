@@ -749,6 +749,7 @@ private:
     bool isMpegTs() const;
     void checkOwnSeek();
     bool seekAgainIfEarly();   // in MPEG-TS, an exact seek that landed well short: again from further back
+    bool seekAgainIfNoPicture();   // in MPEG-TS, an exact seek into sound alone that decoded no picture: again
     double seekBase() const;    // where a relative seek counts from
     bool showsMovingPicture() const;
     void checkSeekIgnored();

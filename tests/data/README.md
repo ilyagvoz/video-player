@@ -82,6 +82,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=12" \
        -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 32k -ac 1 \
        -f mpegts tv_recording_12s.ts
 
+# 10 s of picture and 13 s of sound in MPEG-TS: H.264 160x90, 25 fps, a
+# keyframe every 5 s, MP2 mono (tst_player: a skip into the sound past the
+# last picture shows that picture, not the one from before the skip)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=10" \
+       -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=13" \
+       -c:v libx264 -preset veryslow -crf 45 -g 125 -keyint_min 125 \
+       -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 8k -ac 1 \
+       -f mpegts -fflags +bitexact ts_sound_past_picture.ts
+
 # 8 s MPEG-TS as a DVB broadcast: MPEG-2 160x90, 25 fps, a GOP of 12 with
 # B-frames, MP2 mono (tst_player: a bar jump or Right to a TS file's end
 # shows the last picture)
@@ -432,6 +441,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| ts_sound_past_picture.ts | MPEG-TS whose sound runs on past its picture: H.264 160x90 25 fps with B-frames, a keyframe every 5 s, 10 s; MP2 mono, 13 s (120 KB) |
 | seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
 | tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
