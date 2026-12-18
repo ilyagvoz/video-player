@@ -303,6 +303,46 @@ private slots:
         QCOMPARE(commands(asked), QList<Command>({Command::Previous, Command::Previous, Command::Next}));
     }
 
+    // A busy computer, where the app's thread gets to the second report of
+    // a press only after kTwinMs: it is still the twin.
+    void aPressThatWaitedOnABusyComputerIsStillATwin()
+    {
+        MediaKeys keys(nullptr);
+        QSignalSpy asked(&keys, &MediaKeys::commandRequested);
+        keys.setNowPlaying(playing(QStringLiteral("Film.mp4")));
+        FakeMediaControls *system = m_record->current;
+        const auto busy = [] { QThread::msleep(MediaKeys::kTwinMs + 100); };
+
+        // The system passed the press on as the window's key came (Windows,
+        // from a thread of its own), and the app's thread was busy with other
+        // work before it got to it: it counts from when the system passed it
+        // on.
+        // Meanwhile another key of the window's came, and was handled first
+        // (Windows hands the window its input ahead of the app's queue): it
+        // leaves the waiting twin its press.
+        QVERIFY(keys.windowKey(Command::Next));
+        std::thread([system] { system->press(Command::Next); }).join();
+        busy();
+        QVERIFY(keys.windowKey(Command::PlayPause));
+        QTest::qWait(50);
+        QCOMPARE(asked.size(), 0);
+
+        // The system's first, and the app slow to act on it: the window's
+        // key, which waited meanwhile, counts from when the app was done. It
+        // doesn't act.
+        const auto slow = connect(&keys, &MediaKeys::commandRequested, this, busy);
+        system->press(Command::Previous);
+        QTRY_COMPARE(asked.size(), 1);
+        disconnect(slow);
+        bool acted = false;
+        QVERIFY(!keys.windowKey(Command::Previous, [&acted] { acted = true; }));
+        QVERIFY(!acted);
+        // A key that counts acts, once.
+        int acts = 0;
+        QVERIFY(keys.windowKey(Command::PlayPause, [&acts] { ++acts; }));
+        QCOMPARE(acts, 1);
+    }
+
     // A press of the other way after kTwinMs is a new press.
     void aLaterPressIsNoTwin()
     {

@@ -7,6 +7,7 @@
 #include <qwindowdefs.h>
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -104,12 +105,24 @@ void setBackendFactoryForTests(BackendFactory factory);
 /// the keys, and from the system, which may pass the same press on too.
 /// Each press counts once: a press of the other way for the same thing
 /// within kTwinMs is its twin, and is dropped.
+///
+/// The time between the two is counted from when the app was done acting
+/// on the first (a file switched, the pause asked for) to when the second
+/// reached the app: the system's press when the system passed it on
+/// (Backend::pressed(): Windows calls it from a thread of its own as the
+/// press comes; MPRIS and macOS on the app's thread, as it gets to them),
+/// the window's key when the window's thread gets it. On a busy computer
+/// the app can take longer than kTwinMs to act on the first, or to get
+/// round to the second, which waits meanwhile; counted from when each was
+/// handled, the second would count anew, and one press of Next skip two
+/// files.
 class MediaKeys : public QObject
 {
     Q_OBJECT
 public:
-    /// Two reports of one press come this close together, also on a busy
-    /// computer; two presses of the same key by a person hardly ever do.
+    /// Two reports of one press come this close together, the time the app
+    /// was busy acting on the first left out; two presses of the same key
+    /// by a person hardly ever do.
     static constexpr int kTwinMs = 500;
 
     /// `window`: the player's window (its native window is made when the
@@ -122,9 +135,10 @@ public:
     void setNowPlaying(const mediakeys::NowPlaying &state);
     const mediakeys::NowPlaying &nowPlaying() const { return m_state; }
 
-    /// A media key of the window's own (a key event): false if it is the
-    /// twin of a press the system passed on just before, which has acted.
-    bool windowKey(mediakeys::Command command);
+    /// A media key of the window's own (a key event): does `act` (what the
+    /// key does), unless it is the twin of a press the system passed on
+    /// just before, which has acted; then false, and `act` isn't called.
+    bool windowKey(mediakeys::Command command, const std::function<void()> &act = {});
 
     /// The system's controls, once taken; else null.
     mediakeys::Backend *backend() const { return m_backend.get(); }
@@ -135,10 +149,14 @@ signals:
 
 private:
     friend class mediakeys::Link;
-    void systemPress(mediakeys::Command command);
-    /// True if `command` from this way is the twin of a press from the
-    /// other way just before (which is then used up); else noted.
-    bool isTwin(mediakeys::Command command, bool fromSystem);
+    /// `arrived`: when the system passed the press on (clockMs()).
+    void systemPress(mediakeys::Command command, qint64 arrived);
+    /// Unless `command`, from this way, arrived at `arrived` (clockMs()),
+    /// is the twin of a press of the other way just before (which is then
+    /// used up): notes it, calls `act`, and returns true.
+    bool press(mediakeys::Command command, bool fromSystem, qint64 arrived, const std::function<void()> &act);
+    /// Milliseconds on a clock that every thread reads alike.
+    static qint64 clockMs();
 
     QWidget *m_window = nullptr;
     std::unique_ptr<mediakeys::Backend> m_backend;
@@ -152,8 +170,13 @@ private:
     {
         int family;   // play/pause, next or previous
         bool fromSystem;
-        qint64 at;
+        quint64 serial;
+        qint64 done;   // when the app was done acting on it; kActing until then
     };
+    static constexpr qint64 kActing = std::numeric_limits<qint64>::max();
+    /// How long a press is kept for a twin that arrived in time but waits
+    /// for the app's thread (which may be busy, or handle other input first).
+    static constexpr qint64 kKeepMs = 10000;
     std::vector<Press> m_presses;
-    QElapsedTimer m_clock;
+    quint64 m_serial = 0;
 };

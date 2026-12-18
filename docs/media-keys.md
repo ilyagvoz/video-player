@@ -52,6 +52,29 @@ on. Each press counts once: a press from the other way for the same thing
 (`MediaKeys::kTwinMs`) is its twin and is dropped, whichever came first.
 Two presses from the same way are two presses.
 
+The half second runs from when the app was done acting on the first (the
+next file asked for, the pause set) to when the second reached the app:
+the system's press when the system passed it on (`Backend::pressed()`;
+Windows calls it from a thread of its own as the press comes, MPRIS and
+macOS on the app's thread as it gets to them), the window's key when the
+window gets it (each system times its key events on a clock of its own).
+On a busy computer the app can take longer than that to act on the first,
+or to get round to the second, which waits meanwhile; timed from when each
+was handled, the second counted anew and one press of Next skipped two
+files (Linux CI, 18 December 2026). The window's media keys act through
+`MediaKeys::windowKey()`, which runs the action, so it knows when the
+action is done; the app's event filter sees each key once. A press is
+kept for its twin for 10 s, as reports can be handled in another order
+than they came in: Windows hands the window its keys ahead of the app's
+queue, where the system's report of an earlier press may wait.
+
+Not covered: where both reports reach the app only through its own
+thread (MPRIS on Linux, and the window's key), other work of the app's
+between the first and the second, longer than half a second, still
+splits them. On Linux the desktop usually takes the media keys for
+itself, so the window rarely gets them at all; a Mac sends them only to
+Now Playing.
+
 ## Notes per system
 
 - **Windows**: plain COM on the Windows Runtime's ABI headers
@@ -76,7 +99,8 @@ Two presses from the same way are two presses.
 
 - `tests/tst_media_keys.cpp`: the shared rules on a stand-in (taken only once
   something plays, what the system hears, presses from another thread, a
-  press as the window closes, a press that comes twice); then this
+  press as the window closes, a press that comes twice, also when the
+  app's thread gets to the second late); then this
   system's own controls, read back from the system: on Windows the SMTC
   of a real window (Wine has them only in part, so there the check is
   skipped with Wine's answer); on a Mac Now Playing; on Linux MPRIS on a
@@ -86,8 +110,11 @@ Two presses from the same way are two presses.
   bus when none is named (`noSessionBusLeavesDBusAlone`, first in that run).
 - `tests/tst_window.cpp` (`systemMediaKeys*`,
   `aMediaKeyThatAlsoComesFromTheSystemCountsOnce`): the real window acting
-  on the system's presses, the window's size unchanged, and the panel told
-  of a change of the list with no key pressed (a file added after the last).
+  on the system's presses, the window's size unchanged, the panel told
+  of a change of the list with no key pressed (a file added after the last),
+  and one press that comes both ways counted once, each way first, with
+  the window's thread held up for longer than `kTwinMs` while it acts on
+  the first (as a busy computer is).
 - Every other test program that makes the player's window uses a stand-in
   that does nothing (`tests/NoSystemMediaKeys.cpp`), so a test run never
   takes the media keys or the panel of the computer it runs on.

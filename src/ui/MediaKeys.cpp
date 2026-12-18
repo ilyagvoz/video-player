@@ -6,6 +6,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 
@@ -23,11 +24,14 @@ public:
 
     void post(Command command)
     {
+        // When the system passed it on: the app's thread may get to it only
+        // later, busy with other work.
+        const qint64 arrived = MediaKeys::clockMs();
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_target)
             return;
         QMetaObject::invokeMethod(
-            m_target, [target = m_target, command] { target->systemPress(command); },
+            m_target, [target = m_target, command, arrived] { target->systemPress(command, arrived); },
             Qt::QueuedConnection);
     }
     void cut()
@@ -100,7 +104,6 @@ MediaKeys::MediaKeys(QWidget *window, QObject *parent)
     , m_window(window)
     , m_link(std::make_shared<mediakeys::Link>(this))
 {
-    m_clock.start();
 }
 
 MediaKeys::~MediaKeys()
@@ -138,31 +141,57 @@ void MediaKeys::setNowPlaying(const mediakeys::NowPlaying &state)
     m_backend->show(state);
 }
 
-bool MediaKeys::windowKey(Command command)
+qint64 MediaKeys::clockMs()
 {
-    return !isTwin(command, false);
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-void MediaKeys::systemPress(Command command)
+bool MediaKeys::windowKey(Command command, const std::function<void()> &act)
 {
-    if (!isTwin(command, true))
-        emit commandRequested(command);
+    // From when the window gets it: the time a system gives a key event is
+    // on a clock of that system's own.
+    return press(command, false, clockMs(), act);
 }
 
-bool MediaKeys::isTwin(Command command, bool fromSystem)
+void MediaKeys::systemPress(Command command, qint64 arrived)
 {
-    const qint64 now = m_clock.elapsed();
+    press(command, true, arrived, [this, command] { emit commandRequested(command); });
+}
+
+bool MediaKeys::press(Command command, bool fromSystem, qint64 arrived, const std::function<void()> &act)
+{
+    // A press of the other way is a twin if this one arrived while the app
+    // acted on it, or within kTwinMs after: a report of the same press can
+    // have waited for the app all that time (the time it took to act, on a
+    // busy computer). Each is kept a while longer than that, as reports can
+    // be handled in another order than they arrived in: a key of the
+    // window's that came after another's twin was passed on, and was
+    // handled first, must leave that twin its press.
+    const qint64 now = clockMs();
     m_presses.erase(std::remove_if(m_presses.begin(), m_presses.end(),
-                                   [now](const Press &p) { return now - p.at > kTwinMs; }),
+                                   [now](const Press &p) { return p.done != kActing && now - p.done > kKeepMs; }),
                     m_presses.end());
     const int kind = family(command);
     const auto twin = std::find_if(m_presses.begin(), m_presses.end(), [&](const Press &p) {
-        return p.family == kind && p.fromSystem != fromSystem;
+        return p.family == kind && p.fromSystem != fromSystem
+            && (p.done == kActing || arrived - p.done <= kTwinMs);
     });
     if (twin != m_presses.end()) {
         m_presses.erase(twin);
-        return true;
+        return false;
     }
-    m_presses.push_back({kind, fromSystem, now});
-    return false;
+    const quint64 serial = ++m_serial;
+    m_presses.push_back({kind, fromSystem, serial, kActing});
+    const QPointer<MediaKeys> self(this);
+    if (act)
+        act();   // may run an event loop (a dialog), and take the twin meanwhile
+    if (!self)
+        return true;
+    const qint64 done = clockMs();
+    for (Press &p : m_presses) {
+        if (p.serial == serial)
+            p.done = done;
+    }
+    return true;
 }
