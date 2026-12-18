@@ -163,9 +163,12 @@ private:
 /// over, and the Fix that moves them if so: its earliest time and its
 /// latest, from the first chunks (up to 32, until a picture's time and a
 /// sound's have been read) and the last chunk that holds a time (up to 32
-/// from the end). No fix if FFmpeg can't read it, or its times span more
-/// than a day (a recording joined from two, its clock started again: not
-/// one clock). Asks `goOn` before each read, and stops (no fix) if it says
+/// from the end). The last chunk's times count as up to a day on from the
+/// first time read, so a recording of 14 hours whose clock never rolls
+/// over is read as it is, however far it runs past half the clock (13.25
+/// hours). No fix if FFmpeg can't read it, or its times span more than a
+/// day (a recording joined from two, its clock started again: not one
+/// clock). Asks `goOn` before each read, and stops (no fix) if it says
 /// no. Leaves the position where it was.
 Fix check(QIODevice &file, const std::function<bool()> &goOn = {});
 

@@ -11129,6 +11129,73 @@ private slots:
         QVERIFY2(latest > tivoclock::kStartTicks + 23 * 90000, qPrintable(QString::number(latest)));
     }
 
+    // A long TiVo recording: its last times are more than half the clock
+    // (13.25 hours) on from its first. Read as a difference either way,
+    // they came before its start, and one whose clock never rolls over
+    // looked like one that started just after it did: from 1 h to 15 h of
+    // clock, moved on by 11.5 h, its last hour rolled over to 0. Read as
+    // time on from its start (up to a day), it is read as it is, and one
+    // that does roll over is moved so that its times run from 10 s to its
+    // end. tivoclock::check() reads only its first chunks and its last, so
+    // the recording is the first 24 s of one and the last 24 s of one 14
+    // hours on (23 hours on, in one row), joined.
+    void aLongTiVoRecordingIsMovedOnlyIfItsClockRollsOver_data()
+    {
+        constexpr qint64 kWrap = qint64(1) << 33;
+        constexpr qint64 kHour = qint64(3600) * 90000;
+        QTest::addColumn<qint64>("base");    // its first picture's time, in ticks of 90 kHz
+        QTest::addColumn<qint64>("later");   // how far on its last part starts
+        QTest::addColumn<bool>("rollsOver");
+        QTest::newRow("14 h from 1 h of clock") << kHour << 14 * kHour << false;
+        QTest::newRow("23 h from 1 s of clock") << qint64(90000) << 23 * kHour << false;
+        QTest::newRow("14 h, rolls over 2 h in") << kWrap - 2 * kHour << 14 * kHour << true;
+        QTest::newRow("14 h, rolls over 13 h in") << kWrap - 13 * kHour << 14 * kHour << true;
+        QTest::newRow("14 h, ends 3 s before it would roll over")
+            << kWrap - 14 * kHour - 27 * 90000 << 14 * kHour << true;
+    }
+
+    void aLongTiVoRecordingIsMovedOnlyIfItsClockRollsOver()
+    {
+        QFETCH(qint64, base);
+        QFETCH(qint64, later);
+        QFETCH(bool, rollsOver);
+        constexpr qint64 kMask = (qint64(1) << 33) - 1;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = writeTiVo(dir.filePath(QStringLiteral("first.ty")), 24, base);
+        const QString last = writeTiVo(dir.filePath(QStringLiteral("last.ty")), 24, (base + later) & kMask);
+        QVERIFY(!first.isEmpty() && !last.isEmpty());
+        QFile a(first), b(last);
+        QVERIFY(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly));
+        // The last part without its own first chunk, the recording's header.
+        const QByteArray file = a.readAll() + b.readAll().mid(tivoclock::kChunk);
+        QCOMPARE(file.size() % tivoclock::kChunk, qsizetype(0));
+        QBuffer device;
+        device.setData(file);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        const tivoclock::Fix fix = tivoclock::check(device);
+        QCOMPARE(fix.kind.pesLength, 16);
+        QCOMPARE(fix.needed(), rollsOver);
+        if (!rollsOver) {
+            QCOMPARE(fix.shift, qint64(0));
+            QCOMPARE(shiftedTiVo(file, fix), file);
+            return;
+        }
+        QCOMPARE(fix.shift, (tivoclock::kStartTicks - base) & kMask);
+        const QByteArray shifted = shiftedTiVo(file, fix);
+        QString why;
+        QVERIFY2(movedOn(file, shifted, fix.shift, &why), qPrintable(why));
+        // Its clock runs on from 10 s, with no roll-over, to 10 s and its
+        // 14 hours and 24 s.
+        qint64 latest = -1;
+        for (const TiVoTime &t : tiVoTimes(shifted)) {
+            QVERIFY2(t.value >= tivoclock::kStartTicks && t.value < tivoclock::kStartTicks + later + 24 * 90000,
+                     qPrintable(QString::number(t.value)));
+            latest = std::max(latest, t.value);
+        }
+        QVERIFY2(latest > tivoclock::kStartTicks + later + 23 * 90000, qPrintable(QString::number(latest)));
+    }
+
     // A DirecTV box's TiVo recording splits a sound record's PES header
     // over two records (FFmpeg's ty.c, check_sync_pes(): the rest of it in
     // the continued block after), here over two chunks, the time's first

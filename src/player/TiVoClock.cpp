@@ -96,6 +96,18 @@ qint64 signedTicks(qint64 d)
     return d >= (kWrap >> 1) ? d - kWrap : d;
 }
 
+// A difference of two times, a later one's from an earlier one's, from
+// -(2^33 - kMostSpan) to kMostSpan ticks: up to 24 hours on, past a roll
+// over too, as a recording's last times are from its first. Read as
+// signedTicks() does, a last time more than 13.25 hours on (half the
+// clock) would come before the first, and a long recording whose clock
+// never rolls over would look like one that started just after it did.
+qint64 forwardTicks(qint64 d)
+{
+    d &= kMask;
+    return d <= kMostSpan ? d : d - kWrap;
+}
+
 // What FFmpeg's look at the first chunks finds (TYDemuxContext).
 struct Look {
     enum { Unknown, Series1, Series2 } series = Unknown;
@@ -538,11 +550,13 @@ Fix check(QIODevice &file, const std::function<bool()> &goOn)
     const Kind kind = kindOf(*first);
     if (!kind.known())
         return done({});
-    // The times read, against the first one.
+    // The times read, against the first one: in the first chunks, a little
+    // before or after it (signedTicks()); in the last, on from it
+    // (forwardTicks()).
     std::optional<qint64> t0;
     qint64 least = 0, most = 0;
     bool picture = false, sound = false;
-    const auto timesIn = [&](const QByteArray &bytes, qint64 at, Reader &reader) {
+    const auto timesIn = [&](const QByteArray &bytes, qint64 at, Reader &reader, bool last) {
         const auto *c = reinterpret_cast<const uchar *>(bytes.constData());
         bool any = false;
         reader.chunk(c, bytes.size(), at, [&](const Reader::Place &place, bool isPicture) {
@@ -558,7 +572,7 @@ Fix check(QIODevice &file, const std::function<bool()> &goOn)
             const qint64 v = readTime(t);
             if (!t0)
                 t0 = v;
-            const qint64 d = signedTicks(v - *t0);
+            const qint64 d = last ? forwardTicks(v - *t0) : signedTicks(v - *t0);
             least = std::min(least, d);
             most = std::max(most, d);
             (isPicture ? picture : sound) = true;
@@ -576,7 +590,7 @@ Fix check(QIODevice &file, const std::function<bool()> &goOn)
                                                           : readAt(file, i * kChunk, kChunk);
             if (!bytes)
                 return done({});
-            timesIn(*bytes, i * kChunk, reader);
+            timesIn(*bytes, i * kChunk, reader, false);
             if (reader.ended())
                 break;
         }
@@ -593,7 +607,7 @@ Fix check(QIODevice &file, const std::function<bool()> &goOn)
         if (!bytes)
             return done({});
         Reader reader(kind);
-        if (timesIn(*bytes, i * kChunk, reader))
+        if (timesIn(*bytes, i * kChunk, reader, true))
             break;
     }
     Fix fix;
