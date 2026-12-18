@@ -57,4 +57,19 @@ void resetRefusedDrops();
 int refusedDrops();
 int wakesLeftAfterRefusedDrops();
 
+/// With `read`, the next exact seek to the end of an MPEG-TS film that
+/// lands (for all players) reads mpv's time there as the target: as when mpv answers the
+/// read before it seeks its last frame on its own and shows a picture well
+/// before it (MpvPlayer::endSeek(), a race that went either way in about
+/// one run in two). landingReadAsTargetLeft() says whether it is still to
+/// come.
+void readNextEndLandingAsTarget(bool read);
+bool landingReadAsTargetLeft();
+
+/// With `seconds` > 0, the next exact seek in an MPEG-TS file that lands
+/// (for all players) reads mpv's time there as that much before the
+/// target: as a landing short of it, which the player seeks again from
+/// further back (MpvPlayer::seekAgainIfEarly()). 0: none.
+void readNextTsLandingEarly(double seconds);
+
 } // namespace mpvtesthooks

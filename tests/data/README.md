@@ -82,6 +82,23 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=12" \
        -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 32k -ac 1 \
        -f mpegts tv_recording_12s.ts
 
+# 8 s MPEG-TS as a DVB broadcast: MPEG-2 160x90, 25 fps, a GOP of 12 with
+# B-frames, MP2 mono (tst_player: a bar jump or Right to a TS file's end
+# shows the last picture)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=8" \
+       -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=8" \
+       -c:v mpeg2video -g 12 -bf 2 -q:v 31 -c:a mp2 -b:a 32k -ac 1 \
+       -f mpegts -fflags +bitexact tv_mpeg2_8s.ts
+
+# 40 s MPEG-TS as a screen recording: H.264 160x90, 5 fps, a keyframe
+# every 10 s, MP2 mono (tst_player: Right to the end of a TS file whose
+# last keyframe is far before its end)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=5:duration=40" \
+       -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=40" \
+       -c:v libx264 -preset veryslow -crf 51 -g 50 -keyint_min 50 \
+       -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 8k -ac 1 \
+       -f mpegts -fflags +bitexact screen_recording_gop10s.ts
+
 # 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
 # guess of its length from the first frames' bitrate is about 23 s
 ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1),0)':s=22050:d=12" \
@@ -411,6 +428,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
 | seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
+| tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
+| screen_recording_gop10s.ts | MPEG-TS as a screen recording: H.264 160x90 5 fps with B-frames, a keyframe every 10 s, MP2 mono, 40 s (176 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
