@@ -94,7 +94,9 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// packages and a Motorola browser's documents (.mpm), 3GPP and
 /// LibreOffice's gallery views (.sdv), MP4 (.lmp4), MPEG-TS, TopSpeed
 /// databases and other programs' files (.tps), AIFF and raw CD audio
-/// (.cdda): names other programs register too.
+/// (.cdda), QuickTime audio and a "qtar" archive (.qta), MP3 or Shockwave
+/// Audio and ACDSee's, Scrapbook Factory's and a GPS program's files
+/// (.swa): names other programs register too.
 /// Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
@@ -137,8 +139,11 @@ bool isProvedByItsHead(const QString &suffix);
 /// "fap " with 1 or " paf" with 0 at byte 8, a zero
 /// at 4, a rate and a channel count that aren't 0 (.paf), "ftyp" at byte 4
 /// with a brand that isn't a photo's (.sdv, .lmp4), three MPEG-TS packets'
-/// sync bytes, 188 or 192 bytes apart (.tps), and "FORM" with "AIFF" or
-/// "AIFC" at byte 8 (.cdda). True for any head under another
+/// sync bytes, 188 or 192 bytes apart (.tps), "FORM" with "AIFF" or
+/// "AIFC" at byte 8 (.cdda), "ftyp" at byte 4 with a brand that isn't a
+/// photo's (.qta), and an ID3v2 tag, MPEG audio frames from the start, or
+/// Director's head 00 00 01 40 00 00 00 03 with MPEG audio frames after
+/// it (.swa). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 

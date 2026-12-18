@@ -1688,126 +1688,40 @@ landing 5 s on and back.
 | Konami MTAF .mtaf (MTAF ADPCM, 48 kHz) | Computerized Speech Lab .nsp (16-bit PCM, 16 kHz) |
 | Ensoniq PARIS .paf (big-endian 16-bit PCM) | |
 
-Six of the names are other programs' too: Nintendo Switch's game
-packages are .nsp, Personal Ancestral File's family trees .paf, and .dvd, .mv, .movie and .imx are short names
-many programs' files take. A folder lists
-such a file only where the media's first bytes start it, as FFmpeg probes
-it (`media::headProvesMedia()`): a pack header's 00 00 01 BA with MPEG-2's
-or MPEG-1's marker bits (.dvd, as .ps), "MOVI" and a version below 3 (.mv,
-.movie), "IMAX", a frame count and a rate that aren't 0 and 02 01 (.imx),
-"FORMDS16" (.nsp), "fap " with 1 or " paf" with 0 at
-byte 8, a rate and a channel count (.paf), at any size: a Switch game is
-gigabytes, and a family tree can hold its photos. Picked by hand, such a file is still tried.
-`tst_playlist` (`twentySecondGroupIsListedAndProvedByItsHead`) and
-`app_others_files_folder`, whose folder now holds seven other programs'
-files under those names, test it. Each guard broken alone, and each name
-taken out of the shared names, the names looked inside at any size or the
-offered list, failed `tst_playlist`.
-
-Tried and left out after the Windows build's run under Wine: Cryo's APC
-(.apc), as mpv drops its first 0.37 s (two packets with no time) and
-decodes the rest from the wrong ADPCM state, 19 dB too quiet, on both
-engines; Beam Software's SIFF sound (.son), as the Windows build's newer
-FFmpeg started it 2 s in and ended it with read errors, 4 s of a 6 s
-sample (Ubuntu 26.04's played it whole). Left out after a separate
-look at sound after a skip: High Voltage's ALP under its other name
-(.pcm) and Xilam's DERF (.adp). Each sample of either is a change from
-the one before, with no point to start again from, and after a seek
-FFmpeg starts that running sum from zero: ALP played 8 to 31 dB too
-quiet from the skip to the file's end, and DERF off centre by the value
-the sound had where it skipped (a click, and clipping on loud sound), on
-both engines. .tun, ALP under its first name, is offered already and does
-the same; a seek that decodes from the file's start would mend DERF but
-not ALP.
-
-Not taken: Maxis XA (.xa: after a seek back FFmpeg's xa.c keeps counting
-from where it was and ends the sound early; the app's list ended there);
-raw G.723.1 (.tco: still no length, as above); Psygnosis' YOP films (.yop:
-after a seek FFmpeg's yop.c gives no times, and a third seek ended the
-film); Gremlin's GDV films (.gdv: no seek); American Laser Games' MM
-films (.mm: FFmpeg guesses 4.7 s for a 30 s film); ITU's G.729 bitstreams
-(.bit: 2.5 s guessed for 30 s); EA's CDATA (.cdata: wrong times); Magic
-Lantern's MLV (.mlv: the sound's times are wrong, and cameras write 14-bit
-lossless pictures); RED's R3D (.r3d: FFmpeg seeks to a byte numbered as a
-frame); BFI films (.bfi: times broken by a seek); Amiga CDXL under its
-other name (.xl: FFmpeg's reader refuses every seek); IFF ANIM, DFA,
-id's CIN, VMD, Bethesda VID and Delphine's CIN (no seek or no length).
-
-Added for the twenty-third group (18 December 2026): 10 more types offered
-(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
-sample here, all names other players and systems give formats the app
-already played. QuickTime Player's and Windows Media Player's (.m1s, .mpm:
-"MPEG video/audio stream") and Android's (`android.mime.types`: .mpv1 and
-.mp1v, with its .mpv2 and .mp2v) names for MPEG-1: the .mpv1 sample is
-MPEG-1 video alone, as the .mpv2 one is MPEG-2's, the others system
-streams; Apple's name for 3GPP (.sdv, in its public.3gpp type), GOM
-Player's and PotPlayer's for MP4 (.lmp4), K-Lite's and Media Player
-Classic's for MPEG-TS (.tps); and three sound names of Apple's: Voice
-Memos' QuickTime audio (.qta, iOS 26 on), and QuickTime's and iTunes'
-names for AIFF (.cdda, an audio CD's track) and MP3 (.swa). A .qta from
-Voice Memos holds a stereo AAC track and a spatial track in Apple's APAC
-that neither engine decodes (and two timed-metadata tracks): the app
-plays the AAC track. FFmpeg can write neither APAC nor those metadata
-tracks, so the sample is FFmpeg's QuickTime file with a stereo AAC track
-and a 4-channel one whose sample entry is then renamed APAC and its AAC
-description made a "free" box (`wrap_qta()`): FFmpeg 8.0.1 then shows the
-second track as "apac", 4.0, with no decoder, as it shows a real one. In
-Ubuntu 26.04 (FFmpeg 8.0.1, mpv 0.41), each new sample plays to its end
-in the app; with the app's sound off (`aid=no`) all 9 with sound fail (the
-.mpv1 one has none), and with its picture off (`vid=no`) all 7 videos; each
-cut to half its length fails. 30 s copies of each played at their own
-speed in the app, the Right and Left keys moving 5 s forward and back
-(4.88 to 4.99 s, -5.0 to -5.11 s) and the file playing on to its end; the
-sound recorded from the app (PulseAudio) has the same level in the second
-after each key as in the second before it, within 0.35 dB, and no DC
-offset (at most 0.0001). The Windows build's pinned libmpv under Wine
-played each sample with its sound and picture, and the 30 s copies there
-with Right and Left landing 5 s on and back (.tps as .ts does: the first
-look lands on the next key frame, 20 s, and the app's second seek brings
-it to 12 s, as asked); each second of the videos' sound there, the
-skips' included, at the same level (within 0.11 dB) with no DC offset,
-and the sound samples, started 13.5 s in, at the level they have when
-played from the start (within 0.04 dB), with no DC offset.
-
-| Video | |
-|---|---|
-| MPEG-1 system stream named .m1s (MPEG Layer II) | MPEG-1 system stream named .mpm (MPEG Layer II) |
-| raw MPEG-1 video named .mpv1 | MPEG-1 system stream named .mp1v (MPEG Layer II) |
-| 3GPP named .sdv (H.263, AAC mono) | MP4 named .lmp4 (H.264, AAC) |
-| MPEG-TS named .tps (H.264, AAC) | |
-
-| Audio-only | |
-|---|---|
-| QuickTime audio .qta (AAC, beside an APAC track) | AIFF named .cdda |
-| MP3 named .swa | |
-
-Six of the names are other programs' too: Mach3's and Mach4's CNC
+Eight of the names are other programs' too: Mach3's and Mach4's CNC
 macros are .m1s (text); Max Payne's mod packages (tens of megabytes,
 starting "RAS") and a Motorola browser's documents are .mpm; LibreOffice's
 gallery views (OLE2 files) are .sdv; Clarion's TopSpeed databases (up to
 gigabytes, "tOpS" at byte 14), Topcon GNSS receivers' logs, TexturePacker's
 projects and Tinn-R's scripts are .tps; a disc tool (UltraISO) registers
-.cdda, and may save a CD track there as raw CD audio with no header; and a
-driver installer (DriverPack) registers .lmp4. Most .m1s files and two in
-five .sdv files that filext.com has seen are of no format it knows, and
-some of those .sdv files run to hundreds of megabytes. A folder lists an
-.m1s or .mpm only where an MPEG pack header with MPEG-1's or MPEG-2's
-marker bits, or MPEG video's sequence header (00 00 01 B3), starts it, an
-.sdv or .lmp4 only where "ftyp" stands at byte 4 with a brand that isn't a
-photo's, a .tps only where three MPEG-TS packets' sync bytes stand 188 or
-192 bytes apart, and a .cdda only where "FORM" and "AIFF" or "AIFC" start
-it (`media::headProvesMedia()`), all six at any size, as those programs'
+.cdda, and may save a CD track there as raw CD audio with no header; a
+driver installer (DriverPack) registers .lmp4; a "qtar" archive (tar) is
+.qta; and ACDSee, Scrapbook Factory and a GPS guidance program (SATLOC
+FreeTrac) register .swa. Most .m1s files, two in five .sdv files, one in
+ten .qta files and one in seven .swa files that filext.com has seen are of
+no format it knows, and some of those .sdv files run to hundreds of
+megabytes. A folder lists an .m1s or .mpm only where an MPEG pack header
+with MPEG-1's or MPEG-2's marker bits, or MPEG video's sequence header (00
+00 01 B3), starts it, an .sdv, .lmp4 or .qta only where "ftyp" stands at
+byte 4 with a brand that isn't a photo's, a .tps only where three MPEG-TS
+packets' sync bytes stand 188 or 192 bytes apart, a .cdda only where
+"FORM" and "AIFF" or "AIFC" start it, and an .swa only where an ID3v2 tag
+or two MP3 frames alike, one where the other ends, start it, or Director's
+Shockwave Audio head (00 00 01 40 00 00 00 03) with such frames after it
+(`media::headProvesMedia()`), all eight at any size, as those programs'
 files can pass 16 MB (`lookedInsideAtAnySize()`). Picked by hand, such a
-file is still tried. `tst_playlist`
+file is still tried. Shockwave Audio, MP3 behind Director's head, plays
+as MP3: FFmpeg finds the frames after the head. `tst_playlist`
 (`twentyThirdGroupIsListedAndProvedByItsHead`) writes each of those
 programs' files, small and 25 to 40 MB, and `app_others_files_folder`,
 whose folder now holds a Mach3 macro as .m1s, a web page and Max Payne
 mods (one of 25 MB) as .mpm, LibreOffice's settings and a gallery view as
 .sdv, an R script, a TopSpeed database, a 40 MB TopSpeed database, a
-receiver's log and a TexturePacker project as .tps, and raw CD audio (one
-of 40 MB) as .cdda, test it: without each name's guard or its reading at
-any size, one of them fails. Shockwave Audio (.swa, from Director) is MP3
-with a header of its own and small, so .swa is offered by its name alone.
+receiver's log and a TexturePacker project as .tps, raw CD audio (one of
+40 MB) as .cdda, tar archives (one of 20 MB) as .qta, and Director's head
+with no MP3 after it and other programs' binary files (one of 20 MB) as
+.swa, test it: without each name's guard or its reading at any size, one
+of them fails.
 
 Tried and left out: Magic Lantern's raw video (.mlv, from Canon cameras).
 FFmpeg reads its 14-bit raw pictures and seeks in them, but with sound

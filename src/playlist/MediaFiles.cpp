@@ -278,8 +278,8 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // iOS 26; a QuickTime file whose stereo AAC track plays, beside
         // a spatial APAC track that neither engine decodes), and AIFF and MP3
         // under the names QuickTime Player and iTunes give them (.cdda: an
-        // audio CD's tracks; .swa: Shockwave Audio). .cdda is other
-        // programs' name too (sharedExtensions())
+        // audio CD's tracks; .swa: Shockwave Audio). All three are other
+        // programs' names too (sharedExtensions())
         "qta", "cdda", "swa",
     };
     static const QSet<QString> &all = *new QSet<QString>(video + audio);
@@ -383,7 +383,9 @@ QString baseName(const QString &path);
 // Topcon receivers' logs, TexturePacker's projects, Tinn-R's scripts),
 // .lmp4 and .cdda (a driver installer, DriverPack, and a disc tool,
 // UltraISO, register these names too: the disc tool's .cdda may be raw CD
-// audio with no header): there a file is media only
+// audio with no header), .qta (a "qtar" archive's name) and .swa (ACDSee's
+// and Scrapbook Factory's names, and a GPS guidance program's): there a
+// file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
 const QSet<QString> &sharedExtensions()
@@ -398,7 +400,7 @@ const QSet<QString> &sharedExtensions()
                                                          "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd",
                                                          "anx", "smv", "str", "ulw", "amb", "mjp", "xmd",
                                                          "dvd", "mv", "movie", "imx", "nsp", "paf",
-                                                         "m1s", "mpm", "sdv", "lmp4", "tps", "cdda"};   // never destroyed, as above
+                                                         "m1s", "mpm", "sdv", "lmp4", "tps", "cdda", "qta", "swa"};   // never destroyed, as above
     return set;
 }
 
@@ -446,7 +448,9 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // no header, which passes 16 MB in two minutes and no engine here can
 // read), and .m1s, .sdv and .lmp4 with them (CNC macros are small, but a
 // gallery view can pass 16 MB with its pictures, and what the driver
-// installer keeps isn't known): game sound, Playdate video,
+// installer keeps isn't known), and .qta and .swa (what the archiver,
+// ACDSee, Scrapbook Factory and the GPS program keep there, and how big,
+// isn't known): game sound, Playdate video,
 // samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker
 // songs, cheap players' films, and films and songs saved under other
 // players' names come a few files to a folder too. Not R Markdown's notebooks (.rmd) or FontForge's
@@ -465,7 +469,8 @@ bool lookedInsideAtAnySize(const QString &suffix)
            || suffix == QLatin1String("mv") || suffix == QLatin1String("movie") || suffix == QLatin1String("imx")
            || suffix == QLatin1String("nsp") || suffix == QLatin1String("paf") || suffix == QLatin1String("cdda")
            || suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm") || suffix == QLatin1String("sdv")
-           || suffix == QLatin1String("lmp4") || suffix == QLatin1String("tps");
+           || suffix == QLatin1String("lmp4") || suffix == QLatin1String("tps") || suffix == QLatin1String("qta")
+           || suffix == QLatin1String("swa");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

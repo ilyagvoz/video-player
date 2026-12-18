@@ -361,7 +361,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw",
                                         "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "nsp", "paf", "m1s", "mpm",
-                                        "sdv", "lmp4", "tps", "cdda"};
+                                        "sdv", "lmp4", "tps", "cdda", "qta", "swa"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -730,6 +730,29 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // Tinn-R's scripts under the name hold no such packets.
     if (suffix == QLatin1String("tps"))
         return isTransportStream(head);
+    // Apple's QuickTime audio (.qta): Voice Memos' recordings start with
+    // "ftyp" and the brand "qt  " (isIsoMedia()). A "qtar" archive is tar.
+    if (suffix == QLatin1String("qta"))
+        return at(head, 4, "ftyp") && isIsoMedia(head);
+    // MP3 under QuickTime's name for Shockwave Audio (.swa): an ID3v2 tag,
+    // or MPEG audio frames from the start (isFramedAudio()), or Director's
+    // own head, 00 00 01 40 00 00 00 03, with MPEG audio frames after it
+    // (searched for: where its head ends isn't documented). ACDSee's,
+    // Scrapbook Factory's and a GPS guidance program's files under the
+    // name are neither; Director's head with no frames after it is no
+    // sound either engine can play.
+    if (suffix == QLatin1String("swa")) {
+        if ((at(head, 0, "ID3") && head.size() >= 10 && byte(head, 3) >= 2 && byte(head, 3) <= 4)
+            || isFramedAudio(head, mpegAudioFrame))
+            return true;
+        if (!at(head, 0, "\x00\x00\x01\x40\x00\x00\x00\x03", 8))
+            return false;
+        for (qsizetype i = 8; i + 4 <= head.size(); ++i) {
+            if (byte(head, i) == 0xff && isFramedAudio(head.mid(i), mpegAudioFrame))
+                return true;
+        }
+        return false;
+    }
     // AIFF under QuickTime's and iTunes' name for an audio CD's tracks
     // (.cdda): "FORM", then "AIFF" or "AIFC" at byte 8, as FFmpeg's
     // aiffdec.c probes it.

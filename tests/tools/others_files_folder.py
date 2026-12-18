@@ -225,18 +225,30 @@ STRANGERS = {
                  b'<oor:items xmlns:oor="http://openoffice.org/2001/registry">\n</oor:items>\n',
     "analysis.tps": b"# Tinn-R\nlibrary(stats)\nx <- rnorm(100)\nsummary(x)\n",
     "Track 03.cdda": struct.pack("<8h", 0, 2000, 4000, 2000, 0, -2000, -4000, -2000) * 2000,
+    # Under .swa: Director's Shockwave Audio head with no MP3 after it, and
+    # another program's binary (ACDSee's and Scrapbook Factory's albums and
+    # a GPS guidance program's files use the name); under .qta, a "qtar"
+    # archive (tar).
+    "loop.swa": bytes.fromhex("0000014000000003") + b"\0\0MACRZ" + random.Random(1401).randbytes(4096),
+    "album.swa": random.Random(1402).randbytes(4096),
+    "Backup.qta": (b"Recording.m4a".ljust(100, b"\0") + b"0000644\0" + bytes(148) + b"ustar\x0000"
+                   + bytes(255) + random.Random(1403).randbytes(1024)),
 }
 
 # Other programs' files past 16 MB, the size up to which the player reads
 # every file under a shared name: each as it starts, the rest left empty
 # (sparse, so they cost no disk). A Max Payne mod package (.mpm: about
-# 25 MB), a TopSpeed database (.tps: up to gigabytes) and raw CD audio
-# (.cdda: 40 MB, four minutes). A dropped folder can play its biggest file
+# 25 MB), a TopSpeed database (.tps: up to gigabytes), raw CD audio
+# (.cdda: 40 MB, four minutes), and an album and an archive under .swa and
+# .qta, whose sizes aren't known. A dropped folder can play its biggest file
 # first, so a stranger here would be the first to fail.
 BIG_STRANGERS = {
     "Mod.mpm": (b"RAS\0" + struct.pack("<I", 0x15a), 25 * 1024 * 1024),
     "Orders.tps": (bytes(4) + struct.pack("<H", 0x200) + bytes(8) + b"tOpS\0\0", 40 * 1024 * 1024),
     "Track 05.cdda": (struct.pack("<8h", 0, 2000, 4000, 2000, 0, -2000, -4000, -2000) * 64, 40 * 1024 * 1024),
+    "Big album.swa": (random.Random(1404).randbytes(4096), 20 * 1024 * 1024),
+    "Big backup.qta": (b"Recording.m4a".ljust(100, b"\0") + b"0000644\0" + bytes(148) + b"ustar\x0000" + bytes(255),
+                       20 * 1024 * 1024),
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
@@ -271,7 +283,8 @@ def main():
             run = subprocess.run(command + [folder], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, errors="replace", timeout=90)
         except subprocess.TimeoutExpired as e:
-            print("The app didn't end within 90 s:\n" + (e.output or ""))
+            output = e.output.decode(errors="replace") if isinstance(e.output, bytes) else (e.output or "")
+            print("The app didn't end within 90 s:\n" + output)
             return 1
         with open(log, encoding="utf-8", errors="replace") as f:
             loaded = [m.group(1).replace("\\\\", "\\") for m in LOADFILE.finditer(f.read())]

@@ -398,15 +398,18 @@ Simbiosis's IMAX films (".imx"), Mach3's and Mach4's CNC macros and MPEG
 MPEG (".mpm"), LibreOffice's gallery views and Apple's 3GPP (".sdv"),
 Clarion's TopSpeed databases, Topcon receivers' logs, TexturePacker's
 projects, Tinn-R's scripts and MPEG-TS (".tps"), MP4 under GOM Player's
-name, which a driver installer registers too (".lmp4"), and an audio CD's tracks as AIFF, which a disc
-tool registers too and may save as raw CD audio with no header (".cdda"). There a folder's file is listed only where its first bytes are
+name, which a driver installer registers too (".lmp4"), an audio CD's tracks as AIFF, which a disc
+tool registers too and may save as raw CD audio with no header (".cdda"),
+a "qtar" archive's name and Apple's QuickTime audio (".qta"), and
+ACDSee's, Scrapbook Factory's and a GPS program's name and MP3 or
+Shockwave Audio (".swa"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx", ".smv", ".ulw", ".str", ".amb", ".mjp", ".xmd", ".dvd", ".mv", ".movie", ".imx", ".nsp", ".paf", ".m1s", ".mpm", ".sdv", ".lmp4", ".tps" and ".cdda", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx", ".smv", ".ulw", ".str", ".amb", ".mjp", ".xmd", ".dvd", ".mv", ".movie", ".imx", ".nsp", ".paf", ".m1s", ".mpm", ".sdv", ".lmp4", ".tps", ".cdda", ".qta" and ".swa", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
 spatial indexes, split archives' parts, Maya's renders, comic books of
