@@ -10795,21 +10795,25 @@ private slots:
             QVERIFY(grows.open(QIODevice::Append));
             QCOMPARE(grows.write(whole.mid(cut)), whole.size() - cut);
         }
-        // Under Wine the Bluetooth captures stop here, and say so (skipped).
-        // mpv's own file reader is still reading them as they grow (720 KB
-        // of aptX as it opens, where the films' first halves are 10 to
-        // 200 KB, read whole as they open): it meets the old end, sees the
-        // file has grown ("File is apparently being appended to") and reads
-        // again, and Wine's C runtime (9.0) answers every read after one
-        // that met the end with nothing, until a seek, however much has
-        // come since. So the skip lands at 0 s, and playback stops at the
-        // old end. Microsoft's C runtime does that only after a Ctrl+Z in a
-        // file read as text; mpv reads as binary. With only that line of
-        // Wine's runtime taken out (WX_ATEOF in read_i), all four rows pass
-        // under Wine; mpv 0.41 with FFmpeg 8 passes them on Linux (18
-        // December 2026). The films' rows pass under Wine as they are:
-        // mpv's next look at them is the seek, which reads on.
-        if (underWine() && (format == QLatin1String("aptx") || format == QLatin1String("sbc")))
+        // Under Wine a file that mpv reads itself, with no format named for
+        // it (the aptX capture; SBC while FFmpeg has to find its format),
+        // stops here, and says so (skipped). FFmpeg reads it to its end as
+        // it looks for its format, as the file opens; once the file has
+        // grown, mpv's reader reads on from that end ("File is apparently
+        // being appended to"), and Wine's C runtime (9.0) answers every
+        // read after one that met the end with nothing, until a seek,
+        // however much has come since. So the skip landed at 0 s, and
+        // playback stopped at the old end. Microsoft's C runtime does that
+        // only after a Ctrl+Z in a file read as text; mpv reads as binary.
+        // With only that line of Wine's runtime taken out (WX_ATEOF in
+        // read_i), all four Bluetooth rows pass under Wine, as they do on
+        // Linux with mpv 0.37 and with mpv 0.41 and FFmpeg 8 (18 December
+        // 2026). The films are read through the player's own stream while
+        // they are being written (GrowingMatroska.h, rawStreamUrl()), not
+        // by Wine's runtime, and an SBC file named "sbc" for FFmpeg isn't
+        // read to its end as it opens: those pass under Wine as they are.
+        const localstreams::Route route = localstreams::routeFor(path);
+        if (underWine() && route.url.isEmpty() && route.lavfFormat.isEmpty())
             VP_SKIP("left out under Wine, whose C runtime reads nothing more of a file once a read has met "
                     "its end, until a seek, however it grows (see above)");
         if (byPlaying) {
