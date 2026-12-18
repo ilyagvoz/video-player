@@ -77,6 +77,14 @@ QString media(const char *name)
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
 constexpr int kTimeoutMs = 10000;
+// A seek in sound decoded again from the file's start (MpvPlayer::sendSeek(),
+// medialength::soundFromStart()): its time is the decode's, up to the place,
+// and that is CPU. An hour of Olympus LP dictation (G.723.1) decoded to
+// 3500 s took 1.5 s on one free core and 3 s on half of one; on GitHub's
+// runners, with 16 or more busy tests on 4 cores, 1170 s of it took about
+// 7 s and 3500 s more than 10 (18 December 2026). The tests wait for these
+// as long as that, and say how long it took where it matters.
+constexpr int kDecodeFromStartMs = 3 * kTimeoutMs;
 
 // Bits written most significant first, as the headers of raw MPEG-4,
 // H.263 and H.261 video are.
@@ -3451,14 +3459,16 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
             restarted.clear();
             player.seekTo(3500, /*exact=*/true);
+            // LP's seeks decode from its start (kDecodeFromStartMs).
             QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where("as it loads", 3500)),
-                                      kTimeoutMs);
+                                      kDecodeFromStartMs);
             QTRY_VERIFY2_WITH_TIMEOUT(at(3500), qPrintable(where("as it loads", 3500)), kTimeoutMs);
             QVERIFY(player.canSeek());
             const auto seekTo = [&](double target) {
                 restarted.clear();
                 player.seekTo(target, /*exact=*/true);
-                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs);
+                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); },
+                                       kDecodeFromStartMs);
             };
             for (const double target : {600.0, 10.0, 3500.0}) {
                 QVERIFY2(seekTo(target), qPrintable(where("paused", target)));
@@ -3535,7 +3545,9 @@ private slots:
                 .arg(readAtSeek)
                 .arg(readTo());
         };
-        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()), kTimeoutMs);
+        // About 4 s of reading, then the decode from the start (kDecodeFromStartMs).
+        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()),
+                                  kDecodeFromStartMs);
         // Landed (a moment for mpv's report of the sound's time): a seek that
         // went short has landed too, elsewhere, and fails here at once.
         const auto landed = [&] { return sound().isValid() && std::abs(sound().toDouble() - kTarget) < 0.15; };
@@ -3575,7 +3587,7 @@ private slots:
         QVERIFY(player.canSeek());
         restarted.clear();
         player.seekTo(kFrom, /*exact=*/true);
-        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), 3 * kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kDecodeFromStartMs);
 
         constexpr qint64 kStallMs = 250;
         qint64 longestGap = 0;
@@ -3602,7 +3614,7 @@ private slots:
                  qPrintable(QStringLiteral("%1 repeats from %2 s shown at %3 s").arg(repeats).arg(kFrom).arg(target)));
         QElapsedTimer settle;
         settle.start();
-        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 3 * kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kDecodeFromStartMs);
         const qint64 settledMs = settle.elapsed();
         heart.stop();
         qInfo("%d repeats: the longest call took %lld ms, the longest wait between beats %lld ms; settled %lld ms "
@@ -3791,7 +3803,7 @@ private slots:
             volumeSaid.clear();
             lengths.clear();
             player.seekTo(target, /*exact=*/true);
-            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs))
+            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kDecodeFromStartMs))
                 return false;
             // The place shown on the way: the target, never 0:00 or where
             // mpv stood as it read up to it.
