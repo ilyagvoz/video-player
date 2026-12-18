@@ -1488,9 +1488,9 @@ keyframe after the target in a program stream; the app seeks again only
 when that is over 0.3 s late, `docs/seeking.md`). The Windows build's
 pinned libmpv under Wine played each sample with its sound and picture,
 and the 30 s copies there with Right and Left landing as in Ubuntu.
-Raw TrueHD (.truehd, .true-hd, and .thd before them) has no length in it:
-the seek bar shows what has played until the file ends, where FFmpeg
-guessed 2 to 5 s for a 30 s file.
+Raw TrueHD (.truehd, .true-hd, and .thd before them) has no length in it,
+where FFmpeg guessed 2 to 5 s for a 30 s file: the app counts its access
+units for its whole length (`medialength::countTrueHd`, `docs/seeking.md`).
 
 | Video | |
 |---|---|
