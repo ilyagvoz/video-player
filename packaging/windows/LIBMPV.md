@@ -34,13 +34,17 @@ package so the build takes either: `libmpv-2.dll`, `libmpv.dll.a` (MinGW),
 | libass, HarfBuzz, FreeType, FriBidi (subtitles) | 0.17.3, 10.4.0, 2.13.3, 1.0.16 | ISC, MIT, FTL, LGPL-2.1-or-later |
 | zlib | 1.3.1 | Zlib |
 | ANGLE | EGL and KHR headers only | BSD-3-Clause, Apache-2.0 |
-| llvm-mingw's runtime code | LLVM 17.0.6's libc++, libc++abi, libunwind, compiler-rt built-ins; the mingw-w64 C runtime's start-up and helpers | Apache-2.0 WITH LLVM-exception; mingw-w64's runtime licence and others |
+| llvm-mingw's runtime code | LLVM 17.0.6's libc++, libc++abi, libunwind, compiler-rt built-ins; the mingw-w64 C runtime's start-up and helpers | Apache-2.0 WITH LLVM-exception, older code also NCSA and MIT (each library's own `LICENSE.TXT`); mingw-w64's runtime licence and others |
 
 As on the Mac, the glad code under Apache 2.0 makes the DLL as a whole GPL
 version 3 or later. The compiler's own runtime code is linked in: LLVM's
 C++ library, unwinder and built-ins, and parts of the mingw-w64 C runtime
 (the linker's map of the DLL shows these and no winpthreads: nothing in it
-uses POSIX threads on Windows).
+uses POSIX threads on Windows). llvm-mingw ships only LLVM's general licence;
+each of the four LLVM libraries has its own, with its own copyright line
+for its older code, so the build takes those four files from LLVM's source
+at the commit llvm-mingw's clang names (pinned by SHA-256) and puts them
+in `licenses/llvm-runtimes/`.
 
 libopenmpt's Makefile builds, in place of the optional libraries left out,
 small decoders that come with it. Two stay in, as the app offers types that
@@ -48,9 +52,9 @@ need them: miniz unpacks Jazz Jackrabbit 2's `.j2b` and stb_vorbis the Ogg
 Vorbis samples of OggMod's `.oxm`. The third, minimp3, only unpacks the MP3
 samples of MO3 modules, a type the app doesn't offer, so it is left out
 (`NO_MINIMP3=1`), as on the Mac, and the build stops if the library's
-decoders differ from that. The Mac's libopenmpt has none of the three:
-built on Linux with the Mac's options, the same source can't open the
-format check's `.j2b` and plays its `.oxm` silent (not yet seen on a Mac).
+decoders differ from that. The Mac's libopenmpt has none of the three
+fallbacks: it links the Mac's own zlib and libogg and libvorbis instead,
+for `.j2b` and `.oxm` (`packaging/README.md`).
 
 The app's third-party notices for an
 install with this engine are

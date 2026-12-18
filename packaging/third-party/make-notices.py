@@ -29,6 +29,7 @@ below must also match the Qt that the installers are built with; they are
 built on the owner's own computers now (packaging/README.md), not in CI, so
 CI can no longer check it.
 """
+import hashlib
 import json
 import os
 import re
@@ -70,7 +71,15 @@ OWN_VERSION_VARS = {"own-zlib": ["ZLIB_VER"], "own-angle-headers": ["ANGLE_COMMI
 # The compiler's runtime code linked into that DLL comes with the compiler,
 # llvm-mingw, which build-libmpv.sh takes from the Wine check's script.
 WINE_SCRIPT = os.path.join(REPO, "scripts", "wine", "build-and-test.sh")
-OWN_TOOLCHAIN_VARS = {"own-llvm-runtimes": ["LLVM_MINGW_TAG"], "own-mingw-w64-runtime": ["LLVM_MINGW_TAG"]}
+# LLVM's runtime libraries: one entry each, as each has its own licence file;
+# build-libmpv.sh names their LLVM (LLVM_VER in the version, LLVM_COMMIT in
+# the source) and pins each file's SHA-256 (LLVM_LICENCE_SHA256[<dir>]),
+# which texts/own-<dir>/LICENSE.TXT must match.
+OWN_LLVM_RUNTIMES = ["libcxx", "libcxxabi", "libunwind", "compiler-rt"]
+OWN_TOOLCHAIN_VARS = {"own-mingw-w64-runtime": ["LLVM_MINGW_TAG"]}
+for _d in OWN_LLVM_RUNTIMES:
+    OWN_TOOLCHAIN_VARS["own-" + _d] = ["LLVM_MINGW_TAG"]
+    OWN_VERSION_VARS["own-" + _d] = ["LLVM_VER"]
 
 QT_MODULES = {
     "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network and Qt D-Bus "
@@ -358,6 +367,23 @@ def check_versions(comps):
             elif m.group(1) not in by_id[cid]["version"]:
                 problems.append(f"{cid}: scripts/wine/build-and-test.sh has {var}={m.group(1)}, "
                                 f"components.json says {by_id[cid]['version']!r}")
+    mc = re.search(r"^LLVM_COMMIT=([0-9a-f]{40})\b", own, re.M)
+    for d in OWN_LLVM_RUNTIMES:
+        if "own-" + d in by_id and (not mc or mc.group(1) not in by_id["own-" + d]["source"]):
+            problems.append(f"own-{d}: packaging/windows/build-libmpv.sh has LLVM_COMMIT="
+                            f"{mc.group(1) if mc else '?'}, components.json's source doesn't name it")
+        m = re.search(rf"^\s*\[{re.escape(d)}\]=([0-9a-f]{{64}})\s*$", own, re.M)
+        path = os.path.join(HERE, "texts", "own-" + d, "LICENSE.TXT")
+        if not m:
+            problems.append(f"packaging/windows/build-libmpv.sh pins no SHA-256 for {d}'s LICENSE.TXT")
+        elif not os.path.exists(path):
+            problems.append(f"texts/own-{d}/LICENSE.TXT is missing")
+        else:
+            with open(path, "rb") as f:
+                got = hashlib.sha256(f.read()).hexdigest()
+            if got != m.group(1):
+                problems.append(f"texts/own-{d}/LICENSE.TXT has SHA-256 {got}, "
+                                f"build-libmpv.sh pins {m.group(1)} (LLVM's file the package ships)")
     ps1 = read(os.path.join(REPO, "scripts", "ci", "get-libmpv-windows.ps1"))
     m = re.search(r"^\$PinnedAsset\s*=\s*'([^']+)'", ps1, re.M)
     if not m or m.group(1) != WIN_LIBMPV_ASSET:

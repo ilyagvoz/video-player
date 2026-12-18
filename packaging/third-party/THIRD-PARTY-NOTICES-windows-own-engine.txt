@@ -142,14 +142,50 @@ Video engine (libmpv-2.dll)
     Source:  https://github.com/google/angle (commit
              b81cd400f4feb1cee6e8e8916ecd52c0abf8152a)
 
- 16. LLVM runtime libraries (libc++, libc++abi, libunwind, compiler-rt built-ins) LLVM 17.0.6, as built in llvm-mingw 20231128
-    What:    The compiler's C++ library, exception unwinding and helper
-             routines, linked into libmpv-2.dll
-    Licence: Apache-2.0 WITH LLVM-exception
-    Source:  https://github.com/llvm/llvm-project (tag llvmorg-17.0.6), built
-             by https://github.com/mstorsjo/llvm-mingw (release 20231128)
+ 16. libc++ (LLVM's C++ standard library) LLVM 17.0.6, as built in llvm-mingw 20231128
+    What:    The compiler's C++ standard library, linked into libmpv-2.dll
+             (llvm-mingw builds libc++abi into it)
+    Licence: Apache-2.0 WITH LLVM-exception; its older code also under the
+             University of Illinois/NCSA licence and the MIT licence (see
+             text)
+    Source:  https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/libcxx
+             (tag llvmorg-17.0.6, commit
+             6009708b4367171ccdbf4b5905cb6a803753fe18), built by
+             https://github.com/mstorsjo/llvm-mingw (release 20231128)
 
- 17. mingw-w64 runtime commit 7ea930ba381ace6f19f7cfa59596f6fe49949aa6, as built in llvm-mingw 20231128
+ 17. libc++abi (LLVM's C++ ABI library) LLVM 17.0.6, as built in llvm-mingw 20231128
+    What:    The C++ runtime's exception and type-information support, linked
+             into libmpv-2.dll inside libc++
+    Licence: Apache-2.0 WITH LLVM-exception; its older code also under the
+             University of Illinois/NCSA licence and the MIT licence (see
+             text)
+    Source:  https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/libcxxabi
+             (tag llvmorg-17.0.6, commit
+             6009708b4367171ccdbf4b5905cb6a803753fe18), built by
+             https://github.com/mstorsjo/llvm-mingw (release 20231128)
+
+ 18. libunwind (LLVM's unwinder) LLVM 17.0.6, as built in llvm-mingw 20231128
+    What:    Exception unwinding for C++ code, linked into libmpv-2.dll
+    Licence: Apache-2.0 WITH LLVM-exception; its older code also under the
+             University of Illinois/NCSA licence and the MIT licence (see
+             text)
+    Source:  https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/libunwind
+             (tag llvmorg-17.0.6, commit
+             6009708b4367171ccdbf4b5905cb6a803753fe18), built by
+             https://github.com/mstorsjo/llvm-mingw (release 20231128)
+
+ 19. compiler-rt built-ins (LLVM) LLVM 17.0.6, as built in llvm-mingw 20231128
+    What:    The compiler's helper routines (such as the stack probe), linked
+             into libmpv-2.dll
+    Licence: Apache-2.0 WITH LLVM-exception; its older code also under the
+             University of Illinois/NCSA licence and the MIT licence (see
+             text)
+    Source:  https://github.com/llvm/llvm-project/tree/llvmorg-17.0.6/compiler-rt
+             (tag llvmorg-17.0.6, commit
+             6009708b4367171ccdbf4b5905cb6a803753fe18), built by
+             https://github.com/mstorsjo/llvm-mingw (release 20231128)
+
+ 20. mingw-w64 runtime commit 7ea930ba381ace6f19f7cfa59596f6fe49949aa6, as built in llvm-mingw 20231128
     What:    The C runtime's start-up code and helper functions (such as
              number formatting and maths), linked into libmpv-2.dll
     Licence: MinGW-w64 runtime licence (ZPL-2.1 style), with parts under other
@@ -161,20 +197,20 @@ Video engine (libmpv-2.dll)
 MIDI music: the synthesizer (in VideoPlayer.exe) and its instrument sounds (TimGM6mb.sf2)
 ------------------------------------------------------------------------------
 
- 18. TinySoundFont 0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+ 21. TinySoundFont 0.9 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
     What:    MIDI synthesizer (tsf.h), compiled into the app
     Licence: MIT
     Source:  https://github.com/schellingb/TinySoundFont (commit
              a3621a19c6504885cd9583e6e26c35bc954fc8ec)
 
- 19. TinyMidiLoader 0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
+ 22. TinyMidiLoader 0.7 (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)
     What:    MIDI file reader (tml.h, part of TinySoundFont), compiled into
              the app
     Licence: Zlib
     Source:  https://github.com/schellingb/TinySoundFont (commit
              a3621a19c6504885cd9583e6e26c35bc954fc8ec)
 
- 20. TimGM6mb 1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)
+ 23. TimGM6mb 1.3 (as in MuseScore 1.3; Debian package timgm6mb-soundfont 1.3-5)
     What:    General MIDI instrument sounds (SoundFont), the file TimGM6mb.sf2
     Licence: GPL-2.0-only
     Source:  https://github.com/musescore/musescore-old/commit/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef
@@ -186,7 +222,7 @@ MIDI music: the synthesizer (in VideoPlayer.exe) and its instrument sounds (TimG
 User interface: Qt 6.10.1 and the third-party code inside it
 ------------------------------------------------------------------------------
 
- 21. Qt 6.10.1
+ 24. Qt 6.10.1
     What:    Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG
              and Qt Network (Qt6*.dll) and their plug-ins (plugins folder).
     Licence: LGPL-3.0-only
@@ -194,240 +230,240 @@ User interface: Qt 6.10.1 and the third-party code inside it
 
      Third-party code inside these Qt libraries and plug-ins:
 
- 22. Adobe Glyph List For New Fonts 1.7
+ 25. Adobe Glyph List For New Fonts 1.7
     What:    Used by PDF generator to make it easier for reader applications
              to resolve the original contents of rendered text.
     Licence: BSD-3-Clause
     Source:  https://github.com/adobe-type-tools/agl-aglfn
 
- 23. Anti-aliasing rasterizer from FreeType 2
+ 26. Anti-aliasing rasterizer from FreeType 2
     What:    Used in Qt GUI.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 24. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
+ 27. Apache Tika MimeType Definitions dbcbb368e0a913e1a74cca61347fd6ce24bc6d7e
     What:    Qt Core uses a copy of the Apache Tika MimeType Definitions if
              shared-mime-info isn't installed on the system.
     Licence: Apache-2.0
     Source:  https://github.com/apache/tika/tree/main/tika-core/src/main/resources/org/apache/tika/mime
 
- 25. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
+ 28. BLAKE2 (reference implementation) ed1974ea83433eba7b2d95c5dcd9ac33cb847913
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0 OR Apache-2.0
     Source:  https://blake2.net/
 
- 26. D3D12 Memory Allocator f128d39b7a95b4235bd228d231646278dc6c24b2
+ 29. D3D12 Memory Allocator f128d39b7a95b4235bd228d231646278dc6c24b2
     What:    Memory management for the D3D12 backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator
 
- 27. Data Compression Library (zlib) 1.3.1
+ 30. Data Compression Library (zlib) 1.3.1
     What:    Optionally used in Qt Core and development tools.
     Licence: Zlib
     Source:  https://zlib.net/
 
- 28. Easing Equations by Robert Penner
+ 31. Easing Equations by Robert Penner
     What:    Used in Qt Core (QEasingCurve).
     Licence: BSD-3-Clause
     Source:  http://robertpenner.com/easing/
 
- 29. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
+ 32. Efficient Binary-Decimal and Decimal-Binary Conversion Routines for IEEE Doubles 3.3.1
     What:    Used in Qt Core.
     Licence: BSD-3-Clause
     Source:  https://github.com/google/double-conversion
 
- 30. Emoji Segmenter 0.4.0
+ 33. Emoji Segmenter 0.4.0
     What:    Used in QtGui for parsing complex emoji sequences.
     Licence: Apache-2.0
     Source:  https://github.com/google/emoji-segmenter
 
- 31. Freetype 2 2.14.1
+ 34. Freetype 2 2.14.1
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: FTL OR GPL-2.0-only
     Source:  http://www.freetype.org
 
- 32. Freetype 2 - Bitmap Distribution Format (BDF) support
+ 35. Freetype 2 - Bitmap Distribution Format (BDF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT
     Source:  http://www.freetype.org
 
- 33. Freetype 2 - Portable Compiled Format (PCF) support
+ 36. Freetype 2 - Portable Compiled Format (PCF) support
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: MIT AND MIT-open-group
     Source:  http://www.freetype.org
 
- 34. Freetype 2 - zlib
+ 37. Freetype 2 - zlib
     What:    Optionally used in Qt GUI and platform plugins.
     Licence: Zlib
     Source:  http://www.freetype.org
 
- 35. HarfBuzz-NG 12.2.0
+ 38. HarfBuzz-NG 12.2.0
     What:    Optionally used in Qt GUI.
     Licence: MIT
     Source:  http://harfbuzz.org
 
- 36. LibJPEG-turbo 3.1.2
+ 39. LibJPEG-turbo 3.1.2
     What:    Used in the qjpeg image plugin.
     Licence: IJG AND BSD-3-Clause
     Source:  http://libjpeg-turbo.virtualgl.org/
 
- 37. LibPNG 1.6.50
+ 40. LibPNG 1.6.50
     What:    Used in the qpng image plugin.
     Licence: Libpng AND libpng-2.0
     Source:  http://www.libpng.org/pub/png/libpng.html
 
- 38. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
+ 41. libpsl - C library to handle the Public Suffix List 664f3dc85259ec65e30248a61fa1c45b7b0e4c3f
     What:    Used to compress the embedded copy of publicsuffix list and to
              lookup entries in it.
     Licence: BSD-3-Clause
     Source:  https://github.com/rockdaboot/libpsl
 
- 39. MD4
+ 42. MD4
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
- 40. MD4C 0.5.2
+ 43. MD4C 0.5.2
     What:    Optionally used in QTextDocument if configured with
              textmarkdownreader.
     Licence: MIT
     Source:  https://github.com/mity/md4c
 
- 41. MD5
+ 44. MD5
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
- 42. Mipmap generator for D3D12 0aa79bad78992da0b6a8279ddb9002c1753cb849
+ 45. Mipmap generator for D3D12 0aa79bad78992da0b6a8279ddb9002c1753cb849
     What:    Compute shader for mipmap generation with Direct 3D 12.
     Licence: MIT
     Source:  https://github.com/microsoft/DirectX-Graphics-Samples
 
- 43. OpenGL ES 2 Headers Revision 27673
+ 46. OpenGL ES 2 Headers Revision 27673
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
- 44. OpenGL Headers Revision 27684
+ 47. OpenGL Headers Revision 27684
     What:    Used on Windows and Linux in the OpenGL related headers of Qt
              GUI.
     Licence: MIT
     Source:  https://www.khronos.org/
 
- 45. PCRE2 10.47
+ 48. PCRE2 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: LicenseRef-BSD-3-Clause-with-PCRE2-Binary-Like-Packages-Exception
     Source:  http://www.pcre.org/
 
- 46. PCRE2 - Stack-less Just-In-Time Compiler 10.47
+ 49. PCRE2 - Stack-less Just-In-Time Compiler 10.47
     What:    Used in Qt Core (QRegularExpression).
     Licence: BSD-2-Clause
     Source:  http://www.pcre.org/
 
- 47. Secure Hash Algorithm SHA-1
+ 50. Secure Hash Algorithm SHA-1
     What:    Used in Qt Core (QCryptographicHash).
     Licence: LicenseRef-SHA1-Public-Domain
     Source:  http://www.dominik-reichl.de/projects/csha1/
 
- 48. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
+ 51. Secure Hash Algorithm SHA-3 - brg_endian 4b9e13ead2c5b5e41ca27c65de4dd69ae0bac228
     What:    Used in Qt Core (QCryptographicHash).
     Licence: BSD-2-Clause
 
- 49. Secure Hash Algorithm SHA-3 - Keccak 3.2
+ 52. Secure Hash Algorithm SHA-3 - Keccak 3.2
     What:    Used in Qt Core (QCryptographicHash).
     Licence: CC0-1.0
 
- 50. Secure Hash Algorithms SHA-384 and SHA-512
+ 53. Secure Hash Algorithms SHA-384 and SHA-512
     What:    Used in Qt Core (QCryptographicHash and
              QMessageAuthenticationCode).
     Licence: BSD-3-Clause
 
- 51. SipHash Algorithm
+ 54. SipHash Algorithm
     What:    Used in Qt Core (QHash).
     Licence: CC0-1.0
     Source:  https://131002.net/siphash/
 
- 52. Smooth Scaling Algorithm
+ 55. Smooth Scaling Algorithm
     What:    Used in Qt Gui (QImage::transformed() functions).
     Licence: BSD-2-Clause AND Imlib2
 
- 53. sRGB color profile icc file
+ 56. sRGB color profile icc file
     What:    Used in Qt Gui (Embedded into PDF/A-1b files generated by
              QPrinter/QPdfWriter).
     Licence: LicenseRef-ICC-License
     Source:  http://www.color.org/
 
- 54. The Public Suffix List 2025-06-16_09-45-02_UTC
+ 57. The Public Suffix List 2025-06-16_09-45-02_UTC
     What:    Used in Qt Network to avoid setting "supercookies" in the cookie
              jar supported by Qt (by the QNetworkCookieJar class).
     Licence: MPL-2.0
     Source:  http://publicsuffix.org/
 
- 55. TinyCBOR 0.6.1
+ 58. TinyCBOR 0.6.1
     What:    Used for QCborStreamReader and QCborStreamWriter.
     Licence: MIT
     Source:  https://github.com/intel/tinycbor
 
- 56. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
+ 59. tl::expected 41d3e1f48d682992a2230b2a715bca38b848b269
     What:    Available as a private type in all Qt modules.
     Licence: CC0-1.0
     Source:  https://github.com/TartanLlama/expected/
 
- 57. Unicode Character Database (UCD) 34
+ 60. Unicode Character Database (UCD) 34
     What:    Qt Core uses data obtained from UCD files for working with
              characters and strings.
     Licence: Unicode-3.0
     Source:  https://www.unicode.org/ucd/
 
- 58. Unicode Common Locale Data Repository (CLDR) v47
+ 61. Unicode Common Locale Data Repository (CLDR) v47
     What:    Used in Qt Core (QTimeZone, QLocale).
     Licence: Unicode-3.0
     Source:  https://cldr.unicode.org/
 
- 59. Vulkan API Registry 1.4.308
+ 62. Vulkan API Registry 1.4.308
     What:    Used to dynamically generate the sources for the
              QVulkan(Device)Functions classes.
     Licence: Apache-2.0 OR MIT
     Source:  https://www.khronos.org/
 
- 60. Vulkan Memory Allocator 3.2.1
+ 63. Vulkan Memory Allocator 3.2.1
     What:    Memory management for the Vulkan backend of QRhi.
     Licence: MIT
     Source:  https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
 
- 61. WebGradients
+ 64. WebGradients
     What:    Used in Qt GUI to provide presets for QGradient.
     Licence: MIT
     Source:  https://webgradients.com/
 
- 62. Wintab API
+ 65. Wintab API
     What:    Used in the Qt platform plugin for Windows.
     Licence: LicenseRef-Lcs-Telegraphics
 
- 63. X Server helper
+ 66. X Server helper
     What:    Used in Qt GUI (QRegion).
     Licence: X11 AND HPND
     Source:  https://www.x.org/
 
- 64. XSVG
+ 67. XSVG
     What:    Used in the Qt SVG library.
     Licence: HPND-sell-variant
 
 Other files in the install folder
 ------------------------------------------------------------------------------
 
- 65. Mesa 3D (llvmpipe), as opengl32sw.dll (as shipped with Qt 6.10.1)
+ 68. Mesa 3D (llvmpipe), as opengl32sw.dll (as shipped with Qt 6.10.1)
     What:    Software OpenGL for PCs without OpenGL 2 drivers, built by The Qt
              Company
     Licence: MIT; includes LLVM (Apache-2.0 WITH LLVM-exception)
     Source:  https://gitlab.freedesktop.org/mesa/mesa and
              https://github.com/llvm/llvm-project
 
- 66. DirectX Shader Compiler (dxcompiler.dll) (as shipped with Qt 6.10.1)
+ 69. DirectX Shader Compiler (dxcompiler.dll) (as shipped with Qt 6.10.1)
     What:    Shader compiler used by Qt's Direct3D 12 back end
     Licence: NCSA AND Apache-2.0 WITH LLVM-exception (see text)
     Source:  https://github.com/microsoft/DirectXShaderCompiler
 
- 67. ICU common library (icuuc.dll) (as deployed)
+ 70. ICU common library (icuuc.dll) (as deployed)
     What:    Unicode support, deployed by Qt's windeployqt
     Licence: Unicode-3.0 (ICU licence)
     Source:  https://github.com/unicode-org/icu
@@ -1530,7 +1566,7 @@ ANGLE (EGL and KHR headers only) commit b81cd400f4feb1cee6e8e8916ecd52c0abf8152a
 Licensed under the terms of: Apache License, version 2.0. Full text in part 3.
 
 ------------------------------------------------------------------------------
-LLVM runtime libraries (libc++, libc++abi, libunwind, compiler-rt built-ins) LLVM 17.0.6, as built in llvm-mingw 20231128
+libc++ (LLVM's C++ standard library) LLVM 17.0.6, as built in llvm-mingw 20231128
 ------------------------------------------------------------------------------
 
 ==============================================================================
@@ -1771,10 +1807,21 @@ mechanisms:
 ==============================================================================
 Legacy LLVM License (https://llvm.org/docs/DeveloperPolicy.html#legacy):
 ==============================================================================
+
+The libc++ library is dual licensed under both the University of Illinois
+"BSD-Like" license and the MIT license.  As a user of this code you may choose
+to use it under either license.  As a contributor, you agree to allow your code
+to be used under both.
+
+Full text of the relevant licenses is included below.
+
+==============================================================================
+
 University of Illinois/NCSA
 Open Source License
 
-Copyright (c) 2003-2019 University of Illinois at Urbana-Champaign.
+Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT
+
 All rights reserved.
 
 Developed by:
@@ -1811,6 +1858,976 @@ CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
 SOFTWARE.
+
+==============================================================================
+
+Copyright (c) 2009-2014 by the contributors listed in CREDITS.TXT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------------
+libc++abi (LLVM's C++ ABI library) LLVM 17.0.6, as built in llvm-mingw 20231128
+------------------------------------------------------------------------------
+
+==============================================================================
+The LLVM Project is under the Apache License v2.0 with LLVM Exceptions:
+==============================================================================
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+    1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+    2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+    3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+    4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+    5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+    6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+    7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+    8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+    9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+    END OF TERMS AND CONDITIONS
+
+    APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+    Copyright [yyyy] [name of copyright owner]
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+
+==============================================================================
+Software from third parties included in the LLVM Project:
+==============================================================================
+The LLVM Project contains third party software which is under different license
+terms. All such code will be identified clearly using at least one of two
+mechanisms:
+1) It will be in a separate directory tree with its own `LICENSE.txt` or
+   `LICENSE` file at the top containing the specific license and restrictions
+   which apply to that software, or
+2) It will contain specific license and restriction terms at the top of every
+   file.
+
+==============================================================================
+Legacy LLVM License (https://llvm.org/docs/DeveloperPolicy.html#legacy):
+==============================================================================
+
+The libc++abi library is dual licensed under both the University of Illinois
+"BSD-Like" license and the MIT license.  As a user of this code you may choose
+to use it under either license.  As a contributor, you agree to allow your code
+to be used under both.
+
+Full text of the relevant licenses is included below.
+
+==============================================================================
+
+University of Illinois/NCSA
+Open Source License
+
+Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT
+
+All rights reserved.
+
+Developed by:
+
+    LLVM Team
+
+    University of Illinois at Urbana-Champaign
+
+    http://llvm.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal with
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimers.
+
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimers in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the names of the LLVM Team, University of Illinois at
+      Urbana-Champaign, nor the names of its contributors may be used to
+      endorse or promote products derived from this Software without specific
+      prior written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+SOFTWARE.
+
+==============================================================================
+
+Copyright (c) 2009-2014 by the contributors listed in CREDITS.TXT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------------
+libunwind (LLVM's unwinder) LLVM 17.0.6, as built in llvm-mingw 20231128
+------------------------------------------------------------------------------
+
+==============================================================================
+The LLVM Project is under the Apache License v2.0 with LLVM Exceptions:
+==============================================================================
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+    1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+    2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+    3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+    4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+    5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+    6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+    7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+    8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+    9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+    END OF TERMS AND CONDITIONS
+
+    APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+    Copyright [yyyy] [name of copyright owner]
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+
+==============================================================================
+Software from third parties included in the LLVM Project:
+==============================================================================
+The LLVM Project contains third party software which is under different license
+terms. All such code will be identified clearly using at least one of two
+mechanisms:
+1) It will be in a separate directory tree with its own `LICENSE.txt` or
+   `LICENSE` file at the top containing the specific license and restrictions
+   which apply to that software, or
+2) It will contain specific license and restriction terms at the top of every
+   file.
+
+==============================================================================
+Legacy LLVM License (https://llvm.org/docs/DeveloperPolicy.html#legacy):
+==============================================================================
+
+The libunwind library is dual licensed under both the University of Illinois
+"BSD-Like" license and the MIT license.  As a user of this code you may choose
+to use it under either license.  As a contributor, you agree to allow your code
+to be used under both.
+
+Full text of the relevant licenses is included below.
+
+==============================================================================
+
+University of Illinois/NCSA
+Open Source License
+
+Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT
+
+All rights reserved.
+
+Developed by:
+
+    LLVM Team
+
+    University of Illinois at Urbana-Champaign
+
+    http://llvm.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal with
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimers.
+
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimers in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the names of the LLVM Team, University of Illinois at
+      Urbana-Champaign, nor the names of its contributors may be used to
+      endorse or promote products derived from this Software without specific
+      prior written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+SOFTWARE.
+
+==============================================================================
+
+Copyright (c) 2009-2014 by the contributors listed in CREDITS.TXT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------------
+compiler-rt built-ins (LLVM) LLVM 17.0.6, as built in llvm-mingw 20231128
+------------------------------------------------------------------------------
+
+==============================================================================
+The LLVM Project is under the Apache License v2.0 with LLVM Exceptions:
+==============================================================================
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+    TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+    1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+    2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+    3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+    4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+    5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+    6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+    7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+    8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+    9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+    END OF TERMS AND CONDITIONS
+
+    APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+    Copyright [yyyy] [name of copyright owner]
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+
+==============================================================================
+Software from third parties included in the LLVM Project:
+==============================================================================
+The LLVM Project contains third party software which is under different license
+terms. All such code will be identified clearly using at least one of two
+mechanisms:
+1) It will be in a separate directory tree with its own `LICENSE.txt` or
+   `LICENSE` file at the top containing the specific license and restrictions
+   which apply to that software, or
+2) It will contain specific license and restriction terms at the top of every
+   file.
+
+==============================================================================
+Legacy LLVM License (https://llvm.org/docs/DeveloperPolicy.html#legacy):
+==============================================================================
+
+The compiler_rt library is dual licensed under both the University of Illinois
+"BSD-Like" license and the MIT license.  As a user of this code you may choose
+to use it under either license.  As a contributor, you agree to allow your code
+to be used under both.
+
+Full text of the relevant licenses is included below.
+
+==============================================================================
+
+University of Illinois/NCSA
+Open Source License
+
+Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT
+
+All rights reserved.
+
+Developed by:
+
+    LLVM Team
+
+    University of Illinois at Urbana-Champaign
+
+    http://llvm.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal with
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimers.
+
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimers in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the names of the LLVM Team, University of Illinois at
+      Urbana-Champaign, nor the names of its contributors may be used to
+      endorse or promote products derived from this Software without specific
+      prior written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE
+SOFTWARE.
+
+==============================================================================
+
+Copyright (c) 2009-2015 by the contributors listed in CREDITS.TXT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 mingw-w64 runtime commit 7ea930ba381ace6f19f7cfa59596f6fe49949aa6, as built in llvm-mingw 20231128
