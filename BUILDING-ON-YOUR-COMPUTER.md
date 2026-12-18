@@ -98,10 +98,14 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    install puts the new build over your copy, in its folder, as an upgrade
    (your settings, such as the window size and volume, and the "Open with"
    entries stay), checks it there and leaves it installed, even if a later
-   check fails. Type `y` and **Enter** for that; just **Enter** keeps your
-   copy as it is and skips that one test.
+   check fails. Type `y` and **Enter** for that. Just **Enter** keeps your
+   copy as it is, but then the run skips the smoke test and installs
+   nothing: it checks neither the installer nor the "Install for me only"
+   install below, and that step shows SKIPPED. Press Enter alone only if
+   you don't want your copy replaced now.
    The test install is the "Install for me only" kind (no admin rights),
-   and this run on your PC is the only place it is checked: on Linux, the
+   and a run on your PC whose smoke test runs (you typed `y`, or no Video
+   Player was installed for you) is the only place it is checked: on Linux, the
    Wine that Ubuntu ships (9.0 and 10.0) can't install a program for one
    user, so the Linux checks install it for all users instead (see
    "Installers" in [BUILDING.md](BUILDING.md)). If the smoke test fails
@@ -124,7 +128,7 @@ clips once). Later runs take about 15–25 minutes (an estimate: the checks
 play every clip each time).
 
 **Where the installer ends up:**
-`video-player\dist\VideoPlayer-0.3.0-windows-x64-setup.exe` (the number is
+`video-player\dist\VideoPlayer-0.4.0-windows-x64-setup.exe` (the number is
 the version). Double-click it to install the player for yourself. To have the
 script install it for you at the end, add `-Install` to the last command.
 
@@ -194,7 +198,7 @@ engine, from source for macOS 13 and later
 (5–10 minutes, once), and downloads Qt (about 1 GB). Later runs take about
 5–10 minutes.
 
-**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.3.0-macos.dmg`.
+**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.4.0-macos.dmg`.
 Open it and drag **Video Player** to **Applications**. The script itself only
 installs a test copy in a temporary folder, which it deletes.
 
