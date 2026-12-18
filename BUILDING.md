@@ -354,6 +354,22 @@ under Wine; `scripts/wine/run.sh` runs the installed app, or another Windows
 program, by hand afterwards with that script's Wine prefix and fonts, which
 plain `wine` doesn't: see `scripts/wine/fonts.sh`).
 
+**Per-user installs aren't checked under Wine.** The installer installs for
+the current user by default (`PrivilegesRequired=lowest`), into
+`DefaultDirName={autopf}\Video Player`, which Inno Setup turns into
+`{userpf}`, the user's own Programs folder (`%LOCALAPPDATA%\Programs`),
+by asking Windows for `FOLDERID_UserProgramFiles`; it does so even when
+`/DIR` names another folder. Windows has had that folder since Windows 7.
+Wine had it only from 10.14 on: Ubuntu 24.04's Wine 9.0 and 26.04's
+Wine 10.0 still answer `E_INVALIDARG` (`0x80070057`), so a `/CURRENTUSER`
+install there stops with "Failed to expand shell folder constant
+"autopf"" before it copies anything, while `/ALLUSERS` works. So
+`scripts/wine/check-wine.py` and `check-upgrade.py` try `/CURRENTUSER`
+first and fall back to `/ALLUSERS` (noting it) on that one error only;
+on a Wine of 10.14 or newer they check the per-user install as it is.
+The per-user install itself is checked on the owner's PC, where the smoke
+test of `scripts/local/build-windows.ps1` installs with `/CURRENTUSER`.
+
 ## How the video is drawn, and why
 
 `MpvVideoWidget` uses libmpv's **render API** on OpenGL inside a

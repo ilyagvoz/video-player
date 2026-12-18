@@ -100,6 +100,12 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    entries stay), checks it there and leaves it installed, even if a later
    check fails. Type `y` and **Enter** for that; just **Enter** keeps your
    copy as it is and skips that one test.
+   The test install is the "Install for me only" kind (no admin rights),
+   and this run on your PC is the only place it is checked: on Linux, the
+   Wine that Ubuntu ships (9.0 and 10.0) can't install a program for one
+   user, so the Linux checks install it for all users instead (see
+   "Installers" in [BUILDING.md](BUILDING.md)). If the smoke test fails
+   with "Failed to expand shell folder constant", paste that line too.
 2. Plug a laptop in, and leave the computer unlocked. The script asks
    Windows not to sleep or turn the screen off while it runs (a lock that
    your organisation forces may still happen). Once the player is built,
