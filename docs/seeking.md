@@ -473,12 +473,20 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   most (`rawVideoCountedAgainAtAPace`): at most a fifth of a core. The
   size is looked at on the window's thread (a stat, microseconds on a
   local disk) at each seek past the count, and as playback passes it.
-  mpv, once it has seen the file grow, waits seconds at its end for more
-  of it ("File is apparently being appended to"): a seek to one of a
-  grown file's last two pictures lands only then (8 to 18 s with mpv
-  0.37, nothing more written), one to the third from its end at once. In
-  a recording that goes on, the next pictures written end that wait; in
-  one that has stopped, a skip to its end shows the last picture late.
+  mpv's own reader, once it has seen the file grow, waits at each end it
+  meets for more of it, 10 reads of 0.2 s ("File is apparently being
+  appended to"): a seek to one of a grown file's last two pictures landed
+  only then (8 to 18 s with mpv 0.37, nothing more written), one to the
+  third from its end at once, so in a recording that had stopped a skip
+  to its end showed the last picture late, and playback ended late. Such
+  a recording (raw video named so, written to within 30 s as it opens) is
+  now read through the app's own stream (`GrowingMatroska.h`,
+  `rawStreamUrl()`), which waits at its end only while the file still
+  grows (written to within the last 3 s), and wakes at a seek of the
+  player's; once it has stopped, its end is the end at once: Right to it
+  lands in about 50 ms (`tst_player`
+  `rawVideoSkipToAStoppedRecordingsEndLandsAtOnce`). In a recording that
+  goes on, the next pictures written end that wait, as before.
   Sound and films that FFmpeg states no length for and reads with no
   index show the same, how far mpv has read (24 s samples showed 0.6 to
   1.5 s as they opened and about 4.4 s three seconds in, and Right then

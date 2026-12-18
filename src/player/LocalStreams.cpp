@@ -95,7 +95,7 @@ bool mayGoThroughAStream(const QString &path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
-           || isDahuaExportFileName(path) || isFilmstripFileName(path)
+           || isDahuaExportFileName(path) || isFilmstripFileName(path) || growingmkv::isRawVideoFileName(path)
            || weakSuffix(path) != WeakSuffix::None;
 }
 
@@ -226,6 +226,12 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         if (route.url.isEmpty() && growingmkv::isStillBeingWritten(path))
             route.url = growingmkv::streamUrl(path);
     }
+    // Raw video still being written (a recording): read as it is, waiting
+    // at its end only while it still grows, so that once it has stopped a
+    // skip to its end, or playback, meets that end at once
+    // (GrowingMatroska.h, rawStreamUrl()).
+    if (route.url.isEmpty() && growingmkv::isRawVideoFileName(path) && growingmkv::isRawVideoStillBeingWritten(path))
+        route.url = growingmkv::rawStreamUrl(path);
     if (isRawDiracFileName(path))
         route.ignoreTimes = isRawDirac(path, &route.frameRate);
     // Adobe's Filmstrip: read by mpv's reader of raw pictures, which times
