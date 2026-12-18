@@ -141,7 +141,7 @@ constexpr qint64 kStillWritingMs = 30000;
 Fix check(QIODevice &file, const std::function<bool()> &goOn = {});
 
 /// True for the file names that may be MPEG-TS: .ts, .m2ts, .mts, .m2t,
-/// .tts, .trp, .tp, .tod.
+/// .tts, .trp, .tp, .tod, .hdv.
 bool isTsFileName(const QString &path);
 
 /// check() on the file at `path`; no fix if it can't be read, is only in

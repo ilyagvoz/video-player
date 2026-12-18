@@ -359,7 +359,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "act", "adt", "rec", "cpk", "amf", "fc", "smod", "vpk", "mca", "svs",
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                        "ps", "wmp", "fxm"};
+                                        "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -612,9 +612,29 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // code, 00 00 01 BA, then the MPEG-2 pack's marker bits ('01') or
     // MPEG-1's ('0010'), as FFmpeg's mpeg.c reads the pack. PostScript
     // starts "%!", Encapsulated PostScript with a binary header C5 D0 D3 C6.
-    if (suffix == QLatin1String("ps"))
+    // Sega's Sofdec films under MPC-BE's name for them (.sfd) the same:
+    // MPEG-1 system streams. FontForge's fonts start "SplineFontDB:".
+    if (suffix == QLatin1String("ps") || suffix == QLatin1String("sfd"))
         return at(head, 0, "\x00\x00\x01\xba", 4) && head.size() > 4
                && ((uchar(head[4]) & 0xc0) == 0x40 || (uchar(head[4]) & 0xf0) == 0x20);
+    // RealMedia under mpv's other name for it (.rmd): ".RMF" or ".RMP"
+    // and two zeros, or RealAudio 1.0's ".ra" FD, as FFmpeg's rmdec.c
+    // probes them. R Markdown's notebooks are text, most starting "---".
+    if (suffix == QLatin1String("rmd"))
+        return ((at(head, 0, ".RMF\0\0", 6) || at(head, 0, ".RMP\0\0", 6)) || at(head, 0, ".ra\xfd", 4));
+    // Nullsoft Streaming Audio (.nsa): NSV's file header "NSVf", or a
+    // stream that starts with a sync chunk, "NSVs", as FFmpeg's nsvdec.c
+    // probes them. NScripter's and ONScripter's game archives start with
+    // their count of files.
+    if (suffix == QLatin1String("nsa"))
+        return at(head, 0, "NSVf", 4) || at(head, 0, "NSVs", 4);
+    // FLAC under Nero's and some rippers' name (.fla): "fLaC", or an ID3v2
+    // tag before it (a version from 2 to 4), as FFmpeg skips the tag before
+    // its flacdec.c probes. Flash's and Animate's projects are Office
+    // compound files (D0 CF 11 E0) or ZIP files ("PK").
+    if (suffix == QLatin1String("fla"))
+        return at(head, 0, "fLaC", 4)
+               || (at(head, 0, "ID3", 3) && head.size() >= 10 && uchar(head[3]) >= 2 && uchar(head[3]) <= 4);
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
