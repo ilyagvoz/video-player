@@ -1475,8 +1475,8 @@ sound, so a skip moves both (`src/playlist/MediaFiles.h`,
 this sample does: they are what there is of that track. FFmpeg has no CD+G
 muxer, so the sample is written here: 300 packets a second (a Memory
 Preset each second, where a skip lands, a white border, the 16 colours,
-then tile blocks drawing a bar). Zipped pairs (.zip holding the .mp3 and
-.cdg, as some karaoke shops sell them) aren't opened.
+then tile blocks spread over the screen). Zipped pairs (.zip holding the
+.mp3 and .cdg, as some karaoke shops sell them) aren't opened.
 
 | Video | |
 |---|---|

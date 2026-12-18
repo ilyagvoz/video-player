@@ -4210,8 +4210,12 @@ def wrap_dtswav(out, tmp):
 # Memory Preset (instruction 1, repeat 0: what FFmpeg marks as a key frame,
 # where a skip lands), a Border Preset (2) in white, so the picture is
 # framed from its first moment, not one flat colour, the 16 colours (30,
-# 31), then Tile Blocks (6), each 6x12 pixels of two colours, drawing a bar
-# down the screen that grows through the second.
+# 31), then Tile Blocks (6), each 6x12 pixels of two colours, spread over
+# the whole screen from the first (a step of 37 through its 16 rows of 48
+# tiles): the middle of the picture is never one flat colour for long. (Drawn
+# row by row, the first third of a second was a flat screen with a strip at
+# its top, and the Windows check under Wine, which looks at the middle of
+# the window, took it for a flat picture.)
 def _cdg_packet(instruction, data):
     return bytes([0x09, instruction, 0, 0]) + bytes(data).ljust(16, b"\0") + bytes(4)
 
@@ -4231,7 +4235,8 @@ def cdg_file(seconds):
         fore = (1, 12, 13, 14, 11)[second % 5]
         packets = [_cdg_packet(1, [back, 0]), _cdg_packet(2, [1]), _cdg_packet(30, low), _cdg_packet(31, high)]
         for i in range(300 - len(packets)):
-            row, column = 1 + (i // 48) % 16, 1 + i % 48
+            tile = (i * 37) % (16 * 48)
+            row, column = 1 + tile // 48, 1 + tile % 48
             pixels = [0x3F] * 12 if (row + second) % 3 else [0x2A, 0x15] * 6
             packets.append(_cdg_packet(6, [back, fore, row, column] + pixels))
         out += b"".join(packets)
