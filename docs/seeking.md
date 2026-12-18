@@ -496,7 +496,21 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   and held whole, as the unindexed films below, with a 1 MiB stream buffer
   so that FFmpeg's look at their first chunks can go back to the start;
   their length is read from their first and last chunks' picture times
-  (`medialength::countTiVo`; `tst_player` `tiVoSkipsLand`). AMV films (cheap MP4 players') showed the
+  (`medialength::countTiVo`; `tst_player` `tiVoSkipsLand`). A TiVo stamps
+  them with the broadcast's own clock, 33 bits of 90 kHz that roll over to
+  0 every 26.5 hours of it, at any moment of a recording (about one
+  hour-long recording in 25), and FFmpeg's reader hands those times on as
+  they are: in one that rolled over 10 s in, mpv took the fall from
+  95443.7 s to 0 for a new start, and Right just after it opened landed at
+  0.04 s, Right 6 s in at 1.5 s ("Cannot seek in this stream"). Such a
+  recording is read through a stream of the app's own ("vpty://") that
+  moves every time FFmpeg reads in it on by one amount, so that its
+  earliest is 10 s and its clock runs on to its end, and skips land
+  (`TiVoClock.h`; `tst_player` `tiVoSkipsLand`,
+  `aTiVoClockThatRollsOverIsMovedOn`,
+  `aTiVoSoundHeaderSplitOverTwoChunksIsMovedWhole`). One whose clock
+  doesn't come within 5 s of rolling over is read as it is.
+  AMV films (cheap MP4 players') showed the
   same; their frames are counted, as an AVI's are. Adobe's Filmstrip
   (.flm) showed it too, and a skip past what was read ended it: FFmpeg's
   reader loses each picture's time and numbers them from 0 again after a
