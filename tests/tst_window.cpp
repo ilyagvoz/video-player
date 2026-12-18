@@ -817,6 +817,24 @@ bool isLayeredWindow(QWindow *w)
 #endif
 }
 
+/// Whether a press of the left button on the native window `w`, while its
+/// window is behind another app's, makes that window the active one, as
+/// Windows asks the window under the pointer first (WM_MOUSEACTIVATE; Qt's
+/// own answer for a window that takes no keyboard focus is no). True
+/// elsewhere, where the system doesn't ask the window.
+bool pressActivatesItsWindow(QWindow *w)
+{
+#ifdef Q_OS_WIN
+    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    return SendMessageW(hwnd, WM_MOUSEACTIVATE, WPARAM(GetAncestor(hwnd, GA_ROOT)),
+                        MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN))
+           == MA_ACTIVATE;
+#else
+    Q_UNUSED(w);
+    return true;
+#endif
+}
+
 /// Moves the system's pointer to `to` in `widget` as a hand on a mouse
 /// does: in a few steps, where QTest::mouseMove() jumps there at once, with
 /// a single move. When mpv's own window comes up under a resting pointer,
@@ -7703,6 +7721,11 @@ private slots:
         // Qt 6.10 makes it one, MpvVideoWidget.cpp, before
         // directWindowFormat()).
         QVERIFY(!isLayeredWindow(direct));
+        // It takes no keyboard focus, but a press on it brings the player
+        // forward from behind another app's window as a press anywhere else
+        // on it does (Windows: Qt alone answered no, and the press did
+        // nothing, MpvVideoWidget's DirectWindow::nativeEvent()).
+        QVERIFY2(pressActivatesItsWindow(direct), "a press on the picture leaves the player behind another app's window");
 
         // On screen, the bar's dark shade over the picture, with the bar laid
         // over it there (paused, the bar stays). The screen of an X11 display

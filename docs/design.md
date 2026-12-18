@@ -140,6 +140,10 @@ Linux) keep the system's colours, so they read in light and dark mode.
   (`MainWindow::pressBringsWindowForward()`). The system may say the window
   is active just before that click or just after it: a press in the 300 ms
   after counts as that click too. A double click there is still fullscreen.
+  On Windows the press on mpv's own window of the picture brings the player
+  forward too: that window takes no keyboard focus, but passes the system's
+  question whether a press activates on to the player's window
+  (`MpvVideoWidget`'s `DirectWindow::nativeEvent()`).
 - Wheel: volume up/down 5 %. Over the seek bar it moves through the file
   instead, 5 s a notch: away from you (or to the right) forward.
 - Right click: menu with Open files…, Open folder…, Add to playlist…,
