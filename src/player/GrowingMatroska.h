@@ -54,11 +54,14 @@ struct mpv_stream_cb_info;
 /// being appended to, will keep retrying with timeouts"), for as long as
 /// the file is open: in a recording that had grown and then stopped, Right
 /// to its end showed the last picture 8 to 18 s later, and playback ended
-/// there as late (mpv 0.37 and 0.41; tst_player
+/// there as late (mpv 0.37; tst_player
 /// rawVideoSkipToAStoppedRecordingsEndLandsAtOnce). Its reads go through
 /// the system's own file reads, not a C runtime's: under Wine, whose C
 /// runtime reads nothing more of a file once a read has met its end, the
-/// stream reads what came since all the same.
+/// stream reads what came since all the same (the Windows build's
+/// tst_player under Wine 9.0: the growing raw video tests, whose skips
+/// waited 17.5 s each through mpv's own reader, pass with no such wait:
+/// 20 rows in 28 s).
 namespace growingmkv {
 
 /// How long a file still being written may go without growing and still
