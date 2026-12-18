@@ -117,6 +117,7 @@ constexpr StraightRead kStraightReads[] = {
     {isOggSoundFileName, isChainedOgg},    // FFmpeg's seek loses every stream after the first
     {isPs2StreamFileName, isPs2Stream},    // FFmpeg's seek reads on past the place, the start lost
     {isXwmaFileName, isXwma},              // FFmpeg's seek to the start lands on the second packet
+    {isWestwoodAudFileName, isWestwoodAud},   // FFmpeg's seek fails, the start lost
     {isUnindexedFilmFileName, isUnindexedFilm},   // FFmpeg's seek ends them, or lands nowhere near
     {isTiVoFileName, isTiVoRecording},     // FFmpeg's seek lands at the start, or nowhere near
 };
@@ -612,6 +613,27 @@ bool isXwma(const QString &path)
     // As FFmpeg's reader tells it (libavformat/xwma.c, xwma_probe()).
     const QByteArray head = file.read(12);
     return head.size() == 12 && head.startsWith("RIFF") && head.mid(8, 4) == "XWMA";
+}
+
+bool isWestwoodAudFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("aud"), Qt::CaseInsensitive) == 0;
+}
+
+bool isWestwoodAud(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/westwood_aud.c, wsaud_probe()).
+    const QByteArray head = file.read(20);
+    if (head.size() != 20)
+        return false;
+    const auto byte = [&](int i) { return quint32(quint8(head.at(i))); };
+    const quint32 rate = byte(0) | byte(1) << 8;
+    const quint32 mark = byte(16) | byte(17) << 8 | byte(18) << 16 | byte(19) << 24;
+    return rate >= 8000 && rate <= 48000 && !(byte(10) & 0xFC) && (byte(11) == 1 || byte(11) == 99)
+           && mark == 0x0000DEAF;
 }
 
 bool isUnindexedFilmFileName(const QString &path)

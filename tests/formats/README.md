@@ -552,13 +552,41 @@ same scripts run on the owner's own computers (see "Run it yourself").
    that takes more than 5× its length plus 5 s is flagged "slow" (not a
    failure; CI machines have no GPU).
 
+## The sound after a skip
+
+`skip_sound.py` plays each clip of steady sound alone (the sine tone; 195 of
+them) in the app with no window, skips once from 0.6 s, 1 s on, as Right
+does (`vp-test-skip`, below), and measures the sound on its way to the
+output: each channel's level and offset (DC), in blocks of 0.1 s, by
+FFmpeg's `astats` filter in the app's own player, written to the app's log.
+It measures the file played straight through by FFmpeg the same way. A clip
+fails when its sound before the skip, or from 0.2 to 1 s after its landing,
+is more than 2 dB or 0.01 of full scale off the same stretch played straight
+through, or the skip landed more than 0.75 s off. Some game and phone
+formats store each sample as a change from the one before (ALP's .tun, MCA,
+SMAF's .mmf, Dreamcast .str, Westwood .aud, Olympus .dss), and sound decoded
+from anywhere but the file's start played wrong to its end after a skip, 3
+to 26 dB off or shifted off centre, though the skip landed where it should;
+the app now decodes such sound again from the start for each skip
+(`soundFromStart()` in `src/player/MediaLength.cpp`). Without that, the
+check fails those six; right ones are within 0.32 dB and 0.0032 (18 December
+2026). CI runs it after the lanes, 16 clips at a time (about 26 s):
+
+```sh
+QT_QPA_PLATFORM=offscreen python3 tests/formats/skip_sound.py --app build/bin/VideoPlayer \
+    --clips /tmp/clips --audio-only --jobs 16
+#   --only off_tun,off_mca: just those; --skip-at 4 --skip-by 5: a longer skip
+#   in longer copies of the clips
+```
+
 ## The app's test hook
 
-`--test-hooks` (hidden from `--help`) makes the app answer one mpv
-`script-message`: `vp-test-grab <file.png>` saves
+`--test-hooks` (hidden from `--help`) makes the app answer two mpv
+`script-message`s: `vp-test-grab <file.png>` saves
 `QOpenGLWidget::grabFramebuffer()` of the video widget to that file, then the
-app replies `vp-test-grab-done <file> ok|failed`. Without the flag the app
-ignores the message. It only matters when something can talk to mpv, which
+app replies `vp-test-grab-done <file> ok|failed`; `vp-test-skip <seconds>`
+skips by that much, as Right or Left does (`skip_sound.py`). Without the
+flag the app ignores both. It only matters when something can talk to mpv, which
 the app allows only when started with `--mpv-option input-ipc-server=…`.
 
 ## What is covered

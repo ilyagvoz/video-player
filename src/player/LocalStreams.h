@@ -36,9 +36,9 @@ struct mpv_handle;
 /// And TiVo recordings whose clock rolls over part-way, the same
 /// ("vpty://", TiVoClock.h).
 /// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, and Xbox
-/// and PC games' xWMA sound, whose start FFmpeg's seek to it misses, are
-/// read straight through, held whole (isPs2Stream(), isXwma(),
-/// Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
+/// and PC games' xWMA sound and Westwood's .aud, whose start FFmpeg's seek
+/// to it misses, are read straight through, held whole (isPs2Stream(),
+/// isXwma(), isWestwoodAud(), Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
 /// .nuv, Nintendo's .thp and Nullsoft's .nsv) are read straight through
 /// and held whole the same way (isUnindexedFilm()); security cameras' .dav
 /// is read as it is, ahead into mpv's cache (isDahuaExport()).
@@ -83,7 +83,8 @@ struct Route {
     /// usual 150 MB ahead and 50 MB behind (with readWhole): a file read
     /// through a stream that can't seek, whose every part must stay in
     /// mpv's cache for a seek back to land there (isChainedOgg(),
-    /// isPs2Stream(), isXwma(), and Olympus dictation, DssEnd.h).
+    /// isPs2Stream(), isXwma(), isWestwoodAud(), and Olympus dictation,
+    /// DssEnd.h).
     bool holdAll = false;
     /// With holdAll: how much mpv holds ahead and behind, in mpv's words
     /// ("96MiB"), in place of kHoldAllBytes and kHoldAllBackBytes; empty:
@@ -399,6 +400,29 @@ bool isXwmaFileName(const QString &path);
 /// 86 MB, and more than kHoldAllBytes is never held). Reads the file's
 /// first 12 bytes.
 bool isXwma(const QString &path);
+
+/// Whether `path` is named as Westwood Studios' game sound (.aud: Command
+/// & Conquer, Red Alert, Blade Runner).
+bool isWestwoodAudFileName(const QString &path);
+
+/// Whether the file at `path` is Westwood's sound as FFmpeg's reader tells
+/// it (libavformat/westwood_aud.c, wsaud_probe()): a rate of 8 to 48 kHz,
+/// the top six bits of its flags clear, its kind 1 (SND1) or 99 (IMA
+/// ADPCM), and the first chunk's mark 0x0000DEAF at byte 16. That reader
+/// has no seek of its own, and FFmpeg's search for a place in it fails
+/// having read on (mpv: "Seek failed"): mpv newer than 0.37 (Ubuntu
+/// 26.04's 0.41) seeks to the start as it turns the sound on (RealAudio1.h),
+/// and the sound lost its first two chunks. Its IMA ADPCM, each sample a
+/// change from the one before, then played from a wrong state, 25 dB too
+/// quiet at first and still 4 dB at 20 s (mpv 0.41 with FFmpeg 8.0.1, 18
+/// December 2026); and a skip, decoded afresh from wherever the search
+/// stopped, the same. So such a file is read straight through, by the
+/// stream that can't seek, and held whole by mpv (Route::readWhole,
+/// Route::holdAll), which plays it from its first sample and seeks among
+/// what it holds, back to the start for each skip
+/// (medialength::soundFromStart()). Game sound of 22 kHz at 4 bits a
+/// sample: an hour is 40 MB. Reads the file's first 20 bytes.
+bool isWestwoodAud(const QString &path);
 
 /// Whether `path` is named as one of the films whose reader in FFmpeg
 /// can't find a place in them (isUnindexedFilm()): .nuv, .thp or .nsv.

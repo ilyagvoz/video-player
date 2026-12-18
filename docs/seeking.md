@@ -874,6 +874,58 @@ takes the low one first, which adds noise: 29 dB against 34 dB on a clean
 tone). The format check fails an audio clip whose decoder hands over more
 than 0.6 s at once (`play_clips.py`, PIECE_MAX).
 
+## Sound stored as changes from one sample to the next
+
+Some game and phone sound stores each sample as a change from the one
+before, carried from packet to packet, with nothing in the file to start
+afresh from: High Voltage's ALP (.tun), Capcom's MCA, Yamaha's SMAF
+(.mmf), Dreamcast streams (.str), Westwood's .aud, Olympus dictation
+in LP mode (.dss, G.723.1) and Xilam's DERF. FFmpeg's decoder starts those running
+values from zero after a seek, so the sound after a skip was wrong to the
+end of the file, though the skip landed where it should: 21 to 24 dB too quiet
+(.tun), shifted off centre by 0.02 to 0.32 of full scale (.str, .mca,
+.mmf, the last also 5 to 9 dB too loud), 3 dB too loud and then, a few
+seconds on, a loud full-scale noise (.dss). So a seek in these formats decodes the
+sound again from the file's start (`medialength::soundFromStart()`,
+`Seeking::fromStart`): every seek in them is exact, and mpv's reader goes
+back to 0 s exactly (mpv's `hr-seek-demuxer-offset` as long as the
+target), the one place ALP's reader can go back to; the decoder decodes
+from there up to the target. mpv keeps that offset as a float, so the
+target is made one and sent in full: an offset 0.02 ms short of the target
+had ALP's reader asked for 0.000023 s, which it refused, and the sound
+after a skip near the end of an hour's .tun was a full-scale offset
+(`MpvPlayer::sendSeek()`).
+
+Westwood's .aud was wrong even with no skip: its FFmpeg reader can't seek,
+and its search for a place fails having read on, so mpv's seek to the
+start as it turns the sound on (mpv newer than 0.37) lost its first two
+chunks, and the sound played 25 dB too quiet, still 4 dB at 20 s. It is
+read straight through and held, as the films above
+(`localstreams::isWestwoodAud`), and plays from its first sample.
+
+What a skip costs, near the end of a long file (the app, mpv 0.41 with
+FFmpeg 8.0.1, 4 cores, 18 December 2026; a skip near the start costs
+nothing more):
+
+| File | A skip to 10 s before its end |
+|---|---|
+| .mmf, 1 hour | 0.35 s |
+| .aud, 1 hour | 0.38 s |
+| .tun, 1 hour | 0.55 s |
+| .dss (LP), 1 hour | 1.3 s |
+| .str, 10 minutes | 0.31 s (about 2 s an hour) |
+| .mca, 10 minutes | 0.71 s (about 4 s an hour) |
+
+Each file of the other offered types came back right after a seek, or
+right within half a second as speech decoders settle (Speex, AMR, GSM).
+Not G.729 (.g729, .act): its sound after a seek is as loud, within 0.4 dB
+from 2 s on, its wave a little off, as in any player, and it decodes
+slowly enough that a skip near the end of an hour's call would take many
+seconds. The format check skips in every clip of steady sound and holds
+the sound after the skip to the file's own at that place, played straight
+through (`tests/formats/skip_sound.py`); without the decoding from the
+start, it fails the six offered types above.
+
 ## What stays slow
 
 An exact seek must decode every frame from the keyframe before the target.

@@ -276,6 +276,12 @@ std::optional<qint64> countRawPictureStarts(const QString &format, const QString
 /// seeked in (seekingFor()).
 bool rawWithNoLength(const QString &format);
 
+/// True for the sound (mpv's file-format; for Olympus dictation, "dss",
+/// its codec too, as seekingFor() is given it) that is decoded again from
+/// the file's start for every seek (Seeking::fromStart): see the list in
+/// MediaLength.cpp, and docs/seeking.md.
+bool soundFromStart(const QString &format, const QString &audioOnlyCodec = {});
+
 /// True for the sound and films (mpv's file-format) that FFmpeg states no
 /// length for and reads with no index, so that mpv's length is how far it
 /// has read, as in rawWithNoLength()'s streams, but that aren't counted:
@@ -333,6 +339,13 @@ bool implausibleVideoLength(double seconds, qint64 bytes);
 /// whatever length it states. Raw MJPEG read with FFmpeg's raw Motion JPEG
 /// reader ("mjpeg", as the app opens a .mjpeg/.mjpg file) seeks: a seek
 /// lands on the picture at that time, 25 a second.
+///
+/// Game and phone sound whose every sample is stored as a change from the
+/// one before, with nothing in the file to start afresh from (High
+/// Voltage's ALP, Capcom's MCA, Yamaha's SMAF, Dreamcast streams,
+/// Westwood's AUD, Olympus dictation in LP mode, Xilam's DERF:
+/// soundFromStart()),
+/// seeks by decoding again from its start (Seeking::fromStart).
 Seeking seekingFor(const QString &format, double seconds, const QString &audioOnlyCodec = {},
                    bool soundTimesFixed = false);
 

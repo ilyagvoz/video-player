@@ -9318,6 +9318,79 @@ private slots:
         QVERIFY(!medialength::implausibleVideoLength(30, 30000));
     }
 
+    // Game and phone sound stored as changes from one sample to the next
+    // (MediaLength.cpp, soundFromStart()): a seek in it decodes again from
+    // the file's start, so that the sound after it is right. What it sounds
+    // like is checked by the format check (tests/formats/skip_sound.py),
+    // with a sample of each offered type.
+    void deltaCodedSoundSeeksFromItsStart()
+    {
+        using medialength::seekingFor;
+        for (const char *format : {"alp", "mca", "mmf", "dcstr", "wsaud", "derf"}) {
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 0).fromStart, format);
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 3600).fromStart, format);
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 3600).canSeek, format);
+        }
+        // Olympus dictation in LP mode (G.723.1); not in SP mode, whose
+        // sound comes back right after a seek, nor before mpv says which.
+        QVERIFY(seekingFor(QStringLiteral("dss"), 3600, QStringLiteral("g723_1")).fromStart);
+        QVERIFY(!seekingFor(QStringLiteral("dss"), 3600, QStringLiteral("dss_sp")).fromStart);
+        QVERIFY(!seekingFor(QStringLiteral("dss"), 3600).fromStart);
+        // Others decode on from wherever the seek lands; and a file that
+        // can't seek has no seek to make from the start.
+        for (const char *format : {"mov,mp4,m4a,3gp,3g2,mj2", "wav", "adx", "brstm", "bcstm", "g729", "shn", "h264", ""})
+            QVERIFY2(!seekingFor(QString::fromLatin1(format), 30).fromStart, format);
+
+        // Westwood's .aud: read straight through and held whole, so that
+        // mpv's seek to its start, as the sound is turned on, can't lose its
+        // first chunks (LocalStreams.h, isWestwoodAud()). Its header as
+        // FFmpeg's reader tells it: the rate, the sizes, flags, kind 99 (IMA
+        // ADPCM), then the first chunk's sizes and its mark.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        QByteArray aud = QByteArray::fromHex("2256" "00080000" "00200000" "00" "63");   // 22050 Hz, mono, IMA ADPCM
+        aud += QByteArray::fromHex("0004" "0008" "afde0000") + QByteArray(1024, '\x11');
+        const QString music = write(QStringLiteral("score.AUD"), aud);
+        QVERIFY(!music.isEmpty());
+        QVERIFY(localstreams::isWestwoodAudFileName(music));
+        QVERIFY(localstreams::isWestwoodAud(music));
+        const localstreams::Route route = localstreams::routeFor(music);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(music));
+        QVERIFY(route.readWhole);
+        QVERIFY(route.holdAll);
+        // Westwood's SND1 (kind 1) is read the same way; a rate past 48 kHz,
+        // another kind or no chunk mark is not Westwood's, and plays as it is.
+        QByteArray snd1 = aud;
+        snd1[11] = 1;
+        QVERIFY(localstreams::isWestwoodAud(write(QStringLiteral("voice.aud"), snd1)));
+        QByteArray fast = aud;
+        fast[0] = char(0x80);
+        fast[1] = char(0xbb);   // 48000 Hz still is
+        QVERIFY(localstreams::isWestwoodAud(write(QStringLiteral("fast.aud"), fast)));
+        fast[1] = char(0xbc);   // 48256 Hz is not
+        QByteArray kind = aud;
+        kind[11] = 2;
+        QByteArray mark = aud;
+        mark[16] = 0;
+        for (const auto &[name, bytes] : {std::pair{"faster.aud", fast}, {"kind.aud", kind}, {"mark.aud", mark},
+                                          {"short.aud", aud.left(19)}}) {
+            const QString path = write(QString::fromLatin1(name), bytes);
+            QVERIFY2(!localstreams::isWestwoodAud(path), name);
+            QVERIFY2(localstreams::routeFor(path).url.isEmpty(), name);
+        }
+        // Under another name it is not looked at.
+        const QString renamed = write(QStringLiteral("score.raw"), aud);
+        QVERIFY(!localstreams::isWestwoodAudFileName(renamed));
+        QVERIFY(localstreams::routeFor(renamed).url.isEmpty());
+    }
+
     // Formats FFmpeg can't seek in: any seek ends playback there and then
     // (MediaLength.h). The player then makes no seek, from anywhere (keys,
     // the bar, Undo's way back), and the file plays on.
