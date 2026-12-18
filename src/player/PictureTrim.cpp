@@ -1,6 +1,7 @@
 #include "PictureTrim.h"
 
 #include "player/MpvPlayer.h"
+#include "playlist/MediaFiles.h"
 
 namespace {
 
@@ -95,6 +96,15 @@ bool PictureTrim::prepare()
     if (path.isEmpty() || path.contains(QLatin1String("://")) || !m_frameSize.isValid()
         || !m_player->videoSize().isValid()) {
         // A stream, or no picture: nothing to look at.
+        m_looked = true;
+        return true;
+    }
+    if (media::isKaraokePictures(path)) {
+        // Karaoke pictures (CD+G) are a disc's own screen, 300x216, never a
+        // film stored with bars: a lyric screen on black, the lines at the
+        // same rows screen after screen, could read as bars, and Fit would
+        // cut the screen down to a band of lyrics.
+        qInfo("Fit: karaoke pictures: no look for bars");
         m_looked = true;
         return true;
     }

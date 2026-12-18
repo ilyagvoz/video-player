@@ -1461,6 +1461,27 @@ own); .pss (PlayStation 2 films: FFmpeg plays no sound from them); .dmskm
 (its container is unknown); .tpr and .nsr (not media); .dvx (other
 programs' files under the name).
 
+Added on 18 December 2026: CD+Graphics (.cdg), karaoke discs' pictures
+(the lyrics and screens, 300x216, no sound), as rippers save each track:
+the pictures and the song (usually an MP3) as two files of one name,
+"MP3+G". FFmpeg's cdg.c reads them, by that name. A folder of such tracks,
+or a track's two files dropped together, lists each track once, as its
+pictures, and the app plays them with the song beside them as their
+sound, so a skip moves both (`src/playlist/MediaFiles.h`,
+`isKaraokePictures()`; `tst_playlist` `karaokeFolderListsEachTrackOnce`,
+`tst_player` `karaokePicturesPlayWithTheirSong`, `tst_window_size`
+`karaokeScreenKeepsTheSizeAndFitsWhole`, with the pair in
+`tests/data/karaoke`). Pictures with no song beside them play silent, as
+this sample does: they are what there is of that track. FFmpeg has no CD+G
+muxer, so the sample is written here: 300 packets a second (a Memory
+Preset each second, where a skip lands, a white border, the 16 colours,
+then tile blocks drawing a bar). Zipped pairs (.zip holding the .mp3 and
+.cdg, as some karaoke shops sell them) aren't opened.
+
+| Video | |
+|---|---|
+| CD+Graphics .cdg (16 colours, written byte by byte) | |
+
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.
