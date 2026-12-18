@@ -1050,6 +1050,15 @@ void MainWindow::enableTestHooks()
             QMetaObject::invokeMethod(m_fileActions.last(), &QAction::trigger, Qt::QueuedConnection);
             return;
         }
+        if (args.size() == 2 && args.at(0) == QLatin1String("vp-test-skip")) {
+            // As a press of Right or Left, by this many seconds
+            // (tests/formats/skip_sound.py).
+            bool ok = false;
+            const double seconds = args.at(1).toDouble(&ok);
+            if (ok)
+                QMetaObject::invokeMethod(this, [this, seconds] { seekBy(seconds); }, Qt::QueuedConnection);
+            return;
+        }
         if (args.size() < 2 || args.at(0) != QLatin1String("vp-test-grab"))
             return;
         const QString path = args.at(1);

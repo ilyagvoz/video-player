@@ -447,6 +447,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_decoding_verdict
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
     set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # The verdict of the format check's sound after a skip
+    # (tests/formats/skip_sound.py, compare()): a channel gone silent or
+    # missing, and 1.2 dB off, fail; a lossy codec's 0.3 dB passes. Under 1 s.
+    add_test(NAME skip_sound_verdict
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/skip_sound_test.py")
+    set_tests_properties(skip_sound_verdict PROPERTIES TIMEOUT 60)
     # A stuck FFmpeg call can't stall the format check's clip maker
     # (tests/formats/generate_clips.py): it is killed at its time limit,
     # named and tried once more (FFmpeg stood in; POSIX only).

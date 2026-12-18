@@ -4420,11 +4420,17 @@ def wrap_amb(out, tmp):
 # ---- the twenty-second group (18 December 2026) ---------------------------------
 # More formats FFmpeg reads and seeks in that no free tool writes: films
 # and sound from old computers and games, each written here around
-# FFmpeg's own sound and pictures; ADPCM coded as the twenty-first
+# FFmpeg's own sound and pictures; ADPCM and DPCM coded as the twenty-first
 # group's are, choosing sample by sample the code whose decoding (as
 # FFmpeg decodes it, from the same state) comes nearest the sound.
-# How IMA ADPCM's step index moves (FFmpeg's ff_adpcm_index_table):
-# MTAF's moves as IMA's does.
+# IMA ADPCM's steps and how its step index moves (FFmpeg's
+# ff_adpcm_step_table and ff_adpcm_index_table): DERF's steps end with
+# these, and MTAF's step index moves as IMA's does.
+_IMA_STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80,
+              88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598,
+              658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+              3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289,
+              16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
 _IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8] * 2
 
 
@@ -4506,6 +4512,27 @@ def wrap_nsp(out, tmp, rate=16000):
     chunks = b"HEDR" + struct.pack("<I", len(hedr)) + hedr + b"SDA_" + struct.pack("<I", len(pcm)) + pcm
     with open(out, "wb") as f:
         f.write(b"FORMDS16" + struct.pack("<I", len(chunks)) + chunks)
+
+
+# Xilam's DERF (.adp: FFmpeg's derf.c and dpcm.c, the sound of Xilam's
+# games): "DERF", the channel count, the data's size; then a byte for
+# each sample, the channels in turn, a sign (its high bit) and the index of
+# a step that adds to or takes from the channel's last sample, at 22.05 kHz.
+_DERF_STEPS = list(range(15)) + [16] + _IMA_STEPS[9:]
+
+
+def wrap_derf(out, tmp):
+    """{tmp}: FFmpeg's 16-bit stereo PCM at 22.05 kHz; {out}: the .adp."""
+    pcm = _s16(tmp)
+    last, body = [0, 0], bytearray()
+    for i, x in enumerate(pcm):
+        c = i & 1
+        d = x - last[c]
+        k = min(range(len(_DERF_STEPS)), key=lambda k: abs(abs(d) - _DERF_STEPS[k]))
+        last[c] = max(-32768, min(32767, last[c] - _DERF_STEPS[k] if d < 0 else last[c] + _DERF_STEPS[k]))
+        body.append((0x80 if d < 0 else 0) | k)
+    with open(out, "wb") as f:
+        f.write(b"DERF" + struct.pack("<II", 2, len(body)) + bytes(body))
 
 
 # Ensoniq PARIS under its other name (.paf: FFmpeg's epafdec.c, as .fap
@@ -5644,14 +5671,21 @@ def offered(g):
         dict(name="off_xmd", file="off_xmd.xmd", container="Konami XMD (.xmd)", ac="Konami XMD ADPCM, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_xmd]),
         # Added 18 December 2026, the twenty-second group: sound formats
-        # FFmpeg reads and seeks in, written here: Konami's MTAF (.mtaf),
-        # Computerized Speech Lab's speech files (.nsp) and Ensoniq PARIS
-        # under its other name (.paf), big-endian
+        # FFmpeg reads and seeks in: High Voltage Software's ALP under its
+        # other name (.pcm), which FFmpeg writes, and, written here, Konami's
+        # MTAF (.mtaf), Computerized Speech Lab's speech files (.nsp),
+        # Xilam's DERF (.adp) and Ensoniq PARIS under its other name (.paf),
+        # big-endian
+        dict(name="off_alp_pcm", file="off_alp_pcm.pcm", container="High Voltage ALP (.pcm)",
+             ac="IMA ADPCM (ALP), 44.1 kHz stereo",
+             args=sound(44100) + ["-c:a", "adpcm_ima_alp", "-f", "alp", "-type", "pcm"]),
         dict(name="off_mtaf", file="off_mtaf.mtaf", container="Konami MTAF (.mtaf)", ac="Konami MTAF ADPCM, 48 kHz stereo",
              steps=[["ffmpeg"] + sound(48000) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_mtaf]),
         dict(name="off_nsp", file="off_nsp.nsp", container="Computerized Speech Lab NSP (.nsp)",
              ac="PCM 16-bit, 16 kHz mono",
              steps=[["ffmpeg"] + sound(16000, "mono") + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_nsp]),
+        dict(name="off_derf", file="off_derf.adp", container="Xilam DERF (.adp)", ac="DERF DPCM, 22.05 kHz stereo",
+             steps=[["ffmpeg"] + sound(22050) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_derf]),
         dict(name="off_paf", file="off_paf.paf", container="Ensoniq PARIS, big-endian (.paf)",
              ac="PCM 16-bit big-endian, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16be", "-f", "s16be", "{tmp}"], wrap_paf_be]),

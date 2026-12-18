@@ -528,6 +528,10 @@ private:
     /// that far yet: true if it is to wait until mpv has (seekTo()). The
     /// length is then how far mpv has read.
     bool seekWaitsForReading(double seconds);
+    /// A seek sent to mpv is running, not one waiting to be sent (for mpv's
+    /// reading, the file's format, its keyframes or first picture, or a
+    /// reach not yet at its seek).
+    bool decodesForASeek() const;
     /// The file playing is read straight through, never seeked in by
     /// FFmpeg (a chained Ogg recording, PS2 music, xWMA or Olympus
     /// dictation, LocalStreams.h): mpv seeks only among what it has read of it.
@@ -703,7 +707,7 @@ private:
     void leaveDownloadEdge(bool fileGone = false);
     /// Sends the seek with a drop of what mpv read ahead before it, in one
     /// go (nothing of mpv's comes between): mpv's error, or 0.
-    int sendSeekAfterADrop(double target, const QString &flags);
+    int sendSeekAfterADrop(const QString &target, const QString &flags);
     /// mpv holds the file playing open at its end, not paused there, while
     /// `hold` (counted: holds within a hold are kept): a file there can't
     /// end on its own meanwhile (dropReadAhead()).
@@ -1008,6 +1012,9 @@ private:
     bool m_waitedSeekGoes = false;      // the seek going now has waited (seekTo())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
+    // A seek in this file decoded its sound from where it landed, not from
+    // the start (Seeking::fromStart): made before mpv said the format.
+    bool m_seekedFromElsewhere = false;
     int m_lateRetries = 0;           // seeks again to this target after landing late
     int m_earlyRetries = 0;          // seeks again to this target after landing early (endSeek())
     double m_earlyLanding = -1;      // where the last of those landed

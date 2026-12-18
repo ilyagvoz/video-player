@@ -360,7 +360,8 @@ bool isProvedByItsHead(const QString &suffix)
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw",
-                                        "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "nsp", "paf"};
+                                        "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "pcm", "nsp", "adp",
+                                        "paf"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -691,10 +692,20 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     if (suffix == QLatin1String("imx"))
         return at(head, 0, "IMAX") && (byte(head, 4) | byte(head, 5) | byte(head, 6) | byte(head, 7)) != 0
                && (byte(head, 8) | byte(head, 9)) != 0 && at(head, 10, "\x02\x01", 2);
+    // High Voltage Software's ALP (.pcm), as FFmpeg's alp.c probes it:
+    // "ALP ", a header of 8 or 12 bytes, "ADPCM" and its zero. Raw sound
+    // with no header has no rate to play it at.
+    if (suffix == QLatin1String("pcm"))
+        return at(head, 0, "ALP ") && (byte(head, 4) == 8 || byte(head, 4) == 12)
+               && at(head, 5, "\0\0\0", 3) && at(head, 8, "ADPCM\0", 6);
     // Computerized Speech Lab's speech files (.nsp), as FFmpeg's nspdec.c
     // probes them: "FORMDS16". Nintendo Switch's packages start "PFS0".
     if (suffix == QLatin1String("nsp"))
         return at(head, 0, "FORMDS16");
+    // Xilam's DERF (.adp), as FFmpeg's derf.c probes it: "DERF" and 1 or 2
+    // channels. GameCube's .adp has no header.
+    if (suffix == QLatin1String("adp"))
+        return at(head, 0, "DERF") && (byte(head, 4) == 1 || byte(head, 4) == 2) && at(head, 5, "\0\0\0", 3);
     // Ensoniq PARIS under its other name (.paf, as .fap), as FFmpeg's
     // epafdec.c probes it: "fap " with 1 (little-endian) at byte 8, or
     // " paf" with 0 (big-endian), a zero at 4, and a rate and a channel

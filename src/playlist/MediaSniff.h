@@ -88,9 +88,11 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// plug-in packages (.mjp), Konami's XMD and games' data or disc images
 /// (.xmd); DVD-flavoured program streams (.dvd), Silicon Graphics' movies
 /// (.mv, .movie), Simbiosis's IMAX films (.imx): short names many programs'
-/// files take too; Computerized Speech Lab's files and Nintendo Switch's
-/// packages (.nsp), Ensoniq PARIS and Personal Ancestral File's family
-/// trees (.paf). Such a file is media only if its first bytes say so
+/// files take too; High Voltage's ALP and
+/// raw sound with no header (.pcm), Computerized Speech Lab's files and
+/// Nintendo Switch's packages (.nsp), Xilam's DERF and GameCube's
+/// headerless ADPCM (.adp), Ensoniq PARIS and Personal Ancestral File's
+/// family trees (.paf). Such a file is media only if its first bytes say so
 /// (headProvesMedia()): another program's file under the name may be
 /// binary, as id's music is, so no look for text or archives tells it.
 /// `suffix` is in lower case, without the dot.
@@ -127,8 +129,9 @@ bool isProvedByItsHead(const QString &suffix);
 /// "WAVE" at byte 8, or "RF64" or "BW64" with "WAVE" and "ds64" (.amb), FF D8
 /// FF (.mjp), "xmd" with 1 or 2 channels, a rate and a size that aren't
 /// 0 (.xmd), "MOVI" and a version below 3 (.mv, .movie), "IMAX", a frame
-/// count and rate that aren't 0 and 02 01 (.imx), "FORMDS16" (.nsp), and
-/// "fap " with 1 or " paf" with 0 at byte 8, a zero
+/// count and rate that aren't 0 and 02 01 (.imx), "ALP ", a header size of
+/// 8 or 12 and "ADPCM" (.pcm), "FORMDS16" (.nsp), "DERF" with 1 or 2
+/// channels (.adp), and "fap " with 1 or " paf" with 0 at byte 8, a zero
 /// at 4, a rate and a channel count that aren't 0 (.paf). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);

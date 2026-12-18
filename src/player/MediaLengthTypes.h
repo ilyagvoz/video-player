@@ -33,6 +33,11 @@ struct Seeking {
     bool canSeek = true;
     /// mpv's time moves as the file plays. False: it stays where it is.
     bool clockRuns = true;
+    /// A seek decodes the sound again from the file's very start, up to
+    /// where it lands: each sample of it is stored as a change from the
+    /// one before, with no place to start afresh, so sound decoded from
+    /// anywhere else plays wrong to the end of the file.
+    bool fromStart = false;
 };
 
 } // namespace medialength
