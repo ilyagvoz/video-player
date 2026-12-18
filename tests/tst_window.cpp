@@ -4255,6 +4255,59 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle(), 10000);
     }
 
+    // A TV or screen recording whose keyframes are 10 s apart (at 0, 10 and
+    // 20 s), with a file after it in the list: a place in its last stretch,
+    // past its last keyframe, taken on the bar, or gone back to by Undo of a
+    // cleared list the moment it opens, ended the recording, and the list
+    // went on to the next file (MpvPlayer::sendSeek()). Both land there.
+    void undoIntoTheLastStretchOfALongGopRecordingLands()
+    {
+        MpvPlayer *player = m_window->player();
+        const QString recording = data("seek_gop10s.ts");
+        m_window->openFiles({recording, data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 20, 10000);
+        // Played into its last stretch (from 0:18, four times as fast), and
+        // paused there.
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        player->seek(18);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 18) < 0.3, 10000);
+        player->setMpvProperty(QStringLiteral("speed"), 4.0);
+        player->play();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 21.5, 10000);
+        player->pause();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        QTRY_VERIFY(player->isPaused() && !player->isSeeking());
+        const double at = player->position();
+        QVERIFY2(at > 21.5 && at < 24, qPrintable(QString::number(at)));
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+
+        emit m_window->playlistPanel()->clearRequested();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        LoadsSince loads(*player);
+        m_window->undoClear();
+        QCOMPARE(m_window->playlist()->currentIndex(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT((!player->isIdle() && !player->isSeeking() && player->duration() > 20)
+                                     || m_window->playlist()->currentIndex() != 0,
+                                 10000);
+        QTest::qWait(300);
+        QVERIFY2(m_window->playlist()->currentIndex() == 0 && holdmpv::sameFile(player->currentFile(), recording),
+                 "Undo went on to the next file");
+        QVERIFY2(std::abs(player->position() - at) < 0.3,
+                 qPrintable(QStringLiteral("was at %1, back at %2").arg(at).arg(player->position())));
+        QVERIFY(player->isPaused());
+        QVERIFY(loads.onlyOnce(recording));
+        QCOMPARE(loads.count(data("clip_160x90.mp4")), 0);
+
+        // The bar, to another place past the last keyframe, the same.
+        player->seek(20.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() || m_window->playlist()->currentIndex() != 0, 10000);
+        QTest::qWait(300);
+        QVERIFY2(m_window->playlist()->currentIndex() == 0 && holdmpv::sameFile(player->currentFile(), recording),
+                 "the bar to 0:20 went on to the next file");
+        QVERIFY2(std::abs(player->position() - 20.5) < 0.3, qPrintable(QString::number(player->position())));
+    }
+
     void undoIsOfferedForAFewSecondsOnly()
     {
         const QuickerMessages quicker;

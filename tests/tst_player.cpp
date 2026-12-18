@@ -2542,6 +2542,9 @@ private slots:
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        // The end the seek met isn't the file's: in the window, more files
+        // after it, that would go on to the next.
+        QSignalSpy reachedEnd(&player, &MpvPlayer::reachedEnd);
         if (asItOpens)
             connect(&player, &MpvPlayer::fileLoaded, this, [&] { player.seekTo(target, true); });
         if (playing)
@@ -2556,14 +2559,17 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
         QVERIFY2(ended.isEmpty(), "the seek ended the file");
+        QVERIFY2(reachedEnd.isEmpty(), "the seek said the file's end");
         const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
         QVERIFY2(at >= target - 0.05 && at < target + (playing ? 0.6 : 0.15),
                  qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
         QCOMPARE(player.isPaused(), !playing);
-        // Played on from there, it ends at its own end, as any film does.
+        // Played on from there (four times as fast: seconds of it), it ends
+        // at its own end, as any film does: the file isn't left held open.
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
         if (!playing)
             player.play();
-        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs + 25000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
         QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
     }
 
