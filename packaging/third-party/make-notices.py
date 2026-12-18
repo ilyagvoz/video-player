@@ -372,7 +372,7 @@ def check_versions(comps):
         if "own-" + d in by_id and (not mc or mc.group(1) not in by_id["own-" + d]["source"]):
             problems.append(f"own-{d}: packaging/windows/build-libmpv.sh has LLVM_COMMIT="
                             f"{mc.group(1) if mc else '?'}, components.json's source doesn't name it")
-        m = re.search(rf"^\s*\[{re.escape(d)}\]=([0-9a-f]{{64}})\s*$", own, re.M)
+        m = re.search(rf"^\s*{re.escape(d)}\)\s+echo\s+([0-9a-f]{{64}})\s*;;", own, re.M)
         path = os.path.join(HERE, "texts", "own-" + d, "LICENSE.TXT")
         if not m:
             problems.append(f"packaging/windows/build-libmpv.sh pins no SHA-256 for {d}'s LICENSE.TXT")
