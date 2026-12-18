@@ -1624,6 +1624,16 @@ bool MpvPlayer::showsMovingPicture() const
            && !video.value(QStringLiteral("image")).toBool();
 }
 
+MpvPlayer::VideoTrack MpvPlayer::videoTrack() const
+{
+    const QVariantMap video = getMpvProperty(QStringLiteral("current-tracks/video")).toMap();
+    if (video.isEmpty())
+        return VideoTrack::None;
+    if (video.value(QStringLiteral("albumart")).toBool() || video.value(QStringLiteral("image")).toBool())
+        return VideoTrack::Still;
+    return VideoTrack::Moving;
+}
+
 void MpvPlayer::seekTo(double seconds, bool exact)
 {
     // The read on's own seek (readOnFromHere()), or another that takes the

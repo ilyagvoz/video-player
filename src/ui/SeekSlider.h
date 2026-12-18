@@ -45,14 +45,24 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
     void leaveEvent(QEvent *event) override;
     void hideEvent(QHideEvent *event) override;
+    void sliderChange(SliderChange change) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     /// Shows `text` in the tip above the bar, its middle at the global `x`.
     void showTip(const QString &text, int x);
+    /// Hides the tip for now: it comes back with refreshTip(), if the
+    /// pointer is still on the bar.
     void hideTip();
+    /// Hides the tip until the pointer moves over the bar again.
+    void dropTip();
+    /// Shows the tip again for where the pointer is now, if it showed
+    /// (m_tipWanted): the length, or whether the bar can be used, changed.
+    void refreshTip();
 
     bool m_seekable = true;
     QString m_spokenTime;
     QLabel *m_tip = nullptr;
+    bool m_tipWanted = false;   // the pointer is on the bar, its tip up (or back once it can be)
     int m_wheelAccum = 0;   // wheel movement short of a whole step, in 1/8 degrees
 };

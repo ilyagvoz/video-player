@@ -220,6 +220,12 @@ public:
     /// comes. Until then videoSize() may still be the last file's: mpv
     /// reports a picture's size only once its video output is set up for it.
     bool isVideoSizeSettled() const { return m_videoSizeSettled; }
+    /// The video of the file playing now, as mpv picked its tracks: none (a
+    /// song, or video turned off), a still picture (a cover, an image), or
+    /// one that moves. Known from the file's load on (fileLoaded()), long
+    /// before its picture, if any, is shown (isVideoSizeSettled()).
+    enum class VideoTrack { None, Still, Moving };
+    VideoTrack videoTrack() const;
     /// Changes with each load(): tells whether another file was asked for
     /// since a moment.
     quint64 loadSerial() const { return m_nextLoadToken; }

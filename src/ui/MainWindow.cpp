@@ -302,6 +302,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_idleTimer, &QTimer::timeout, this, [this] {
         if (!nothingLoaded())
             return;   // the next file is on its way
+        m_videoTrack.reset();   // nothing loaded: the next file comes after no song
         m_controls->setPaused(true);
         m_controls->setDuration(0);
         m_controls->setPosition(0);
@@ -2575,7 +2576,11 @@ void MainWindow::playCurrent()
     m_resumePath.clear();
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
+    // A song follows a song (its card or its cover shows, or one was on
+    // its way): updatePictureState() keeps a card up across the change.
+    m_afterSong = m_soundCard || m_videoTrack == MpvPlayer::VideoTrack::Still || (m_loadPending && m_afterSong);
     m_loadPending = true;
+    m_videoTrack.reset();   // known once it loads
     m_pictureTimer->start();   // the new file's picture is a moment away
     // Seek keys pressed in the last file: their exact landing was for it
     // (MpvPlayer::load() drops its seeks), and the first press in this one
@@ -2853,6 +2858,9 @@ void MainWindow::onFileLoaded(const QString &path)
         m_player->seek(m_resumeAt);
     m_resumeAt = -1;
     m_resumePath.clear();
+    // Whether a picture is to come at all: a song shows its card at once
+    // (updatePictureState()).
+    m_videoTrack = m_player->videoTrack();
     m_pictureTimer->start();
     updateTitle();
     updatePictureState();
@@ -3184,6 +3192,9 @@ void MainWindow::updatePictureState()
     // (then a file starting keeps it), or until nothing more is to come.
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
         m_outsideStillComing = false;
+    // Whatever shows below that is not the card of a file of sound alone
+    // says so (showSoundCard() sets it again).
+    const bool soundCardBefore = std::exchange(m_soundCard, false);
     if (m_download) {
         // The file asked for is not on this computer yet (waitForDownload()).
         showDownload();
@@ -3207,14 +3218,36 @@ void MainWindow::updatePictureState()
         // not be idle meanwhile: Next stops the file before, and while the
         // next one opens (a second and more on a slow network drive) mpv
         // isn't idle, and the file before has no picture if its own hadn't
-        // come yet. That isn't a file of sound alone: its name, as one,
-        // would stand until the next file plays, or the list stops.
-        // Once mpv is on its way (not idle), a card from before goes: the
-        // name of a file of sound alone that has stopped, or a stopped
-        // list's "Can't play". Black, as while any file starts.
-        // (A file that has just been downloaded: so does that card.)
-        if (!m_player->isIdle())
+        // come yet.
+        // After a song (its card, or its cover) the card shows, with the
+        // name of the file now starting, if that is a song by its name: a
+        // folder of songs goes from one name to the next, not through a
+        // moment of black (the walk of 18 December). Not the old name: it
+        // would stand for a file it isn't, a second and more on a slow
+        // drive. A film by its name starts in black, as any film does, not
+        // under "Audio"; what mpv finds as it loads settles it (below).
+        // Any other card from before goes once mpv is on its way (not
+        // idle): a stopped list's "Can't play", a download's. Black, as
+        // while any file starts.
+        const QString asked = m_player->requestedFile().isEmpty() ? m_player->currentFile()
+                                                                  : m_player->requestedFile();
+        if ((soundCardBefore || m_afterSong) && !media::hasVideoExtension(asked)) {
+            showSoundCard(asked);
+        } else if (!m_player->isIdle()) {
             m_empty->hide();
+        }
+    } else if (picture && m_player->isVideoSizeSettled()) {
+        // This file's own picture (a film, a cover) shows.
+        m_empty->hide();
+    } else if ((soundCardBefore || m_afterSong) && m_videoTrack != MpvPlayer::VideoTrack::Moving) {
+        // A song after a song (its card, or its cover): no picture that
+        // moves, as mpv picked its tracks when it loaded. Its card shows at
+        // once, with no wait for a picture, until its cover, if it has one,
+        // shows. (A film after a song: black until its picture, as any
+        // film starts. The first file, and one after a film, keep that
+        // wait too: a picture that mpv finds only after the load would
+        // show the card over the film's start.)
+        showSoundCard(m_player->currentFile());
     } else if (picture || m_pictureTimer->isActive() || !m_player->isVideoSizeSettled()) {
         // A picture, or one still to come: until mpv has shown the file's
         // first picture, or found it has none (isVideoSizeSettled()), black,
@@ -3225,18 +3258,27 @@ void MainWindow::updatePictureState()
         m_empty->hide();
     } else {
         // Audio only (or no picture possible): show what plays.
-        const QString name = QFileInfo(m_player->currentFile()).fileName();
-        m_empty->showNowPlaying(name.isEmpty() ? m_player->currentFile() : name,
-                                m_noVideoReason.isEmpty() ? tr("Audio") : m_noVideoReason);
-        m_empty->show();
-        showControls();   // with no picture the controls stay up
+        showSoundCard(m_player->currentFile());
     }
+    // Under a song's card nothing of a picture shows: the last song's cover
+    // would linger there until the next file's own picture, if any, came.
+    m_video->setBlanked(m_soundCard);
     layoutOverlays();
     if (emptyHadFocus) {
         QWidget *f = focusWidget();
         if (!f || !f->isVisible() || !m_empty->isAncestorOf(f))
             m_area->setFocus(Qt::OtherFocusReason);
     }
+}
+
+void MainWindow::showSoundCard(const QString &path)
+{
+    const QString name = QFileInfo(path).fileName();
+    m_empty->showNowPlaying(name.isEmpty() ? path : name,
+                            m_noVideoReason.isEmpty() ? tr("Audio") : m_noVideoReason);
+    m_empty->show();
+    m_soundCard = true;
+    showControls();   // with no picture the controls stay up
 }
 
 void MainWindow::showStoppedList()

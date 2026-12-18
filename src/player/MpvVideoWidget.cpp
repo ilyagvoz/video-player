@@ -486,12 +486,12 @@ void MpvVideoWidget::paintGL()
         };
         mpv_render_context_render(m_ctx, params);
         m_framesAnswered = asked;
-        if (!m_player->isIdle() && m_player->videoSize().isValid())
+        if (!m_player->isIdle() && m_player->videoSize().isValid() && !m_blanked)
             startuptrace::pictureDrawn();
     }
-    if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid()) {
-        // Nothing loaded, or no video (an audio file): black, so the last
-        // picture does not linger.
+    if (!m_ctx || m_player->isIdle() || !m_player->videoSize().isValid() || m_blanked) {
+        // Nothing loaded, or no video (an audio file), or a song's card over
+        // it (setBlanked()): black, so the last picture does not linger.
         QOpenGLFunctions *f = context()->functions();
         // On this widget's own framebuffer, whole: mpv's drawing above may
         // leave another bound, or a scissor on (a picture it drew of a file
@@ -577,6 +577,22 @@ void MpvVideoWidget::redraw()
         renderDirect();
     else
         update();
+}
+
+void MpvVideoWidget::setBlanked(bool on)
+{
+    if (on == m_blanked)
+        return;
+    m_blanked = on;
+    if (on && m_direct) {
+        // The native window over this widget still shows the last picture:
+        // black here first, then it goes.
+        m_enterTimer->stop();
+        leaveDirect();
+        return;
+    }
+    update();
+    scheduleDirectCheck();
 }
 
 void MpvVideoWidget::renderDirect()
@@ -665,7 +681,7 @@ bool MpvVideoWidget::directPossible() const
         return false;
     if (!isVisible() || width() <= 0 || height() <= 0)
         return false;
-    if (m_player->isIdle() || !m_player->videoSize().isValid())
+    if (m_player->isIdle() || !m_player->videoSize().isValid() || m_blanked)
         return false;
     return overlaysOnTop() || !coveredBySibling();
 }
