@@ -1461,8 +1461,82 @@ own); .pss (PlayStation 2 films: FFmpeg plays no sound from them); .dmskm
 (its container is unknown); .tpr and .nsr (not media); .dvx (other
 programs' files under the name).
 
-Added on 18 December 2026: CD+Graphics (.cdg), karaoke discs' pictures
-(the lyrics and screens, 300x216, no sound), as rippers save each track:
+Added for the twentieth group (18 December 2026): 9 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. Seven are names MKVToolNix's mkvmerge takes formats the app
+already played by (`mkvmerge --list-types`, MKVToolNix in Ubuntu 26.04):
+.evob (HD DVD's MPEG program streams), .webmv and .webma (WebM, and WebM
+sound), .eb3 (raw E-AC-3), .truehd and .true-hd (raw Dolby TrueHD) and
+.dts-hd (raw DTS). One is freedesktop.org's shared MIME database's name
+for Annodex (.anx, application/annodex: Ogg with a Skeleton and a CMML
+text stream). One is a format of its own, through a reader both engines
+already carry: SigmaTel's Motion Video (.smv, cheap MP3 and video
+players' films: JPEG pictures, several to a JPEG, after a WAV of IMA
+ADPCM, which FFmpeg's wavdec.c reads; multimedia.cx's SMV page has the
+layout). FFmpeg has no SMV muxer, so that sample is written here, byte by
+byte around FFmpeg's JPEGs and IMA ADPCM. The .anx sample is the .axv one
+with a CMML stream added, which FFmpeg lists as a stream of no known kind
+and mpv leaves alone. In Ubuntu 26.04 (FFmpeg 8.0.1, mpv 0.41), each new
+sample plays to its end in the app; with the app's sound off (`aid=no`)
+all 9 fail, and with its picture off (`vid=no`) all 4 videos;
+each cut to half its length fails. 30 s copies of each played at their
+own speed in the app, the Right and Left keys moving 5 s forward and back
+(five Right, four Left, four Right from a pause) and the file playing on
+to its end. In the .evob, as in the same file named .vob, a skip lands on
+the next keyframe, 0.2 to 0.28 s past the time asked (FFmpeg finds the
+keyframe after the target in a program stream; the app seeks again only
+when that is over 0.3 s late, `docs/seeking.md`). The Windows build's
+pinned libmpv under Wine played each sample with its sound and picture,
+and the 30 s copies there with Right and Left landing as in Ubuntu.
+Raw TrueHD (.truehd, .true-hd, and .thd before them) has no length in it,
+where FFmpeg guessed 2 to 5 s for a 30 s file: the app counts its access
+units for its whole length (`medialength::countTrueHd`, `docs/seeking.md`).
+
+| Video | |
+|---|---|
+| MPEG-2 program stream named .evob (MPEG-2, DTS) | WebM named .webmv (VP9, Opus) |
+| Annodex .anx (Theora, Vorbis, with Skeleton and CMML streams) | SigmaTel Motion Video .smv (JPEG, 5 frames to a picture, IMA ADPCM) |
+
+| Audio-only | |
+|---|---|
+| raw E-AC-3 named .eb3 (5.1) | raw Dolby TrueHD named .truehd |
+| raw Dolby TrueHD named .true-hd | raw DTS named .dts-hd |
+| WebM sound named .webma (Opus) | |
+
+Two of the names are other programs' too: HotDocs' answer files and IBM
+i2 Analyst's Notebook's charts are saved as .anx (both XML), NIST
+Smokeview's fire simulations and NuSMV's models as .smv (both text). A
+folder lists an .anx only where an Ogg page starts it ("OggS", version 0
+and header flags of 7 or less, as FFmpeg's oggdec.c probes), and an .smv
+only where a WAV does ("RIFF" with "WAVE" at byte 8, as wavdec.c probes:
+an SMV's pictures follow its WAV) (`media::headProvesMedia()`). An
+investigation's chart or a big simulation can pass 16 MB, so both are
+looked inside at any size. Picked by hand, such a file is still tried.
+`tst_playlist` (`twentiethGroupIsListedAndProvedByItsHead`) and
+`app_others_files_folder`, whose folder now holds an answer file, a chart,
+a Smokeview case and a NuSMV model, test it. The other seven names are
+known as no other program's. A new name taken out of the Open dialog's list
+(.smv) failed `tst_playlist` (`rarerFilesPeopleKeep`, whose rows hold all
+nine) and the installers' check (`installer_file_types`); one taken out of
+the installers' list (.true-hd) or `PLAYED_ON_BOTH` (.anx) failed that
+check; a sample taken out (.eb3) failed the offered types' count
+(`generate_clips.py --check-offered`). The .webmv and .webma names
+join Matroska's for the player's own Matroska reading
+(`tst_matroska_start`, `tst_container_crop`).
+
+Not taken: .x264 and .x265 (mkvmerge's names for raw H.264 and HEVC: the
+app can't seek in raw H.264, H.265 or H.266, by design); .thd+ac3
+(TrueHD with AC-3 between its frames, as Blu-ray discs carry it: FFmpeg's
+TrueHD reader stopped at 5 s of a 30 s file, "Invalid nonrestart_substr",
+and read as AC-3 or E-AC-3 it played nothing). CMAF's .cmfv and .cmfa
+are still in no list that could be read. (.cdg, CD+Graphics, was left out
+of this group: listed alone, a karaoke folder would have played each song
+twice, first as silent pictures, then as sound with no pictures. It is
+offered since the pictures play with their song, below.)
+
+Added on 18 December 2026, after the twentieth group: CD+Graphics (.cdg),
+karaoke discs' pictures (the lyrics and screens, 300x216, no sound), as
+rippers save each track:
 the pictures and the song (usually an MP3) as two files of one name,
 "MP3+G". FFmpeg's cdg.c reads them, by that name. A folder of such tracks,
 or a track's two files dropped together, lists each track once, as its
