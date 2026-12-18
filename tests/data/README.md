@@ -82,6 +82,23 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=12" \
        -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 32k -ac 1 \
        -f mpegts tv_recording_12s.ts
 
+# 8 s MPEG-TS as a DVB broadcast: MPEG-2 160x90, 25 fps, a GOP of 12 with
+# B-frames, MP2 mono (tst_player: a bar jump or Right to a TS file's end
+# shows the last picture)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=8" \
+       -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=8" \
+       -c:v mpeg2video -g 12 -bf 2 -q:v 31 -c:a mp2 -b:a 32k -ac 1 \
+       -f mpegts -fflags +bitexact tv_mpeg2_8s.ts
+
+# 40 s MPEG-TS as a screen recording: H.264 160x90, 5 fps, a keyframe
+# every 10 s, MP2 mono (tst_player: Right to the end of a TS file whose
+# last keyframe is far before its end)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=5:duration=40" \
+       -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=40" \
+       -c:v libx264 -preset veryslow -crf 51 -g 50 -keyint_min 50 \
+       -sc_threshold 0 -bf 2 -pix_fmt yuv420p -c:a mp2 -b:a 8k -ac 1 \
+       -f mpegts -fflags +bitexact screen_recording_gop10s.ts
+
 # 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
 # guess of its length from the first frames' bitrate is about 23 s
 ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1),0)':s=22050:d=12" \
@@ -299,6 +316,21 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30000/1001:duration=3" \
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s.thd
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a mlp -strict -2 -f mlp silence_1s.mlp
 ffmpeg -f lavfi -i "anullsrc=r=44100:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s_44k.thd
+# Raw aptX and aptX HD, SBC (44.1 kHz stereo, 48 kHz mono) and mSBC, 1 s
+# of silence each (tst_player joins copies into a 30 s capture): they say
+# no length either; aptX is timed by its size, SBC's frames are counted
+# (countBluetoothSound())
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=stereo:d=1" -c:a aptx -f aptx silence_1s.aptx
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=stereo:d=1" -c:a aptx_hd -f aptx_hd silence_1s.aptxhd
+ffmpeg -f lavfi -i "anullsrc=r=44100:cl=stereo:d=1" -c:a sbc -b:a 328k -f sbc silence_1s_44k.sbc
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a sbc -b:a 128k -f sbc silence_1s_mono.sbc
+ffmpeg -f lavfi -i "anullsrc=r=16000:cl=mono:d=1" -c:a sbc -msbc 1 -f sbc silence_1s.msbc
+# SBC in joint stereo and in dual channel, 44.1 kHz, 1 s of silence each:
+# FFmpeg's encoder writes only stereo and mono, so BlueZ's sbcenc
+# (Ubuntu's sbc-tools 2.0) makes them from a .au file
+ffmpeg -f lavfi -i "anullsrc=r=44100:cl=stereo:d=1" -c:a pcm_s16be -f au silence_44k.au
+sbcenc -s 8 -B 16 -j -b 53 silence_44k.au > silence_1s_joint.sbc
+sbcenc -s 8 -B 16 -d -b 32 silence_44k.au > silence_1s_dual.sbc
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
@@ -402,6 +434,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
 | seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
+| tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
+| screen_recording_gop10s.ts | MPEG-TS as a screen recording: H.264 160x90 5 fps with B-frames, a keyframe every 10 s, MP2 mono, 40 s (176 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
@@ -467,6 +501,9 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | h261_176x144_3s.h261, h263p_128x96_15fps_3s.h263, av1_64x36_3s.obu | raw H.261 (QCIF, 29.97 a second, 31 KB), H.263+ (128x96 with a custom clock of 15 a second, 12 KB) and AV1 as OBUs (64x36, 25 a second, no timing info, 2 KB), 3 s each: joined 10 times over, they show their length once their pictures are counted (30.03, 29.97 and 30 s, as FFmpeg times them), play to that end, and Right goes 5 s (tst_player rawVideoShowsItsLength); counts stop when the player closes (lengthScanStopsWithThePlayer); the AV1 one also cut short and joined (av1ObusAreTimed) |
 | h263p_128x96_15fps_3s_still.h263 | raw H.263+ as above, of a still grey picture, 3 s, 2.8 KB (a quarter of the moving one's bytes a second): joined after the moving one as a recording's newer part, the estimate of what is written from the file's size falls short of it, and a skip there goes no further back than where playback has been (tst_player rawVideoSkipInACheaperPartNeverGoesBack); joined before the moving one, the newer part costlier, the size says more than is written (rawVideoSkipInACostlierPartStopsAtWhatIsWritten) |
 | av1_64x36_2997_3s.obu | AV1 as OBUs, 64x36, 90 frames with 29.97 a second stated in its sequence header's timing info, 2.4 KB: 3.003 s, alone and joined after a film with none (tst_player av1ObusAreTimed) |
+| silence_1s.aptx, silence_1s.aptxhd | raw aptX and aptX HD (Bluetooth), 48 kHz stereo silence, 1 s, 48,000 and 72,000 bytes: joined 30 times over, they show 30 s soon after they open, timed by their size, and Right and Left go 5 s (tst_player bluetoothSoundIsTimed, bluetoothSoundShowsItsLength); the aptX one also grows as it plays (rawVideoGrowsWithItsFile) |
+| silence_1s_44k.sbc, silence_1s_mono.sbc, silence_1s.msbc | raw SBC (44.1 kHz stereo, 344 frames, 41 KB; 48 kHz mono, 375 frames, 16 KB) and mSBC (16 kHz, 133 frames, 7.6 KB), 1 s of silence each: joined 30 times over, they show their length (29.954, 30 and 29.925 s, as FFmpeg times their frames) soon after they open, and Right and Left go 5 s; also cut short, with junk, a broken CRC, and SBC and mSBC joined (tst_player bluetoothSoundIsTimed, bluetoothSoundShowsItsLength); the 44.1 kHz one also grows as it plays (rawVideoGrowsWithItsFile) |
+| silence_1s_joint.sbc, silence_1s_dual.sbc | raw SBC at 44.1 kHz in joint stereo (bitpool 53, 344 frames of 119 bytes, 41 KB) and dual channel (bitpool 32, 344 frames of 140 bytes, 48 KB), 1 s of silence each, made by BlueZ's sbcenc: joined 30 times over, and the two with plain stereo, they are timed as FFmpeg times their frames, so a frame-length rule that forgets either mode's extra bytes fails (tst_player bluetoothSoundIsTimed) |
 | silence_1s.thd, silence_1s.mlp | raw Dolby TrueHD and MLP, 48 kHz mono silence, 1 s, about 16 KB each: joined 10 times over into a 10 s song, its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawTrueHdSkipsPastWhatIsRead) |
 | mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawMpeg4VideoSkipsPastWhatIsRead) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |

@@ -32,7 +32,8 @@
 # .oxm)
 # plays through libopenmpt on both systems.
 # Playlists (.m3u .m3u8 .pls) and CUE sheets open as a playlist of what they
-# name.
+# name. Karaoke discs' CD+G pictures (.cdg) play with the song of their name
+# beside them as their sound (src/playlist/MediaFiles.h, isKaraokePictures()).
 set(VP_VIDEO_EXTENSIONS
     264 265 360 3g2 3gp 3gp2 3gpp amv asf av1 avc avi bik dav dif divx drc dv
     dvr-ms evo f4v flc fli flic flv gvi gxf h264 h265 hevc insv ismv ivf k3g m1v
@@ -49,7 +50,8 @@ set(VP_VIDEO_EXTENSIONS
     mpeg1 mpeg2 mpeg4 ps mpv4 hdmov wmp vfw fxm
     rmd div m4e hdv 263 sfd
     evob webmv anx smv
-    mjp mpg2 m75 jv)
+    mjp mpg2 m75 jv
+    cdg)
 set(VP_AUDIO_EXTENSIONS
     3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
     awb bcstm bfstm brstm bwf caf dff dfpwm dsf dss dts dtshd eac3 ec3 f4a f4b

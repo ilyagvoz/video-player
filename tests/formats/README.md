@@ -1528,12 +1528,33 @@ Not taken: .x264 and .x265 (mkvmerge's names for raw H.264 and HEVC: the
 app can't seek in raw H.264, H.265 or H.266, by design); .thd+ac3
 (TrueHD with AC-3 between its frames, as Blu-ray discs carry it: FFmpeg's
 TrueHD reader stopped at 5 s of a 30 s file, "Invalid nonrestart_substr",
-and read as AC-3 or E-AC-3 it played nothing); .cdg (CD+Graphics,
-karaoke discs' pictures: its song is a file of its own beside it, an MP3
-of the same name, so a karaoke folder would list both, and play each song
-twice, first as silent pictures, then as sound with no pictures; it waits
-until the pictures can play with their song). CMAF's .cmfv and .cmfa
-are still in no list that could be read.
+and read as AC-3 or E-AC-3 it played nothing). CMAF's .cmfv and .cmfa
+are still in no list that could be read. (.cdg, CD+Graphics, was left out
+of this group: listed alone, a karaoke folder would have played each song
+twice, first as silent pictures, then as sound with no pictures. It is
+offered since the pictures play with their song, below.)
+
+Added on 18 December 2026, after the twentieth group: CD+Graphics (.cdg),
+karaoke discs' pictures (the lyrics and screens, 300x216, no sound), as
+rippers save each track:
+the pictures and the song (usually an MP3) as two files of one name,
+"MP3+G". FFmpeg's cdg.c reads them, by that name. A folder of such tracks,
+or a track's two files dropped together, lists each track once, as its
+pictures, and the app plays them with the song beside them as their
+sound, so a skip moves both (`src/playlist/MediaFiles.h`,
+`isKaraokePictures()`; `tst_playlist` `karaokeFolderListsEachTrackOnce`,
+`tst_player` `karaokePicturesPlayWithTheirSong`, `tst_window_size`
+`karaokeScreenKeepsTheSizeAndFitsWhole`, with the pair in
+`tests/data/karaoke`). Pictures with no song beside them play silent, as
+this sample does: they are what there is of that track. FFmpeg has no CD+G
+muxer, so the sample is written here: 300 packets a second (a Memory
+Preset each second, where a skip lands, a white border, the 16 colours,
+then tile blocks spread over the screen). Zipped pairs (.zip holding the
+.mp3 and .cdg, as some karaoke shops sell them) aren't opened.
+
+| Video | |
+|---|---|
+| CD+Graphics .cdg (16 colours, written byte by byte) | |
 
 Added for the twenty-first group (18 December 2026): 10 more types offered
 (Open dialog, folder reading, "Open with" on Windows and Mac), each with a

@@ -1403,7 +1403,10 @@ private slots:
                                  // HD DVD and WebM under mkvmerge's names,
                                  // Annodex; cheap players' SMV (18 December
                                  // 2026)
-                                 "FEATURE_1.EVOB", "clip.webmv", "talk.anx", "MOVIE01.SMV"}) {
+                                 "FEATURE_1.EVOB", "clip.webmv", "talk.anx", "MOVIE01.SMV",
+                                 // karaoke discs' CD+G pictures, played with the
+                                 // song beside them (18 December 2026)
+                                 "Track 01.cdg", "SC8101-02.CDG"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
@@ -4420,6 +4423,75 @@ private slots:
             QVERIFY2(!media::hasVideoExtension(name), name);
             QVERIFY2(media::isKnownNonMedia(name), name);
         }
+    }
+
+    // Karaoke discs as rippers save them ("MP3+G"): each track is two files
+    // of one name, its song and its CD+G pictures (.cdg). A folder of them,
+    // or a track's two files dropped together, lists each track once, as
+    // its pictures, which play with the song as their sound (tst_player
+    // karaokePicturesPlayWithTheirSong).
+    void karaokeFolderListsEachTrackOnce()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString disc = tmp.path() + "/Karaoke";
+        for (const char *name : {"SC8101-01 - Artist - Song One.mp3", "SC8101-01 - Artist - Song One.cdg",
+                                 "Track 02.CDG", "Track 02.MP3",   // upper case
+                                 "track 03.cdg", "Track 03.ogg",   // the name in another case, an OGG song
+                                 // two songs: the MP3 plays with the pictures, the WAV is a song of its own
+                                 "Track 04.cdg", "Track 04.wav", "Track 04.mp3",
+                                 "Track 05.cdg",    // no song: the pictures play silent
+                                 "Track 06.flac",   // a song with no pictures
+                                 "Track 07 [SF].cdg", "Track 07 [SF].mp3", "cover.jpg"})
+            touch(disc, QLatin1String(name));
+        const QStringList once{"SC8101-01 - Artist - Song One.cdg", "Track 02.CDG", "track 03.cdg", "Track 04.cdg",
+                               "Track 04.wav", "Track 05.cdg", "Track 06.flac", "Track 07 [SF].cdg"};
+        QCOMPARE(relative(disc, media::expandPaths({disc})), once);
+        QCOMPARE(relative(tmp.path(), media::expandPaths({tmp.path()})).size(), once.size());
+
+        // The song the pictures play with, as the folder pairs them.
+        const auto songOf = [&](const QString &pictures) {
+            return relative(disc, {media::karaokeSongBeside(disc + "/" + pictures)}).value(0);
+        };
+        QCOMPARE(songOf("SC8101-01 - Artist - Song One.cdg"), QStringLiteral("SC8101-01 - Artist - Song One.mp3"));
+        QCOMPARE(songOf("Track 02.CDG").toLower(), QStringLiteral("track 02.mp3"));
+        QCOMPARE(songOf("track 03.cdg").toLower(), QStringLiteral("track 03.ogg"));
+        QCOMPARE(songOf("Track 04.cdg"), QStringLiteral("Track 04.mp3"));
+        QCOMPARE(songOf("Track 07 [SF].cdg"), QStringLiteral("Track 07 [SF].mp3"));
+        QVERIFY(media::karaokeSongBeside(disc + "/Track 05.cdg").isEmpty());
+        QVERIFY(media::karaokeSongBeside(disc + "/Track 06.flac").isEmpty());
+        QCOMPARE(media::karaokeSongAmong("Track 08.cdg", {"Track 08.wav", "track 08.OGG", "Track 08.flac", "Track 8.mp3"}),
+                 QStringLiteral("track 08.OGG"));
+
+        // A track's two files dropped together, in either order: one row.
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/Track 02.MP3", disc + "/Track 02.CDG"})),
+                 QStringList{"Track 02.CDG"});
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/Track 07 [SF].cdg", disc + "/Track 07 [SF].mp3"})),
+                 QStringList{"Track 07 [SF].cdg"});
+        // A song dropped alone is a song; with pictures it isn't the song of
+        // (the .wav beside Track 04's .mp3) both play.
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/Track 02.MP3"})), QStringList{"Track 02.MP3"});
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/Track 04.cdg", disc + "/Track 04.wav"})),
+                 QStringList({"Track 04.cdg", "Track 04.wav"}));
+        // Pictures picked with their folder: the track once, where picked.
+        QStringList picked = once;
+        picked.removeOne("Track 02.CDG");
+        picked.prepend("Track 02.CDG");
+        QCOMPARE(relative(disc, media::expandPaths({disc + "/Track 02.CDG", disc})), picked);
+        QCOMPARE(media::karaokeSongsByName({"Track 10.cdg", "Track 10.wav", "track 10.mp3", "Track 11.ogg"}),
+                 (QHash<QString, QString>{{QStringLiteral("track 10"), QStringLiteral("track 10.mp3")},
+                                          {QStringLiteral("track 11"), QStringLiteral("Track 11.ogg")}}));
+
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+        // On a drive that tells case apart, the MP3 in another case beats
+        // the WAV spelled as the pictures are: the pictures play with the
+        // song the folder's list leaves out, and the WAV is listed.
+        const QString cased = tmp.path() + "/Cased";
+        for (const char *name : {"Track 09.cdg", "track 09.mp3", "Track 09.wav"})
+            touch(cased, QLatin1String(name));
+        QCOMPARE(relative(cased, media::expandPaths({cased})), QStringList({"Track 09.cdg", "Track 09.wav"}));
+        QCOMPARE(relative(cased, {media::karaokeSongBeside(cased + "/Track 09.cdg")}), QStringList{"track 09.mp3"});
+#endif
     }
 
     // A Blu-ray 3D disc copied to a drive: each 3D film is there twice, as

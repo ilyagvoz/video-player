@@ -120,6 +120,10 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Brothers' JV films (.jv), their games' cut scenes, which both
         // engines read
         "mjp", "mpg2", "m75", "jv",
+        // CD+Graphics (.cdg): karaoke discs' pictures, as rippers save them
+        // beside the song, MP3+G, played with that song as their sound
+        // (isKaraokePictures())
+        "cdg",
     };
     static const QSet<QString> &audio = *new QSet<QString>{
         "aac", "ac3", "adts", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "caf",
@@ -540,6 +544,25 @@ QString baseName(const QString &path)
     const qsizetype slash = std::max(path.lastIndexOf(QLatin1Char('/')),
                                      path.lastIndexOf(QLatin1Char('\\')));
     return path.mid(slash + 1);
+}
+
+/// A name without its type name ("Track 01" of "Track 01.mp3"), in one
+/// Unicode form and case folded: the key a karaoke track's two files are
+/// paired by (karaokeSongAmong()). Empty for a name with no type name.
+QString karaokeStem(const QString &fileName)
+{
+    const QString name = baseName(fileName);
+    const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot <= 0)
+        return {};
+    return name.left(dot).normalized(QString::NormalizationForm_C).toCaseFolded();
+}
+
+/// Where `fileName`'s type name comes in karaokeSongExtensions(); -1 if it
+/// is no song's.
+int karaokeSongRank(const QString &fileName)
+{
+    return int(karaokeSongExtensions().indexOf(lowerSuffix(fileName)));
 }
 
 /// The text of a playlist file. UTF-8 (an .m3u8 always is; most others are
@@ -1167,6 +1190,15 @@ QString stemKey(const QString &absolutePath)
     return suffix.isEmpty() ? key : key.left(key.size() - suffix.size() - 1);
 }
 
+/// A key for a karaoke track (MP3+G) at `absolutePath`, either of its two
+/// files: its folder (fileKey()) and its name without the type name, case
+/// and Unicode form aside, as karaokeSongAmong() pairs them.
+QString karaokeKey(const QString &absolutePath)
+{
+    const QFileInfo info(absolutePath);
+    return fileKey(info.absolutePath()) + QLatin1Char('/') + karaokeStem(info.fileName());
+}
+
 /// True for the word a CUE sheet's FILE line ends with: the file's type.
 /// The standard ones, and those some rippers write.
 bool isCueFileType(const QString &word)
@@ -1314,6 +1346,10 @@ struct Scan
     // ".m2ts": a .ssif in a subfolder under such a name is left out
     // (leaveOutTwins()).
     QHash<QString, QSet<QString>> m2tsStems{};
+    // Karaoke pictures picked by name (.cdg, MP3+G: isKaraokePictures()),
+    // by karaokeKey(), with their paths: the song beside them, picked too,
+    // plays with them, not as a row of its own (named()).
+    QHash<QString, QString> pickedPictures{};
 
     QString realFolder(const QString &folder)
     {
@@ -1611,13 +1647,61 @@ struct Scan
             else if (isCueSheet(info.fileName()))
                 cue(info, playlistDepth);
             else if ((isKnownNonMedia(info.fileName()) && !isMediaNamedOtherwise(info))
-                     || (playlistDepth > 0 && !notPicked && isPicked(info)))
+                     || (playlistDepth > 0 && !notPicked && isPicked(info))
+                     || (playlistDepth == 0 && isSongOfPickedPictures(info)))
                 return;
             else
                 giveNamed(info.absoluteFilePath(), playlistDepth > 0 ? ByList : ByPick, &info);
         } else if (!(quiet && isGoneFromItsFolder(url.isLocalFile() || !raw.contains(QLatin1String("://")), path))) {
             give({raw});
         }
+    }
+
+    /// True if `info` is the song of karaoke pictures picked with it (a
+    /// track's .mp3 and .cdg dropped together): the pictures play with it
+    /// as their sound (karaokeSongBeside()), so it isn't listed by itself.
+    /// A song that isn't the one the pictures play with (a .wav beside
+    /// the .mp3 that is) is.
+    bool isSongOfPickedPictures(const QFileInfo &info)
+    {
+        if (pickedPictures.isEmpty() || karaokeSongRank(info.fileName()) < 0)
+            return false;
+        const auto pictures = pickedPictures.constFind(karaokeKey(info.absoluteFilePath()));
+        if (pictures == pickedPictures.constEnd())
+            return false;
+        const QString song = karaokeSongBeside(*pictures);
+        return !song.isEmpty() && fileKey(song) == fileKey(info.absoluteFilePath());
+    }
+
+    /// The songs of the karaoke pictures (.cdg) among `files`, the media
+    /// files of one folder, left out: each pair is one track, played as
+    /// its pictures with the song as their sound (karaokeSongAmong(), as
+    /// the player chooses it). Pictures with no song stay, and so does a
+    /// song with no pictures. Looks at no disk.
+    static void leaveOutKaraokeSongs(std::vector<std::pair<QString, QString>> &files)
+    {
+        QStringList pictures;
+        for (const auto &f : files) {
+            if (isKaraokePictures(f.first))
+                pictures.append(f.first);
+        }
+        if (pictures.isEmpty())
+            return;
+        QStringList names;
+        names.reserve(qsizetype(files.size()));
+        for (const auto &f : files)
+            names.append(f.first);
+        // One pass over the folder's names, however many tracks it holds.
+        const QHash<QString, QString> songsByName = karaokeSongsByName(names);
+        QSet<QString> songs;
+        for (const QString &name : std::as_const(pictures)) {
+            const QString song = songsByName.value(karaokeStem(name));
+            if (!song.isEmpty())
+                songs.insert(song);
+        }
+        files.erase(std::remove_if(files.begin(), files.end(),
+                                   [&](const std::pair<QString, QString> &f) { return songs.contains(f.first); }),
+                    files.end());
     }
 
     /// True for a local file that isn't there in a folder that is: gone
@@ -1817,6 +1901,7 @@ struct Scan
         sortByName(files);
         sortByName(dirs);
         leaveOutTwins(canonical, files, std::move(m2ts), !dirs.empty());
+        leaveOutKaraokeSongs(files);
         // A spreadsheet or web page under a type name of media (budget.dif,
         // page.stm) is left out by its first bytes.
         if (!sharedNamed.isEmpty()) {
@@ -2862,6 +2947,14 @@ LeftOut scanPaths(const QStringList &paths, const std::function<void(QStringList
                 scan.pick(info);
         }
     }
+    // Karaoke pictures picked (.cdg): by their names alone, no look at the
+    // disk unless their song is picked with them (Scan::isSongOfPickedPictures()).
+    for (const QString &raw : paths) {
+        if (isKaraokePictures(raw)) {
+            const QString path = localInfo(raw).absoluteFilePath();
+            scan.pickedPictures.insert(karaokeKey(path), path);
+        }
+    }
     for (qsizetype i = 0; i < paths.size(); ++i) {
         // Past the limit the picks that follow are still looked at, adding
         // nothing, until one would have added a file (see Scan::over()).
@@ -2974,6 +3067,87 @@ QStringList orderDroppedItems(const QStringList &paths)
 bool hasVideoExtension(const QString &fileName)
 {
     return hasMediaExtension(fileName) && mediaExtensions(true).contains(lowerSuffix(fileName));
+}
+
+bool isKaraokePictures(const QString &fileName)
+{
+    return lowerSuffix(fileName) == QLatin1String("cdg");
+}
+
+const QStringList &karaokeSongExtensions()
+{
+    static const QStringList &list = *new QStringList{   // never destroyed, as above
+        "mp3", "ogg", "wav", "flac", "m4a", "opus", "wma", "aac"};
+    return list;
+}
+
+QHash<QString, QString> karaokeSongsByName(const QStringList &names)
+{
+    QHash<QString, QString> songs;
+    QHash<QString, int> ranks;
+    for (const QString &name : names) {
+        const int rank = karaokeSongRank(name);
+        if (rank < 0)
+            continue;
+        const QString stem = karaokeStem(name);
+        if (stem.isEmpty())
+            continue;
+        auto best = ranks.find(stem);
+        // The same choice whatever the listing's order: by type name, then
+        // by the name's text ("Song.MP3" before "Song.mp3", two files on a
+        // drive that tells case apart).
+        if (best == ranks.end()) {
+            ranks.insert(stem, rank);
+            songs.insert(stem, name);
+        } else if (rank < *best || (rank == *best && name < songs.value(stem))) {
+            *best = rank;
+            songs.insert(stem, name);
+        }
+    }
+    return songs;
+}
+
+QString karaokeSongAmong(const QString &picturesName, const QStringList &names)
+{
+    const QString stem = karaokeStem(picturesName);
+    return stem.isEmpty() ? QString() : karaokeSongsByName(names).value(stem);
+}
+
+QString karaokeSongBeside(const QString &picturesPath)
+{
+    if (!isKaraokePictures(picturesPath))
+        return {};
+    // The folder as written, so the song is spelled as the pictures were
+    // (a Windows long path with its prefix and backslashes too).
+    const qsizetype slash = std::max(picturesPath.lastIndexOf(QLatin1Char('/')),
+                                     picturesPath.lastIndexOf(QLatin1Char('\\')));
+    if (slash < 0)
+        return {};
+    const QString folder = picturesPath.left(slash + 1);
+    const QString name = picturesPath.mid(slash + 1);
+    const QString stem = name.left(name.lastIndexOf(QLatin1Char('.')));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    // One look per type name, in karaokeSongAmong()'s order: these drives
+    // find "TRACK 01.Mp3" by "Track 01.mp3" (fileKey()), and hold one of
+    // the two, so the first found is the one the folder's list leaves out.
+    // A whole karaoke folder holds thousands of files, and on a network
+    // drive its listing takes long.
+    for (const QString &ext : karaokeSongExtensions()) {
+        const QString path = folder + stem + QLatin1Char('.') + ext;
+        if (QFileInfo(path).isFile())
+            return path;
+    }
+#endif
+    // A drive that tells case apart can hold "track 01.mp3" beside "Track
+    // 01.wav": the listing tells which karaokeSongAmong() chooses, as the
+    // folder's list does. (On the drives above, a name in another Unicode
+    // form, which no look found.)
+    QStringList names;
+    QDirIterator it(folder, QDir::Files);
+    while (it.hasNext())
+        names.append(it.nextFileInfo().fileName());
+    const QString chosen = karaokeSongAmong(name, names);
+    return chosen.isEmpty() ? QString() : folder + chosen;
 }
 
 namespace {

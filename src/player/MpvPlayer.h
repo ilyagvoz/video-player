@@ -739,6 +739,9 @@ private:
     void sendSeek(double target, bool exact);
     void onSeekDone();
     void endSeek(bool landed);
+    bool isMpegTs() const;
+    void checkOwnSeek();
+    bool seekAgainIfEarly();   // in MPEG-TS, an exact seek that landed well short: again from further back
     double seekBase() const;    // where a relative seek counts from
     bool showsMovingPicture() const;
     void checkSeekIgnored();
@@ -985,6 +988,13 @@ private:
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
     int m_lateRetries = 0;           // seeks again to this target after landing late
+    int m_earlyRetries = 0;          // seeks again to this target after landing early (endSeek())
+    double m_earlyLanding = -1;      // where the last of those landed
+    double m_offsetBeforeEarly = -1; // m_demuxerOffset before them, set back with the next seek asked for
+    bool m_ownSeekWatch = false;     // an exact seek to an MPEG-TS file's end landed: mpv may seek on its own
+    bool m_ownSeekRan = false;       // ... and has
+    QElapsedTimer m_ownSeekClock;    // since it did
+    QTimer *m_ownSeekTimer = nullptr; // checkOwnSeek(), while it runs
 
     // A length that corrects the file's own (duration()).
     quint64 m_fileGeneration = 0;    // changes with each file started

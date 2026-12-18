@@ -14,6 +14,7 @@
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
+#include "playlist/MediaFiles.h"
 
 #include <mpv/client.h>
 
@@ -96,7 +97,7 @@ bool mayGoThroughAStream(const QString &path)
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
            || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
            || isDahuaExportFileName(path) || isFilmstripFileName(path) || growingmkv::isRawVideoFileName(path)
-           || weakSuffix(path) != WeakSuffix::None;
+           || weakSuffix(path) != WeakSuffix::None || media::isKaraokePictures(path);
 }
 
 // The files that FFmpeg can't seek in right, each told by its name, then by
@@ -238,6 +239,9 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     // them right and seeks by bytes (filmstripOf()).
     if (isFilmstripFileName(path))
         route.rawPictures = filmstripOf(path);
+    // Karaoke pictures (MP3+G): the song beside them is their sound.
+    if (media::isKaraokePictures(path))
+        route.song = media::karaokeSongBeside(path);
     // MPEG-TS joined from pieces whose clocks start again: their times
     // moved to follow on, for one clock, the whole length and seeks that
     // land (TsJoins.h).
@@ -1049,6 +1053,21 @@ void OnLoad::run()
                         mpv_set_property_string(m_client, "file-local-options/demuxer-rawvideo-size",
                                                 QByteArray::number(raw.pictureBytes).constData());
                         mpv_set_property_string(m_client, "file-local-options/demuxer", "rawvideo");
+                    }
+                    if (!route.song.isEmpty()) {
+                        // A list of one, as a node: a path is never split
+                        // at a separator of mpv's lists (":" or ";").
+                        const QByteArray song = route.song.toUtf8();
+                        mpv_node item{};
+                        item.format = MPV_FORMAT_STRING;
+                        item.u.string = const_cast<char *>(song.constData());
+                        mpv_node_list list{};
+                        list.num = 1;
+                        list.values = &item;
+                        mpv_node songs{};
+                        songs.format = MPV_FORMAT_NODE_ARRAY;
+                        songs.u.list = &list;
+                        mpv_set_property(m_client, "file-local-options/audio-files", MPV_FORMAT_NODE, &songs);
                     }
                     if (route.ignoreTimes) {
                         mpv_set_property_string(m_client, "file-local-options/correct-pts", "no");
