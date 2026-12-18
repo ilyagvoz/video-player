@@ -372,20 +372,23 @@ MPEG program streams (".ps"), Windows Media Photo's pictures and Windows
 Media (".wmp"), Fuxoft's ZX Spectrum AY music, which neither engine reads,
 and Flash Video (".fxm"), R Markdown notebooks and RealMedia (".rmd"),
 NScripter's game archives and Nullsoft Streaming Audio (".nsa"), Flash and
-Animate projects and Nero's FLAC (".fla"), and FontForge's fonts and Sega's
-Sofdec films (".sfd"). There a folder's file is listed only where its first bytes are
+Animate projects and Nero's FLAC (".fla"), FontForge's fonts and Sega's
+Sofdec films (".sfd"), HotDocs' answer files, IBM i2 Analyst's Notebook's
+charts and Annodex (".anx"), and NIST Smokeview's fire simulations,
+NuSMV's models and SigmaTel's Motion Video (".smv"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa" and ".fla", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx" and ".smv", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
 spatial indexes, split archives' parts, Maya's renders, comic books of
 scans, family trees with their photos, a sampler's state with its sounds,
-print jobs, HDR photos, visual novels' archives, Flash projects)
+print jobs, HDR photos, visual novels' archives, Flash projects,
+investigators' charts, fire simulations)
 can pass 16 MB, and whose media comes a few files to a folder:
 those are looked inside at any size. Picked by
 hand (opened, dropped, Open with), such a file is still tried. Raw G.722
