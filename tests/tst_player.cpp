@@ -17,6 +17,7 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
+#include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 
@@ -909,6 +910,12 @@ void keyframeDragStaysWithThePicture(MpvPlayer &player)
 }
 
 } // namespace
+
+// A time FFmpeg reads in a TiVo recording (TestPlayer::tiVoTimes()).
+struct TiVoTime {
+    tivoclock::Reader::Place place;
+    qint64 value;
+};
 
 class TestPlayer : public QObject
 {
@@ -10712,10 +10719,11 @@ private slots:
     // size, its kind, its type: E0 video, C0 sound), then the records'
     // data. Each picture of mpeg2_160x90_1s.m2v, joined `seconds` times
     // over, in a PES packet of its own (kind 0B for one that starts a
-    // group, 0D for another), 25 a second from 1 s on; and a silent MPEG
-    // Layer II frame (48 kHz, 192 kbit/s, stereo) every 24 ms. Empty if it
-    // can't be written.
-    static QString writeTiVo(const QString &path, int seconds)
+    // group, 0D for another), 25 a second from `base` (ticks of 90 kHz: 1 s)
+    // on; and a silent MPEG Layer II frame (48 kHz, 192 kbit/s, stereo)
+    // every 24 ms. Times past 2^33 roll over to 0, as a TiVo's do. Empty if
+    // it can't be written.
+    static QString writeTiVo(const QString &path, int seconds, qint64 base = 90000)
     {
         const QByteArray second = picture("mpeg2_160x90_1s.m2v");
         // The pictures, each with the sequence and group headers before it.
@@ -10736,6 +10744,7 @@ private slots:
         if (pictures.size() != 25)
             return {};
         const auto pts = [](qint64 t) {
+            t &= (qint64(1) << 33) - 1;
             QByteArray b(5, '\0');
             b[0] = char(0x21 | ((t >> 29) & 0x0E));
             b[1] = char((t >> 22) & 0xFF);
@@ -10755,7 +10764,6 @@ private slots:
             QByteArray data;
         };
         QList<Record> records;
-        const qint64 base = 90000;
         for (int i = 0; i < 25 * seconds; ++i) {
             const QByteArray &pic = pictures.at(i % 25);
             const qint64 t = base + qint64(i) * 3600;
@@ -10820,15 +10828,34 @@ private slots:
     // first chunks lost); and its length is read from its chunks
     // (medialength::countTiVo()), where the estimate from its bitrate
     // showed 27 s.
+    // And one whose clock rolls over part-way, as one hour-long recording
+    // in 25 does (the times' 33 bits of 90 kHz, every 26.5 hours of the
+    // clock): FFmpeg's times fell from 95443.7 s to 0 s, mpv took that
+    // for a new start ("Reset playback due to audio timestamp reset"), and
+    // Right just after it opened landed at 0.04 s, Right 6 s in at 1.5 s
+    // ("Cannot seek in this stream"; mpv 0.41 with FFmpeg 8.0.1, 17
+    // December 2026). Read with its times moved on (TiVoClock.h), its clock
+    // runs on, and each skip lands as in any other.
+    void tiVoSkipsLand_data()
+    {
+        QTest::addColumn<qint64>("base");   // its first picture's time, in ticks of 90 kHz
+        QTest::addColumn<bool>("rollsOver");
+        QTest::newRow("clock from 1 s") << qint64(90000) << false;
+        QTest::newRow("clock rolls over 10 s in") << (qint64(1) << 33) - 10 * 90000 << true;
+    }
+
     void tiVoSkipsLand()
     {
+        QFETCH(qint64, base);
+        QFETCH(bool, rollsOver);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString path = writeTiVo(dir.filePath(QStringLiteral("show.ty")), 24);
+        const QString path = writeTiVo(dir.filePath(QStringLiteral("show.ty")), 24, base);
         QVERIFY(!path.isEmpty());
         QVERIFY(localstreams::isTiVoRecording(path));
+        QCOMPARE(tivoclock::checkFile(path).needed(), rollsOver);
         const localstreams::Route route = localstreams::routeFor(path);
-        QCOMPARE(route.url, realaudio1::linearStreamUrl(path));
+        QCOMPARE(route.url, rollsOver ? tivoclock::streamUrl(path) : realaudio1::linearStreamUrl(path));
         QVERIFY(route.readWhole);
         QVERIFY(route.holdAll);
         QCOMPARE(route.streamBuffer, QByteArray(localstreams::kTiVoStreamBuffer));
@@ -10849,6 +10876,8 @@ private slots:
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
         QCOMPARE(loaded.first().first().toString(), path);   // by its own name
+        const QString opened = player.getMpvProperty(QStringLiteral("stream-open-filename")).toString();
+        QVERIFY2(tivoclock::isStreamUrl(opened) == rollsOver, qPrintable(opened));
         QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.05, kTimeoutMs);
         QVERIFY(player.canSeek());
         // Right just after it opens: 5 s on, not back at the start.
@@ -10898,12 +10927,22 @@ private slots:
     // its start once mpv has let go of it, weren't made ("Cannot seek in
     // this stream": a click at 90% of a 12-minute recording's bar, 7 s in);
     // now each steps on to the place, or opens it again from its start, out
-    // of sight (MpvPlayer::startReach()).
+    // of sight (MpvPlayer::startReach()). The same in one whose clock rolls
+    // over part-way, read through the stream that moves its times on
+    // (TiVoClock.h): mpv seeks only among what it holds of that one too.
+    void aLongTiVoRecordingReachesWhatMpvDoesntHold_data()
+    {
+        QTest::addColumn<qint64>("base");   // its first picture's time, in ticks of 90 kHz
+        QTest::newRow("clock from 1 s") << qint64(90000);
+        QTest::newRow("clock rolls over 60 s in") << (qint64(1) << 33) - 60 * 90000;
+    }
+
     void aLongTiVoRecordingReachesWhatMpvDoesntHold()
     {
+        QFETCH(qint64, base);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QString path = writeTiVo(dir.filePath(QStringLiteral("long.ty")), 120);
+        const QString path = writeTiVo(dir.filePath(QStringLiteral("long.ty")), 120, base);
         QVERIFY(!path.isEmpty());
         localstreams::setTiVoHoldForTests("1MiB", "512KiB");
         const auto holdBack = qScopeGuard([] { localstreams::setTiVoHoldForTests({}, {}); });
@@ -10937,6 +10976,246 @@ private slots:
         seekTo(110);
         QCOMPARE(ended.count(), 0);
         player.stop();
+    }
+
+    // The times FFmpeg reads in the TiVo recording `file` (TiVoClock.h,
+    // tivoclock::Reader), each with where its 5 bytes are and its value.
+    static QList<TiVoTime> tiVoTimes(const QByteArray &file)
+    {
+        const tivoclock::Kind kind = tivoclock::kindOf(file.left(3 * tivoclock::kChunk));
+        tivoclock::Reader reader(kind);
+        QList<TiVoTime> times;
+        const auto *bytes = reinterpret_cast<const uchar *>(file.constData());
+        for (qint64 at = 0; at < file.size(); at += tivoclock::kChunk) {
+            const qint64 n = std::min<qint64>(tivoclock::kChunk, file.size() - at);
+            reader.chunk(bytes + at, n, at, [&](const tivoclock::Reader::Place &place, bool) {
+                uchar t[5];
+                for (int k = 0; k < 5; ++k)
+                    t[k] = place[size_t(k)] >= 0 ? bytes[place[size_t(k)]] : 0;
+                const qint64 v = qint64((t[0] >> 1) & 7) << 30 | qint64(t[1]) << 22 | qint64(t[2] >> 1) << 15
+                                 | qint64(t[3]) << 7 | t[4] >> 1;
+                times.append({place, v});
+            });
+        }
+        return times;
+    }
+
+    // `file` as the stream gives it to mpv: through tivoclock::Shifter, a
+    // chunk at a time.
+    static QByteArray shiftedTiVo(const QByteArray &file, const tivoclock::Fix &fix)
+    {
+        tivoclock::Shifter shifter(fix);
+        QByteArray out;
+        for (qint64 at = 0;; at += tivoclock::kChunk) {
+            const QByteArray chunk = file.mid(at, tivoclock::kChunk);
+            const bool last = chunk.size() < tivoclock::kChunk;
+            shifter.push(chunk, last, out);
+            if (last)
+                break;
+        }
+        return out;
+    }
+
+    // Each time in the shifted file is the original's moved on by `shift`
+    // (rolling over at 2^33), at the same place, and no other byte changed.
+    static bool movedOn(const QByteArray &file, const QByteArray &shifted, qint64 shift, QString *why)
+    {
+        constexpr qint64 kMask = (qint64(1) << 33) - 1;
+        const QList<TiVoTime> before = tiVoTimes(file);
+        const QList<TiVoTime> after = tiVoTimes(shifted);
+        if (shifted.size() != file.size() || before.size() != after.size() || before.isEmpty()) {
+            *why = QStringLiteral("%1 bytes and %2 times, %3 bytes and %4 times")
+                       .arg(file.size()).arg(before.size()).arg(shifted.size()).arg(after.size());
+            return false;
+        }
+        std::vector<bool> isTime(size_t(file.size()), false);
+        for (qsizetype i = 0; i < before.size(); ++i) {
+            if (before[i].place != after[i].place || after[i].value != ((before[i].value + shift) & kMask)) {
+                *why = QStringLiteral("time %1 at %2: %3, then %4").arg(i).arg(before[i].place[0])
+                           .arg(before[i].value).arg(after[i].value);
+                return false;
+            }
+            for (const qint64 p : before[i].place)
+                isTime[size_t(p)] = true;
+        }
+        for (qsizetype i = 0; i < file.size(); ++i) {
+            if (!isTime[size_t(i)] && file[i] != shifted[i]) {
+                *why = QStringLiteral("byte %1 changed").arg(i);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether a TiVo recording's clock rolls over, by the times at its
+    // start and at its end (tivoclock::check()), and that every time FFmpeg
+    // reads in one that does is moved on by the same amount, its earliest
+    // to 10 s, and nothing else in it changes (tivoclock::Shifter). A clock
+    // that comes within 5 s of rolling over at the end counts as one that
+    // does (the pictures and sound past the last time read), and so does
+    // one that rolled over less than half a second before it starts (sound
+    // read later may still come from before): either way the times then
+    // run from 10 s. A recording well clear of it is read as it is.
+    void aTiVoClockThatRollsOverIsMovedOn_data()
+    {
+        constexpr qint64 kWrap = qint64(1) << 33;
+        QTest::addColumn<qint64>("base");   // its first picture's time, in ticks of 90 kHz
+        QTest::addColumn<bool>("rollsOver");
+        QTest::newRow("from 1 s") << qint64(90000) << false;
+        QTest::newRow("rolls over 10 s in") << kWrap - 10 * 90000 << true;
+        QTest::newRow("rolls over in its last second") << kWrap - 23 * 90000 - 45000 << true;
+        QTest::newRow("ends 3 s before it would roll over") << kWrap - 27 * 90000 << true;
+        QTest::newRow("ends 16 s before it would roll over") << kWrap - 40 * 90000 << false;
+        QTest::newRow("starts 0.2 s after it rolled over") << qint64(18000) << true;
+    }
+
+    void aTiVoClockThatRollsOverIsMovedOn()
+    {
+        QFETCH(qint64, base);
+        QFETCH(bool, rollsOver);
+        constexpr qint64 kMask = (qint64(1) << 33) - 1;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = writeTiVo(dir.filePath(QStringLiteral("show.ty")), 24, base);
+        QVERIFY(!path.isEmpty());
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray file = f.readAll();
+        QBuffer device;
+        device.setData(file);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        const tivoclock::Fix fix = tivoclock::check(device);
+        // A stand-alone Series 2 box's: MPEG sound, its PES header 16
+        // bytes, its time 9 bytes in.
+        QCOMPARE(fix.kind.pesLength, 16);
+        QCOMPARE(fix.kind.ptsOffset, 9);
+        QVERIFY(!fix.kind.ac3);
+        QCOMPARE(fix.needed(), rollsOver);
+        QVERIFY(!tivoclock::check(device, [] { return false; }).needed());
+        if (!rollsOver) {
+            QCOMPARE(fix.shift, qint64(0));
+            QCOMPARE(shiftedTiVo(file, fix), file);
+            return;
+        }
+        QCOMPARE(fix.shift, (tivoclock::kStartTicks - base) & kMask);
+        const QByteArray shifted = shiftedTiVo(file, fix);
+        QString why;
+        QVERIFY2(movedOn(file, shifted, fix.shift, &why), qPrintable(why));
+        // Every PES header writeTiVo() wrote, found by its bytes alone: its
+        // 600 pictures' and 1000 sound frames' times, each moved.
+        const auto timeAt = [](const QByteArray &b, qsizetype i) {
+            const auto *t = reinterpret_cast<const uchar *>(b.constData()) + i;
+            return qint64((t[0] >> 1) & 7) << 30 | qint64(t[1]) << 22 | qint64(t[2] >> 1) << 15 | qint64(t[3]) << 7
+                   | t[4] >> 1;
+        };
+        int headers = 0;
+        for (qsizetype i = file.indexOf(QByteArray("\0\0\1", 3)); i >= 0 && i + 14 <= file.size();
+             i = file.indexOf(QByteArray("\0\0\1", 3), i + 1)) {
+            const int id = quint8(file[i + 3]);
+            if ((id != 0xE0 && id != 0xC0) || file.mid(i + 6, 3) != QByteArray("\x81\x80\x07"))
+                continue;
+            ++headers;
+            QCOMPARE(timeAt(shifted, i + 9), (timeAt(file, i + 9) + fix.shift) & kMask);
+        }
+        QCOMPARE(headers, 1600);
+        // Its clock runs on: from 10 s, by a picture or a sound frame at a
+        // time, to 10 s and its 24 s.
+        qint64 latest = -1;
+        for (const TiVoTime &t : tiVoTimes(shifted)) {
+            QVERIFY2(t.value >= tivoclock::kStartTicks && t.value < tivoclock::kStartTicks + 24 * 90000,
+                     qPrintable(QString::number(t.value)));
+            latest = std::max(latest, t.value);
+        }
+        QVERIFY2(latest > tivoclock::kStartTicks + 23 * 90000, qPrintable(QString::number(latest)));
+    }
+
+    // A DirecTV box's TiVo recording splits a sound record's PES header
+    // over two records (FFmpeg's ty.c, check_sync_pes(): the rest of it in
+    // the continued block after), here over two chunks, the time's first
+    // two bytes in one and its last three in the next. FFmpeg reads the
+    // time from both; the stream holds the first chunk back until the
+    // header is whole, and moves the time as one (tivoclock::Shifter). And
+    // a header cut before its time, and one whole: each time moved.
+    void aTiVoSoundHeaderSplitOverTwoChunksIsMovedWhole()
+    {
+        constexpr qint64 kChunk = tivoclock::kChunk;
+        constexpr qint64 kMask = (qint64(1) << 33) - 1;
+        const auto time = [](qint64 t) {
+            t &= kMask;
+            QByteArray b(5, '\0');
+            b[0] = char(0x21 | ((t >> 29) & 0x0E));
+            b[1] = char((t >> 22) & 0xFF);
+            b[2] = char(((t >> 14) & 0xFE) | 1);
+            b[3] = char((t >> 7) & 0xFF);
+            b[4] = char(((t << 1) & 0xFE) | 1);
+            return b;
+        };
+        struct Record {
+            int kind, type;
+            QByteArray data;
+        };
+        const auto picture = [&](qint64 t, int kind) {
+            return Record{kind, 0xE0, QByteArray("\0\0\1\xe0\0\0\x81\x80\x07", 9) + time(t) + QByteArray("\xff\xff", 2)
+                                          + QByteArray(3000, '\x55')};
+        };
+        // AC-3 sound with its 14-byte PES header (00 00 01 BD, its time 9
+        // bytes in), then its frame.
+        const auto ac3Header = [&](qint64 t) { return QByteArray("\0\0\1\xbd\0\0\x84\x80\x05", 9) + time(t); };
+        const auto sound = [&](qint64 t) { return Record{0x09, 0xC0, ac3Header(t) + QByteArray(1536, '\x66')}; };
+        const auto chunkOf = [&](const QList<Record> &records) {
+            QByteArray chunk(1, char(records.size()));
+            chunk += QByteArray(3, '\0');
+            for (const Record &r : records) {
+                const qsizetype size = r.data.size();
+                chunk += char((size >> 12) & 0x7F);
+                chunk += char((size >> 4) & 0xFF);
+                chunk += char(((size & 0x0F) << 4) | r.kind);
+                chunk += char(r.type);
+                chunk += QByteArray(12, '\0');
+            }
+            for (const Record &r : records)
+                chunk += r.data;
+            chunk += QByteArray(kChunk - chunk.size(), '\0');
+            return chunk;
+        };
+        const qint64 base = (qint64(1) << 33) - 90000;   // 1 s before it rolls over
+        QByteArray file(kChunk, '\0');
+        qToBigEndian<quint32>(0xF5467ABD, file.data());
+        qToBigEndian<quint32>(2, file.data() + 4);
+        qToBigEndian<quint32>(quint32(kChunk), file.data() + 8);
+        // Chunk 1 ends with a sound header cut after its time's first 2 bytes.
+        file += chunkOf({picture(base, 0x0B), sound(base), picture(base + 3003, 0x0D), sound(base + 2880),
+                         picture(base + 6006, 0x0D), Record{0x09, 0xC0, ac3Header(base + 5760).left(11)}});
+        // Chunk 2 starts with the rest of it, then has one cut before its
+        // time (7 bytes), its rest in the next record of the same chunk.
+        file += chunkOf({Record{0x02, 0xC0, ac3Header(base + 5760).mid(11) + QByteArray(1536, '\x66')},
+                         picture(base + 9009, 0x0D), Record{0x09, 0xC0, ac3Header(base + 8640).left(7)},
+                         Record{0x02, 0xC0, ac3Header(base + 8640).mid(7) + QByteArray(1536, '\x66')},
+                         picture(base + 12012, 0x0D), sound(base + 11520)});
+        file += chunkOf({picture(base + 15015, 0x0D), sound(base + 14400), picture(base + 18018, 0x0D),
+                         sound(base + 17280), picture(base + 21021, 0x0D)});
+
+        const tivoclock::Kind kind = tivoclock::kindOf(file);
+        QCOMPARE(kind.pesLength, 14);
+        QCOMPARE(kind.ptsOffset, 9);
+        QVERIFY(kind.ac3);
+        const QList<TiVoTime> times = tiVoTimes(file);
+        QCOMPARE(times.size(), 15);   // 8 pictures, 7 sounds
+        // The split one: 2 bytes in chunk 1, 3 in chunk 2.
+        const auto split = std::find_if(times.begin(), times.end(), [&](const TiVoTime &t) {
+            return t.place[1] < 2 * kChunk && t.place[2] >= 2 * kChunk;
+        });
+        QVERIFY(split != times.end());
+        QCOMPARE(split->value, (base + 5760) & kMask);
+
+        QBuffer device;
+        device.setData(file);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        const tivoclock::Fix fix = tivoclock::check(device);
+        QVERIFY(fix.needed());
+        QCOMPARE(fix.shift, (tivoclock::kStartTicks - base) & kMask);
+        QString why;
+        QVERIFY2(movedOn(file, shiftedTiVo(file, fix), fix.shift, &why), qPrintable(why));
     }
 
     // A skip as a file opens, past the length mpv has said, before mpv has

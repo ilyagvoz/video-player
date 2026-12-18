@@ -61,6 +61,8 @@ add_library(vp_core_parts OBJECT
     player/RealMediaIndex.h
     player/StartupTrace.cpp
     player/StartupTrace.h
+    player/TiVoClock.cpp
+    player/TiVoClock.h
     player/TsJoins.cpp
     player/TsJoins.h
     player/WavHeaderFix.cpp

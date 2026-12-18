@@ -33,6 +33,8 @@ struct mpv_handle;
 /// files are read straight through, held whole (isChainedOgg(),
 /// Route::holdAll). And MPEG-TS files joined from pieces whose clocks start
 /// again part-way have their times moved to run on ("vpts://", TsJoins.h).
+/// And TiVo recordings whose clock rolls over part-way, the same
+/// ("vpty://", TiVoClock.h).
 /// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, and Xbox
 /// and PC games' xWMA sound, whose start FFmpeg's seek to it misses, are
 /// read straight through, held whole (isPs2Stream(), isXwma(),
@@ -408,8 +410,10 @@ bool isTiVoFileName(const QString &path);
 /// through, held whole, like isUnindexedFilm()'s films, every skip lands;
 /// with a stream buffer of kTiVoStreamBuffer, so that FFmpeg's look at its
 /// first chunks can go back to its start (Route::streamBuffer). Its length
-/// is read from its first and last chunks (medialength::countTiVo()).
-/// Reads the file's first 12 bytes.
+/// is read from its first and last chunks (medialength::countTiVo()). One
+/// whose clock rolls over part-way is read through a stream of the app's
+/// own that moves its times on, so that its clock runs on ("vpty://",
+/// TiVoClock.h). Reads the file's first 12 bytes.
 bool isTiVoRecording(const QString &path);
 
 /// mpv's stream buffer for a TiVo recording: mpv keeps half of it of what
