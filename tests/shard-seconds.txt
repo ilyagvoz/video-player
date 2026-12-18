@@ -66,10 +66,10 @@ tst_big_folder firstFilesAreSentAtOnce 0.17
 tst_big_folder aStoppedReadingMakesNoMoreLooksForFilesThatCantPlay 0.06
 tst_player seekIntoWhatCameSinceMpvReadPlaysOn 26.86
 tst_player downloadWaitsAtItsEdgeAndPlaysOnAsItComes 22.06
+tst_player rawVideoGrowsWithItsFile 18.40
 tst_player rawVideoShowsItsLength 14.70
 tst_player steadySlowDownloadWaitsAFewSecondsAndSaysSo 14.55
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 14.49
-tst_player rawVideoGrowsWithItsFile 14.37
 tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.24
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 10.78
@@ -78,6 +78,7 @@ tst_player grownWhilePlayingIsNotCutShort 8.00
 tst_player cutShortFileSeeksWithinWhatIsThere 7.92
 tst_player pausedSongJumpsAddUp 7.18
 tst_player matroskaDownloadInPiecesSecondsApartSkipsNothing 7.09
+tst_player bluetoothSoundShowsItsLength 6.98
 tst_player rawVideoSkipToAStoppedRecordingsEndLandsAtOnce 6.84
 tst_player aPlaylistThatNamesItselfCantPlay 6.52
 tst_player aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill 6.37
@@ -222,6 +223,7 @@ tst_player untaggedHdrColoursKeepTheShape 0.03
 tst_player aPausedDictationPlaysOnAfterThePause 0.03
 tst_player aDictationEndsAtItsLastFrame 0.03
 tst_player aTiVoSoundHeaderSplitOverTwoChunksIsMovedWhole 0.03
+tst_player bluetoothSoundIsTimed 0.02
 tst_player builtinScriptsStayOut 0.01
 tst_player audioOnlyHasNoVideoSize 0.01
 tst_player vbrMp3WithoutHeaderHasItsTrueLength 0.01

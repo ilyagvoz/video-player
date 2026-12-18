@@ -299,6 +299,15 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30000/1001:duration=3" \
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s.thd
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a mlp -strict -2 -f mlp silence_1s.mlp
 ffmpeg -f lavfi -i "anullsrc=r=44100:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s_44k.thd
+# Raw aptX and aptX HD, SBC (44.1 kHz stereo, 48 kHz mono) and mSBC, 1 s
+# of silence each (tst_player joins copies into a 30 s capture): they say
+# no length either; aptX is timed by its size, SBC's frames are counted
+# (countBluetoothSound())
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=stereo:d=1" -c:a aptx -f aptx silence_1s.aptx
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=stereo:d=1" -c:a aptx_hd -f aptx_hd silence_1s.aptxhd
+ffmpeg -f lavfi -i "anullsrc=r=44100:cl=stereo:d=1" -c:a sbc -b:a 328k -f sbc silence_1s_44k.sbc
+ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a sbc -b:a 128k -f sbc silence_1s_mono.sbc
+ffmpeg -f lavfi -i "anullsrc=r=16000:cl=mono:d=1" -c:a sbc -msbc 1 -f sbc silence_1s.msbc
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
@@ -467,6 +476,8 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | h261_176x144_3s.h261, h263p_128x96_15fps_3s.h263, av1_64x36_3s.obu | raw H.261 (QCIF, 29.97 a second, 31 KB), H.263+ (128x96 with a custom clock of 15 a second, 12 KB) and AV1 as OBUs (64x36, 25 a second, no timing info, 2 KB), 3 s each: joined 10 times over, they show their length once their pictures are counted (30.03, 29.97 and 30 s, as FFmpeg times them), play to that end, and Right goes 5 s (tst_player rawVideoShowsItsLength); counts stop when the player closes (lengthScanStopsWithThePlayer); the AV1 one also cut short and joined (av1ObusAreTimed) |
 | h263p_128x96_15fps_3s_still.h263 | raw H.263+ as above, of a still grey picture, 3 s, 2.8 KB (a quarter of the moving one's bytes a second): joined after the moving one as a recording's newer part, the estimate of what is written from the file's size falls short of it, and a skip there goes no further back than where playback has been (tst_player rawVideoSkipInACheaperPartNeverGoesBack); joined before the moving one, the newer part costlier, the size says more than is written (rawVideoSkipInACostlierPartStopsAtWhatIsWritten) |
 | av1_64x36_2997_3s.obu | AV1 as OBUs, 64x36, 90 frames with 29.97 a second stated in its sequence header's timing info, 2.4 KB: 3.003 s, alone and joined after a film with none (tst_player av1ObusAreTimed) |
+| silence_1s.aptx, silence_1s.aptxhd | raw aptX and aptX HD (Bluetooth), 48 kHz stereo silence, 1 s, 48,000 and 72,000 bytes: joined 30 times over, they show 30 s soon after they open, timed by their size, and Right and Left go 5 s (tst_player bluetoothSoundIsTimed, bluetoothSoundShowsItsLength); the aptX one also grows as it plays (rawVideoGrowsWithItsFile) |
+| silence_1s_44k.sbc, silence_1s_mono.sbc, silence_1s.msbc | raw SBC (44.1 kHz stereo, 344 frames, 41 KB; 48 kHz mono, 375 frames, 16 KB) and mSBC (16 kHz, 133 frames, 7.6 KB), 1 s of silence each: joined 30 times over, they show their length (29.954, 30 and 29.925 s, as FFmpeg times their frames) soon after they open, and Right and Left go 5 s; also cut short, with junk, a broken CRC, and SBC and mSBC joined (tst_player bluetoothSoundIsTimed, bluetoothSoundShowsItsLength); the 44.1 kHz one also grows as it plays (rawVideoGrowsWithItsFile) |
 | silence_1s.thd, silence_1s.mlp | raw Dolby TrueHD and MLP, 48 kHz mono silence, 1 s, about 16 KB each: joined 10 times over into a 10 s song, its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawTrueHdSkipsPastWhatIsRead) |
 | mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawMpeg4VideoSkipsPastWhatIsRead) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |
