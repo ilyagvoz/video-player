@@ -143,9 +143,16 @@ How the time is kept down, all inside the one job:
   `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
   error output and starts it once more before the test fails (when both
   starts hang, measured 23 s lost on an idle machine and about 29 s under
-  heavy CPU load). `tst_window`, `tst_window_size` and `tst_big_folder`,
+  heavy CPU load). `tst_window_size` and `tst_big_folder`,
   mostly real-time waits, run as three processes each that share out their
-  test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=3`), each
+  test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=3`), and
+  `tst_window`, the longest (about 356 s of functions beside the others on
+  CI), as five: in three, one of its shares ended the busy part on CI
+  (160 s on the slower runners, against 132-136 s for the other two) and
+  the timing tests waited for it (here, one or two window shares ran alone
+  for 10-14 s, the cores 10-40 % busy); in five they end with the other busy
+  tests (the tests took 137-138 s on 4 cores here against `main`'s
+  150-169 s, the same CPU time, 18 December 2026). Each share runs
   with its own home folder so saved settings stay apart; together they run
   every function. The shares get about the same seconds each, by how long
   each function took in a whole run (`tests/shard-seconds.txt`, written by
@@ -195,12 +202,16 @@ How the time is kept down, all inside the one job:
   CPU saved is time saved). Light tests that
   disturb no timing (`vp_light_tests`: scripts, headless checks,
   `tst_player`) start with the busy ones but don't hold back the quiet
-  tests at the end. Each busy test takes one "busy" place of the 16 that
-  `tests/ci-resources.json` gives ctest (its `RESOURCE_GROUPS`), and ctest
-  runs up to 28 tests in all: the script checks take no place, and run
-  beside the 16. `tst_player`'s shares still take a place each: beside 16
-  busy tests, on 3 cores (a slow runner) or 2, their long Ogg and
-  growing-file functions ran out of time (16 December 2026). The share
+  tests at the end. Each busy test takes one "heavy" place of the 16 that
+  `tests/ci-resources.json` gives ctest (its `RESOURCE_GROUPS`) and one
+  "busy" place of 19, and ctest runs up to 28 tests in all: the script
+  checks take no place, and run beside the 16. `tst_player`'s shares take a
+  busy place each but no heavy one: beside 16 busy tests, on 3 cores (a
+  slow runner) or 2, their long Ogg and growing-file functions ran out of
+  time (16 December 2026), and with 19 busy places all ten start at once
+  with the nine longest busy tests (in 16 places, with `tst_window` in five
+  shares, three would wait for a place, and start in the busiest stretch).
+  At most 16 busy tests run at once, as before. The share
   with `fitUsesTheFrameItGetsBackWhenItComes` starts first (`COST`), while
   those shares, which mostly wait, hold 9 of the places: in the middle of
   the run, 3 cores made it miss all three tries in 2 of 6 runs. The quiet tests at the end run in
@@ -400,6 +411,21 @@ How the time is kept down, all inside the one job:
   pull request or an artifact (a commit made straight on `main`, an
   artifact more than 7 days old) the build runs on `main`'s cache alone, as
   before. The Build step's statistics show the remote storage's hits.
+- **`main`'s newest compiler cache, for a pull request**: GitHub restores a
+  pull request's own newest cache ahead of `main`'s, however old, but each
+  run of a pull request builds it merged with `main` as `main` is then. So
+  once `main` had moved on, the build compiled again what `main`'s runs had
+  compiled already: 48 of 165 files on #557's run at `51aeb56` (79 s of
+  the job on a slow runner, 6 s of room) and 37 on #561's at `be4311b`
+  (70 s, 20 s of room), 18 December 2026. A pull request's run that has a
+  cache of its own, but none for its very commit, now looks up `main`'s
+  newest by name (`scripts/ci/main-ccache-key.sh`, the caches API, `actions:
+  read`) and restores it first; its own is then unpacked over it, so each
+  file is found in one or the other, and an entry both hold is the pull
+  request's. #557 at `51aeb56`, built here on each: 49 files compiled on
+  its own cache (59 s), 31 on `main`'s and its own (44 s), the 31 its own
+  changes need. A pull request's first run gets `main`'s newest as its own
+  anyway, and a re-run its exact cache, so neither looks it up.
 
 ## Adding to a workflow
 

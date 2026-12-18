@@ -54,14 +54,29 @@ set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 # one, its shares took 12-16 s there on 16 December 2026, and
 # tst_seek_keys_without_system 11-14 s, and the rest of the run waited for
 # them. tst_launch stays one test (below).
+#
+# tst_window, the longest busy test (about 356 s of functions beside the
+# others on CI, 117-160 s a share in three), runs in five. In three, one of
+# its shares was the last busy test to end on CI (160 s on the slower
+# runners, AMD EPYC 7763, against the others' 132-136 s; 127 s against
+# 109-116 s on the faster ones), and the timing tests at the end waited for
+# it with most of the machine idle: here, 10-14 s with one or two window
+# shares left and the 4 cores 10-40 % busy. In five they took 64-77 s
+# each here and ended with the other busy tests: the tests took 137-138 s
+# here against 150-169 s, the same CPU time (18 December 2026).
 if(VP_TEST_SHARDS GREATER 1)
     set(vp_seek_shards 5)
     if(VP_TEST_SHARDS GREATER 5)
         set(vp_seek_shards ${VP_TEST_SHARDS})
     endif()
+    set(vp_window_shards 5)
+    if(VP_TEST_SHARDS GREATER 5)
+        set(vp_window_shards ${VP_TEST_SHARDS})
+    endif()
     set(vp_quiet_pair_shards 2)
 else()
     set(vp_seek_shards 1)
+    set(vp_window_shards 1)
     set(vp_quiet_pair_shards 1)
 endif()
 # The height of the window of tst_window, tst_seek and tst_access on displays
@@ -735,6 +750,8 @@ if(VP_UI_TESTS)
             set(shards ${VP_TEST_SHARDS})
             if(name STREQUAL "tst_seek")
                 set(shards ${vp_seek_shards})
+            elseif(name STREQUAL "tst_window")
+                set(shards ${vp_window_shards})
             endif()
             foreach(i RANGE 1 ${shards})
                 set(test "${name}_${i}of${shards}")
@@ -1318,8 +1335,12 @@ endif()
 # monitors, beside them on a display of two monitors, took 17-19 s on those
 # runs (counted at 50 before). 16 December: tst_window_size_at_1.25x and
 # _1.5x about 4 s more each, for the controls over mpv's own window.
+# 18 December: tst_window 356, not 230 (its three shares' total, median of
+# 74 CI runs of 16-18 December 2026; 339-419 s for the middle half): in five
+# shares 71 s each, so its shares start at once with tst_window_size's,
+# ahead of every shorter busy test.
 set(vp_test_seconds
-    tst_window 230 tst_window_size 239 tst_big_folder 189 tst_player 160
+    tst_window 356 tst_window_size 239 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
     play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34
@@ -1437,27 +1458,38 @@ if(VP_TEST_OWN_DISPLAY)
     get_property(vp_busy_tests DIRECTORY PROPERTY TESTS)
     list(REMOVE_ITEM vp_busy_tests ${vp_quiet_tests} ${vp_quit_timing_tests} ${vp_light_tests_here})
     set_tests_properties(${vp_quiet_tests} PROPERTIES DEPENDS "${vp_busy_tests}")
-    # Each busy test takes one of the "busy" places that CI's ctest is given
-    # (tests/ci-resources.json, 16), the light tests none: they then run
-    # beside the 16 busy tests instead of taking their places (ci.yml). A
-    # ctest run without a resource file (scripts/local/test.sh) ignores this.
+    # Each busy test takes one of the "heavy" places that CI's ctest is
+    # given (tests/ci-resources.json, 16), and a "busy" place (19), the
+    # light tests neither: they then run beside the 16 busy tests instead of
+    # taking their places (ci.yml). A ctest run without a resource file
+    # (scripts/local/test.sh) ignores this.
     # tst_player's shares take a busy place too, though they don't hold back
     # the timing tests: they wait on real reading, with QTest's time limit
     # per program, and beside 16 busy tests on 3 cores (a slow runner) or 2
     # their long Ogg and growing-file functions ran out of time (4 of 5 runs
     # on 3 cores, 16 December 2026). Only the script checks run beside them.
+    # They take no heavy place: the 19 busy places let all ten of them
+    # start at once with the nine longest busy tests (the late-frame share
+    # below, tst_window's five shares and tst_window_size's three; in 16
+    # places, three of tst_window's shares or three of tst_player's would
+    # wait, and in CI's busiest stretch those near Qt's 60 s stop for a
+    # whole share could pass it), while no more than 16 busy tests ever run
+    # at once, as before.
     set(vp_player_shares "")
     foreach(test IN LISTS vp_light_tests_here)
         if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")
             list(APPEND vp_player_shares ${test})
         endif()
     endforeach()
-    set_tests_properties(${vp_busy_tests} ${vp_player_shares} PROPERTIES RESOURCE_GROUPS "busy:1")
+    set_tests_properties(${vp_busy_tests} PROPERTIES RESOURCE_GROUPS "busy:1,heavy:1")
+    if(vp_player_shares)
+        set_tests_properties(${vp_player_shares} PROPERTIES RESOURCE_GROUPS "busy:1")
+    endif()
     # The share with fitUsesTheFrameItGetsBackWhenItComes starts first: it
     # needs openbox's answer within a moment, and in the middle of the run,
     # every place taken by a busy test, 3 cores (a slow runner) made it miss
     # all three tries (2 of 6 runs here, 16 December 2026). At the start
-    # tst_player's shares, which mostly wait, hold 9 of the 16 places.
+    # tst_player's shares, which mostly wait, hold 10 of the 19 places.
     if(vp_openbox_late_frame_test)
         set_tests_properties(${vp_openbox_late_frame_test} PROPERTIES COST 1000)
     endif()
