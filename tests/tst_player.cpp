@@ -6908,8 +6908,13 @@ private slots:
             // the jump has come, however late this thread gets there on a
             // busy computer: at its own speed, one that got there 1.3 s
             // late ended the film first, and nothing was dropped (CI,
-            // 18 December 2026). The pause sets it going again.
-            player.setMpvProperty(QStringLiteral("speed"), 0.05);
+            // 18 December 2026). The pause sets it going again. Set at
+            // once, not queued: mpv runs what is sent at once ahead of what
+            // waits in its queue, so a crawl queued here ran after the
+            // pause's own speed on a busy computer, and the film crawled
+            // through the pause.
+            double crawl = 0.05;
+            QVERIFY(mpv_set_property(player.handle(), "speed", MPV_FORMAT_DOUBLE, &crawl) >= 0);
         }
         player.play();
         if (grows) {
@@ -7000,13 +7005,15 @@ private slots:
         player.seek(player.duration() - (stops ? 4 : 1.5));
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         // As above (aDropAsTheFilmEndsEndsItOrPlaysOn): mpv has met the
-        // file's end again, and the film can't meet it before the jump.
+        // file's end again, and the film can't meet it before the jump
+        // (its crawl set at once, as there).
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
                                      .toMap()
                                      .value(QStringLiteral("eof"))
                                      .toBool(),
                                  kTimeoutMs);
-        player.setMpvProperty(QStringLiteral("speed"), 0.05);
+        double crawl = 0.05;
+        QVERIFY(mpv_set_property(player.handle(), "speed", MPV_FORMAT_DOUBLE, &crawl) >= 0);
         player.play();
         mpvtesthooks::holdQueuedUntilADrop(true);
         if (stops)
