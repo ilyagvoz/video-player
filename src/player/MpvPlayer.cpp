@@ -2347,7 +2347,7 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // playback or a seek passes it (startLengthEstimate()).
     const bool rawVideo = format == QLatin1String("mpegvideo") || medialength::rawWithNoLength(format);
     // Sound and films with no index or length the same way (raw TrueHD,
-    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA, TiVo): mpv's
+    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA): mpv's
     // length is how far it has read, and Right went 1.4 s, not 5. Not
     // counted: estimated from the bitrate, which a seek isn't cut to.
     if (medialength::lengthIsHowFarRead(format)) {
@@ -3503,9 +3503,13 @@ void MpvPlayer::readLengthNow()
 bool MpvPlayer::seekWaitsForReading(double seconds)
 {
     // As readLengthNow(): mpv's own length, of the file asked for, loaded.
-    // Or a dictation's, counted (countDictationLength()): mpv still seeks
-    // only among what it has read of it.
-    if (!m_mpv || (m_durationOverride >= 0 && !m_dictationCounted) || m_durationEstimated || !m_fileWasLoaded
+    // Or a dictation's, counted (countDictationLength()), or a TiVo
+    // recording's (countRawVideoLength(), medialength::countTiVo()): mpv
+    // still seeks only among what it has read of it. In a 12-minute
+    // recording of 1.2 GB, a click at 90% of the bar 7 s in, and one back
+    // to 10% from 6 minutes, weren't made ("Cannot seek in this stream").
+    if (!m_mpv || (m_durationOverride >= 0 && !m_dictationCounted && !m_rawVideoCounted) || m_durationEstimated
+        || !m_fileWasLoaded
         || m_starting || !readsStraightThrough())
         return false;
     const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
