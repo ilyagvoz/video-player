@@ -4577,6 +4577,56 @@ private slots:
         }
     }
 
+    // Paused on a song as the person jumps, on a busy computer: mpv pauses,
+    // then runs the jump and lands, before the window reads either. mpv
+    // sends a change of its state only once every other report is read
+    // (mpv_wait_event() in its client.c), so its word that it paused comes
+    // after the landing, and the window took the landing for one while
+    // playing: the place was mpv's short reading (see pausedSongJumpsAddUp),
+    // not the target, and the next jump counted from there. Held here
+    // without reading mpv's reports until mpv has paused and landed.
+    void aPauseJustBeforeASongJumpHoldsItsTarget()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused() && player.position() > 0.6, kTimeoutMs);
+
+        // Pause, then Right at once.
+        player.pause();
+        const double target = player.position() + 5.0;
+        player.seekRelative(5.0, /*exact=*/true);
+        const auto mpvLandedPaused = [&] {
+            return player.getMpvProperty(QStringLiteral("pause")).toBool()
+                   && !player.getMpvProperty(QStringLiteral("seeking")).toBool()
+                   && std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - target) < 1.0;
+        };
+        QElapsedTimer held;
+        held.start();
+        while (!mpvLandedPaused() && held.elapsed() < kTimeoutMs)
+            QThread::msleep(2);
+        QVERIFY2(mpvLandedPaused(), "mpv never paused at the target");
+        const double mpvReads = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused() && !player.isSeeking(), kTimeoutMs);
+        QTest::qWait(200);   // mpv's later reports come in
+        qInfo("sent to %.3f s, mpv read %.3f s as it landed, the time is %.3f s", target, mpvReads, player.position());
+        QVERIFY2(std::abs(player.position() - target) < 0.05,
+                 qPrintable(QStringLiteral("the time is %1, the jump went to %2").arg(player.position()).arg(target)));
+        // And the next jump counts from the target.
+        player.seekRelative(5.0, /*exact=*/true);
+        QCOMPARE(player.position(), target + 5.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(200);
+        QVERIFY2(std::abs(player.position() - (target + 5.0)) < 0.05, qPrintable(QString::number(player.position())));
+    }
+
     // Played again after jumps paused on a song, the bar and the time go on
     // from where the last jump went and never back: mpv's first time after
     // Play is still the short reading (0.15-0.2 s short with ao=null), the
