@@ -2401,10 +2401,17 @@ private slots:
         const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
         QCOMPARE(offset(), 0.0);
 
-        // Read as 7 s short of 9.9 s: made again from ceil(7 + 1) = 8 s back.
+        // Read as 7 s short of 7.7 s: made again from ceil(7 + 1) = 8 s back
+        // (from the file's start). Not in the file's last 2 s: there, with
+        // no offset yet, FFmpeg 8 (the Windows and Mac builds') decoded
+        // nothing up to the end (an exact seek to 9.9 s), mpv closed the
+        // file, and no landing came for the hook to stand in for. Here it
+        // shows the picture at 8 s, where the next one starts.
         mpvtesthooks::readNextTsLandingEarly(7.0);
-        player.seekTo(9.9, true);
+        player.seekTo(7.7, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(player.getMpvProperty(QStringLiteral("time-pos")).isValid(),
+                 "mpv has no time after the first seek (the file closed?): no early landing, no test");
         QCOMPARE(offset(), 8.0);
         QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes ended before the retry: no test");
 
