@@ -194,6 +194,14 @@ STRANGERS = {
     "level1.xmd": b"KON\0" + struct.pack("<I", 16) + bytes([0x5a]) * 900,
     "Disc.xmd": bytes(0x8000) + b"\x01CD001\x01\0" + b" " * 2040,
     "Empty.xmd": b"xmd\0" + struct.pack("<HI", 44100, 0x15000) + bytes([0x11]) * 600,
+    # A Motorola browser's document (.mpm, here a web page), LibreOffice's
+    # settings (.sdv, XML), a Tinn-R script (.tps) and an audio CD's track
+    # copied as raw CD audio with no header (.cdda: a slow wave).
+    "Start.mpm": b"<html>\r\n<head><title>Start</title></head>\r\n<body>Welcome</body>\r\n</html>\r\n",
+    "Setup.sdv": b'<?xml version="1.0" encoding="UTF-8"?>\n'
+                 b'<oor:items xmlns:oor="http://openoffice.org/2001/registry">\n</oor:items>\n',
+    "analysis.tps": b"# Tinn-R\nlibrary(stats)\nx <- rnorm(100)\nsummary(x)\n",
+    "Track 03.cdda": struct.pack("<8h", 0, 2000, 4000, 2000, 0, -2000, -4000, -2000) * 2000,
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')
