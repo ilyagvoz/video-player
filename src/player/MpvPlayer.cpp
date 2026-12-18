@@ -2301,7 +2301,7 @@ void MpvPlayer::endSeek(bool landed)
     }
     // The same for one that showed a picture well before its target, in
     // MPEG-TS (seekAgainIfEarly()).
-    if (landed && seekAgainIfEarly())
+    if (landed && (seekAgainIfEarly() || seekAgainIfNoPicture()))
         return;
     // At the end, the seek may have shown no picture at all, though its
     // restart said the target: mpv then seeks its last frame on its own
@@ -2471,6 +2471,50 @@ bool MpvPlayer::seekAgainIfEarly()
     m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(early + 1.0)));
     mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
     qInfo("mpv: an exact seek landed %.1f s early; seeking from %.0f s earlier", early, m_demuxerOffset);
+    ++m_earlyRetries;
+    sendSeek(m_seekTarget, true);
+    return true;
+}
+
+bool MpvPlayer::seekAgainIfNoPicture()
+{
+    // An exact seek in an MPEG-TS film whose sound goes on past its last
+    // picture (some TV and camcorder recordings), that landed where the
+    // sound still plays but past the film's last keyframe. FFmpeg finds a
+    // place in a TS file by its clock and reads on from there to the next
+    // keyframe: past the last one there is none, so nothing is decoded,
+    // and mpv lands on the sound alone. Its time reads the target, as it
+    // should, but no picture came: the one from before the skip stayed on
+    // the screen (paused, the bar to 20.0 s of a film whose picture ends
+    // at 20 s and its sound at 23 s kept the picture of 11.5 s; Right from
+    // 15 s to 20 s kept 15 s).
+    //
+    // mpv says no word of a seek that decoded no picture, but the rate of
+    // the pictures it has shown since the seek (estimated-vf-fps) is there
+    // only once it showed one. So the seek goes again from further back, as
+    // one that landed early does (seekAgainIfEarly()): from a keyframe
+    // before the target mpv decodes on to the target, or to the film's
+    // last picture and shows that (its hr-seek past the end of the video)
+    // (tst_player tsSkipIntoSoundPastThePictureShowsTheLastPicture). Twice
+    // as far back each time, 2 s at least, with the same limits. Only while
+    // the sound plays (mpv's audio-pts is there only then): at the file's
+    // very end, the sound ended too, mpv seeks its last frame on its own,
+    // and the player seeks again after that (checkOwnSeek()), as before.
+    if (!m_seekExact || m_seekPending || !m_fileHadVideo || m_pictureOff || !isMpegTs()
+        || m_earlyRetries >= kMaxEarlyRetries || m_demuxerOffset >= kMaxDemuxerOffset)
+        return false;
+    double rate = 0.0;
+    if (mpv_get_property(m_mpv, "estimated-vf-fps", MPV_FORMAT_DOUBLE, &rate) >= 0 && rate > 0)
+        return false;   // a picture came
+    double soundAt = 0.0;
+    if (mpv_get_property(m_mpv, "audio-pts", MPV_FORMAT_DOUBLE, &soundAt) < 0 || !showsMovingPicture())
+        return false;   // no sound playing (the file's end: mpv's own seek), or no film to show
+    if (m_offsetBeforeEarly < 0)
+        m_offsetBeforeEarly = m_demuxerOffset;
+    m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, kNoPictureOffset));
+    mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    qInfo("mpv: an exact seek to %.1f s landed on sound alone, with no picture; seeking from %.0f s earlier",
+          m_seekTarget, m_demuxerOffset);
     ++m_earlyRetries;
     sendSeek(m_seekTarget, true);
     return true;
