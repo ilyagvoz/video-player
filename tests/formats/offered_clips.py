@@ -4267,6 +4267,48 @@ def wrap_smv(out, tmp, width=128, height=96, rate=15, per=5):
         f.write(wav + head + body)
 
 
+# ---- karaoke discs' pictures (18 December 2026) ---------------------------------
+# CD+Graphics (.cdg: karaoke discs' pictures, as rippers save them beside
+# the song, "MP3+G"; the app plays them with that song as their sound, and
+# alone, as here, silent): 24-byte packets, 300 a second, as FFmpeg's cdg.c
+# reads them; each a command (09), an instruction and 16 bytes of data (the
+# parity bytes left zero, as rippers' files have them). Each second: a
+# Memory Preset (instruction 1, repeat 0: what FFmpeg marks as a key frame,
+# where a skip lands), a Border Preset (2) in white, so the picture is
+# framed from its first moment, not one flat colour, the 16 colours (30,
+# 31), then Tile Blocks (6), each 6x12 pixels of two colours, spread over
+# the whole screen from the first (a step of 37 through its 16 rows of 48
+# tiles): the middle of the picture is never one flat colour for long. (Drawn
+# row by row, the first third of a second was a flat screen with a strip at
+# its top, and the Windows check under Wine, which looks at the middle of
+# the window, took it for a flat picture.)
+def _cdg_packet(instruction, data):
+    return bytes([0x09, instruction, 0, 0]) + bytes(data).ljust(16, b"\0") + bytes(4)
+
+
+def _cdg_colour(r, g, b):
+    return bytes([(r << 2) | (g >> 2), ((g & 3) << 4) | b])
+
+
+def cdg_file(seconds):
+    palette = [(0, 0, 0), (15, 15, 15), (15, 0, 0), (0, 15, 0), (0, 0, 15), (15, 15, 0), (0, 15, 15), (15, 0, 15),
+               (8, 8, 8), (15, 8, 0), (8, 0, 15), (0, 8, 8), (8, 15, 8), (15, 8, 8), (8, 8, 15), (4, 4, 4)]
+    low = b"".join(_cdg_colour(*c) for c in palette[:8])
+    high = b"".join(_cdg_colour(*c) for c in palette[8:])
+    out = bytearray()
+    for second in range(round(seconds)):
+        back = (2, 3, 4, 5, 6, 7, 9, 10)[second % 8]
+        fore = (1, 12, 13, 14, 11)[second % 5]
+        packets = [_cdg_packet(1, [back, 0]), _cdg_packet(2, [1]), _cdg_packet(30, low), _cdg_packet(31, high)]
+        for i in range(300 - len(packets)):
+            tile = (i * 37) % (16 * 48)
+            row, column = 1 + tile // 48, 1 + tile % 48
+            pixels = [0x3F] * 12 if (row + second) % 3 else [0x2A, 0x15] * 6
+            packets.append(_cdg_packet(6, [back, fore, row, column] + pixels))
+        out += b"".join(packets)
+    return bytes(out)
+
+
 def offered(g):
     """The clips, in generate_clips.py's form. g: the generate_clips module
     (its vsrc, asrc, X264, X265, AAC and the main list's MIDI notes)."""
@@ -4704,6 +4746,9 @@ def offered(g):
              steps=[["ffmpeg"] + v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2",
                                              "-f", "ogg", "{tmp}"],
                     lambda out, tmp: wrap_annodex(out, tmp, cmml=True)]),
+        dict(name="off_cdg", file="off_cdg.cdg", container="CD+Graphics (.cdg: karaoke discs' pictures)",
+             vc="CD+G, 16 colours, 300 packets a second (written byte by byte)", ac="(none)", size=(300, 216),
+             data=lambda: cdg_file(1.0)),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",

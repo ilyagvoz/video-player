@@ -2159,6 +2159,64 @@ private slots:
         QVERIFY(!player.videoSize().isValid());
     }
 
+    // A karaoke disc's track as rippers save it ("MP3+G"): its CD+G
+    // pictures (.cdg, no sound) and its song beside them, one name. The
+    // pictures play with the song as their sound (LocalStreams.h,
+    // Route::song), so the window has the track's picture (300x216) and its
+    // sound, and a skip moves both. Pictures with no song play silent.
+    void karaokePicturesPlayWithTheirSong()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        const QString pictures = media("karaoke/Track 01.cdg");
+        player.pause();
+        player.load(pictures);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.currentFile(), pictures);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(300, 216), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(player.duration() - 4.0) < 0.1, kTimeoutMs);
+        const QVariantMap sound = player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        QVERIFY2(sound.value(QStringLiteral("external")).toBool(), "the song plays with the pictures");
+        QCOMPARE(QFileInfo(sound.value(QStringLiteral("external-filename")).toString()).fileName(),
+                 QStringLiteral("Track 01.mp3"));
+        QCOMPARE(sound.value(QStringLiteral("codec")).toString(), QStringLiteral("mp3"));
+
+        // A skip moves the song with the pictures.
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        restarted.clear();
+        player.seekTo(2.5, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kTimeoutMs);
+        const auto soundAt = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        QVERIFY2(QTest::qWaitFor([&] { return soundAt().isValid() && qAbs(soundAt().toDouble() - 2.5) < 0.15; }, 2000),
+                 qPrintable(QStringLiteral("the song is at '%1' after a skip to 2.5 s").arg(soundAt().toString())));
+        QVERIFY(qAbs(player.position() - 2.5) < 0.15);
+
+        // The same pictures with no song beside them: silent, but they play.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString alone = dir.filePath(QStringLiteral("Track 01.cdg"));
+        QVERIFY(QFile::copy(pictures, alone));
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        loaded.clear();
+        player.load(alone);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && loaded.last().first().toString() == alone, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(300, 216), kTimeoutMs);
+        QVERIFY(!player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap().value(QStringLiteral("external")).toBool());
+        player.play();
+        const auto endedAlone = [&] {
+            for (const QList<QVariant> &end : std::as_const(ended)) {
+                if (end.at(1).toString() == alone)
+                    return end.at(0).value<MpvPlayer::EndReason>() == MpvPlayer::EndReason::Eof;
+            }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(endedAlone(), kTimeoutMs);
+    }
+
     void videoSizeFollowsNewFile()
     {
         MpvPlayer player(MpvPlayer::Mode::Headless);

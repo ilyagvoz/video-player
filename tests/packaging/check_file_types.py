@@ -191,6 +191,11 @@ ENGINES_CANT_PLAY = {}
 # .true-hd (TrueHD) and .dts-hd (DTS), Annodex's .anx and SigmaTel's Motion
 # Video (.smv), played to the end, with Right and Left landing on 30 s
 # copies, under Wine and by Ubuntu 26.04's libmpv.
+# Karaoke discs' CD+G pictures (.cdg), on 18 December 2026: the sample alone
+# (silent) played to the end under Wine and by Ubuntu 26.04's libmpv (the
+# format check), and a track's pictures with its MP3 beside them as their
+# sound under Wine (tst_player karaokePicturesPlayWithTheirSong) and by
+# Ubuntu 26.04's mpv 0.41 (--audio-files, as the app sets it).
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -216,6 +221,7 @@ PLAYED_ON_BOTH = set("""
     mpeg1 mpeg2 ps mpeg4 mpv4 hdmov wmp vfw fxm mp2a m3a mp4a
     rmd div m4e hdv 263 sfd rmj nsa fla aacp dtswav
     evob webmv anx smv eb3 truehd true-hd dts-hd webma
+    cdg
     flic
 """.split())
 

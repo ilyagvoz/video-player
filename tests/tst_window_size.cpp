@@ -2399,6 +2399,44 @@ private slots:
     // window to the picture itself, with no black edge and no darker line
     // where the bars were. A night scene, black at its top, is no bar: it
     // is fitted whole, as stored.
+    // A karaoke folder ("MP3+G": each track its CD+G pictures and its song,
+    // two files of one name; tests/data/make_karaoke.py): one row a track,
+    // its pictures with the song as their sound. The pictures keep the
+    // window's size, as any video (rule 1), and Fit fits the whole 300x216
+    // screen at once: a lyric screen on black, its lines at the same rows
+    // second after second, is no film with bars, and isn't looked at for
+    // them.
+    void karaokeScreenKeepsTheSizeAndFitsWhole()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect before = m_window->geometry();
+        const QSize screen(300, 216);
+        m_window->openFiles({data("karaoke")});
+        STEP(waitForPicture(QStringLiteral("Track 01.cdg"), screen));
+        QCOMPARE(m_window->playlist()->files(), QStringList{data("karaoke/Track 01.cdg")});
+        MpvPlayer *player = m_window->player();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            player->getMpvProperty(QStringLiteral("current-tracks/audio")).toMap().value(QStringLiteral("external")).toBool(),
+            5000);
+        QCOMPARE(m_window->geometry(), before);   // Keep my size: the screen takes the window
+
+        // Fitted at once: no look for bars first (a disc's screen has none,
+        // and the look, from frames just after each new screen, sees black).
+        FitSpy fitted(m_window->sizer());
+        m_window->fitWindowToVideo();
+        QCOMPARE(fitted.count(), 1);
+        QVERIFY(!m_window->sizer()->trim()->isPreparing());
+        QCOMPARE(m_window->sizer()->trim()->trim(), QMargins());
+        QCOMPARE(player->videoSize(), screen);
+        QVERIFY(!player->isPictureTrimmed());
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        const QSize fb = sizing::framebufferSize(m_video->size(), m_video->devicePixelRatioF());
+        QVERIFY2(qAbs(double(fb.width()) / fb.height() - 300.0 / 216) < 0.01, "the window has the screen's shape");
+    }
+
     void fitTrimsBarsInThePicture_data()
     {
         QTest::addColumn<QString>("file");
