@@ -256,9 +256,11 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   now lands on the last picture (within 0.03 s of the end in the real
   app; `tst_player` `tsSeekToTheEndShowsTheLastPicture`). Seeks elsewhere
   in a TS file, and other formats, are unchanged (the format check's 18
-  TS clips play as before). Not changed: an HEVC TS with open GOPs shows a
-  grey, broken picture after any exact seek into its middle, in plain mpv
-  too.
+  TS clips play as before). In an HEVC TS the offset that goes back is
+  the one the look at its keyframes (above) set, also when that look
+  answers while the retries run: else the seeks after the jump started
+  from where the file opened, and showed grey blocks again
+  (`hevcKeyframeLookDuringAnEarlyRetryIsKept`).
 - **ADPCM WAVs whose header misstates their bytes per second** (IMA and
   Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
   that figure alone, and FFmpeg's own encoder (every release up to 8.1)
