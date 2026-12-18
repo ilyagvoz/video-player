@@ -382,7 +382,7 @@ constexpr double kUnknownGapOffset = 12.0;
 // clock steps back to the sound at the next page. Exact seeks there start
 // this much earlier (mpv's hr-seek-demuxer-offset): mpv decodes that
 // mis-timed page and drops it as before the target, and lands by the next
-// page's own time (tst_player oggFlacSkipBackLandsWhereTheClockSays). Ogg
+// page's own time (tst_player oggFlacSkipLandsWhereTheClockSays). Ogg
 // Vorbis and Opus time a page's first packet themselves, and FLAC files
 // aren't read through Ogg: neither needs it. Decoding 2 s more of FLAC
 // takes about a millisecond.
