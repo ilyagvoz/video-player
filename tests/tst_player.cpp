@@ -3144,8 +3144,12 @@ private slots:
         // Not SV8: SV7 ("MP+"), a rate FFmpeg doesn't know, no stream
         // header, no samples, not a chunk, a key that isn't two capital
         // letters before a good stream header, a chunk the most a size can
-        // say long (2^63 - 1: added to its place, that would overflow);
-        // played as they are.
+        // say long (2^63 - 1: added to its place, that would overflow), a
+        // chunk of size 0 (the next would be at the same place), a size,
+        // samples or silence count in more than the 9 bytes FFmpeg reads, a
+        // stream header cut off in its samples or before its rate, an ID3v2
+        // tag longer than the file, chunks after something else than "MPCK",
+        // a size cut off by the end; played as they are.
         QByteArray noSamples = "MPCK" + chunk("SH", QByteArray(4, '\0') + QByteArray::fromHex("08" "00" "00" "00" "03"));
         const QByteArray tooBig = QByteArray::fromHex("ffffffffffffffff7f") + QByteArray(64, '\0');
         for (const auto &[name, bytes] :
@@ -3155,6 +3159,17 @@ private slots:
               {"key.mpc", QByteArray("MPCK\x01\x02\x03", 7) + header(0) + body},
               {"lowkey.mpc", "MPCK" + chunk("so", QByteArray(1, '\x10')) + header(0) + body},
               {"huge.mpc", "MPCK" "AA" + tooBig}, {"hugelater.mpc", "MPCK" + tags + "AA" + tooBig},
+              {"zero.mpc", "MPCK" "AA" + QByteArray(1, '\0') + header(0) + body},
+              {"longsize.mpc", "MPCK" "AA" + QByteArray(9, '\x80') + char(12) + header(0) + body},
+              {"longsilence.mpc", "MPCK" "SH" + QByteArray(1, char(23)) + QByteArray(4, '\0')
+                                      + QByteArray::fromHex("08" "a0a630") + QByteArray(9, '\x80') + QByteArray(1, '\0')
+                                      + QByteArray::fromHex("0003") + body},
+              {"longsamples.mpc", "MPCK" "SH" + QByteArray(1, char(20)) + QByteArray(4, '\0') + QByteArray(1, '\x08')
+                                      + QByteArray(9, '\x80') + QByteArray::fromHex("000003") + body},
+              {"cutsamples.mpc", "MPCK" "SH" + QByteArray(1, char(14)) + QByteArray(4, '\0') + QByteArray::fromHex("08" "a0a6")},
+              {"cutrate.mpc", "MPCK" "SH" + QByteArray(1, char(14)) + QByteArray(4, '\0') + QByteArray::fromHex("08" "a0a630" "00")},
+              {"id3past.mpc", QByteArray("ID3\x04\0\0\0\0\x7f\x7f", 10) + song},
+              {"magic.mpc", "MPCJ" + header(0) + body}, {"cutsize.mpc", "MPCK" + tags + "AA\x80"},
               {"short.mpc", QByteArray("MPCK")}}) {
             const QString path = write(QString::fromLatin1(name), bytes);
             QVERIFY2(!medialength::musepackSv8Length(path), name);
