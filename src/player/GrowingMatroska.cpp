@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QScopeGuard>
+#include <QStringList>
 #include <QUrl>
 
 #include <algorithm>
@@ -26,6 +27,7 @@ namespace growingmkv {
 namespace {
 
 constexpr char kProtocol[] = "vpgrowmkv";
+constexpr char kRawProtocol[] = "vpgrowraw";   // raw video, all of it as it is
 
 using Clock = std::chrono::steady_clock;
 
@@ -121,6 +123,7 @@ struct Stream {
     QFile file;
     mpv_handle *owner = nullptr;   // the core it was registered on (wake())
     WholeParts parts;
+    bool raw = false;       // raw video (kRawProtocol): all of it may be read, no parts
     qint64 pos = 0;         // where mpv reads next
     qint64 shown = 0;       // what mpv may read: the whole parts, or all once it stops growing
     qint64 lastSize = -1;   // the file's size at the last look
@@ -173,7 +176,11 @@ void look(Stream &s)
         s.lastSize = size;
     }
     // A file that shrank (written anew?): what was shown stays shown, as
-    // mpv's own reader would have read it.
+    // mpv's own reader would have read it. Raw video: all of it.
+    if (s.raw) {
+        s.shown = std::max(s.shown, size);
+        return;
+    }
     s.shown = std::max(s.shown, s.parts.update(s.file, size));
     if (s.parts.allCounts())
         s.shown = std::max(s.shown, size);
@@ -223,7 +230,7 @@ int64_t streamRead(void *cookie, char *buf, uint64_t nbytes)
             return 0;
         // All there (its Segment ends within it): its end is the end, with
         // no wait for more.
-        if (s.parts.isAllThere())
+        if (!s.raw && s.parts.isAllThere())
             return 0;
         // At the end of the whole parts: once the file has stopped growing,
         // what came of a part still being written, and then its end.
@@ -303,10 +310,13 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
 {
     const QByteArray url(uri);
     const QByteArray prefix = QByteArray(kProtocol) + "://";
-    if (!url.startsWith(prefix))
+    const QByteArray rawPrefix = QByteArray(kRawProtocol) + "://";
+    const bool raw = url.startsWith(rawPrefix);
+    if (!raw && !url.startsWith(prefix))
         return MPV_ERROR_LOADING_FAILED;
     auto *s = new Stream;
-    const QString path = QUrl::fromPercentEncoding(url.mid(prefix.size()));
+    s->raw = raw;
+    const QString path = QUrl::fromPercentEncoding(url.mid(raw ? rawPrefix.size() : prefix.size()));
     if (!localstreams::openToRead(s->file, path)) {
         delete s;
         return MPV_ERROR_LOADING_FAILED;
@@ -445,9 +455,37 @@ bool isStillBeingWritten(const QString &path)
     return h.id == kSegment && h.size != kUnknownSize && h.body + qint64(h.size) > size;
 }
 
+bool isRawVideoFileName(const QString &path)
+{
+    static const QStringList kNames = {QStringLiteral("h263"), QStringLiteral("h261"), QStringLiteral("m4v"),
+                                       QStringLiteral("mp4v"), QStringLiteral("m1v"),  QStringLiteral("m2v"),
+                                       QStringLiteral("mp2v"), QStringLiteral("mpv"),  QStringLiteral("obu")};
+    return kNames.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
+}
+
+bool isRawVideoStillBeingWritten(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.isFile() || info.lastModified().msecsTo(QDateTime::currentDateTimeUtc()) >= kWrittenWithinMs)
+        return false;
+    // An MP4 (Apple's .m4v) starts with a box: its size, then "ftyp" (or
+    // another box's name, for an MP4 written as it records). Raw video
+    // starts with a start code (00 00 01, or H.263's 00 00 8x) or an
+    // OBU's header, never with four letters there.
+    QFile file;
+    if (!localstreams::openToRead(file, path, true))
+        return false;
+    const QByteArray head = file.read(8);
+    if (head.size() < 8)
+        return head.size() > 0;
+    const auto isLetter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    return !std::all_of(head.begin() + 4, head.end(), isLetter);
+}
+
 bool registerProtocol(mpv_handle *mpv)
 {
-    return mpv_stream_cb_add_ro(mpv, kProtocol, mpv, streamOpen) >= 0;
+    return mpv_stream_cb_add_ro(mpv, kProtocol, mpv, streamOpen) >= 0
+           && mpv_stream_cb_add_ro(mpv, kRawProtocol, mpv, streamOpen) >= 0;
 }
 
 QString streamUrl(const QString &path)
@@ -455,9 +493,15 @@ QString streamUrl(const QString &path)
     return QLatin1String(kProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
 }
 
+QString rawStreamUrl(const QString &path)
+{
+    return QLatin1String(kRawProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
 bool isStreamUrl(const QString &url)
 {
-    return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"));
+    return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"))
+           || url.startsWith(QLatin1String(kRawProtocol) + QLatin1String("://"));
 }
 
 void wake(mpv_handle *mpv, bool afterADrop)

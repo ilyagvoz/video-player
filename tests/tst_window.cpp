@@ -1359,9 +1359,9 @@ private slots:
         QVERIFY2(furthest < 21.15, qPrintable(QStringLiteral("a skip went to %1 s, 21 s written").arg(furthest)));
         QVERIFY2(longest < 21.15 && player->duration() < 21.15,
                  qPrintable(QStringLiteral("%1 s long, 21 s written").arg(std::max(longest, player->duration()))));
-        // The recording goes on as the keys end (with nothing more, mpv
-        // would wait seconds at the edge of a file it saw grow, "File is
-        // apparently being appended to", before it showed the last picture).
+        // The recording goes on as the keys end (with nothing more, the read
+        // there would wait up to 3 s more while the file may still grow,
+        // GrowingMatroska.h, before it showed the last picture).
         if (goesOn)
             QVERIFY(append(3));   // 30 s
         unhold.dismiss();
