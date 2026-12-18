@@ -68,6 +68,9 @@ std::mutex g_dictationHoldMutex;
 std::atomic<qint64> g_dahuaWholeBytes{0};
 QByteArray g_dictationHold;
 QByteArray g_dictationHoldBack;
+// What a TiVo recording is held with, if not empty (setTiVoHoldForTests()).
+QByteArray g_tiVoHold;
+QByteArray g_tiVoHoldBack;
 
 enum class WeakSuffix { None, Avr, Vdr };
 
@@ -109,6 +112,7 @@ constexpr StraightRead kStraightReads[] = {
     {isPs2StreamFileName, isPs2Stream},    // FFmpeg's seek reads on past the place, the start lost
     {isXwmaFileName, isXwma},              // FFmpeg's seek to the start lands on the second packet
     {isUnindexedFilmFileName, isUnindexedFilm},   // FFmpeg's seek ends them, or lands nowhere near
+    {isTiVoFileName, isTiVoRecording},     // FFmpeg's seek lands at the start, or nowhere near
 };
 
 // Shows only `crop` of the file about to open, with these settings for it
@@ -143,6 +147,13 @@ void setDictationHoldForTests(const QByteArray &ahead, const QByteArray &back)
     const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
     g_dictationHold = ahead;
     g_dictationHoldBack = back;
+}
+
+void setTiVoHoldForTests(const QByteArray &ahead, const QByteArray &back)
+{
+    const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
+    g_tiVoHold = ahead;
+    g_tiVoHoldBack = back;
 }
 
 Route routeFor(const QString &path, const std::function<bool()> &goOn)
@@ -232,6 +243,18 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
             route.url = realaudio1::linearStreamUrl(path);
             route.readWhole = true;
             route.holdAll = true;
+            // FFmpeg's TiVo reader looks at the first 3 chunks (384 KB),
+            // then goes back to the file's start: mpv's stream that can't
+            // seek goes back only within what it keeps of what was read,
+            // 64 KB by default (half its buffer), and the reader went on
+            // from the fourth chunk, the film's first second or two lost
+            // ("Cannot seek backward in linear streams!"; isTiVoRecording()).
+            if (kind.is == isTiVoRecording) {
+                route.streamBuffer = kTiVoStreamBuffer;
+                const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
+                route.holdBytes = g_tiVoHold;
+                route.holdBackBytes = g_tiVoHoldBack;
+            }
             break;
         }
     }
@@ -580,6 +603,24 @@ bool isUnindexedFilm(const QString &path)
     if (suffix == QLatin1String("nsv"))
         return head.startsWith("NSVf") || head.startsWith("NSVs");
     return false;
+}
+
+bool isTiVoFileName(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("ty") || suffix == QLatin1String("ty+");
+}
+
+bool isTiVoRecording(const QString &path)
+{
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // As FFmpeg's reader tells it (libavformat/ty.c, ty_probe()): a part
+    // header (F5 46 7A BD, 2, the chunk size 128 KB) at the start of a
+    // chunk, the first one here.
+    static const char kPartHeader[] = "\xF5\x46\x7A\xBD\0\0\0\x02\0\x02\0\0";
+    return file.read(12) == QByteArray(kPartHeader, 12);
 }
 
 bool isDahuaExportFileName(const QString &path)
@@ -950,6 +991,9 @@ void OnLoad::run()
                     if (!route.lavfFormat.isEmpty())
                         mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-format",
                                                 route.lavfFormat.toUtf8().constData());
+                    if (!route.streamBuffer.isEmpty())
+                        mpv_set_property_string(m_client, "file-local-options/stream-buffer-size",
+                                                route.streamBuffer.constData());
                     if (route.readWhole) {
                         mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
                                                 kWholeFileReadahead);

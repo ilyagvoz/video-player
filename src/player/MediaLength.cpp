@@ -73,13 +73,14 @@ public:
     }
 
     // Opens the file and takes its size; then calls the test hook
-    // (setOpenedHookForTests()).
-    bool open()
+    // (setOpenedHookForTests()), for a count (`count`), not for a look at
+    // part of the file (countRawPictureStarts()).
+    bool open(bool count = true)
     {
         if (!m_file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
             return false;
         m_size = m_file.size();
-        if (const auto hook = g_openedHook.load())
+        if (const auto hook = g_openedHook.load(); hook && count)
             hook(m_file.fileName());
         return true;
     }
@@ -1458,6 +1459,7 @@ std::optional<double> estimateMotionJpeg(const QString &path, const std::functio
 namespace {
 
 // Start codes of MPEG-1 and MPEG-2 video (ISO/IEC 13818-2, 6.2).
+constexpr int kPicture = 0x00;
 constexpr int kSliceFirst = 0x01;
 constexpr int kSliceLast = 0xAF;
 constexpr int kSequenceHeader = 0xB3;
@@ -1514,7 +1516,7 @@ qint64 nextStartCode(FileBytes &bytes, qint64 from, qint64 size, const std::func
 
 } // namespace
 
-std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countMpegVideo(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;   // a read would download it all first
@@ -1543,6 +1545,7 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
     // 5, two or three frames, in a progressive sequence. MPEG-1, and a
     // packet of two fields, has 1.
     double seconds = 0;
+    qint64 pictureCodes = 0;  // picture start codes, as countRawPictureStarts() finds them
     int rate = 0;             // the sequence header's frame rate code
     int rateN = 1, rateD = 1; // and its extension's (MPEG-2)
     bool mpeg2 = false;
@@ -1603,6 +1606,8 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
         const int code = c[3];
         const uchar *b = c + 4;
         const qint64 left = n - 4;
+        if (code == kPicture)
+            ++pictureCodes;
         const bool slice = code >= kSliceFirst && code <= kSliceLast;
         // Where the packet ends (mpeg1_find_frame_end()): at the end of a
         // sequence, which is its last code (or alone, a packet of its own);
@@ -1679,6 +1684,8 @@ std::optional<double> countMpegVideo(const QString &path, const std::function<bo
         return std::nullopt;
     if (goOn && !goOn())
         return std::nullopt;
+    if (perPicture)
+        *perPicture = pictureCodes > 0 ? seconds / double(pictureCodes) : 0;
     return seconds;
 }
 
@@ -1814,7 +1821,7 @@ std::optional<std::pair<qint64, qint64>> h263Rate(FileBytes &bytes, qint64 at)
 
 } // namespace
 
-std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countH261Video(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;
@@ -1856,10 +1863,12 @@ std::optional<double> countH261Video(const QString &path, const std::function<bo
     // rate its cameras film at, from the start in FFmpeg 8.0 and 9.1 (6.1
     // only once the first picture is decoded, so the first packets are
     // timed at the raw reader's 25 a second: 7 ms more for each).
+    if (perPicture)
+        *perPicture = double(rawTicks(30000, 1001)) / kRawTicks;
     return double(pictures * rawTicks(30000, 1001)) / kRawTicks;
 }
 
-std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countH263Video(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;
@@ -1922,6 +1931,8 @@ std::optional<double> countH263Video(const QString &path, const std::function<bo
     if (ticks == 0 || bytes.cut())
         return std::nullopt;   // a rate FFmpeg times nothing at
     early = std::max<qint64>(early, 1);
+    if (perPicture)
+        *perPicture = double(ticks) / kRawTicks;
     return double(early * rawTicks(25, 1) + (pictures - early) * ticks) / kRawTicks;
 }
 
@@ -2021,7 +2032,7 @@ void readVopTime(HeaderBits &b, Mpeg4Clock &c)
 
 } // namespace
 
-std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countMpeg4Video(const QString &path, const std::function<bool()> &goOn, double *perPicture)
 {
     if (cloudfiles::isCloudOnly(path))
         return std::nullopt;
@@ -2118,6 +2129,8 @@ std::optional<double> countMpeg4Video(const QString &path, const std::function<b
     const double seconds = double(last + lastFrame - first) / kRawTicks;
     if (!(seconds > 0))
         return std::nullopt;
+    if (perPicture)
+        *perPicture = double(lastFrame) / kRawTicks;
     return seconds;
 }
 
@@ -2228,6 +2241,112 @@ std::optional<double> countAv1Obu(const QString &path, const std::function<bool(
     return double(ticks) / kRawTicks;
 }
 
+std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn)
+{
+    // As FFmpeg reads it (libavformat/ty.c): 128 KB chunks. A part header
+    // (F5 46 7A BD) fills a chunk of its own; any other starts with its
+    // record count (8 bits, or 16 if its fourth byte's top bit is set),
+    // then 16 bytes for each record (its size in 20 bits, its kind in 4, its
+    // type: E0 video, C0 or BD sound; an extended record has no data), then
+    // the records' data in that order. A video record that isn't a
+    // continued block (kinds 02, 08, 0C) has its PES header within its
+    // first bytes, and FFmpeg stamps the picture with its PTS.
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;   // a read of its end would download it first
+    constexpr qint64 kChunk = 128 * 1024;
+    constexpr int kLook = 32;   // chunks looked through at each end: 4 MB
+    FileBytes bytes(path, kChunk);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 chunks = (bytes.size() + kChunk - 1) / kChunk;
+    struct Times {
+        std::optional<qint64> first, last;   // in the chunk's order; `last` the latest
+        double frame = 0;                    // a picture's seconds, from a sequence header
+    };
+    const auto look = [&](qint64 index) -> std::optional<Times> {
+        const qint64 at = index * kChunk;
+        const qint64 n = std::min(kChunk, bytes.size() - at);
+        const uchar *c = bytes.at(at, n);
+        if (!c || n < 4)
+            return std::nullopt;
+        Times t;
+        if ((quint32(c[0]) << 24 | quint32(c[1]) << 16 | quint32(c[2]) << 8 | c[3]) == 0xF5467ABDu)
+            return t;   // a part header
+        const int records = (c[3] & 0x80) ? (c[1] << 8 | c[0]) : c[0];
+        qint64 data = 4 + qint64(records) * 16;
+        if (data > n)
+            return std::nullopt;
+        for (int r = 0; r < records; ++r) {
+            const uchar *h = c + 4 + r * 16;
+            if (h[0] & 0x80)
+                continue;   // extended data, no bytes of its own
+            const qint64 size = (qint64(h[0]) << 12) | (qint64(h[1]) << 4) | (h[2] >> 4);
+            const int kind = h[2] & 0x0F;
+            if (data + size > n)
+                break;
+            if (h[3] == 0xE0 && kind != 0x02 && kind != 0x08 && kind != 0x0C && size > 4) {
+                const uchar *rec = c + data;
+                for (int o = 0; o < 5 && o + 14 <= size; ++o) {
+                    if (rec[o] || rec[o + 1] || rec[o + 2] != 1 || rec[o + 3] != 0xE0)
+                        continue;
+                    const uchar *p = rec + o + 9;   // the PES header's PTS
+                    const qint64 pts = (qint64((p[0] >> 1) & 7) << 30) | (qint64((p[1] << 8 | p[2]) >> 1) << 15)
+                                       | ((p[3] << 8 | p[4]) >> 1);
+                    if (!t.first)
+                        t.first = pts;
+                    // The latest, across the 33 bits' wrap.
+                    if (!t.last || ((pts - *t.last) & ((qint64(1) << 33) - 1)) < (qint64(1) << 32))
+                        t.last = pts;
+                    break;
+                }
+                // A sequence header among the picture's bytes: its frame
+                // rate code (MPEG-2's table).
+                if (t.frame <= 0) {
+                    static const double kRates[] = {0, 24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50,
+                                                    60000.0 / 1001, 60};
+                    for (qint64 i = 0; i + 8 <= std::min<qint64>(size, 64); ++i) {
+                        const uchar *q = c + data + i;
+                        if (q[0] == 0 && q[1] == 0 && q[2] == 1 && q[3] == 0xB3) {
+                            const int code = q[7] & 0x0F;
+                            if (code >= 1 && code <= 8)
+                                t.frame = 1.0 / kRates[code];
+                            break;
+                        }
+                    }
+                }
+            }
+            data += size;
+        }
+        return t;
+    };
+    std::optional<qint64> first, last;
+    double frame = 0;
+    for (qint64 i = 0; i < std::min<qint64>(chunks, kLook) && !first; ++i) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        if (const std::optional<Times> t = look(i)) {
+            first = t->first;
+            frame = t->frame;
+        }
+    }
+    for (qint64 i = chunks - 1; i >= std::max<qint64>(0, chunks - kLook) && !last; --i) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        if (const std::optional<Times> t = look(i))
+            last = t->last;
+    }
+    if (bytes.cutNow() || !first || !last)
+        return std::nullopt;
+    const qint64 ticks = (*last - *first) & ((qint64(1) << 33) - 1);
+    // Its last picture shows for a picture's time too. A span past a day
+    // is no recording's: times that start again part-way (a recording
+    // joined from two), not counted.
+    const double seconds = double(ticks) / 90000 + frame;
+    if (!(seconds > 0) || seconds > 24 * 3600)
+        return std::nullopt;
+    return seconds;
+}
+
 std::optional<double> countFlic(const QString &path, const std::function<bool()> &goOn)
 {
     if (cloudfiles::isCloudOnly(path))
@@ -2306,21 +2425,93 @@ std::optional<double> countFlic(const QString &path, const std::function<bool()>
     return frames * tick;
 }
 
-std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn)
+std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn,
+                                    double *perPicture)
 {
+    if (perPicture)
+        *perPicture = 0;   // not known (AV1, FLIC, TiVo)
+    if (format == QLatin1String("ty"))
+        return countTiVo(path, goOn);
     if (format == QLatin1String("mpegvideo"))
-        return countMpegVideo(path, goOn);
+        return countMpegVideo(path, goOn, perPicture);
     if (format == QLatin1String("m4v"))
-        return countMpeg4Video(path, goOn);
+        return countMpeg4Video(path, goOn, perPicture);
     if (format == QLatin1String("h261"))
-        return countH261Video(path, goOn);
+        return countH261Video(path, goOn, perPicture);
     if (format == QLatin1String("h263"))
-        return countH263Video(path, goOn);
+        return countH263Video(path, goOn, perPicture);
     if (format == QLatin1String("obu"))
         return countAv1Obu(path, goOn);
     if (format == QLatin1String("flic"))
         return countFlic(path, goOn);
     return std::nullopt;
+}
+
+std::optional<qint64> countRawPictureStarts(const QString &format, const QString &path, qint64 from, qint64 until)
+{
+    // The start codes the counts above count, by the byte that ends them
+    // (H.261's, at any bit, by the byte that holds its last bit).
+    enum class Code { H263, H261, Mpeg4, Mpeg12 };
+    Code kind;
+    if (format == QLatin1String("h263"))
+        kind = Code::H263;
+    else if (format == QLatin1String("h261"))
+        kind = Code::H261;
+    else if (format == QLatin1String("m4v"))
+        kind = Code::Mpeg4;
+    else if (format == QLatin1String("mpegvideo"))
+        kind = Code::Mpeg12;
+    else
+        return std::nullopt;
+    if (from < 0 || until < from || cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    FileBytes bytes(path);
+    if (!bytes.open(false))
+        return std::nullopt;
+    until = std::min(until, bytes.size());
+    // The bytes before `from` that a code ending at it starts in: 3 for
+    // 00 00 01 xx and 00 00 8x's 22 bits, 3 for H.261's 20 at any bit.
+    const qint64 start = std::max<qint64>(0, from - 3);
+    quint32 state = 0;
+    qint64 found = 0;
+    for (qint64 pos = start, n = 0; pos < until; pos += n) {
+        const uchar *data = nextWindow(bytes, pos, &n, {});
+        if (!data)
+            return std::nullopt;
+        n = std::min(n, until - pos);
+        for (qint64 i = 0; i < n; ++i) {
+            state = (state << 8) | data[i];
+            if (pos + i < from)
+                continue;
+            switch (kind) {
+            case Code::H263:
+                if ((state >> 10) == 0x20)
+                    ++found;
+                break;
+            case Code::H261:
+                if (((state >> 16) & 0x7F) == 0) {
+                    for (int j = 0; j < 8; ++j) {
+                        if (((state >> j) & 0xFFFFF0) == 0x000100) {
+                            ++found;
+                            break;
+                        }
+                    }
+                }
+                break;
+            case Code::Mpeg4:
+                if (state == 0x000001B6)
+                    ++found;
+                break;
+            case Code::Mpeg12:
+                if (state == 0x00000100)
+                    ++found;
+                break;
+            }
+        }
+    }
+    if (bytes.cut())
+        return std::nullopt;
+    return found;
 }
 
 bool rawWithNoLength(const QString &format)
@@ -2335,8 +2526,13 @@ bool rawWithNoLength(const QString &format)
     // it opened (mpv 0.41 with FFmpeg 8.0.1, and the Windows build's
     // libmpv under Wine, 17 December 2026), and Right at 3 s landed at
     // 4.3 s (mpv 0.41).
+    // And TiVo's recordings ("ty"), which FFmpeg can't seek in at all
+    // (read straight through: LocalStreams.h, isTiVoRecording()): their
+    // length is read from the times of their first and last pictures
+    // (countTiVo()). With an estimate from the bitrate alone, a 24 s
+    // recording showed 27 s, its 128 KB chunks' padding counted as film.
     static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
-                                     QStringLiteral("obu"), QStringLiteral("flic")};
+                                     QStringLiteral("obu"), QStringLiteral("flic"), QStringLiteral("ty")};
     return kRaw.contains(format);
 }
 
@@ -2345,7 +2541,8 @@ bool lengthIsHowFarRead(const QString &format)
     // Sound with no index or length: Dolby TrueHD and MLP (.thd, .mlp),
     // aptX and aptX HD, SBC and mSBC (Bluetooth captures), AAC in LATM/LOAS,
     // Sony's MSF and Eurocom's MUSX (game music); and films: MTV and LVF
-    // (cheap players' and recorders'), TechnoTrend's PVA, TiVo's .ty.
+    // (cheap players' and recorders'), TechnoTrend's PVA (and TiVo's .ty,
+    // read whole and counted now: rawWithNoLength()).
     // 24 s samples showed 0.6 to 1.5 s as they opened and
     // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
@@ -2359,7 +2556,7 @@ bool lengthIsHowFarRead(const QString &format)
     static const QStringList kRead = {
         QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
         QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
-        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva"),  QStringLiteral("ty")};
+        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva")};
     return kRead.contains(format);
 }
 

@@ -48,6 +48,7 @@ add_library(vp_core_parts OBJECT
     player/MatroskaStart.h
     player/MediaLength.cpp
     player/MediaLength.h
+    player/MediaLengthTypes.h
     player/MidiStream.cpp
     player/MidiStream.h
     player/PlaybackPolicy.cpp
