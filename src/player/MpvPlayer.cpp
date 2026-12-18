@@ -14,6 +14,7 @@
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
+#include "player/SoundChoice.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
@@ -125,6 +126,9 @@ constexpr quint64 kReachPauseReply = quint64(1) << 49;
 constexpr quint64 kReachPauseBackReply = quint64(1) << 48;
 constexpr quint64 kReopenReplyTag = quint64(1) << 47;
 constexpr quint64 kReachHopReply = quint64(1) << 46;
+// The read of mpv's decoders, for a file whose sound didn't play
+// (soundchoice::noSoundDecodable()), with its generation.
+constexpr quint64 kDecodersReplyTag = quint64(1) << 45;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -2680,6 +2684,16 @@ QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
     return codec;
 }
 
+void MpvPlayer::sayIfSoundUndecodable()
+{
+    const QVariantList tracks = std::exchange(m_unplayedSound, {});
+    if (m_decoderCodecs && soundchoice::noSoundDecodable(tracks, *m_decoderCodecs)) {
+        qInfo("mpv: %s plays with no sound: no decoder for any of its sound tracks",
+              qPrintable(QFileInfo(m_currentFile).fileName()));
+        emit soundUndecodable(m_currentFile);
+    }
+}
+
 void MpvPlayer::countFramesIfNeeded(const QString &format)
 {
     if (format == QLatin1String("dss")) {
@@ -4987,8 +5001,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            QVariantList tracks;
             if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data) {
-                const QVariantList tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
+                tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
                 m_audioOnlyCodec = audioOnlyCodec(tracks);
                 m_videoTrack = VideoTrack::None;
                 for (const QVariant &t : tracks) {
@@ -5011,6 +5026,24 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             updateSeeking();
             if (m_videoTrack)
                 emit videoTrackKnown();
+            // A picture whose sound didn't play: if no sound track can be
+            // decoded, the window says so (the decoders, read once, the
+            // first time, without waiting).
+            if (m_videoTrack.value_or(VideoTrack::None) != VideoTrack::None && soundchoice::soundUnplayed(tracks)) {
+                m_unplayedSound = tracks;
+                if (m_decoderCodecs)
+                    sayIfSoundUndecodable();
+                else
+                    mpv_get_property_async(m_mpv, kDecodersReplyTag | m_fileGeneration, "decoder-list",
+                                           MPV_FORMAT_NODE);
+            }
+        } else if (event.reply_userdata & kDecodersReplyTag) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data)
+                m_decoderCodecs = soundchoice::decoderCodecs(
+                    nodeToVariant(static_cast<mpv_node *>(prop->data)).toList());
+            if ((event.reply_userdata & ~kDecodersReplyTag) == m_fileGeneration && m_decoderCodecs)
+                sayIfSoundUndecodable();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
