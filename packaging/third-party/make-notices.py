@@ -73,7 +73,7 @@ OWN_VERSION_VARS = {"own-zlib": ["ZLIB_VER"], "own-angle-headers": ["ANGLE_COMMI
 WINE_SCRIPT = os.path.join(REPO, "scripts", "wine", "build-and-test.sh")
 # LLVM's runtime libraries: one entry each, as each has its own licence file;
 # build-libmpv.sh names their LLVM (LLVM_VER in the version, LLVM_COMMIT in
-# the source) and pins each file's SHA-256 (LLVM_LICENCE_SHA256[<dir>]),
+# the source) and pins each file's SHA-256 (llvm_licence_sha256 <dir>),
 # which texts/own-<dir>/LICENSE.TXT must match.
 OWN_LLVM_RUNTIMES = ["libcxx", "libcxxabi", "libunwind", "compiler-rt"]
 OWN_TOOLCHAIN_VARS = {"own-mingw-w64-runtime": ["LLVM_MINGW_TAG"]}

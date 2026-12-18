@@ -92,24 +92,33 @@ LLVM_MINGW_ASSET="llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
 # from LLVM's source at that commit, by their SHA-256.
 LLVM_VER=17.0.6
 LLVM_COMMIT=6009708b4367171ccdbf4b5905cb6a803753fe18   # llvm/llvm-project llvmorg-17.0.6
-declare -A LLVM_LICENCE_SHA256=(
-    [libcxx]=539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b
-    [libcxxabi]=e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c
-    [libunwind]=b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d
-    [compiler-rt]=1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d
-)
+# LLVM_LICENCE_SHA256: each runtime's licence file, by its folder. A case
+# table, as TAG_COMMIT below is, not an associative array (bash 4):
+# --print-pins runs on the Mac too (windows_engine_pins, in the Mac's test
+# list), whose /bin/bash is 3.2.
+llvm_licence_sha256() {  # llvm_licence_sha256 <runtime folder>
+    case "$1" in
+        libcxx)      echo 539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b ;;
+        libcxxabi)   echo e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c ;;
+        libunwind)   echo b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d ;;
+        compiler-rt) echo 1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d ;;
+        *) echo "error: no LLVM_LICENCE_SHA256 for $1 in $0" >&2; exit 1 ;;
+    esac
+}
 LLVM_RUNTIMES="libcxx libcxxabi libunwind compiler-rt"
 
-# The commit of each release tag, for the version it belongs to
-# (git ls-remote <repo> refs/tags/<tag> '<tag>^{}': the commit line).
-declare -A TAG_COMMIT=(
-    [ffmpeg-8.0]=140fd653aed8cad774f991ba083e2d01e86420c7      # FFmpeg/FFmpeg n8.0
-    [dav1d-1.5.1]=42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa      # videolan/dav1d 1.5.1
-    [freetype-2.13.3]=42608f77f20749dd6ddc9e0536788eaad70ea4b5  # freetype/freetype VER-2-13-3
-    [libopenmpt-0.8.10]=dc4ddcf682763d55c33dcf6c874a3153dea7b304 # OpenMPT/openmpt libopenmpt-0.8.10
-)
+# TAG_COMMIT: the commit of each release tag, for the version it belongs to
+# (git ls-remote <repo> refs/tags/<tag> '<tag>^{}': the commit line). A case
+# table, not an associative array: see LLVM_LICENCE_SHA256 above.
 tag_commit() {  # tag_commit <name> <version>
-    local c="${TAG_COMMIT[$1-$2]:-}"
+    local c
+    case "$1-$2" in
+        ffmpeg-8.0)        c=140fd653aed8cad774f991ba083e2d01e86420c7 ;;  # FFmpeg/FFmpeg n8.0
+        dav1d-1.5.1)       c=42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa ;;  # videolan/dav1d 1.5.1
+        freetype-2.13.3)   c=42608f77f20749dd6ddc9e0536788eaad70ea4b5 ;;  # freetype/freetype VER-2-13-3
+        libopenmpt-0.8.10) c=dc4ddcf682763d55c33dcf6c874a3153dea7b304 ;;  # OpenMPT/openmpt libopenmpt-0.8.10
+        *)                 c="" ;;
+    esac
     [[ -n $c ]] || { echo "error: no commit pinned for $1 $2 (the Mac's version) in TAG_COMMIT of $0" >&2; exit 1; }
     printf '%s' "$c"
 }
@@ -213,10 +222,11 @@ sources() {
     fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ_VER/harfbuzz-$HARFBUZZ_VER.tar.xz" "harfbuzz-$HARFBUZZ_VER.tar.xz" "$HARFBUZZ_SHA256"
     fetch "https://github.com/libass/libass/releases/download/$LIBASS_VER/libass-$LIBASS_VER.tar.xz" "libass-$LIBASS_VER.tar.xz" "$LIBASS_SHA256"
     fetch "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_TAG/$LLVM_MINGW_ASSET" "$LLVM_MINGW_ASSET" "$LLVM_MINGW_SHA256"
-    local r
+    local r sha
     for r in $LLVM_RUNTIMES; do
+        sha="$(llvm_licence_sha256 "$r")"
         fetch "https://raw.githubusercontent.com/llvm/llvm-project/$LLVM_COMMIT/$r/LICENSE.TXT" \
-            "llvm-$LLVM_VER-$r-LICENSE.TXT" "${LLVM_LICENCE_SHA256[$r]}"
+            "llvm-$LLVM_VER-$r-LICENSE.TXT" "$sha"
     done
 }
 

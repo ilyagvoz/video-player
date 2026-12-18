@@ -16,6 +16,11 @@ minutes, so CI never runs it. These cases run its pin reading alone
    $OwnUrl, $OwnSha256) is all empty or all set (a file name of the script's
    kind, an https address, 64 hex digits), and reads with the same patterns
    that scripts/wine/build-and-test.sh uses.
+4. What --print-pins runs uses nothing that bash 3.2 lacks (associative
+   arrays, mapfile, ${x,,}, namerefs, |&, ;;&, &>>): this test is in the
+   Mac's test list, and the Mac's bash is 3.2, so there case 1 fails on any
+   of them ("declare: -A: invalid option"). Linux's bash has them all, so
+   case 1 alone passes here.
 
 Usage: windows_engine_pins_test.py            (exit 0 when every case holds)
 """
@@ -93,6 +98,25 @@ if any(own.values()):
     check(re.fullmatch(r"[0-9a-f]{64}", own["OwnSha256"]) is not None, "$OwnSha256 is a SHA-256")
 else:
     check(True, "the own engine isn't published yet: its three pin lines are empty together")
+
+# 4. bash 3.2: the script up to where --print-pins exits, comments left out.
+text = open(SCRIPT).read()
+end = text.find("if [[ $PRINT_PINS == 1 ]]")
+check(end > 0, "the script has its --print-pins exit")
+code = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in text[:end].splitlines())
+BASH4 = [
+    (r"\b(declare|local|typeset)\s+-[a-zA-Z]*A", "associative array (declare -A)"),
+    (r"\b(mapfile|readarray)\b", "mapfile"),
+    (r"\$\{[^}]*(,,?|\^\^?)\}", "case change (${x,,})"),
+    (r"\b(declare|local|typeset)\s+-[a-zA-Z]*n\b", "nameref (declare -n)"),
+    (r"\|&", "|&"),
+    (r";;&", ";;&"),
+    (r"&>>", "&>>"),
+]
+for pattern, what in BASH4:
+    m = re.search(pattern, code)
+    check(m is None, f"what --print-pins runs has no {what}: the Mac's bash 3.2 lacks it",
+          m and f"line {code[:m.start()].count(chr(10)) + 1}: {m.group(0)}")
 
 print("PASS" if not FAILURES else f"FAILED: {len(FAILURES)}")
 sys.exit(1 if FAILURES else 0)
