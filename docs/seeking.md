@@ -320,6 +320,36 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   answers while the retries run: else the seeks after the jump started
   from where the file opened, and showed grey blocks again
   (`hevcKeyframeLookDuringAnEarlyRetryIsKept`).
+- **MPEG-TS whose sound runs on past its last picture** (some TV and
+  camcorder recordings): an exact seek into the stretch of sound alone, or
+  anywhere past the last keyframe, decoded no picture (FFmpeg reads on from
+  the place it finds to the next keyframe, and there is none). The sound
+  still plays there, so mpv meets no end and makes no seek of its own:
+  it lands on the sound, its time reads the target, and the picture from
+  before the skip stayed. In the real app (Linux, mpv 0.37), a 20 s film
+  with 23 s of sound and a keyframe every 5 s, paused: the bar to 20.0 s
+  from 11.5 s kept the 11.5 s picture, Right from 15 s to 20 s kept 15 s.
+  mpv has no word for a seek that decoded no picture, but its rate of the
+  pictures shown since the seek (`estimated-vf-fps`) is there only once
+  one was: after such a landing, with the sound still playing (mpv's
+  `audio-pts` is there), the player seeks again from further back (twice
+  as far each time, 2 s at least, with the limits above). From a keyframe
+  before the target, mpv decodes on to it, or to the film's last picture
+  and shows that (`MpvPlayer::seekAgainIfNoPicture()`, `tst_player`
+  `tsSkipIntoSoundPastThePictureShowsTheLastPicture`). This takes in a
+  jump to the very end while mpv still has sound there: such a jump that
+  shows no picture now goes again from further back at once, before mpv
+  seeks its last frame on its own. In `tst_player`
+  `tsSeekToTheEndShowsTheLastPicture`, the film with a keyframe every
+  10 s, whose sound lasts to the end, takes this way every time. The TV
+  recording's sound ends 66 ms before its picture, so its end jump goes
+  either way: this way when mpv's sound clock still runs at the landing
+  (it stops short of the end), mpv's own seek and the watch for it when
+  mpv already reports the sound as ended (often under load); its rows
+  pass either way. mpv's own seek and the watch for it (above) come
+  where no sound plays at the landing (a film with no sound, or a jump
+  past the sound's end), or once these tries have run out; the rows with
+  no sound there always go that way.
 - **ADPCM WAVs whose header misstates their bytes per second** (IMA and
   Microsoft ADPCM, the voice-recorder kinds): FFmpeg's WAV reader seeks by
   that figure alone, and FFmpeg's own encoder (every release up to 8.1)

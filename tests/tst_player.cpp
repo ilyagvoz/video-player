@@ -2748,12 +2748,20 @@ private slots:
         // mpv answered the read of its time as the seek landed with the
         // target, then sought its last frame on its own and showed a
         // picture before it (mpvtesthooks::readNextEndLandingAsTarget()):
-        // in about one run in two here.
+        // in about one run in two here. Where mpv still has sound at that
+        // landing, with no picture, the player now goes again from further
+        // back at once (MpvPlayer::seekAgainIfNoPicture()), before mpv
+        // seeks on its own. The TV recording's sound ends 66 ms before its
+        // picture, so its rows take either way: the retry while mpv's sound
+        // clock still runs, mpv's own seek and the player's watch for it
+        // (MpvPlayer::checkOwnSeek()) once mpv reports the sound as ended
+        // (often under load). The rows with no sound below always reach
+        // mpv's own seek and that watch.
         QTest::addColumn<bool>("answeredFirst");
         QTest::addColumn<bool>("asItOpens");   // the bar to the end with no seek before it
         QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false << false;
-        QTest::newRow("TV recording, the bar, mpv's own seek after") << QStringLiteral("tv_mpeg2_8s.ts") << false
-                                                                     << true << false;
+        QTest::newRow("TV recording, the bar, read as landed with no picture")
+            << QStringLiteral("tv_mpeg2_8s.ts") << false << true << false;
         QTest::newRow("TV recording, Right") << QStringLiteral("tv_mpeg2_8s.ts") << true << false << false;
         QTest::newRow("keyframe every 10 s, Right") << QStringLiteral("screen_recording_gop10s.ts") << true << false
                                                     << false;
@@ -2842,6 +2850,89 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
         QVERIFY2(std::abs(at - middle) < 0.15, qPrintable(QStringLiteral("asked %1, shows %2").arg(middle).arg(at)));
+    }
+
+    // An MPEG-TS film whose sound goes on past its last picture, as some TV
+    // and camcorder recordings do (picture 10 s, sound 13 s, a keyframe
+    // every 5 s), paused: a skip into the stretch of sound alone, or past
+    // the last keyframe, decoded no picture (FFmpeg reads on from the place
+    // it finds to the next keyframe, and there is none), and the picture
+    // from before the skip stayed while the clock read the new place. It
+    // shows the film there: its last picture, past the picture's end
+    // (MpvPlayer::seekAgainIfNoPicture()).
+    void tsSkipIntoSoundPastThePictureShowsTheLastPicture_data()
+    {
+        QTest::addColumn<double>("from");
+        QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("right");   // Right, 5 s on; else the bar
+        // From 0: from the first picture, with no skip before (one that
+        // lands late, a keyframe after its target, makes the player seek
+        // from further back for the rest of the file).
+        QTest::newRow("the bar past the last picture") << 0.0 << 10.4 << false;
+        QTest::newRow("the bar to the last picture") << 0.0 << 9.98 << false;
+        QTest::newRow("the bar into the sound alone") << 0.0 << 12.5 << false;
+        QTest::newRow("the bar past the last keyframe") << 0.0 << 7.2 << false;
+        QTest::newRow("Right into the sound alone") << 7.5 << 12.5 << true;
+    }
+
+    void tsSkipIntoSoundPastThePictureShowsTheLastPicture()
+    {
+        QFETCH(double, from);
+        QFETCH(double, target);
+        QFETCH(bool, right);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        // Written long ago, as any finished recording: read by mpv's own
+        // reader, not the app's stream for one still being written.
+        const QString path = dir.filePath(QStringLiteral("ts_sound_past_picture.ts"));
+        QVERIFY(QFile::copy(media("ts_sound_past_picture.ts"), path));
+        {
+            QFile old(path);
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        }
+        QVERIFY(localstreams::routeFor(path).url.isEmpty());
+        // The film at the target, decoded from the file's start (past its
+        // last picture: that one), and where the skip starts.
+        const std::vector<Picture> film = picturesFromTheStart(path, {target, from});
+        QCOMPARE(film.size(), size_t(2));
+        QVERIFY2(pictureDifference(film[0], film[1]) > 5.0, "the pictures before and after the skip look alike");
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 12 && !restarted.isEmpty(), kTimeoutMs);
+        if (from > 0) {
+            player.seekTo(from, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        }
+        const double before = pictureDifference(shownPicture(player.handle()), film[1]);
+        QVERIFY2(before >= 0 && before < 2.0, qPrintable(QStringLiteral("at %1 s the picture is %2 from the film's")
+                                                             .arg(from)
+                                                             .arg(before)));
+
+        if (right)
+            player.seekRelative(5, true);
+        else
+            player.seekTo(target, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        // The clock reads the place asked for, the sound's...
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(at - target) < 0.05 && std::abs(player.shownPosition() - target) < 0.05,
+                 qPrintable(QStringLiteral("asked %1, mpv at %2, %3 shown").arg(target).arg(at).arg(player.shownPosition())));
+        // ...and the picture is the film's there, not the one from before.
+        const Picture shown = shownPicture(player.handle());
+        const double off = pictureDifference(shown, film[0]);
+        QVERIFY2(off >= 0 && off < 2.0,
+                 qPrintable(QStringLiteral("the picture is %1 from the film's at %2 s (%3 from the one before the skip)")
+                                .arg(off)
+                                .arg(target)
+                                .arg(pictureDifference(shown, film[1]))));
+        QVERIFY(player.isPaused());
     }
 
     // An IMA ADPCM WAV (dictaphones) whose header says 16000 bytes a second
