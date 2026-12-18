@@ -61,6 +61,10 @@ struct Route {
     /// FFmpeg's reader to open it with (mpv's demuxer-lavf-format); empty:
     /// FFmpeg's own guess. "mjpeg" for raw Motion JPEG (isRawMotionJpeg()).
     QString lavfFormat;
+    /// Options for that reader, in mpv's words (its demuxer-lavf-o:
+    /// "sample_rate=8000"); empty: none. Raw µ-law (.ulw with no header,
+    /// weaklyFoundFormat()) is read at 8 kHz.
+    QByteArray lavfOptions;
     /// The part of the picture its container says to show (ContainerCrop.h);
     /// invalid: all of it, or as mpv reads it itself.
     containercrop::Crop crop;
@@ -209,7 +213,7 @@ bool isOggSoundFileName(const QString &path);
 bool isChainedOgg(const QString &path);
 
 /// Whether `path` is named as raw Motion JPEG: .mjpeg or .mjpg, as webcams,
-/// IP cameras and old digital cameras save it.
+/// IP cameras and old digital cameras save it, or .mjp, MPlayerX's name.
 bool isMotionJpegFileName(const QString &path);
 
 /// Whether the file at `path` is raw Motion JPEG: JPEG pictures one after
@@ -237,6 +241,15 @@ bool isRawMotionJpeg(const QString &path);
 ///     E0-EF, C0-DF or BD): a Linux VDR recording, MPEG-2 packets one after
 ///     another with none of a program stream's pack headers, FFmpeg's
 ///     "mpeg" (its program stream reader, which reads them);
+///   - .ulw starting with none of the headers that FFmpeg finds and reads
+///     a rate from (".snd": Sun's audio; "RIFF", "RIFX", "RF64", "BW64":
+///     WAV; "riff": Wave64; "FORM": AIFF-C; "caff": Core Audio; "NIST":
+///     NIST SPHERE): µ-law with no header, as Apple's and telephone
+///     systems' .ulw sound is, which FFmpeg can't find at all, its
+///     "mulaw", read at 8 kHz, one channel (Route::lavfOptions). Any bytes
+///     play so: a folder lists a .ulw only where ".snd" starts it
+///     (media::headProvesMedia()), so only one picked by hand, or opened
+///     with the app, is read so;
 ///   - .sbc and .msbc, starting with a whole SBC or mSBC frame (9C, or
 ///     AD 00 00) and the next frame's header, or the file's end: Bluetooth
 ///     sound as captured, FFmpeg's "sbc". FFmpeg finds that reader by the

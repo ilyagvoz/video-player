@@ -144,6 +144,7 @@ tst_player aPlaylistThatNamesItselfSaysNothingOfTheNextFile 1.33
 tst_player emptySizeReadsEnd 1.33
 tst_player keyframeSeekNotMadeEndsTheHold 1.24
 tst_player dahuaExportBeyondWhatIsReadWholeStaysAsItIs 1.24
+tst_player aPauseJustBeforeASongJumpHoldsItsTarget 1.20
 tst_player cutShortFileInTheCloudIsNotLookedAt 1.20
 tst_player karaokePicturesPlayWithTheirSong 1.20
 tst_player aKeyframeDragAfterAReadingWaitStaysWithThePicture 1.18

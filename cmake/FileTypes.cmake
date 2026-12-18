@@ -50,6 +50,7 @@ set(VP_VIDEO_EXTENSIONS
     mpeg1 mpeg2 mpeg4 ps mpv4 hdmov wmp vfw fxm
     rmd div m4e hdv 263 sfd
     evob webmv anx smv
+    mjp mpg2 m75 jv
     cdg)
 set(VP_AUDIO_EXTENSIONS
     3ga 722 a52 aa3 aac ac3 adts adx aif aifc aiff alac amr ape ast au aud avr
@@ -69,6 +70,7 @@ set(VP_AUDIO_EXTENSIONS
     mp2a m3a mp4a
     rmj nsa fla aacp dtswav
     eb3 truehd true-hd dts-hd webma
+    mpg3 ulw spdif amb str xmd
     mid midi kar rmi smf
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm
     pt36 st26 ice dsm imf med psm j2b dmf mt2 mdl ams sfx stp dtm plm)

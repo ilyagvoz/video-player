@@ -27,7 +27,9 @@ permissions:
   contents: read
   # Main's first run after a merge reads the merged pull request's compiler
   # cache from its CI run's artifact (scripts/ci/fetch-pr-ccache.sh): which
-  # pull request a commit came from, and that run's artifacts. Read only.
+  # pull request a commit came from, and that run's artifacts. A pull
+  # request's run looks up main's newest compiler cache by name
+  # (scripts/ci/main-ccache-key.sh). Read only.
   actions: read
   pull-requests: read
 
@@ -110,6 +112,34 @@ jobs:
       # actions/cache's own save, at the end of a job that passed, a failed
       # run on main saved nothing, so every run after it compiled again what
       # that run had compiled (64-72 s of the job, 14 December 2026).
+      # A pull request's own cache, saved by its last run, is restored ahead
+      # of main's newer one, however old. Each pull request run builds the
+      # pull request merged with main as it is then, so once main had moved
+      # on, the build compiled again what main's runs had compiled already:
+      # 48 of 165 files on #557's run at 51aeb56 (79 s of the job on a slow
+      # AMD EPYC 7763 runner, room 6 s) and 37 on #561's at be4311b (70 s,
+      # room 20 s), 18 December 2026. So a pull request run that has a cache
+      # of its own also restores main's newest first, and its own over it
+      # (next step): the build finds each file in one or the other. #557 at
+      # 51aeb56, built here: 49 files compiled on its own cache (59 s), 31 on
+      # main's and its own (44 s), the 31 its own changes need. Not on its
+      # first run (main's newest is the one restored then anyway) nor on a
+      # re-run of the same commit (scripts/ci/main-ccache-key.sh).
+      - name: Find main's newest compiler cache (pull request)
+        id: main-ccache
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-
+
+      - name: Restore main's newest compiler cache (pull request)
+        if: steps.main-ccache.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ${{ steps.main-ccache.outputs.key }}
+
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
@@ -172,10 +202,21 @@ jobs:
       #   inputs that a dependency generates; there are none here, no .ui or
       #   generated headers), so the long test files start compiling at
       #   once instead of after the libraries are linked.
+      # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
+      #   once, so the five longest test files (tst_player.cpp 16-19 s on 4
+      #   cores, tst_window.cpp, tst_playlist.cpp, tst_window_size.cpp,
+      #   tst_big_folder.cpp) take Ninja's other 2 places as soon as their moc
+      #   is done. Ninja started them after every file of the app's libraries,
+      #   and tst_player.cpp was then compiled alone at the end, 3 cores idle.
+      #   Here, on 4 cores, 18 December 2026: a change to LocalStreams.h and
+      #   tst_player.cpp (19 files) 21.5-22.0 s to 18.0-18.3 s; #561's
+      #   change (70 steps) 25.7-25.9 s to 24.7-24.8 s; a build from nothing
+      #   69 s to 61 s.
       - name: Configure (Debug, window test and app-quit test on)
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
+            -DVP_SHORT_COMPILE_JOBS=4 \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
             -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=3 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
@@ -211,20 +252,30 @@ jobs:
       # real-time waits, as three processes each that share out their test
       # functions by their seconds (VP_TEST_SHARDS=3,
       # tests/shard-seconds.txt; in two, their longest shares took 80-110 s
-      # and the rest of the run waited for them). Every test function still
-      # runs. The longest tests start first (COST, from CI's own times:
+      # and the rest of the run waited for them), tst_window, the longest,
+      # as five (in three, one of its shares ended the busy part 8-14 s
+      # after every other test, most of the machine idle meanwhile: 160 s
+      # on the slower runners). Every test function still runs. The longest
+      # tests start first (COST, from CI's own times:
       # tests/CMakeLists.txt). 16 busy tests at once: with 12, all 12 were
       # taken until the timing tests at the end (the tests' seconds over 12
       # was the busy part's length), and on 4 cores 16 ended the run about
       # 10 s sooner with every test passing; with 20 or 24, more CPU went to
       # tests waiting their turn, and at 24 a timing test failed.
-      # The light tests (tst_player's shares and the script checks: mostly
-      # waiting, a few per cent of a core each, vp_light_tests) take none of
-      # those 16 places (tests/ci-resources.json, the busy tests'
-      # RESOURCE_GROUPS): they took 10 of the 16 for the run's first 20-25 s,
-      # when the 4 cores were 50-80 % busy, and the busy tests behind them
-      # started late. Beside them, the cores are busy from the start: the
-      # whole run took 123-129 s here instead of 135-139 s (16 December 2026).
+      # The light tests (the script checks: mostly waiting, a few per cent of
+      # a core each, vp_light_tests) take none of those 16 places
+      # (tests/ci-resources.json, the busy tests' RESOURCE_GROUPS): they took
+      # 10 of the 16 for the run's first 20-25 s, when the 4 cores were
+      # 50-80 % busy, and the busy tests behind them started late. Beside
+      # them, the cores are busy from the start: the whole run took 123-129 s
+      # here instead of 135-139 s (16 December 2026). tst_player's ten shares,
+      # which mostly wait too, take one of 19 "busy" places but none of the
+      # 16 "heavy" ones: all ten start at once with the nine longest busy
+      # tests (tst_window's five shares, tst_window_size's three, the
+      # late-frame share), and at most 16 busy tests ever run together. With
+      # tst_window in five, the tests took 137-138 s on 4 cores here against
+      # main's 150-169 s, and 159-168 s on 3 (a slow runner) against 174 s
+      # (18 December 2026).
       # tst_window_size_at_*x run a few of its cases at 125-200 % display
       # scaling under openbox (a window manager, with its resize steps).
       # sound_follows_output plays a film against a PulseAudio server of its

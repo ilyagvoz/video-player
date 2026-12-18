@@ -222,7 +222,9 @@ double greyShare(const Picture &p)
 // The pictures mpv shows after exact seeks to `places` in the file at
 // `path`, with an mpv core of its own that starts each seek from the
 // file's start (hr-seek-demuxer-offset of 1000 s, nothing else set): the
-// film as it is there, whatever the file's keyframes. Empty on a failure.
+// film as it is there, whatever the file's keyframes. A place at or past
+// the end gives the last picture (keep-open: mpv holds it there). Empty on
+// a failure.
 std::vector<Picture> picturesFromTheStart(const QString &path, const std::vector<double> &places)
 {
     mpv_handle *mpv = mpv_create();
@@ -231,7 +233,7 @@ std::vector<Picture> picturesFromTheStart(const QString &path, const std::vector
     const auto destroy = qScopeGuard([&] { mpv_terminate_destroy(mpv); });
     for (const auto &[name, value] : {std::pair{"vo", "null"}, {"ao", "null"}, {"pause", "yes"}, {"config", "no"},
                                       {"terminal", "no"}, {"hwdec", "no"}, {"hr-seek", "yes"},
-                                      {"hr-seek-demuxer-offset", "1000"}}) {
+                                      {"hr-seek-demuxer-offset", "1000"}, {"keep-open", "yes"}}) {
         if (mpv_set_option_string(mpv, name, value) < 0)
             return {};
     }
@@ -2693,11 +2695,23 @@ private slots:
         // picture before it (mpvtesthooks::readNextEndLandingAsTarget()):
         // in about one run in two here.
         QTest::addColumn<bool>("answeredFirst");
-        QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false;
+        QTest::addColumn<bool>("asItOpens");   // the bar to the end with no seek before it
+        QTest::newRow("TV recording, the bar") << QStringLiteral("tv_mpeg2_8s.ts") << false << false << false;
         QTest::newRow("TV recording, the bar, mpv's own seek after") << QStringLiteral("tv_mpeg2_8s.ts") << false
-                                                                     << true;
-        QTest::newRow("TV recording, Right") << QStringLiteral("tv_mpeg2_8s.ts") << true << false;
-        QTest::newRow("keyframe every 10 s, Right") << QStringLiteral("screen_recording_gop10s.ts") << true << false;
+                                                                     << true << false;
+        QTest::newRow("TV recording, Right") << QStringLiteral("tv_mpeg2_8s.ts") << true << false << false;
+        QTest::newRow("keyframe every 10 s, Right") << QStringLiteral("screen_recording_gop10s.ts") << true << false
+                                                    << false;
+        // With no sound, mpv's time after a jump that showed no picture, and
+        // after its own seek that showed none either, reads the end: the
+        // picture from before the jump stayed, every time
+        // (MpvPlayer::checkOwnSeek()). With sound it did so in some jumps
+        // only (a full-HD camcorder film, 1 in 8 to 3 in 5). As it opens,
+        // three tries in a row show none (from 0, 2 and 4 s back).
+        QTest::newRow("keyframe every 5 s, no sound, Right") << QStringLiteral("ts_gop5s_no_sound.ts") << true
+                                                             << false << false;
+        QTest::newRow("keyframe every 5 s, no sound, the bar as it opens")
+            << QStringLiteral("ts_gop5s_no_sound.ts") << false << false << true;
     }
 
     void tsSeekToTheEndShowsTheLastPicture()
@@ -2705,6 +2719,7 @@ private slots:
         QFETCH(QString, file);
         QFETCH(bool, right);
         QFETCH(bool, answeredFirst);
+        QFETCH(bool, asItOpens);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         // Written long ago, as any finished recording: read by mpv's own
@@ -2717,6 +2732,9 @@ private slots:
             QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
         }
         QVERIFY(localstreams::routeFor(path).url.isEmpty());
+        // The last picture, decoded from the file's start.
+        const std::vector<Picture> last = picturesFromTheStart(path, {1000.0});
+        QCOMPARE(last.size(), size_t(1));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -2729,8 +2747,10 @@ private slots:
         QVERIFY(loaded.wait(kTimeoutMs));
         QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 5 && !restarted.isEmpty(), kTimeoutMs);
         const double seconds = player.duration();
-        player.seekTo(right ? seconds - 3 : seconds / 3, true);
-        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        if (!asItOpens) {
+            player.seekTo(right ? seconds - 3 : seconds / 3, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        }
 
         mpvtesthooks::readNextEndLandingAsTarget(answeredFirst);
         const auto noneLeft = qScopeGuard([] { mpvtesthooks::readNextEndLandingAsTarget(false); });
@@ -2755,6 +2775,11 @@ private slots:
                  qPrintable(QStringLiteral("%1 s short of %2 s, %3 s shown")
                                 .arg(shortOfTheEnd()).arg(seconds).arg(player.shownPosition())));
         QVERIFY(!mpvtesthooks::landingReadAsTargetLeft());   // the race was made
+        // And the picture is the last one: the time reads the end also
+        // when no picture came, and the one from before the jump stays.
+        const double off = pictureDifference(shownPicture(player.handle()), last.front());
+        QVERIFY2(off >= 0 && off < 2.0,
+                 qPrintable(QStringLiteral("the picture shown is %1 from the last one").arg(off)));
 
         // An exact seek back into the middle lands where it was asked to.
         const double middle = std::floor(seconds / 2) + 0.4;
@@ -4739,6 +4764,56 @@ private slots:
             QVERIFY2(bar.last().first().toDouble() < 0.5,
                      qPrintable(QStringLiteral("after a jump of %1 s the bar shows %2").arg(step).arg(bar.last().first().toDouble())));
         }
+    }
+
+    // Paused on a song as the person jumps, on a busy computer: mpv pauses,
+    // then runs the jump and lands, before the window reads either. mpv
+    // sends a change of its state only once every other report is read
+    // (mpv_wait_event() in its client.c), so its word that it paused comes
+    // after the landing, and the window took the landing for one while
+    // playing: the place was mpv's short reading (see pausedSongJumpsAddUp),
+    // not the target, and the next jump counted from there. Held here
+    // without reading mpv's reports until mpv has paused and landed.
+    void aPauseJustBeforeASongJumpHoldsItsTarget()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(file, 40));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(file);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused() && player.position() > 0.6, kTimeoutMs);
+
+        // Pause, then Right at once.
+        player.pause();
+        const double target = player.position() + 5.0;
+        player.seekRelative(5.0, /*exact=*/true);
+        const auto mpvLandedPaused = [&] {
+            return player.getMpvProperty(QStringLiteral("pause")).toBool()
+                   && !player.getMpvProperty(QStringLiteral("seeking")).toBool()
+                   && std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - target) < 1.0;
+        };
+        QElapsedTimer held;
+        held.start();
+        while (!mpvLandedPaused() && held.elapsed() < kTimeoutMs)
+            QThread::msleep(2);
+        QVERIFY2(mpvLandedPaused(), "mpv never paused at the target");
+        const double mpvReads = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused() && !player.isSeeking(), kTimeoutMs);
+        QTest::qWait(200);   // mpv's later reports come in
+        qInfo("sent to %.3f s, mpv read %.3f s as it landed, the time is %.3f s", target, mpvReads, player.position());
+        QVERIFY2(std::abs(player.position() - target) < 0.05,
+                 qPrintable(QStringLiteral("the time is %1, the jump went to %2").arg(player.position()).arg(target)));
+        // And the next jump counts from the target.
+        player.seekRelative(5.0, /*exact=*/true);
+        QCOMPARE(player.position(), target + 5.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QTest::qWait(200);
+        QVERIFY2(std::abs(player.position() - (target + 5.0)) < 0.05, qPrintable(QString::number(player.position())));
     }
 
     // Played again after jumps paused on a song, the bar and the time go on
@@ -9668,6 +9743,7 @@ private slots:
         QTest::addColumn<QString>("name");
         QTest::newRow("2.6 KB pictures, .mjpeg") << QStringLiteral("jpeg_160x90.mjpeg") << QStringLiteral("camera.mjpeg");
         QTest::newRow("0.5 KB pictures, .MJPG") << QStringLiteral("jpeg_64x36.mjpeg") << QStringLiteral("camera.MJPG");
+        QTest::newRow("2.6 KB pictures, .mjp (MPlayerX)") << QStringLiteral("jpeg_160x90.mjpeg") << QStringLiteral("camera.mjp");
     }
 
     void rawMotionJpegPlaysEveryPicture()
@@ -9725,13 +9801,16 @@ private slots:
     // header bytes) and a Linux VDR recording (.vdr: MPEG packets with no
     // program stream around them; here a radio channel's, MP3 sound
     // alone). The app names FFmpeg's reader for them (LocalStreams.h,
-    // weaklyFoundFormat()), and they play to their end.
+    // weaklyFoundFormat()), and they play to their end. And µ-law with no
+    // header (.ulw, Apple's name for it), which FFmpeg can't find at all:
+    // read as FFmpeg's "mulaw" at 8 kHz, its whole second long.
     void weaklyFoundFormatsPlay_data()
     {
         QTest::addColumn<QString>("name");
         QTest::addColumn<QString>("format");
         QTest::newRow("AVR, 16-bit mono") << QStringLiteral("Snare 1.AVR") << QStringLiteral("avr");
         QTest::newRow("VDR radio recording") << QStringLiteral("001.vdr") << QStringLiteral("mpeg");
+        QTest::newRow("µ-law with no header") << QStringLiteral("Voicemail.ULW") << QStringLiteral("mulaw");
     }
 
     void weaklyFoundFormatsPlay()
@@ -9762,6 +9841,19 @@ private slots:
                 bytes += char(quint16(v) & 0xff);
             }
             length = 1.0;
+        } else if (format == QLatin1String("mulaw")) {
+            // 1 s of a 440 Hz tone, 8000 a second, G.711 µ-law
+            const auto mulaw = [](int v) {
+                const int sign = v < 0 ? 0x80 : 0;
+                v = std::min(std::abs(v), 32635) + 0x84;
+                int exponent = 7;
+                for (int mask = 0x4000; exponent > 0 && !(v & mask); mask >>= 1)
+                    --exponent;
+                return char(~(sign | exponent << 4 | ((v >> (exponent + 3)) & 0x0f)));
+            };
+            for (int i = 0; i < 8000; ++i)
+                bytes += mulaw(int(8000 * std::sin(2 * 3.14159265358979 * 440 * i / 8000)));
+            length = 1.0;
         } else {
             // tone.mp3's frames, past its ID3 tag, in MPEG-2 PES packets of
             // MPEG audio (stream C0), the first with its time (0.1 s)
@@ -9789,6 +9881,8 @@ private slots:
         }
         QCOMPARE(localstreams::weaklyFoundFormat(path), format);
         QCOMPARE(localstreams::routeFor(path).lavfFormat, format);
+        QCOMPARE(localstreams::routeFor(path).lavfOptions,
+                 format == QLatin1String("mulaw") ? QByteArray("sample_rate=8000") : QByteArray());
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -9799,10 +9893,120 @@ private slots:
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString(), format, kTimeoutMs);
+        if (format == QLatin1String("mulaw")) {
+            // Its rate: at FFmpeg's own 44.1 kHz the second would last 0.18 s.
+            const double duration = player.getMpvProperty(QStringLiteral("duration")).toDouble();
+            QVERIFY2(std::abs(duration - length) < 0.05, qPrintable(QString::number(duration)));
+        }
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 3 * kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         // (Headless, the position is told now and then, not to the end.)
         QVERIFY2(furthest > length / 4, qPrintable(QStringLiteral("played to %1 s of %2").arg(furthest).arg(length)));
+    }
+
+    // µ-law in a file with a header of its own, named .ulw (Apple's name
+    // for µ-law sound): FFmpeg finds the file by its header and reads its
+    // rate and channels from it, so the app leaves FFmpeg's guess alone.
+    // Read as headerless µ-law at 8 kHz, one channel, a 16 kHz stereo WAV
+    // played four times as long, a 22.05 kHz AIFF-C 2.76 times.
+    void ulawWithAHeaderNamedUlwKeepsItsRate_data()
+    {
+        QTest::addColumn<QString>("container");
+        QTest::addColumn<int>("rate");
+        QTest::addColumn<int>("channels");
+        QTest::newRow("WAV, 16 kHz stereo") << QStringLiteral("wav") << 16000 << 2;
+        QTest::newRow("AIFF-C, 22.05 kHz mono") << QStringLiteral("aiff") << 22050 << 1;
+        QTest::newRow("Core Audio, 16 kHz mono") << QStringLiteral("caf") << 16000 << 1;
+    }
+
+    void ulawWithAHeaderNamedUlwKeepsItsRate()
+    {
+        QFETCH(QString, container);
+        QFETCH(int, rate);
+        QFETCH(int, channels);
+        // 1 s of a 440 Hz tone, G.711 µ-law, the same in each channel
+        const auto mulaw = [](int v) {
+            const int sign = v < 0 ? 0x80 : 0;
+            v = std::min(std::abs(v), 32635) + 0x84;
+            int exponent = 7;
+            for (int mask = 0x4000; exponent > 0 && !(v & mask); mask >>= 1)
+                --exponent;
+            return char(~(sign | exponent << 4 | ((v >> (exponent + 3)) & 0x0f)));
+        };
+        QByteArray sound;
+        for (int i = 0; i < rate; ++i) {
+            const char c = mulaw(int(8000 * std::sin(2 * 3.14159265358979 * 440 * i / rate)));
+            for (int ch = 0; ch < channels; ++ch)
+                sound += c;
+        }
+        const auto le = [](quint64 v, int bytes) {
+            QByteArray b;
+            for (int i = 0; i < bytes; ++i)
+                b += char(v >> (8 * i));
+            return b;
+        };
+        const auto be = [](quint64 v, int bytes) {
+            QByteArray b;
+            for (int i = bytes - 1; i >= 0; --i)
+                b += char(v >> (8 * i));
+            return b;
+        };
+        QByteArray bytes;
+        if (container == QLatin1String("wav")) {
+            // WAVE_FORMAT_MULAW (7), 8 bits a sample
+            const QByteArray fmt = le(7, 2) + le(channels, 2) + le(rate, 4) + le(rate * channels, 4) + le(channels, 2)
+                                   + le(8, 2) + le(0, 2);
+            const QByteArray body = "WAVE" + QByteArray("fmt ") + le(fmt.size(), 4) + fmt + "data"
+                                    + le(sound.size(), 4) + sound;
+            bytes = "RIFF" + le(body.size(), 4) + body;
+        } else if (container == QLatin1String("aiff")) {
+            // AIFF-C, compression "ulaw"; the rate as an 80-bit extended
+            int top = 0;
+            while ((quint64(rate) >> (top + 1)) != 0)
+                ++top;
+            const QByteArray extended = be(16383 + top, 2) + be(quint64(rate) << (63 - top), 8);
+            QByteArray name("\x06\xb5-law 2:1", 8);   // a Pascal string ("µ-law 2:1" in Mac Roman), of even length
+            const QByteArray comm = be(channels, 2) + be(rate, 4) + be(16, 2) + extended + "ulaw" + name;
+            const QByteArray ssnd = be(0, 4) + be(0, 4) + sound;
+            const QByteArray body = "AIFC" + QByteArray("FVER") + be(4, 4) + be(0xA2805140, 4) + "COMM"
+                                    + be(comm.size(), 4) + comm + "SSND" + be(ssnd.size(), 4) + ssnd;
+            bytes = "FORM" + be(body.size(), 4) + body;
+        } else {
+            // Core Audio Format: its "desc" chunk, then "data"
+            double r = rate;
+            quint64 bits;
+            std::memcpy(&bits, &r, sizeof bits);
+            const QByteArray desc = be(bits, 8) + "ulaw" + be(0, 4) + be(channels, 4) + be(1, 4) + be(channels, 4)
+                                    + be(8, 4);
+            bytes = "caff" + be(1, 2) + be(0, 2) + "desc" + be(desc.size(), 8) + desc + "data"
+                    + be(4 + sound.size(), 8) + be(0, 4) + sound;
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("Recording.ulw"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write(bytes), bytes.size());
+        }
+        QCOMPARE(localstreams::weaklyFoundFormat(path), QString());
+        QCOMPARE(localstreams::routeFor(path).lavfFormat, QString());
+        QCOMPARE(localstreams::routeFor(path).lavfOptions, QByteArray());
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("file-format")).toString().contains(container),
+                                 kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("duration")).toDouble() > 0, kTimeoutMs);
+        const double duration = player.getMpvProperty(QStringLiteral("duration")).toDouble();
+        QVERIFY2(std::abs(duration - 1.0) < 0.05, qPrintable(QString::number(duration)));
+        // (The decoder's output is known only once its first sound is.)
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-params/samplerate")).toInt(), rate,
+                                  kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("audio-params/channel-count")).toInt(), channels);
     }
 
     // Named so, but not starting as such a file does: FFmpeg's own guess
@@ -9827,6 +10031,24 @@ private slots:
         QCOMPARE(localstreams::weaklyFoundFormat(write("e.vdr", QByteArray::fromHex("000001"))), QString());   // too short
         QCOMPARE(localstreams::weaklyFoundFormat(write("f.mp3", "2BIT")), QString());   // another name
         QCOMPARE(localstreams::routeFor(write("g.avr", "RIFF\x24\0\0\0WAVE")).lavfFormat, QString());
+        // Sun's audio under the name (.ulw starting ".snd"): FFmpeg is sure
+        // of it, and reads its rate from its header.
+        const QString au = write("h.ulw", QByteArray(".snd\0\0\0\x18\xff\xff\xff\xff\0\0\0\x01\0\0\x1f\x40\0\0\0\x01", 24));
+        QCOMPARE(localstreams::weaklyFoundFormat(au), QString());
+        QCOMPARE(localstreams::routeFor(au).lavfFormat, QString());
+        QCOMPARE(localstreams::routeFor(au).lavfOptions, QByteArray());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("i.ulw", "\xff\xf0\xe8")), QString());   // too short
+        QCOMPARE(localstreams::weaklyFoundFormat(write("j.au", "\xff\xf0\xe8\xf0")), QString());   // another name
+        // µ-law in a WAV, Wave64, AIFF-C, Core Audio or NIST SPHERE file
+        // named .ulw: FFmpeg finds each by its header and reads its rate.
+        int n = 0;
+        for (const char *own : {"RIFF", "RIFX", "RF64", "BW64", "riff", "FORM", "caff", "NIST"}) {
+            const QString path = write(QStringLiteral("own%1.ulw").arg(++n), QByteArray(own, 4) + QByteArray(60, '\xff'));
+            QCOMPARE(localstreams::weaklyFoundFormat(path), QString());
+            QCOMPARE(localstreams::routeFor(path).lavfOptions, QByteArray());
+        }
+        QCOMPARE(localstreams::weaklyFoundFormat(write("k.ulw", QByteArray("RIF", 3) + QByteArray(60, '\xff'))),
+                 QStringLiteral("mulaw"));   // none of those headers
         // SBC and mSBC: a whole frame, then the next one's header or the
         // file's end (sbcFourSubbands(): 18-byte frames; mSBC's are 57).
         const QByteArray sbc = sbcFourSubbands(4);
