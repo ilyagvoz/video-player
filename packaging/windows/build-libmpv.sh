@@ -50,7 +50,7 @@ OUT="$REPO/build-libmpv-windows"
 WITH_PATCHES=1
 PRINT_PINS=0
 JOBS="${JOBS:-$(nproc)}"
-RECIPE=1   # raise when this script changes what it builds, so the name changes
+RECIPE=3   # raise when this script changes what it builds, so the name changes
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -85,6 +85,20 @@ LIBASS_SHA256=$(pin_from "$MAC" LIBASS_SHA256)
 LLVM_MINGW_TAG=$(pin_from "$WINE_SH" LLVM_MINGW_TAG)
 LLVM_MINGW_SHA256=$(pin_from "$WINE_SH" LLVM_MINGW_SHA256)
 LLVM_MINGW_ASSET="llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-20.04-x86_64.tar.xz"
+# The LLVM that llvm-mingw's clang was built from (its --version names the
+# commit; checked in toolchain). Its runtime libraries linked into the DLL
+# (libc++, libc++abi, libunwind, compiler-rt) each carry a licence file of
+# their own, not LLVM's general one that llvm-mingw ships: those four files,
+# from LLVM's source at that commit, by their SHA-256.
+LLVM_VER=17.0.6
+LLVM_COMMIT=6009708b4367171ccdbf4b5905cb6a803753fe18   # llvm/llvm-project llvmorg-17.0.6
+declare -A LLVM_LICENCE_SHA256=(
+    [libcxx]=539dd7aed86e8a4f12cbdd0e6c50c189c7d74847e4fecc64ce2c6ee3a01da38b
+    [libcxxabi]=e2b35be49f7284a45b7baca8fc7b3ab7440e7902392b2528a457816b5bb2a15c
+    [libunwind]=b5efebcaca80879234098e52d1725e6d9eb8fb96a19fce625d39184b705f7b6d
+    [compiler-rt]=1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d
+)
+LLVM_RUNTIMES="libcxx libcxxabi libunwind compiler-rt"
 
 # The commit of each release tag, for the version it belongs to
 # (git ls-remote <repo> refs/tags/<tag> '<tag>^{}': the commit line).
@@ -122,7 +136,7 @@ if [[ $PRINT_PINS == 1 ]]; then
     for v in FFMPEG_VER FFMPEG_COMMIT MPV_VER MPV_COMMIT LIBPLACEBO_VER LIBPLACEBO_COMMIT DAV1D_VER DAV1D_COMMIT \
              LIBOPENMPT_VER LIBOPENMPT_COMMIT FREETYPE_VER FREETYPE_COMMIT FRIBIDI_VER FRIBIDI_SHA256 \
              HARFBUZZ_VER HARFBUZZ_SHA256 LIBASS_VER LIBASS_SHA256 ZLIB_VER ZLIB_SHA256 ANGLE_COMMIT \
-             LLVM_MINGW_TAG LLVM_MINGW_SHA256 PATCH_ID NAME; do
+             LLVM_MINGW_TAG LLVM_MINGW_SHA256 LLVM_VER LLVM_COMMIT PATCH_ID NAME; do
         printf '%s=%s\n' "$v" "${!v}"
     done
     exit 0
@@ -199,6 +213,11 @@ sources() {
     fetch "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ_VER/harfbuzz-$HARFBUZZ_VER.tar.xz" "harfbuzz-$HARFBUZZ_VER.tar.xz" "$HARFBUZZ_SHA256"
     fetch "https://github.com/libass/libass/releases/download/$LIBASS_VER/libass-$LIBASS_VER.tar.xz" "libass-$LIBASS_VER.tar.xz" "$LIBASS_SHA256"
     fetch "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_TAG/$LLVM_MINGW_ASSET" "$LLVM_MINGW_ASSET" "$LLVM_MINGW_SHA256"
+    local r
+    for r in $LLVM_RUNTIMES; do
+        fetch "https://raw.githubusercontent.com/llvm/llvm-project/$LLVM_COMMIT/$r/LICENSE.TXT" \
+            "llvm-$LLVM_VER-$r-LICENSE.TXT" "${LLVM_LICENCE_SHA256[$r]}"
+    done
 }
 
 # --- toolchain ----------------------------------------------------------------------
@@ -209,7 +228,10 @@ toolchain() {
         tar -xf "$DL/$LLVM_MINGW_ASSET" -C "$OUT/tc-x"
         rm -rf "$TC"; mv "$OUT/tc-x/${LLVM_MINGW_ASSET%.tar.xz}" "$TC"; rmdir "$OUT/tc-x"
     fi
-    "$TC/bin/$H-clang" --version | head -n1
+    local v; v="$("$TC/bin/$H-clang" --version | head -n1)"; echo "$v"
+    # The runtime licences above are the ones of the LLVM this clang is.
+    [[ $v == *"version $LLVM_VER "*"$LLVM_COMMIT"* ]] \
+        || { echo "error: llvm-mingw $LLVM_MINGW_TAG is not LLVM $LLVM_VER at $LLVM_COMMIT; move LLVM_VER, LLVM_COMMIT and the licences' SHA-256" >&2; exit 1; }
 }
 setup_env() {
     export PATH="$TC/bin:$PATH"
@@ -300,16 +322,29 @@ build_dav1d() {   # AV1 decoder
 build_libopenmpt() {   # tracker music (.mod, .xm, .it, .s3m)
     # From git, with libopenmpt's own Makefile (the Mac builds the same
     # release from its autotools tarball, from a host this recipe avoids).
-    # The library alone, without its optional libraries, as on the Mac.
+    # The library alone, without its optional libraries (the Mac links
+    # its system's zlib, libogg and libvorbis instead). In their place its
+    # Makefile builds small fallbacks that come with it: miniz (MIT) unpacks
+    # Jazz Jackrabbit 2's .j2b and stb_vorbis (MIT or public domain) the Ogg
+    # Vorbis samples of OggMod's .oxm, two types the app offers, so both stay
+    # in, and the notices list them. minimp3 only unpacks the MP3 samples of
+    # MO3 modules, a type the app doesn't offer: left out, as on the Mac.
+    # (The Mac's autotools build has none of the three fallbacks; its zlib,
+    # libogg and libvorbis are there for .j2b and .oxm.)
     # (Its Makefile takes CFLAGS and CXXFLAGS from the environment.)
     work_copy openmpt
     make -C "$BUILD/src-openmpt" CONFIG=mingw-w64 WINDOWS_ARCH=amd64 MINGW_COMPILER=clang MINGW_CRT=mingw32 \
         CC=$H-clang CXX=$H-clang++ AR=$H-ar \
         SHARED_LIB=0 STATIC_LIB=1 EXAMPLES=0 OPENMPT123=0 TEST=0 \
         NO_ZLIB=1 NO_MPG123=1 NO_OGG=1 NO_VORBIS=1 NO_VORBISFILE=1 NO_PORTAUDIO=1 NO_PORTAUDIOCPP=1 \
-        NO_PULSEAUDIO=1 NO_SDL2=1 NO_SNDFILE=1 NO_FLAC=1 \
+        NO_PULSEAUDIO=1 NO_SDL2=1 NO_SNDFILE=1 NO_FLAC=1 NO_MINIMP3=1 \
         PREFIX="$PREFIX" -j "$JOBS" install > "$BUILD/openmpt.log" 2>&1 || { tail -30 "$BUILD/openmpt.log"; exit 1; }
     rm -f "$PREFIX"/lib/libopenmpt*.dll* "$PREFIX"/bin/libopenmpt*.dll
+    # The fallbacks in the library must be the ones the notices list.
+    local syms; syms="$(llvm-nm "$PREFIX/lib/libopenmpt.a")"
+    grep -qE ' T stb_vorbis_open_pushdata$' <<< "$syms" || { echo "error: libopenmpt.a has no stb_vorbis (.oxm)" >&2; exit 1; }
+    grep -qE ' T tinfl_decompress$' <<< "$syms" || { echo "error: libopenmpt.a has no miniz (.j2b)" >&2; exit 1; }
+    if grep -qE ' T mp3dec_' <<< "$syms"; then echo "error: libopenmpt.a holds minimp3, which the notices don't list" >&2; exit 1; fi
     # The C++ library for the C code that links it statically (FFmpeg's
     # check, libmpv): libc++ here, as on the Mac.
     local pc="$PREFIX/lib/pkgconfig/libopenmpt.pc"
@@ -445,12 +480,28 @@ package() {
     licence fast_float "$SRC/libplacebo/3rdparty/fast_float/LICENSE-MIT"
     licence dav1d "$SRC/dav1d/COPYING"
     licence libopenmpt "$SRC/openmpt/LICENSE"
+    licence libopenmpt/miniz "$SRC/openmpt/include/miniz/LICENSE"
+    mkdir -p "$PKG/licenses/libopenmpt/stb_vorbis"   # its licence ends its one source file
+    sed -n '/^This software is available under 2 licenses/,$p' "$SRC/openmpt/include/stb_vorbis/stb_vorbis.c" \
+        > "$PKG/licenses/libopenmpt/stb_vorbis/LICENSE"
+    grep -q 'ALTERNATIVE B - Public Domain' "$PKG/licenses/libopenmpt/stb_vorbis/LICENSE" \
+        || { echo "error: no licence at the end of stb_vorbis.c" >&2; exit 1; }
     licence freetype "$SRC/freetype/LICENSE.TXT" "$SRC/freetype/docs/FTL.TXT"
     licence fribidi "$BUILD/src-fribidi/COPYING"
     licence harfbuzz "$BUILD/src-harfbuzz/COPYING"
     licence libass "$BUILD/src-libass/COPYING"
     licence zlib "$BUILD/src-zlib/LICENSE"
     licence angle-headers "$SRC/angle/LICENSE"
+    # The compiler's own code linked into the DLL: LLVM's C++ library,
+    # unwinder and built-ins, each with its own licence file, and mingw-w64's
+    # C runtime start-up and helpers (no winpthreads: nothing here uses POSIX
+    # threads on Windows).
+    local r
+    for r in $LLVM_RUNTIMES; do
+        mkdir -p "$PKG/licenses/llvm-runtimes/$r"
+        cp "$DL/llvm-$LLVM_VER-$r-LICENSE.TXT" "$PKG/licenses/llvm-runtimes/$r/LICENSE.TXT"
+    done
+    licence mingw-w64-runtime "$TC/$H/share/mingw32/COPYING.MinGW-w64-runtime.txt"
     local patch_note="Video Player's FFmpeg patches: none (built with --no-patches)."
     if [[ $WITH_PATCHES == 1 ]]; then
         patch_note="Video Player's FFmpeg patches (id $PATCH_ID), applied by packaging/ffmpeg-patches/apply.sh:
@@ -465,13 +516,21 @@ mpv          $MPV_VER (commit $MPV_COMMIT), GPL-2.0-or-later
 FFmpeg       $FFMPEG_VER (commit $FFMPEG_COMMIT), LGPL-2.1-or-later (no --enable-gpl)
 libplacebo   $LIBPLACEBO_VER (commit $LIBPLACEBO_COMMIT), LGPL-2.1-or-later
 dav1d        $DAV1D_VER (commit $DAV1D_COMMIT), BSD-2-Clause
-libopenmpt   $LIBOPENMPT_VER (commit $LIBOPENMPT_COMMIT), BSD-3-Clause
+libopenmpt   $LIBOPENMPT_VER (commit $LIBOPENMPT_COMMIT), BSD-3-Clause,
+             with its bundled miniz (MIT) and stb_vorbis (MIT or public domain)
 libass       $LIBASS_VER, ISC
 harfbuzz     $HARFBUZZ_VER, MIT
 freetype     $FREETYPE_VER (commit $FREETYPE_COMMIT), FTL
 fribidi      $FRIBIDI_VER, LGPL-2.1-or-later
 zlib         $ZLIB_VER, Zlib
 ANGLE        headers only (commit $ANGLE_COMMIT), BSD-3-Clause
+llvm-mingw   $LLVM_MINGW_TAG: LLVM $LLVM_VER's libc++, libc++abi, libunwind and
+             compiler-rt built-ins (commit $LLVM_COMMIT),
+             Apache-2.0 WITH LLVM-exception, their older code also under the
+             University of Illinois/NCSA and MIT licences, each its own
+             (licenses/llvm-runtimes/<library>/LICENSE.TXT); mingw-w64's C
+             runtime start-up and helpers, its own licence and others
+             (licenses/mingw-w64-runtime)
 
 $patch_note
 

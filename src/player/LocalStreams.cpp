@@ -11,6 +11,7 @@
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
 #include "player/StartupTrace.h"
+#include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 
@@ -264,6 +265,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
             // from the fourth chunk, the film's first second or two lost
             // ("Cannot seek backward in linear streams!"; isTiVoRecording()).
             if (kind.is == isTiVoRecording) {
+                // One whose clock rolls over part-way: read with every time
+                // moved on, so that its clock runs on from its start to its
+                // end (TiVoClock.h).
+                if (tivoclock::checkFile(path, goOn).needed())
+                    route.url = tivoclock::streamUrl(path);
                 route.streamBuffer = kTiVoStreamBuffer;
                 const std::lock_guard<std::mutex> lock(g_dictationHoldMutex);
                 route.holdBytes = g_tiVoHold;
