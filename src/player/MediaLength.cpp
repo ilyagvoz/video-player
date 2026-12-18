@@ -2294,6 +2294,11 @@ std::optional<double> musepackSv8Length(const QString &path)
         }
         if (d[pos] < 'A' || d[pos] > 'Z' || d[pos + 1] < 'A' || d[pos + 1] > 'Z')
             return std::nullopt;   // not a chunk's key: not SV8 as FFmpeg reads it
+        // A chunk that runs past what was read is refused before its size
+        // (up to 2^63 - 1) is added to its place, where it could overflow:
+        // the stream header can't come after it anyway.
+        if (*size > look - chunk)
+            return std::nullopt;
         pos = chunk + *size;
     }
     return std::nullopt;

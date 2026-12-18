@@ -3142,12 +3142,19 @@ private slots:
             QVERIFY2(route.holdAll, name);
         }
         // Not SV8: SV7 ("MP+"), a rate FFmpeg doesn't know, no stream
-        // header, no samples, not a chunk; played as they are.
+        // header, no samples, not a chunk, a key that isn't two capital
+        // letters before a good stream header, a chunk the most a size can
+        // say long (2^63 - 1: added to its place, that would overflow);
+        // played as they are.
         QByteArray noSamples = "MPCK" + chunk("SH", QByteArray(4, '\0') + QByteArray::fromHex("08" "00" "00" "00" "03"));
+        const QByteArray tooBig = QByteArray::fromHex("ffffffffffffffff7f") + QByteArray(64, '\0');
         for (const auto &[name, bytes] :
              {std::pair{"sv7.mpc", QByteArray("MP+\x07", 4) + QByteArray(1020, '\x40')},
               {"rate.mpc", "MPCK" + header(4) + body}, {"noheader.mpc", "MPCK" + tags + body},
               {"nosamples.mpc", noSamples + body}, {"junk.mpc", QByteArray("MPCK\x01\x02\x03\x04", 8)},
+              {"key.mpc", QByteArray("MPCK\x01\x02\x03", 7) + header(0) + body},
+              {"lowkey.mpc", "MPCK" + chunk("so", QByteArray(1, '\x10')) + header(0) + body},
+              {"huge.mpc", "MPCK" "AA" + tooBig}, {"hugelater.mpc", "MPCK" + tags + "AA" + tooBig},
               {"short.mpc", QByteArray("MPCK")}}) {
             const QString path = write(QString::fromLatin1(name), bytes);
             QVERIFY2(!medialength::musepackSv8Length(path), name);
