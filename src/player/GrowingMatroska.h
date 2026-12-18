@@ -118,7 +118,7 @@ private:
 bool isStillBeingWritten(const QString &path);
 
 /// Whether `path` is named as raw video that may be a recording still
-/// being written: .h263, .h261, .m4v and .mp4v, .m1v, .m2v, .mp2v and
+/// being written: .h263 and .263, .h261, .m4v and .mp4v, .m1v, .m2v, .mp2v and
 /// .mpv, .obu.
 bool isRawVideoFileName(const QString &path);
 

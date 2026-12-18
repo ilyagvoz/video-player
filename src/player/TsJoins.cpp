@@ -808,7 +808,9 @@ bool isTsFileName(const QString &path)
 {
     static const QStringList kSuffixes = {QStringLiteral("ts"),  QStringLiteral("m2ts"), QStringLiteral("mts"),
                                           QStringLiteral("m2t"), QStringLiteral("tts"),  QStringLiteral("trp"),
-                                          QStringLiteral("tp"),  QStringLiteral("tod")};
+                                          QStringLiteral("tp"),  QStringLiteral("tod"),
+                                          // HDV camcorders' captures, as mpv names them
+                                          QStringLiteral("hdv")};
     return kSuffixes.contains(QFileInfo(path).suffix().toLower());
 }
 

@@ -596,7 +596,9 @@ bool isXwma(const QString &path)
 bool isUnindexedFilmFileName(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QLatin1String("nuv") || suffix == QLatin1String("thp") || suffix == QLatin1String("nsv");
+    // .nsa: Winamp's Nullsoft Streaming Audio, NSV with no picture.
+    return suffix == QLatin1String("nuv") || suffix == QLatin1String("thp") || suffix == QLatin1String("nsv")
+           || suffix == QLatin1String("nsa");
 }
 
 bool isUnindexedFilm(const QString &path)
@@ -612,7 +614,7 @@ bool isUnindexedFilm(const QString &path)
         return head == QByteArray("NuppelVideo", 12) || head == QByteArray("MythTVVideo", 12);
     if (suffix == QLatin1String("thp"))
         return head.startsWith(QByteArray("THP", 4));
-    if (suffix == QLatin1String("nsv"))
+    if (suffix == QLatin1String("nsv") || suffix == QLatin1String("nsa"))
         return head.startsWith("NSVf") || head.startsWith("NSVs");
     return false;
 }

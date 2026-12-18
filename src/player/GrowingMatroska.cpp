@@ -460,9 +460,11 @@ bool isStillBeingWritten(const QString &path)
 
 bool isRawVideoFileName(const QString &path)
 {
-    static const QStringList kNames = {QStringLiteral("h263"), QStringLiteral("h261"), QStringLiteral("m4v"),
-                                       QStringLiteral("mp4v"), QStringLiteral("m1v"),  QStringLiteral("m2v"),
-                                       QStringLiteral("mp2v"), QStringLiteral("mpv"),  QStringLiteral("obu")};
+    // .263: raw H.263 under mpv's name for it.
+    static const QStringList kNames = {QStringLiteral("h263"), QStringLiteral("263"),  QStringLiteral("h261"),
+                                       QStringLiteral("m4v"),  QStringLiteral("mp4v"), QStringLiteral("m1v"),
+                                       QStringLiteral("m2v"),  QStringLiteral("mp2v"), QStringLiteral("mpv"),
+                                       QStringLiteral("obu")};
     return kNames.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
 }
 
