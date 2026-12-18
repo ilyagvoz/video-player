@@ -187,9 +187,10 @@ ENGINES_CANT_PLAY = {}
 # (.sfd), NSV sound as .nsa, FLAC as .fla, ADTS AAC as .aacp and DTS in WAV
 # as .dtswav, played to the end under Wine and by Ubuntu 26.04's libmpv.
 # Karaoke discs' CD+G pictures (.cdg), on 18 December 2026: the sample alone
-# (silent) and a track's pictures with its MP3 beside them as their sound
-# (tst_player karaokePicturesPlayWithTheirSong) played under Wine and by
-# Ubuntu 26.04's libmpv.
+# (silent) played to the end under Wine and by Ubuntu 26.04's libmpv (the
+# format check), and a track's pictures with its MP3 beside them as their
+# sound under Wine (tst_player karaokePicturesPlayWithTheirSong) and by
+# Ubuntu 26.04's mpv 0.41 (--audio-files, as the app sets it).
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
