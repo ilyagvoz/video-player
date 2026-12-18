@@ -98,6 +98,14 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Windows), and freedesktop.org's MIME database (.fxm: JavaFX's
         // name for FLV)
         "mpeg1", "mpeg2", "mpeg4", "ps", "mpv4", "hdmov", "wmp", "vfw", "fxm",
+        // RealMedia, AVI, MP4, MPEG-TS, raw H.263 and Sega's Sofdec films
+        // under the names other players give them: mpv's own list of the
+        // types it opens on a Mac (.rmd: RealMedia; .hdv: HDV camcorders'
+        // MPEG-2 transport streams; .263: raw H.263), DivX's players (.div:
+        // DivX in AVI), RealPlayer and Nokia's video tools (.m4e: MP4),
+        // MPC-BE (.sfd: Sofdec, MPEG-1 with CRI's ADX sound, games' film
+        // scenes)
+        "rmd", "div", "m4e", "hdv", "263", "sfd",
         // HD DVD's program streams and WebM under the names MKVToolNix's
         // mkvmerge takes them by (.evob, .webmv), Annodex's own
         // files (.anx: Ogg with a Skeleton and a CMML text stream, as
@@ -217,6 +225,14 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // MPEG audio and MP4 sound under the names the Apache web server's
         // mime.types gives them (.mp2a, .m3a, .mp4a)
         "mp2a", "m3a", "mp4a",
+        // RealAudio, NSV, FLAC, AAC and DTS under the names other players
+        // give them: RealJukebox's unlocked songs (.rmj: RealMedia, in
+        // mpv's and freedesktop.org's lists), Winamp's Nullsoft Streaming
+        // Audio (.nsa: NSV with no picture), Nero's and some rippers' FLAC
+        // (.fla), VLC's name for AAC+ streams (.aacp: ADTS), and Windows
+        // Media Player's for a DTS CD's tracks as WAV (.dtswav: DTS in a
+        // WAV's 16-bit samples)
+        "rmj", "nsa", "fla", "aacp", "dtswav",
         // Dolby Digital Plus, Dolby TrueHD, DTS-HD and WebM sound under the
         // names MKVToolNix's mkvmerge takes them by (.eb3; .truehd,
         // .true-hd; .dts-hd; .webma)
@@ -305,8 +321,10 @@ QString baseName(const QString &path);
 // neither engine reads, and Family Tree Maker's trees), .fst (FL Studio's
 // plugin states), .lsf (IBM Spectrum LSF's job scripts, among others), .ps
 // (PostScript's pages and Encapsulated PostScript's pictures), .wmp
-// (Windows Media Photo's pictures, now JPEG XR) and .fxm (Fuxoft's ZX
-// Spectrum AY music, which neither engine reads):
+// (Windows Media Photo's pictures, now JPEG XR), .fxm (Fuxoft's ZX
+// Spectrum AY music, which neither engine reads), .rmd (R Markdown's
+// notebooks), .nsa (NScripter's and ONScripter's game archives), .fla
+// (Adobe Flash's and Animate's projects) and .sfd (FontForge's fonts):
 // there a file is media only
 // where its first bytes say so. A folder's or neighbour's file under such a name is
 // looked inside (SharedNameLooks).
@@ -319,7 +337,7 @@ const QSet<QString> &sharedExtensions()
                                                          "vpk", "mca", "svs", "musx", "pdv", "stx", "way",
                                                          "sdx", "302", "daud", "722", "iff", "svx", "wve", "smf",
                                                          "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
-                                                         "ps", "wmp", "fxm"};   // never destroyed, as above
+                                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd"};   // never destroyed, as above
     return set;
 }
 
@@ -347,10 +365,13 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // family's photos in it; one of 91 MB is reported), FL Studio's plugin
 // states (.fst: a sampler's state can hold its sounds), PostScript (.ps: a
 // print job of pictures passes 16 MB) and Windows Media Photo's pictures
-// (.wmp: a camera's HDR photo can): game sound, Playdate video, samplers'
-// dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker songs, and
-// films saved under VLC's and Media Player Classic's names come a few
-// files to a folder too.
+// (.wmp: a camera's HDR photo can), visual novels' game archives (.nsa:
+// a game's pictures and voices, hundreds of megabytes) and Flash projects
+// (.fla: with their pictures and sounds): game sound, Playdate video,
+// samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker
+// songs, and films and songs saved under other players' names come a few
+// files to a folder too. Not R Markdown's notebooks (.rmd) or FontForge's
+// fonts (.sfd), which are text and small.
 bool lookedInsideAtAnySize(const QString &suffix)
 {
     return suffix == QLatin1String("msf") || suffix == QLatin1String("vpk") || suffix == QLatin1String("mca")
@@ -358,7 +379,8 @@ bool lookedInsideAtAnySize(const QString &suffix)
            || suffix == QLatin1String("sdx") || suffix == QLatin1String("302") || suffix == QLatin1String("daud")
            || suffix == QLatin1String("722") || suffix == QLatin1String("iff")
            || suffix == QLatin1String("cba") || suffix == QLatin1String("ftm") || suffix == QLatin1String("fst")
-           || suffix == QLatin1String("ps") || suffix == QLatin1String("wmp");
+           || suffix == QLatin1String("ps") || suffix == QLatin1String("wmp") || suffix == QLatin1String("nsa")
+           || suffix == QLatin1String("fla");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

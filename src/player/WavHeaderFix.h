@@ -46,7 +46,7 @@ struct Fix {
 /// leaves the position where it was.
 Fix check(QIODevice &file);
 
-/// True for the file names that may be such a WAV (.wav, .wave).
+/// True for the file names that may be such a WAV (.wav, .wave, .dtswav).
 bool isWavFileName(const QString &path);
 
 /// check() on the file at `path`; no fix if it can't be read.

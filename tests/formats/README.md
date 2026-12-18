@@ -1394,6 +1394,73 @@ check (`installer_file_types`); taken out of the installers' list or
 offered types' count (`generate_clips.py --check-offered`). `tst_player`
 `flicShowsItsLength` has a .flic row.
 
+Added for the nineteenth group (18 December 2026): 11 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here. All are names other players and lists give formats the app
+already played: mpv's own list of the types it opens on a Mac
+(`TOOLS/osxbundle/mpv.app/Contents/Info.plist`: .rmd and .rmj, RealMedia; .hdv, HDV camcorders'
+MPEG-2 in MPEG-TS; .263, raw H.263; freedesktop.org's MIME database names
+.rmj too), DivX's players (.div: DivX in AVI), RealPlayer's and Nokia's
+video tools (.m4e: MP4), MPC-BE's (.sfd: Sega's Sofdec, MPEG-1 system
+streams with CRI's ADX sound, `src/apps/mplayerc/MediaFormats.cpp`),
+Winamp's and KMPlayer's (.nsa: Nullsoft Streaming Audio, NSV with no
+picture), Nero's and
+some rippers' FLAC (.fla), VLC's AAC+ streams (.aacp: ADTS, which VLC's
+`modules/demux/mpeg/es.c` opens as AAC by that name) and Windows Media Player's
+DTS CDs' tracks (.dtswav: DTS packed in a WAV's 16-bit samples). FFmpeg
+has no Sofdec or DTS-in-WAV muxer, so those two samples are written here:
+an MPEG-1 system stream with Sofdec's private stream ("SofdecStream", as
+FFmpeg's mpeg.c looks for it, to read stream C0 as ADX) and ADX packets
+timed alongside the pictures; and 14-bit DTS frames, each padded to 2048
+bytes so the stream fills 44.1 kHz stereo 16-bit PCM, as a DTS CD's does.
+The NSV sample is MP3 in NSV chunks with a sync chunk each second and no
+picture. In Ubuntu 26.04 (FFmpeg 8.0.1, mpv 0.41), each new sample plays
+to its end in the app; with the app's sound off (`aid=no`) all 10 with
+sound fail, and with its picture off (`vid=no`) all 6 videos; each cut to
+half its length fails; random bytes under each of the eleven names play
+nothing in mpv. 30 s copies of each played at their own speed in the
+app, with the Right and Left keys moving 5 s forward and back and the
+file playing on to its end; the raw .263's length, which FFmpeg doesn't
+state, is counted from its pictures (30.04 s). The Windows build's pinned
+libmpv under Wine played each sample with its sound and picture, and the
+30 s copies there with Right and Left landing 5 s on and back.
+
+| Video | |
+|---|---|
+| RealMedia named .rmd (RealVideo 2, AC-3) | AVI named .div (DivX: MPEG-4 Part 2 DX50, MP3) |
+| MP4 named .m4e (MPEG-4 Part 2, AAC) | MPEG-TS named .hdv (MPEG-2 1440x1080 shown 16:9, MPEG Layer II) |
+| raw H.263 named .263 (CIF, 30 fps, no sound) | Sega Sofdec .sfd (MPEG-1, CRI ADX) |
+
+| Audio-only | |
+|---|---|
+| RealMedia sound named .rmj (AC-3) | NSV with no picture, .nsa (MP3) |
+| FLAC named .fla | ADTS AAC named .aacp |
+| DTS in WAV, .dtswav | |
+
+Four of the names are other programs' too: R Markdown's notebooks (.rmd),
+NScripter's and ONScripter's game archives (.nsa), Adobe Flash's and
+Animate's projects (.fla) and FontForge's fonts (.sfd). A folder lists an
+.rmd only where RealMedia's header starts it (".RMF" or ".RMP" and two
+zeros, or RealAudio 1.0's ".ra" FD, as FFmpeg's rmdec.c probes), an .nsa
+only where NSV's does ("NSVf", or a stream's first sync chunk "NSVs", as
+nsvdec.c probes), an .fla only where FLAC's does ("fLaC", or an ID3v2 tag
+of version 2 to 4 before it), and an .sfd only where an MPEG pack header
+does, as for .ps (`media::headProvesMedia()`). Game archives and Flash
+projects pass 16 MB, so .nsa and .fla files are looked inside at any size;
+notebooks and fonts are text and small. Picked by hand, such a file is
+still tried. `tst_playlist` (`nineteenthGroupIsListedAndProvedByItsHead`)
+and `app_others_files_folder`, whose folder now holds a notebook, a game
+archive, a Flash project and a font, test it.
+
+Not taken: .hm10 (raw HEVC: the app can't seek in raw H.264, H.265 or
+H.266, by design); .261 (no player or list names it); .adp and .dtk
+(Nintendo's GameCube ADPCM: FFmpeg's reader gives no times, as with .afc);
+.rms, .rmx, .f4p and .m4p (DRM-locked); .rmm (RealPlayer's metafile, a
+link list); .psp and .xl (other programs' files, with no mark of their
+own); .pss (PlayStation 2 films: FFmpeg plays no sound from them); .dmskm
+(its container is unknown); .tpr and .nsr (not media); .dvx (other
+programs' files under the name).
+
 Added for the twentieth group (18 December 2026): 10 more types offered
 (Open dialog, folder reading, "Open with" on Windows and Mac), each with a
 sample here. Seven are names MKVToolNix's mkvmerge takes formats the app

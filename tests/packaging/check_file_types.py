@@ -182,6 +182,10 @@ ENGINES_CANT_PLAY = {}
 # and decoded to the end, every frame, by the Mac pins' FFmpeg 8.0 with
 # the app's patches, built on Linux; the app plays its sample in Ubuntu
 # 26.04.
+# The nineteenth group, on 18 December 2026: RealMedia as .rmd .rmj, AVI as
+# .div, MP4 as .m4e, MPEG-TS as .hdv, raw H.263 as .263, Sofdec films
+# (.sfd), NSV sound as .nsa, FLAC as .fla, ADTS AAC as .aacp and DTS in WAV
+# as .dtswav, played to the end under Wine and by Ubuntu 26.04's libmpv.
 # The twentieth group, on 18 December 2026: MKVToolNix's names .evob (MPEG
 # program streams), .webmv and .webma (WebM), .eb3 (E-AC-3), .truehd and
 # .true-hd (TrueHD) and .dts-hd (DTS), Annodex's .anx, SigmaTel's Motion
@@ -210,6 +214,7 @@ PLAYED_ON_BOTH = set("""
     rv rvx 3gpp2 mjp2 viv vivo rax aiffc mms fst dsym
     avf mpg4 lsf mpv2 axv wvp mpega axa fap sbg oxm
     mpeg1 mpeg2 ps mpeg4 mpv4 hdmov wmp vfw fxm mp2a m3a mp4a
+    rmd div m4e hdv 263 sfd rmj nsa fla aacp dtswav
     evob webmv anx smv cdg eb3 truehd true-hd dts-hd webma
     flic
 """.split())

@@ -2546,6 +2546,169 @@ private slots:
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
     }
 
+    // The nineteenth group (18 December 2026): RealMedia, AVI, MP4,
+    // MPEG-TS, raw H.263 and Sofdec films under the names mpv (.rmd, .hdv,
+    // .263), DivX's players (.div), RealPlayer (.m4e) and MPC-BE (.sfd)
+    // give them; RealAudio, NSV, FLAC, AAC and DTS-in-WAV under RealJukebox's
+    // (.rmj), Winamp's (.nsa), Nero's (.fla), VLC's (.aacp) and Windows
+    // Media Player's (.dtswav). R Markdown's notebooks are .rmd too,
+    // NScripter's game archives .nsa, Flash's projects .fla and FontForge's
+    // fonts .sfd: a folder lists those only where the media's first bytes
+    // start them (and an .nsa or .fla at any size, as game archives and
+    // Flash projects pass 16 MB); picked by hand, each is still tried.
+    void nineteenthGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"clip.rmd", "Clip.RMD", "clip.div", "clip.m4e", "clip.hdv", "clip.263", "clip.sfd"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"song.rmj", "song.nsa", "Song.FLA", "song.fla", "song.aacp", "song.dtswav"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        const QByteArray rmf(".RMF\0\0\0\0\0\x12\0\0", 12);
+        const QByteArray rmp(".RMP\0\0\0\0\0\x12\0\0", 12);
+        const QByteArray ra1(".ra\xfd\0\x03", 6);
+        const QByteArray nsvf("NSVf\x1c\0\0\0", 8);
+        const QByteArray nsvs("NSVsNONEMP3 ", 12);
+        const QByteArray flac("fLaC\0\0\0\x22", 8);
+        const QByteArray id3("ID3\x03\0\0\0\0\x0a\x00", 10);
+        const QByteArray pack1("\x00\x00\x01\xba\x21\x00\x01\x00\x01\x80", 10);
+        const QByteArray pack2("\x00\x00\x01\xba\x44\x00\x04\x00\x04\x01", 10);
+        const QByteArray notebook("---\ntitle: \"Survey\"\noutput: html_document\n---\n\n```{r}\nsummary(cars)\n```\n");
+        const QByteArray archive = QByteArray("\x00\x02\x00\x00\x00\x40", 6) + "bg\\title.png" + QByteArray(300, '\0');
+        const QByteArray compound = QByteArray("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8) + QByteArray(504, '\0');
+        const QByteArray zip = QByteArray("PK\x03\x04\x14\x00", 6) + QByteArray(300, '\0');
+        const QByteArray font("SplineFontDB: 3.2\nFontName: Sans\nFullName: Sans\n");
+        QVERIFY(write("film.rmd", rmf + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.nsa", nsvf + QByteArray(2048, '\x11')));
+        QVERIFY(write("stream.nsa", nsvs + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.fla", flac + QByteArray(2048, '\x11')));
+        QVERIFY(write("tagged.fla", id3 + flac + QByteArray(2048, '\x11')));
+        QVERIFY(write("intro.sfd", pack1 + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Album.fla", flac + QByteArray(2048, '\x11')));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("clip.div", QByteArray("RIFF\0\x10\0\0AVI LIST", 16) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.m4e", QByteArray("\0\0\0\x18" "ftypisom", 12) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.hdv", QByteArray("\x47\x40\x00\x10", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.263", QByteArray("\x00\x00\x80\x02", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.rmj", rmf + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.aacp", QByteArray("\xff\xf1\x50\x80", 4) + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.dtswav", QByteArray("RIFF\0\x10\0\0WAVEfmt ", 16) + QByteArray(2048, '\x11')));
+        // Notebooks, game archives, projects and fonts; past 16 MB too.
+        QVERIFY(write("analysis.rmd", notebook));
+        QVERIFY(write("arc.nsa", archive));
+        QVERIFY(write("Banner.fla", compound));
+        QVERIFY(write("Intro.fla", zip));
+        QVERIFY(write("Sans.sfd", font));
+        QVERIFY(writeBig("voice.nsa", archive));
+        QVERIFY(writeBig("Game.fla", compound));
+        QVERIFY(write("Cut.nsa", nsvf.left(3)));
+        QVERIFY(write("Cut.rmd", rmf.left(5)));
+        const QStringList media = {"Album.fla", "clip.263",  "clip.div",    "clip.hdv",   "clip.m4e",  "film.rmd",
+                                   "intro.sfd", "song.aacp", "song.dtswav", "song.fla",   "song.nsa",  "song.rmj",
+                                   "stream.nsa", "tagged.fla"};
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"analysis.rmd", "arc.nsa", "Banner.fla", "Intro.fla", "Sans.sfd", "voice.nsa",
+                                 "Game.fla", "Cut.nsa", "Cut.rmd"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and the heads: each byte of each mark pinned.
+        for (const char *name : {"rmd", "nsa", "fla", "sfd"})
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+        QVERIFY(media::headProvesMedia(QStringLiteral("rmd"), rmf));
+        QVERIFY(media::headProvesMedia(QStringLiteral("rmd"), rmp));
+        QVERIFY(media::headProvesMedia(QStringLiteral("rmd"), ra1));
+        QVERIFY(media::headProvesMedia(QStringLiteral("nsa"), nsvf));
+        QVERIFY(media::headProvesMedia(QStringLiteral("nsa"), nsvs));
+        QVERIFY(media::headProvesMedia(QStringLiteral("fla"), flac));
+        QVERIFY(media::headProvesMedia(QStringLiteral("fla"), id3 + flac));
+        QVERIFY(media::headProvesMedia(QStringLiteral("sfd"), pack1));
+        QVERIFY(media::headProvesMedia(QStringLiteral("sfd"), pack2));
+        for (const char *name : {"rmd", "nsa", "fla", "sfd"})
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
+        QVERIFY(!media::headProvesMedia(QStringLiteral("rmd"), notebook));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("rmd"), rmf.left(5)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("nsa"), archive));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("nsa"), nsvf.left(3)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fla"), compound));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fla"), zip));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fla"), id3.left(9)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("sfd"), font));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("sfd"), QByteArray(1, '\0') + pack1));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("nsa"), flac));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("fla"), nsvf));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("rmd"), pack1));
+        for (const QByteArray &mark : {rmf, rmp}) {
+            for (int i = 0; i < 6; ++i) {
+                QByteArray changed = mark;
+                changed[i] = char(changed[i] ^ 0x01);
+                QVERIFY2(!media::headProvesMedia(QStringLiteral("rmd"), changed), qPrintable(QString::number(i)));
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            QByteArray changed = ra1;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("rmd"), changed), qPrintable(QString::number(i)));
+        }
+        for (const QByteArray &mark : {nsvf, nsvs}) {
+            for (int i = 0; i < 4; ++i) {
+                QByteArray changed = mark;
+                changed[i] = char(changed[i] ^ 0x01);
+                QVERIFY2(!media::headProvesMedia(QStringLiteral("nsa"), changed), qPrintable(QString::number(i)));
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            QByteArray changed = flac;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("fla"), changed), qPrintable(QString::number(i)));
+        }
+        for (int i = 0; i < 3; ++i) {
+            QByteArray changed = id3;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("fla"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char version : {'\x00', '\x01', '\x05'}) {
+            QByteArray changed = id3;
+            changed[3] = version;
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("fla"), changed), qPrintable(QString::number(version)));
+        }
+        for (int i = 0; i < 4; ++i) {
+            QByteArray changed = pack1;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("sfd"), changed), qPrintable(QString::number(i)));
+        }
+        for (const char marker : {'\x00', '\x10', '\x30', '\x80', '\xc0'}) {
+            QByteArray changed = pack1;
+            changed[4] = marker;
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("sfd"), changed), qPrintable(QString::number(uchar(marker))));
+        }
+        for (const char *name : {"div", "m4e", "hdv", "263", "rmj", "aacp", "dtswav"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly
