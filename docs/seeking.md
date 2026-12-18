@@ -164,7 +164,14 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   said, and the hold goes as the seek lands, so the film plays on to its
   own end as before. A seek to the end itself, or past it, is unchanged
   (`tst_player` `exactSeekInTransportStreamPastItsLastKeyframeLands`,
-  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`).
+  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`). So is
+  one into the file's last second (where a late landing isn't sought
+  again), or in a film with one keyframe, more than a minute past it: mpv
+  ends the file there, as before. The end it met then is left to mpv, not
+  said as an end held: the window took that for a film played to its end
+  and played the next file, though paused, where it had waited paused
+  (`tst_player` `exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore`,
+  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code

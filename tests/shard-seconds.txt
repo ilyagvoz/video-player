@@ -73,6 +73,7 @@ tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 14.49
 tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.24
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 10.78
+tst_player exactSeekInTransportStreamPastItsLastKeyframeLands 10.55
 tst_player dahuaExportSkipsLand 8.04
 tst_player grownWhilePlayingIsNotCutShort 8.00
 tst_player cutShortFileSeeksWithinWhatIsThere 7.92
@@ -133,6 +134,7 @@ tst_player aSlowLookAtTheDiskDoesNotHoldTheWindow 1.81
 tst_player rawVideoSkipInACheaperPartNeverGoesBack 1.80
 tst_player rawVideoCountedAgainAtAPace 1.64
 tst_player filmstripSkipsLand 1.64
+tst_player exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore 1.62
 tst_player holdsTheLastFrameAtTheEnd 1.56
 tst_player playingSeekHoldsBackTheOldPlace 1.53
 tst_player playingSongJumpIsNotHeld 1.51
@@ -283,6 +285,7 @@ tst_window previousAsAFileEndsIsMeantInIt 7.79
 tst_window failedLastFileKeepsTheListOnScreen 7.77
 tst_window previousAsAFilmEndsOnASlowDriveRestartsIt 7.18
 tst_window directDrawingCanBeLimited 5.98
+tst_window reviewPausedJumpIntoTheLastSecondKeepsThePause 5.41
 tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
@@ -303,6 +306,7 @@ tst_window controlsStayTheWholeWaitAfterEachMove 2.95
 tst_window nextAsAFileEndsIsThatSameMove 2.91
 tst_window inputThatReachesThePictureWindowStillActs 2.88
 tst_window dropAfterTheListEndedListsOnlyNewFiles 2.88
+tst_window undoIntoTheLastStretchOfALongGopRecordingLands 2.62
 tst_window volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen 2.58
 tst_window controlsFadeAndReturn 2.51
 tst_window nextOnceTheNextFileHasStartedIsOneMore 2.47
