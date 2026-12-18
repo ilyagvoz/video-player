@@ -83,11 +83,12 @@ SKIP_BY = 1.0
 BEFORE_FROM = 0.15
 MEASURE_FROM = 0.2
 MEASURE_FOR = 0.8
-# Wrong sound after a skip is far outside these: 12 to 22 dB too quiet (ALP,
-# Westwood's AUD), or an offset of 0.08 to 0.35 of full scale (Dreamcast,
-# Yamaha, Nintendo DSP), measured with mpv 0.41 and FFmpeg 8.0.1, 18
-# December 2026 (the review of file types batch 22 and this check's own
-# runs). A right one is within 0.1 dB and 0.001 (every steady clip, same
+# Wrong sound after a skip is far outside these: 3 to 26 dB off (ALP and
+# Westwood's AUD much too quiet, Yamaha's and DERF too loud), or an offset of
+# 0.02 to 0.32 of full scale (Dreamcast, Yamaha, Nintendo DSP, DERF),
+# measured with mpv 0.41 and FFmpeg 8.0.1, 18 December 2026 (the review of
+# file types batch 22 and this check's own runs). A right one is within
+# 0.32 dB and 0.0032 of FFmpeg's own decoding (every steady clip, same
 # runs): a lossy codec's level moves a little, never by this much.
 LEVEL_SLACK = 2.0
 DC_SLACK = 0.01

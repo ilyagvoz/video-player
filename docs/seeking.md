@@ -878,9 +878,9 @@ than 0.6 s at once (`play_clips.py`, PIECE_MAX).
 
 Some game and phone sound stores each sample as a change from the one
 before, carried from packet to packet, with nothing in the file to start
-afresh from: High Voltage's ALP (.tun), Capcom's MCA, Yamaha's SMAF
+afresh from: High Voltage's ALP (.tun, .pcm), Capcom's MCA, Yamaha's SMAF
 (.mmf), Dreamcast streams (.str), Westwood's .aud, Olympus dictation
-in LP mode (.dss, G.723.1) and Xilam's DERF. FFmpeg's decoder starts those running
+in LP mode (.dss, G.723.1) and Xilam's DERF (.adp). FFmpeg's decoder starts those running
 values from zero after a seek, so the sound after a skip was wrong to the
 end of the file, though the skip landed where it should: 21 to 24 dB too quiet
 (.tun), shifted off centre by 0.02 to 0.32 of full scale (.str, .mca,

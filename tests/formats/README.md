@@ -563,13 +563,14 @@ It measures the file played straight through by FFmpeg the same way. A clip
 fails when its sound before the skip, or from 0.2 to 1 s after its landing,
 is more than 2 dB or 0.01 of full scale off the same stretch played straight
 through, or the skip landed more than 0.75 s off. Some game and phone
-formats store each sample as a change from the one before (ALP's .tun, MCA,
-SMAF's .mmf, Dreamcast .str, Westwood .aud, Olympus .dss), and sound decoded
+formats store each sample as a change from the one before (ALP's .tun and
+.pcm, MCA, SMAF's .mmf, Dreamcast .str, Westwood .aud, Olympus .dss, DERF's
+.adp), and sound decoded
 from anywhere but the file's start played wrong to its end after a skip, 3
 to 26 dB off or shifted off centre, though the skip landed where it should;
 the app now decodes such sound again from the start for each skip
 (`soundFromStart()` in `src/player/MediaLength.cpp`). Without that, the
-check fails those six; right ones are within 0.32 dB and 0.0032 (18 December
+check fails those eight; right ones are within 0.32 dB and 0.0032 (18 December
 2026). CI runs it after the lanes, 16 clips at a time (about 26 s):
 
 ```sh
@@ -1670,7 +1671,7 @@ in it); .iss (Funcom's sound: no seek); .tmv (8088flex films: after a
 seek the times start again at 0); .dnxhd, .dnxhr and .vc2 (raw streams with
 no times: no length, no seek); .dvb (other files under the name).
 
-Added for the twenty-second group (18 December 2026): 8 more types offered
+Added for the twenty-second group (18 December 2026): 10 more types offered
 (Open dialog, folder reading, "Open with" on Windows and Mac), each with a
 sample here, all formats both engines read and seek in. Films: DVD-flavoured
 MPEG-2 program streams under the name FFmpeg's own dvd muxer writes them by
@@ -1679,17 +1680,20 @@ MPEG-2 program streams under the name FFmpeg's own dvd muxer writes them by
 Simbiosis Interactive's IMAX game films (.imx: 320x160 at 256 colours with
 8-bit sound, FFmpeg's imx.c) and Youku's downloads (.kux: an FLV after
 Youku's own header, read by FFmpeg's flvdec.c from byte 0xE40000). Sound:
+High Voltage Software's ALP under its other name (.pcm: IMA ADPCM, as
+FFmpeg's alp muxer writes it with `-type pcm`; .tun is offered already),
 Konami's MTAF (.mtaf), Computerized Speech Lab's speech files (.nsp:
-"FORMDS16", then 16-bit PCM) and Ensoniq PARIS under its other name
-(.paf, as .fap, here in its big-endian form, " paf"). FFmpeg writes none
-of them but .dvd, so their samples are written here
+"FORMDS16", then 16-bit PCM), Xilam's DERF (.adp: DPCM, the sound of
+Xilam's games) and Ensoniq PARIS under its other name (.paf, as .fap,
+here in its big-endian form, " paf"). FFmpeg has no muxer or encoder for
+all but the first, .pcm and .paf, so their samples are written here
 (offered_clips.py) around FFmpeg's own test picture and sine: the SGI movie
 and IMAX film frame by frame (the IMAX film's picture as RGB 3-3-2 with its
 palette before every frame, so a seek lands on a whole picture), the KUX by
 moving FFmpeg's FLV to byte 0xE40000 and counting its data offset from the
-start of the file, as flvdec.c reads it, and the MTAF sound by choosing,
-sample by sample, the code whose decoding (as FFmpeg's adpcm.c decodes
-it, from the same state) comes nearest the sine. Each
+start of the file, as flvdec.c reads it, and the MTAF and DERF sound by
+choosing, sample by sample, the code whose decoding (as FFmpeg's adpcm.c
+and dpcm.c decode it, from the same state) comes nearest the sine. Each
 decodes as loud as the sine it was made from. Earlier groups left out SGI's
 .movie ("neither engine reads"), and the types added later on 16 December
 2026 Switch packages' .nsp, genealogy files' .paf and .kux (its
@@ -1697,9 +1701,9 @@ film 14 MB into the file, too big a sample): both engines read SGI's films, each
 listed now only where its first bytes prove it, and the .kux sample is
 mostly zeros, which the clips' cache keeps small. In Ubuntu 26.04 (FFmpeg
 8.0.1, mpv 0.41), each new sample plays to its end in the app; with the
-app's sound off (`aid=no`) all 8 fail, and with its picture off
+app's sound off (`aid=no`) all 10 fail, and with its picture off
 (`vid=no`) all 5 videos; each cut to half its length fails; random bytes
-under each of the eight names play nothing in mpv. 30 s copies of each played at their own speed in the app, with the
+under each of the ten names play nothing in mpv. 30 s copies of each played at their own speed in the app, with the
 Right and Left keys moving 5 s forward and back and the file playing on to
 its end. The Windows build's pinned libmpv under Wine played each sample
 with its sound and picture, and the 30 s copies there with Right and Left
@@ -1713,21 +1717,26 @@ landing 5 s on and back.
 
 | Audio-only | |
 |---|---|
-| Konami MTAF .mtaf (MTAF ADPCM, 48 kHz) | Computerized Speech Lab .nsp (16-bit PCM, 16 kHz) |
+| High Voltage ALP .pcm (IMA ADPCM) | Konami MTAF .mtaf (MTAF ADPCM, 48 kHz) |
+| Computerized Speech Lab .nsp (16-bit PCM, 16 kHz) | Xilam DERF .adp (DERF DPCM) |
 | Ensoniq PARIS .paf (big-endian 16-bit PCM) | |
 
-Six of the names are other programs' too: Nintendo Switch's game
-packages are .nsp, Personal Ancestral File's family trees .paf, and .dvd, .mv, .movie and .imx are short names
+Eight of the names are other programs' too: Nintendo Switch's game
+packages are .nsp, raw sound with no header (no rate to play it at) is
+.pcm, GameCube's headerless ADPCM streams are .adp, Personal Ancestral
+File's family trees .paf, and .dvd, .mv, .movie and .imx are short names
 many programs' files take. A folder lists
 such a file only where the media's first bytes start it, as FFmpeg probes
 it (`media::headProvesMedia()`): a pack header's 00 00 01 BA with MPEG-2's
 or MPEG-1's marker bits (.dvd, as .ps), "MOVI" and a version below 3 (.mv,
 .movie), "IMAX", a frame count and a rate that aren't 0 and 02 01 (.imx),
-"FORMDS16" (.nsp), "fap " with 1 or " paf" with 0 at
+"ALP ", a header of 8 or 12 bytes and "ADPCM" (.pcm), "FORMDS16" (.nsp),
+"DERF" and 1 or 2 channels (.adp), "fap " with 1 or " paf" with 0 at
 byte 8, a rate and a channel count (.paf), at any size: a Switch game is
-gigabytes, and a family tree can hold its photos. Picked by hand, such a file is still tried.
+gigabytes, an album of raw sound passes 16 MB, and a family tree can hold
+its photos. Picked by hand, such a file is still tried.
 `tst_playlist` (`twentySecondGroupIsListedAndProvedByItsHead`) and
-`app_others_files_folder`, whose folder now holds seven other programs'
+`app_others_files_folder`, whose folder now holds ten other programs'
 files under those names, test it. Each guard broken alone, and each name
 taken out of the shared names, the names looked inside at any size or the
 offered list, failed `tst_playlist`.
@@ -1737,16 +1746,14 @@ Tried and left out after the Windows build's run under Wine: Cryo's APC
 decodes the rest from the wrong ADPCM state, 19 dB too quiet, on both
 engines; Beam Software's SIFF sound (.son), as the Windows build's newer
 FFmpeg started it 2 s in and ended it with read errors, 4 s of a 6 s
-sample (Ubuntu 26.04's played it whole). Left out after a separate
-look at sound after a skip: High Voltage's ALP under its other name
-(.pcm) and Xilam's DERF (.adp). Each sample of either is a change from
-the one before, with no point to start again from, and after a seek
-FFmpeg starts that running sum from zero: ALP played 8 to 31 dB too
-quiet from the skip to the file's end, and DERF off centre by the value
-the sound had where it skipped (a click, and clipping on loud sound), on
-both engines. .tun, ALP under its first name, is offered already and does
-the same; a seek that decodes from the file's start would mend DERF but
-not ALP.
+sample (Ubuntu 26.04's played it whole). The .pcm (ALP) and .adp
+(DERF) samples were held back from this group's first pull request, as the
+sound after a skip in them was wrong (each sample is a change from the one
+before, and FFmpeg starts that running sum from zero after a seek); they
+came in with the fix, a seek that decodes them again from the file's start
+(docs/seeking.md, "Sound stored as changes from one sample to the next"),
+after which the sound after a skip matched FFmpeg's own decoding
+(`skip_sound.py`).
 
 Not taken: Maxis XA (.xa: after a seek back FFmpeg's xa.c keeps counting
 from where it was and ends the sound early; the app's list ended there);
