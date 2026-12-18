@@ -2735,7 +2735,10 @@ void MpvPlayer::lookForTsGrowth()
                 // Longer than mpv's: the file's, from now on (applyDuration()
                 // takes no shorter one of mpv's).
                 if (*length > self->m_duration + 0.001) {
-                    qInfo("mpv: the recording has grown: it lasts %.1f s", *length);
+                    if (before >= 0)
+                        qInfo("mpv: the recording has grown: it lasts %.1f s", *length);
+                    else
+                        qInfo("mpv: the recording lasts %.1f s by its first and last times", *length);
                     self->m_lengthReadNow = std::max(self->m_lengthReadNow, *length);
                     self->applyDuration(*length);
                 }
