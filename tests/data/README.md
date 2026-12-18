@@ -308,6 +308,12 @@ ffmpeg -f lavfi -i "anullsrc=r=48000:cl=stereo:d=1" -c:a aptx_hd -f aptx_hd sile
 ffmpeg -f lavfi -i "anullsrc=r=44100:cl=stereo:d=1" -c:a sbc -b:a 328k -f sbc silence_1s_44k.sbc
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a sbc -b:a 128k -f sbc silence_1s_mono.sbc
 ffmpeg -f lavfi -i "anullsrc=r=16000:cl=mono:d=1" -c:a sbc -msbc 1 -f sbc silence_1s.msbc
+# SBC in joint stereo and in dual channel, 44.1 kHz, 1 s of silence each:
+# FFmpeg's encoder writes only stereo and mono, so BlueZ's sbcenc
+# (Ubuntu's sbc-tools 2.0) makes them from a .au file
+ffmpeg -f lavfi -i "anullsrc=r=44100:cl=stereo:d=1" -c:a pcm_s16be -f au silence_44k.au
+sbcenc -s 8 -B 16 -j -b 53 silence_44k.au > silence_1s_joint.sbc
+sbcenc -s 8 -B 16 -d -b 32 silence_44k.au > silence_1s_dual.sbc
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
@@ -478,6 +484,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | av1_64x36_2997_3s.obu | AV1 as OBUs, 64x36, 90 frames with 29.97 a second stated in its sequence header's timing info, 2.4 KB: 3.003 s, alone and joined after a film with none (tst_player av1ObusAreTimed) |
 | silence_1s.aptx, silence_1s.aptxhd | raw aptX and aptX HD (Bluetooth), 48 kHz stereo silence, 1 s, 48,000 and 72,000 bytes: joined 30 times over, they show 30 s soon after they open, timed by their size, and Right and Left go 5 s (tst_player bluetoothSoundIsTimed, bluetoothSoundShowsItsLength); the aptX one also grows as it plays (rawVideoGrowsWithItsFile) |
 | silence_1s_44k.sbc, silence_1s_mono.sbc, silence_1s.msbc | raw SBC (44.1 kHz stereo, 344 frames, 41 KB; 48 kHz mono, 375 frames, 16 KB) and mSBC (16 kHz, 133 frames, 7.6 KB), 1 s of silence each: joined 30 times over, they show their length (29.954, 30 and 29.925 s, as FFmpeg times their frames) soon after they open, and Right and Left go 5 s; also cut short, with junk, a broken CRC, and SBC and mSBC joined (tst_player bluetoothSoundIsTimed, bluetoothSoundShowsItsLength); the 44.1 kHz one also grows as it plays (rawVideoGrowsWithItsFile) |
+| silence_1s_joint.sbc, silence_1s_dual.sbc | raw SBC at 44.1 kHz in joint stereo (bitpool 53, 344 frames of 119 bytes, 41 KB) and dual channel (bitpool 32, 344 frames of 140 bytes, 48 KB), 1 s of silence each, made by BlueZ's sbcenc: joined 30 times over, and the two with plain stereo, they are timed as FFmpeg times their frames, so a frame-length rule that forgets either mode's extra bytes fails (tst_player bluetoothSoundIsTimed) |
 | silence_1s.thd, silence_1s.mlp | raw Dolby TrueHD and MLP, 48 kHz mono silence, 1 s, about 16 KB each: joined 10 times over into a 10 s song, its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawTrueHdSkipsPastWhatIsRead) |
 | mpeg4_160x90_10s.m4v | raw MPEG-4 Part 2 video, 160x90 at 10 pictures a second, 10 s, about 35 KB: its length is estimated, and a skip past what mpv has read goes as far as asked (tst_player rawMpeg4VideoSkipsPastWhatIsRead) |
 | raw_160x90.h264, flash_160x96.swf, tone_ra144_v1.ra | formats FFmpeg can't seek in: a seek ends playback (tst_window). tone_ra144_v1.ra is RealAudio 1.0, whose clock stands still; it plays to its end through the app's stream that can't seek (tst_player realAudio1PlaysToItsEnd) |

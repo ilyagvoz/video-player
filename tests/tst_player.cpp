@@ -10339,6 +10339,19 @@ private slots:
         QVERIFY(is(count("sbc", sbc), sbcSeconds));
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc").repeated(30)), 30));
         QVERIFY(is(count("sbc", picture("silence_1s.msbc").repeated(30)), 30 * 133 * 120 / 16000.0));
+        // Joint stereo, as phones send it, and dual channel (BlueZ's
+        // sbcenc; FFmpeg writes neither): 344 frames of 128 samples at
+        // 44.1 kHz too, but 119 bytes each (the joint flags' byte) and 140
+        // (each channel's own bits), where plain stereo at that bitpool
+        // would take 118 and 76. Counted by the plain rule, each came to
+        // its first frame alone, 0.003 s.
+        const QByteArray joint = picture("silence_1s_joint.sbc");
+        const QByteArray dual = picture("silence_1s_dual.sbc");
+        QCOMPARE(joint.size(), 344 * 119);
+        QCOMPARE(dual.size(), 344 * 140);
+        QVERIFY(is(count("sbc", joint.repeated(30)), sbcSeconds));
+        QVERIFY(is(count("sbc", dual.repeated(30)), sbcSeconds));
+        QVERIFY(is(count("sbc", joint + dual + picture("silence_1s_44k.sbc")), 3 * 344 * 128 / 44100.0));
         // Each frame at its own rate, SBC and mSBC joined.
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc") + picture("silence_1s.msbc")),
                      1 + 133 * 120 / 16000.0));
