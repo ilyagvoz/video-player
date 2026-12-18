@@ -26,7 +26,7 @@
   after installing, the new build stays installed in place of the old copy.
 
 .EXAMPLE
-  pwsh packaging/windows/smoke-test.ps1 -Installer dist/VideoPlayer-0.3.0-windows-x64-setup.exe -Media tests/data/clip_160x90.mp4,tests/data/tone.opus
+  pwsh packaging/windows/smoke-test.ps1 -Installer dist/VideoPlayer-0.4.0-windows-x64-setup.exe -Media tests/data/clip_160x90.mp4,tests/data/tone.opus
 #>
 param(
     [Parameter(Mandatory)] [string]$Installer,
