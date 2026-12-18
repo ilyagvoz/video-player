@@ -1655,9 +1655,11 @@ struct Scan
         names.reserve(qsizetype(files.size()));
         for (const auto &f : files)
             names.append(f.first);
+        // One pass over the folder's names, however many tracks it holds.
+        const QHash<QString, QString> songsByName = karaokeSongsByName(names);
         QSet<QString> songs;
         for (const QString &name : std::as_const(pictures)) {
-            const QString song = karaokeSongAmong(name, names);
+            const QString song = songsByName.value(karaokeStem(name));
             if (!song.isEmpty())
                 songs.insert(song);
         }
@@ -3043,26 +3045,36 @@ const QStringList &karaokeSongExtensions()
     return list;
 }
 
-QString karaokeSongAmong(const QString &picturesName, const QStringList &names)
+QHash<QString, QString> karaokeSongsByName(const QStringList &names)
 {
-    const QString stem = karaokeStem(picturesName);
-    if (stem.isEmpty())
-        return {};
-    QString song;
-    int best = -1;
+    QHash<QString, QString> songs;
+    QHash<QString, int> ranks;
     for (const QString &name : names) {
         const int rank = karaokeSongRank(name);
-        if (rank < 0 || (best >= 0 && rank > best) || karaokeStem(name) != stem)
+        if (rank < 0)
             continue;
+        const QString stem = karaokeStem(name);
+        if (stem.isEmpty())
+            continue;
+        auto best = ranks.find(stem);
         // The same choice whatever the listing's order: by type name, then
         // by the name's text ("Song.MP3" before "Song.mp3", two files on a
         // drive that tells case apart).
-        if (best < 0 || rank < best || name < song) {
-            song = name;
-            best = rank;
+        if (best == ranks.end()) {
+            ranks.insert(stem, rank);
+            songs.insert(stem, name);
+        } else if (rank < *best || (rank == *best && name < songs.value(stem))) {
+            *best = rank;
+            songs.insert(stem, name);
         }
     }
-    return song;
+    return songs;
+}
+
+QString karaokeSongAmong(const QString &picturesName, const QStringList &names)
+{
+    const QString stem = karaokeStem(picturesName);
+    return stem.isEmpty() ? QString() : karaokeSongsByName(names).value(stem);
 }
 
 QString karaokeSongBeside(const QString &picturesPath)
@@ -3078,19 +3090,22 @@ QString karaokeSongBeside(const QString &picturesPath)
     const QString folder = picturesPath.left(slash + 1);
     const QString name = picturesPath.mid(slash + 1);
     const QString stem = name.left(name.lastIndexOf(QLatin1Char('.')));
-    // The usual names first, one look each: "Track 01.mp3" beside "Track
-    // 01.cdg", or ".MP3" beside ".CDG". A whole karaoke folder holds
-    // thousands of files, and on a network drive its listing takes long.
-    const bool upper = name.endsWith(QLatin1String(".CDG"));
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    // One look per type name, in karaokeSongAmong()'s order: these drives
+    // find "TRACK 01.Mp3" by "Track 01.mp3" (fileKey()), and hold one of
+    // the two, so the first found is the one the folder's list leaves out.
+    // A whole karaoke folder holds thousands of files, and on a network
+    // drive its listing takes long.
     for (const QString &ext : karaokeSongExtensions()) {
-        for (const QString &type : {upper ? ext.toUpper() : ext, upper ? ext : ext.toUpper()}) {
-            const QString path = folder + stem + QLatin1Char('.') + type;
-            if (QFileInfo(path).isFile())
-                return path;
-        }
+        const QString path = folder + stem + QLatin1Char('.') + ext;
+        if (QFileInfo(path).isFile())
+            return path;
     }
-    // Another spelling of the name or type ("track 01.Mp3"): the listing
-    // tells.
+#endif
+    // A drive that tells case apart can hold "track 01.mp3" beside "Track
+    // 01.wav": the listing tells which karaokeSongAmong() chooses, as the
+    // folder's list does. (On the drives above, a name in another Unicode
+    // form, which no look found.)
     QStringList names;
     QDirIterator it(folder, QDir::Files);
     while (it.hasNext())

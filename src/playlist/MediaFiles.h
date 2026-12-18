@@ -2,6 +2,7 @@
 
 #include "LeftOut.h"
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 
@@ -45,11 +46,16 @@ const QStringList &karaokeSongExtensions();
 /// karaokeSongExtensions() there. Empty if none. Looks at no disk.
 QString karaokeSongAmong(const QString &picturesName, const QStringList &names);
 
+/// The same for every name at once: of `names` (file names in one folder),
+/// each song karaokeSongAmong() would choose, by its name without the type
+/// name, case and Unicode form aside. One pass over `names`.
+QHash<QString, QString> karaokeSongsByName(const QStringList &names);
+
 /// The song beside the pictures at `picturesPath` (a .cdg), as
 /// karaokeSongAmong() chooses it, spelled in the pictures' folder as
-/// `picturesPath` writes it. Empty if there is none. Looks at the disk (one
-/// look per type name, then the folder's listing if none was there): never
-/// on the window's thread.
+/// `picturesPath` writes it. Empty if there is none. Looks at the disk (on
+/// Windows and macOS one look per type name, then the folder's listing if
+/// none was there; elsewhere the listing): never on the window's thread.
 QString karaokeSongBeside(const QString &picturesPath);
 
 /// The videos in the folder of the video `file`, itself included, in natural

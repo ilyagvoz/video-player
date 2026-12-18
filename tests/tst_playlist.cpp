@@ -4246,6 +4246,20 @@ private slots:
         picked.removeOne("Track 02.CDG");
         picked.prepend("Track 02.CDG");
         QCOMPARE(relative(disc, media::expandPaths({disc + "/Track 02.CDG", disc})), picked);
+        QCOMPARE(media::karaokeSongsByName({"Track 10.cdg", "Track 10.wav", "track 10.mp3", "Track 11.ogg"}),
+                 (QHash<QString, QString>{{QStringLiteral("track 10"), QStringLiteral("track 10.mp3")},
+                                          {QStringLiteral("track 11"), QStringLiteral("Track 11.ogg")}}));
+
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+        // On a drive that tells case apart, the MP3 in another case beats
+        // the WAV spelled as the pictures are: the pictures play with the
+        // song the folder's list leaves out, and the WAV is listed.
+        const QString cased = tmp.path() + "/Cased";
+        for (const char *name : {"Track 09.cdg", "track 09.mp3", "Track 09.wav"})
+            touch(cased, QLatin1String(name));
+        QCOMPARE(relative(cased, media::expandPaths({cased})), QStringList({"Track 09.cdg", "Track 09.wav"}));
+        QCOMPARE(relative(cased, {media::karaokeSongBeside(cased + "/Track 09.cdg")}), QStringList{"track 09.mp3"});
+#endif
     }
 
     // A Blu-ray 3D disc copied to a drive: each 3D film is there twice, as
