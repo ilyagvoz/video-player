@@ -64,6 +64,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
        -c:v libx264 -preset veryslow -crf 51 -g 100 -keyint_min 100 \
        -sc_threshold 0 -pix_fmt yuv420p -an -f mpegts seek_gop10s.ts
 
+# 12 s MPEG-TS, HEVC 160x90, 25 fps, x265's open GOPs: an IDR picture, then
+# a CRA picture every 2 s, with RASL pictures before each (tst_player: an
+# exact seek between two shows the film, not grey blocks; tst_ts_joins: the
+# gap between its random-access pictures is found)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=12" \
+       -c:v libx265 -preset medium -crf 32 \
+       -x265-params "keyint=50:min-keyint=50:scenecut=0" -pix_fmt yuv420p \
+       -an -f mpegts -fflags +bitexact seek_hevc_opengop2s.ts
+
 # 12 s MPEG-TS as a TV recording: H.264 160x90, 25 fps, B-frames, a
 # keyframe every second, and MP2 mono sound (tst_player: a recording that
 # grew and stopped, skipped to its end; and one that plays on as it grows)
@@ -391,6 +400,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |

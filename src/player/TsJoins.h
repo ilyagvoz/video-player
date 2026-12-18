@@ -194,6 +194,38 @@ constexpr qint64 kLengthLookBytes = 512 * 1024;
 std::optional<double> lengthOfFile(const QString &path, qint64 *start = nullptr,
                                    const std::function<bool()> &goOn = {});
 
+/// HEVC video in MPEG-TS (DVB-T2 broadcasts, TV recorders, x265's own TS
+/// output): FFmpeg's TS reader has no list of where its keyframes are, so a
+/// seek lands on whatever picture is there, and FFmpeg 6.1's HEVC decoder
+/// (Ubuntu 24.04's) shows the pictures it can't make from the ones before
+/// as grey blocks, up to the next random-access picture (FFmpeg 8 shows
+/// none of them, and the seek lands late). An exact seek is started from
+/// further back than the longest gap between two random-access pictures,
+/// so it passes one before its target (MpvPlayer::lookForKeyframeGap()).
+/// keyframeGap() looks for this many of them from the file's start ...
+constexpr int kKeyframesLooked = 5;
+/// ... in this many bytes from its start at most (4 gaps of 10 s, x265's
+/// own default, at 10 Mbit/s).
+constexpr qint64 kKeyframeLookBytes = 64LL * 1024 * 1024;
+
+/// The longest time between two random-access pictures (IDR, CRA or BLA:
+/// where a decoder can start) of the HEVC video in the TS file `file`
+/// (open, any position), in seconds: among the first kKeyframesLooked of
+/// them in the file's first kKeyframeLookBytes, of the first HEVC stream
+/// (stream type 0x24) of the first programme its programme tables list.
+/// Each PES packet of the stream is taken as one picture (as TS video
+/// carries them), known by its first slice. A gap where the time goes
+/// back, or on by more than a minute (a join, a damaged time), counts for
+/// nothing. None if the file holds no HEVC video by its tables in its first
+/// 256 KB, fewer than two such pictures are found, or `goOn` said no before
+/// two were (asked before each read). Leaves the position where it was.
+std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &goOn = {});
+
+/// keyframeGap() on the file at `path`; none if it can't be read or is
+/// only in the cloud (CloudFiles.h: a read would wait for all of it). Call
+/// it off the window's thread.
+std::optional<double> keyframeGapOfFile(const QString &path, const std::function<bool()> &goOn = {});
+
 /// Registers the "vpts" protocol on this mpv core (call once). False if
 /// libmpv refused.
 bool registerProtocol(mpv_handle *mpv);
