@@ -16,6 +16,13 @@ minutes, so CI never runs it. These cases run its pin reading alone
    $OwnUrl, $OwnSha256) is all empty or all set (a file name of the script's
    kind, an https address, 64 hex digits), and reads with the same patterns
    that scripts/wine/build-and-test.sh uses.
+4. What --print-pins runs uses nothing that bash 3.2 lacks (associative
+   arrays, mapfile, ${x,,}, namerefs, |&, ;;&, &>>): this test is in the
+   Mac's test list, and the Mac's bash is 3.2, so there case 1 fails on any
+   of them ("declare: -A: invalid option"). Linux's bash has them all, so
+   case 1 alone passes here.
+5. --print-pins runs with only the tools a stock Mac has on the PATH (no
+   nproc, sha256sum, timeout or other GNU tools), and prints the same.
 
 Usage: windows_engine_pins_test.py            (exit 0 when every case holds)
 """
@@ -93,6 +100,44 @@ if any(own.values()):
     check(re.fullmatch(r"[0-9a-f]{64}", own["OwnSha256"]) is not None, "$OwnSha256 is a SHA-256")
 else:
     check(True, "the own engine isn't published yet: its three pin lines are empty together")
+
+# 4. bash 3.2: the script up to where --print-pins exits, comments left out.
+text = open(SCRIPT).read()
+end = text.find("if [[ $PRINT_PINS == 1 ]]")
+check(end > 0, "the script has its --print-pins exit")
+code = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in text[:end].splitlines())
+BASH4 = [
+    (r"\b(declare|local|typeset)\s+-[a-zA-Z]*A", "associative array (declare -A)"),
+    (r"\b(mapfile|readarray)\b", "mapfile"),
+    (r"\$\{[^}]*(,,?|\^\^?)\}", "case change (${x,,})"),
+    (r"\b(declare|local|typeset)\s+-[a-zA-Z]*n\b", "nameref (declare -n)"),
+    (r"\|&", "|&"),
+    (r";;&", ";;&"),
+    (r"&>>", "&>>"),
+]
+for pattern, what in BASH4:
+    m = re.search(pattern, code)
+    check(m is None, f"what --print-pins runs has no {what}: the Mac's bash 3.2 lacks it",
+          m and f"line {code[:m.start()].count(chr(10)) + 1}: {m.group(0)}")
+
+# 5. Only tools a stock Mac has: --print-pins with nothing else on the PATH.
+# Linux has GNU tools that macOS lacks (nproc, sha256sum, timeout, ...), so
+# case 1 can pass here and fail on the Mac.
+MAC_TOOLS = ("awk basename cat chmod cmp cp cut date diff dirname echo env expr false find grep head ln ls "
+             "mkdir mktemp mv od printf pwd readlink rm sed seq shasum sleep sort stat tail tar tee test touch "
+             "tr true uname uniq wc which xargs").split()
+with tempfile.TemporaryDirectory() as tmp:
+    for tool in MAC_TOOLS:
+        found = shutil.which(tool)
+        if found:
+            os.symlink(found, os.path.join(tmp, tool))
+    os.symlink(BASH, os.path.join(tmp, "bash"))
+    r = subprocess.run([BASH, SCRIPT, "--print-pins"], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, PATH=tmp))
+    v5 = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+    check(r.returncode == 0 and "not found" not in r.stderr and v5 == v,
+          "--print-pins needs only tools a stock Mac has, and prints the same",
+          f"exit {r.returncode}: {r.stderr.strip()}")
 
 print("PASS" if not FAILURES else f"FAILED: {len(FAILURES)}")
 sys.exit(1 if FAILURES else 0)
