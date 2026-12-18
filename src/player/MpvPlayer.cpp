@@ -2342,7 +2342,15 @@ void MpvPlayer::endSeek(bool landed)
     // late (no more retries above) is where mpv says.
     // So too in a reach (startReach()): mpv is held paused there, whatever
     // the pause the window goes by (endReach()).
-    m_seekHeld = landed && m_seekExact && !m_seekPending && (m_paused || m_reach.active)
+    // Paused is the pause asked last (isPauseAsked()), not mpv's report of
+    // it: mpv sends a change of its state only once every other report is
+    // read (mpv_wait_event() in its client.c), so on a busy computer a pause
+    // asked right before the seek is said after its landing, though mpv had
+    // paused before it ran the seek, and the place was mpv's short reading,
+    // the next jump counted from there (tst_player
+    // aPauseJustBeforeASongJumpHoldsItsTarget). A play asked before the
+    // seek: mpv plays from it, and its time is where playback is.
+    m_seekHeld = landed && m_seekExact && !m_seekPending && (isPauseAsked() || m_reach.active)
                  && m_position - m_seekTarget <= kLateSeek && m_seekTarget - m_position <= kHeldShortfall
                  && !showsMovingPicture();
     if (m_seekHeld && m_position != m_seekTarget)
