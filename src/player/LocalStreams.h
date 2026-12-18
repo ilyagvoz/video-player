@@ -246,8 +246,18 @@ bool isRawMotionJpeg(const QString &path);
 ///     is, which FFmpeg can't find at all, its "mulaw", read at 8 kHz,
 ///     one channel (Route::lavfOptions). Any bytes play so: a folder lists
 ///     such a file only where ".snd" starts it (media::headProvesMedia()),
-///     so only one picked by hand, or opened with the app, is read so.
-/// Reads the file's first 4 bytes, and only for those three names.
+///     so only one picked by hand, or opened with the app, is read so;
+///   - .sbc and .msbc, starting with a whole SBC or mSBC frame (9C, or
+///     AD 00 00) and the next frame's header, or the file's end: Bluetooth
+///     sound as captured, FFmpeg's "sbc". FFmpeg finds that reader by the
+///     name alone, which mpv doesn't give it, so mpv took a guess at the
+///     bytes: SBC of 4 subbands and 4 blocks at a bitpool of 20 (BlueZ's
+///     sbcenc -s 4 -B 4 -b 20) is 18-byte frames, as AMR-NB's of its mode
+///     3, and each frame's 9C reads as that mode's header. mpv then played
+///     it as AMR-NB, 30 s as 20 minutes of noise (mpv 0.37 and 0.41 on
+///     Linux, and the Windows build's engine, 18 December 2026).
+/// Reads the file's first 4 bytes (SBC: up to 1,100), and only for those
+/// names.
 QString weaklyFoundFormat(const QString &path);
 
 /// Whether `path` is named as raw Dirac video (.drc: Dirac or SMPTE VC-2

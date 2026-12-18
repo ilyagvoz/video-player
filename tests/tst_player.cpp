@@ -2444,9 +2444,14 @@ private slots:
     {
         constexpr int kLookMs = 2000;
         MpvPlayer::setFileLookDelayForTests(kLookMs);
+        // The seek goes at once, as if it had waited for the look as long as
+        // it may (hevcTsSeekBeforeTheKeyframeLookShowsTheFilm), with no
+        // offset: so its retry and the look overlap.
+        mpvtesthooks::setKeyframeLookWaitLimit(0);
         const auto undo = qScopeGuard([] {
             MpvPlayer::setFileLookDelayForTests(0);
             mpvtesthooks::readNextTsLandingEarly(0);
+            mpvtesthooks::setKeyframeLookWaitLimit(-1);
         });
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -2484,6 +2489,101 @@ private slots:
         QVERIFY2(std::abs(at - target) < 0.05, qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
         // The look's, not the 0 the file opened with.
         QCOMPARE(offset(), 3.0);
+    }
+
+    // An exact seek in an HEVC TS file asked before the look at its
+    // keyframes has answered: the way back after Undo of a cleared list, or
+    // a move back, seeks as the file opens; a slow drive keeps the look
+    // longer. Made with no offset, FFmpeg 8 (the Windows and Mac builds')
+    // decoded nothing in the file's last stretch after its last
+    // random-access picture (here from about 9.5 s): mpv had no picture and
+    // no time, and closed the file (in the app, a film with sound lost its
+    // picture and played on as sound alone). FFmpeg 6.1 (Linux) showed grey
+    // blocks. The seek waits for the look (MpvPlayer::seekTo(),
+    // kKeyframeLookWaitMs) and shows the film; a look slower than that wait
+    // has the seek start kUnknownGapOffset (12 s) back until it answers.
+    // Asked as the file opens (as Undo does), before mpv has said what the
+    // file holds and the look has started, it waits for both.
+    void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm_data()
+    {
+        QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("playing");
+        QTest::addColumn<int>("waitLimitMs");   // < 0: the app's
+        QTest::addColumn<bool>("asItOpens");
+        QTest::newRow("paused") << 9.9 << false << -1 << false;
+        QTest::newRow("playing") << 9.9 << true << -1 << false;
+        QTest::newRow("look slower than the wait") << 11.2 << false << 200 << false;
+        QTest::newRow("as the file opens") << 9.9 << false << -1 << true;
+    }
+
+    void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm()
+    {
+        QFETCH(double, target);
+        QFETCH(bool, playing);
+        QFETCH(int, waitLimitMs);
+        QFETCH(bool, asItOpens);
+        constexpr int kLookMs = 1000;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        mpvtesthooks::setKeyframeLookWaitLimit(waitLimitMs);
+        const auto undo = qScopeGuard([] {
+            MpvPlayer::setFileLookDelayForTests(0);
+            mpvtesthooks::setKeyframeLookWaitLimit(-1);
+        });
+        const QString path = media("seek_hevc_opengop2s.ts");
+        const std::vector<Picture> film = picturesFromTheStart(path, {target});
+        QCOMPARE(film.size(), size_t(1));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
+        double offsetAtSeek = -1;
+        if (asItOpens) {
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] {
+                offsetAtSeek = offset();
+                player.seekTo(target, true);
+            });
+        }
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        if (asItOpens) {
+            QCOMPARE(offsetAtSeek, 0.0);
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+            QCOMPARE(offset(), 0.0);
+            QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes has answered already: no test");
+            if (playing)
+                player.play();
+            player.seekTo(target, true);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
+        const QVariant at = player.getMpvProperty(QStringLiteral("time-pos"));
+        qInfo("to %.1f s: at %s, offset %.1f s, %s", target, qPrintable(at.toString()), offset(),
+              ended.isEmpty() ? "the file open" : "the file ended");
+        QVERIFY2(ended.isEmpty() && !player.isIdle(), "the seek ended the file");
+        QVERIFY2(at.isValid(), "mpv has no time: no picture");
+        // Playing, mpv's time may have moved on a little since it landed.
+        QVERIFY2(at.toDouble() >= target - 0.05 && at.toDouble() < target + (playing ? 0.5 : 0.05),
+                 qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at.toDouble())));
+        if (!playing) {
+            const Picture shown = shownPicture(player.handle());
+            const double off = pictureDifference(shown, film[0]);
+            QVERIFY2(off >= 0 && off < 2.0, qPrintable(QStringLiteral("the picture is %1 from the film's (%2 % grey)")
+                                                           .arg(off)
+                                                           .arg(100 * greyShare(shown))));
+        }
+        if (waitLimitMs > 0) {
+            // It went before the look answered, from 12 s back; the look's
+            // own offset takes its place once it answers.
+            QCOMPARE(offset(), 12.0);
+            QVERIFY2(disklooks::waitForAll(kTimeoutMs), "the look never ended");
+            QTRY_COMPARE_WITH_TIMEOUT(offset(), 3.0, kTimeoutMs);
+        } else {
+            QCOMPARE(offset(), 3.0);
+        }
     }
 
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
@@ -9695,6 +9795,26 @@ private slots:
         QCOMPARE(localstreams::routeFor(au).lavfOptions, QByteArray());
         QCOMPARE(localstreams::weaklyFoundFormat(write("i.ulw", "\xff\xf0\xe8")), QString());   // too short
         QCOMPARE(localstreams::weaklyFoundFormat(write("j.au", "\xff\xf0\xe8\xf0")), QString());   // another name
+        // SBC and mSBC: a whole frame, then the next one's header or the
+        // file's end (sbcFourSubbands(): 18-byte frames; mSBC's are 57).
+        const QByteArray sbc = sbcFourSubbands(4);
+        const QByteArray msbc = QByteArray("\xAD\x00\x00", 3) + QByteArray(54, '\0');
+        QCOMPARE(localstreams::weaklyFoundFormat(write("h.sbc", sbc.left(21))), QStringLiteral("sbc"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("i.SBC", sbc.left(18))), QStringLiteral("sbc"));   // one frame
+        QCOMPARE(localstreams::weaklyFoundFormat(write("j.msbc", msbc + msbc)), QStringLiteral("sbc"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("k.sbc", msbc + sbc)), QStringLiteral("sbc"));
+        QCOMPARE(localstreams::routeFor(write("l.sbc", sbc)).lavfFormat, QStringLiteral("sbc"));
+        QCOMPARE(localstreams::weaklyFoundFormat(write("m.sbc", sbc.left(17))), QString());   // cut short
+        QCOMPARE(localstreams::weaklyFoundFormat(write("n.sbc", sbc.left(18) + "junk")), QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("o.sbc", sbc.left(19))), QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("p.sbc", QByteArray("\x9c\x48\x00", 3) + sbc)),
+                 QString());   // a bitpool of 0
+        QCOMPARE(localstreams::weaklyFoundFormat(write("q.sbc", "<?xml version=\"1.0\"?>\n<Definitions>")), QString());
+        // AMR stays FFmpeg's guess: under its own name, whatever its bytes,
+        // and named .sbc but starting as AMR does.
+        QCOMPARE(localstreams::weaklyFoundFormat(write("r.amr", sbc)), QString());
+        QCOMPARE(localstreams::routeFor(write("s.amr", sbc)).lavfFormat, QString());
+        QCOMPARE(localstreams::weaklyFoundFormat(write("t.sbc", QByteArray("#!AMR\n") + sbc)), QString());
     }
 
     // Raw Dirac (.drc: Dirac or SMPTE VC-2 pictures with no container, as
@@ -9812,6 +9932,13 @@ private slots:
     {
         QFile f(media(name));
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    // `frames` of raw SBC as BlueZ's sbcenc -s 4 -B 4 -b 20 writes silence
+    // at 32 kHz in stereo (sbc-tools 2.0): every frame the same, 18 bytes,
+    // 4 blocks of 4 subbands, 2,000 to a second.
+    static QByteArray sbcFourSubbands(int frames)
+    {
+        return QByteArray::fromHex("9c4814c4000000006d5b56d5b56d5b56d5b5").repeated(frames);
     }
     static bool writeFile(const QString &path, const QByteArray &bytes)
     {
@@ -10572,6 +10699,11 @@ private slots:
         QVERIFY(!sbc.isEmpty());
         const double sbcSeconds = 30 * 344 * 128 / 44100.0;
         QVERIFY(is(count("sbc", sbc), sbcSeconds));
+        // 30 s of SBC of 4 subbands (60,000 frames of 0.5 ms): all of 30 s,
+        // the length shown as 0:30, not 0:29.
+        const std::optional<double> fourSubbands = count("sbc", sbcFourSubbands(60000));
+        QVERIFY(fourSubbands);
+        QCOMPARE(qint64(*fourSubbands), qint64(30));
         QVERIFY(is(count("sbc", picture("silence_1s_mono.sbc").repeated(30)), 30));
         QVERIFY(is(count("sbc", picture("silence_1s.msbc").repeated(30)), 30 * 133 * 120 / 16000.0));
         // Joint stereo, as phones send it, and dual channel (BlueZ's
@@ -10615,29 +10747,39 @@ private slots:
     // length soon after they open, and Right and Left move 5 s and land
     // there. FFmpeg states no length for them, and mpv's was how far it had
     // read; estimated from its bitrate, 30 s of aptX showed 0:19, and of SBC
-    // 0:02, then 0:09 (the app on Ubuntu, 18 December 2026).
+    // 0:02, then 0:09 (the app on Ubuntu, 18 December 2026). SBC of 4
+    // subbands (BlueZ's sbcenc -s 4 -B 4 -b 20) was read as AMR-NB, 30 s as
+    // 20 minutes of noise: mpv's guess at its bytes, as FFmpeg finds SBC by
+    // its name alone (LocalStreams.h, weaklyFoundFormat()).
     void bluetoothSoundShowsItsLength_data()
     {
-        QTest::addColumn<QString>("piece");
+        QTest::addColumn<QByteArray>("second");   // 1 s of it, joined 30 times
         QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("format");
         QTest::addColumn<double>("seconds");
-        QTest::newRow("aptX") << QStringLiteral("silence_1s.aptx") << QStringLiteral("song.aptx") << 30.0;
-        QTest::newRow("aptX HD") << QStringLiteral("silence_1s.aptxhd") << QStringLiteral("song.aptxhd") << 30.0;
-        QTest::newRow("SBC, 44.1 kHz") << QStringLiteral("silence_1s_44k.sbc") << QStringLiteral("song.sbc")
-                                       << 30 * 344 * 128 / 44100.0;
-        QTest::newRow("mSBC") << QStringLiteral("silence_1s.msbc") << QStringLiteral("call.msbc")
+        QTest::newRow("aptX") << picture("silence_1s.aptx") << QStringLiteral("song.aptx") << QStringLiteral("aptx")
+                              << 30.0;
+        QTest::newRow("aptX HD") << picture("silence_1s.aptxhd") << QStringLiteral("song.aptxhd")
+                                 << QStringLiteral("aptx_hd") << 30.0;
+        QTest::newRow("SBC, 44.1 kHz") << picture("silence_1s_44k.sbc") << QStringLiteral("song.sbc")
+                                       << QStringLiteral("sbc") << 30 * 344 * 128 / 44100.0;
+        QTest::newRow("SBC, 4 subbands") << sbcFourSubbands(2000) << QStringLiteral("headset.sbc")
+                                         << QStringLiteral("sbc") << 30.0;
+        QTest::newRow("mSBC") << picture("silence_1s.msbc") << QStringLiteral("call.msbc") << QStringLiteral("sbc")
                               << 30 * 133 * 120 / 16000.0;
     }
 
     void bluetoothSoundShowsItsLength()
     {
-        QFETCH(QString, piece);
+        QFETCH(QByteArray, second);
         QFETCH(QString, name);
+        QFETCH(QString, format);
         QFETCH(double, seconds);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(name);
-        QVERIFY(writeFile(path, picture(qPrintable(piece)).repeated(30)));
+        QVERIFY(!second.isEmpty());
+        QVERIFY(writeFile(path, second.repeated(30)));
 
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -10648,6 +10790,7 @@ private slots:
         opened.start();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("file-format")).toString(), format);
         // Soon: a count of 1 MB takes milliseconds.
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - seconds) < 0.001,
                                   qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);

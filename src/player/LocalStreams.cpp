@@ -74,7 +74,7 @@ QByteArray g_dictationHoldBack;
 QByteArray g_tiVoHold;
 QByteArray g_tiVoHoldBack;
 
-enum class WeakSuffix { None, Avr, Vdr, Ulw };
+enum class WeakSuffix { None, Avr, Vdr, Ulw, Sbc };
 
 // The names of weaklyFoundFormat()'s files.
 WeakSuffix weakSuffix(const QString &path)
@@ -86,6 +86,8 @@ WeakSuffix weakSuffix(const QString &path)
         return WeakSuffix::Vdr;
     if (suffix == QLatin1String("ulw"))
         return WeakSuffix::Ulw;
+    if (suffix == QLatin1String("sbc") || suffix == QLatin1String("msbc"))
+        return WeakSuffix::Sbc;
     return WeakSuffix::None;
 }
 
@@ -716,6 +718,44 @@ bool isSoundOnlyRoq(const QString &path)
     return sound > 0;
 }
 
+namespace {
+
+// The length of the SBC or mSBC frame whose header starts `h` (3 bytes), as
+// FFmpeg's parser reads it (libavcodec/sbc_parser.c; the same count as
+// medialength::countBluetoothSound()), or 0 where no frame starts.
+int sbcFrameLength(const uchar *h)
+{
+    if (h[0] == 0xAD && h[1] == 0 && h[2] == 0)
+        return 57;   // mSBC
+    if (h[0] != 0x9C || h[2] == 0)
+        return 0;    // no SBC sync byte, or a bitpool of 0
+    const int blocks = (((h[1] >> 4) & 3) + 1) * 4;
+    const int mode = (h[1] >> 2) & 3;   // mono, dual channel, stereo, joint stereo
+    const int subbands = ((h[1] & 1) + 1) * 4;
+    const int channels = mode == 0 ? 1 : 2;
+    return 4 + subbands * channels / 2 + (((mode == 1) + 1) * blocks * h[2] + (mode == 3) * subbands + 7) / 8;
+}
+
+// Whether `file`, from its start, holds a whole SBC or mSBC frame followed
+// by another frame's header, or by the file's end.
+bool startsWithSbcFrames(QFile &file)
+{
+    // The longest SBC frame: 16 blocks, 8 subbands, two channels coded
+    // apart (dual channel), a bitpool of 255: 1,032 bytes.
+    const QByteArray head = file.read(1100);
+    const auto *bytes = reinterpret_cast<const uchar *>(head.constData());
+    if (head.size() < 3)
+        return false;
+    const int first = sbcFrameLength(bytes);
+    if (first == 0 || head.size() < first)
+        return false;
+    if (head.size() == first)
+        return true;   // a file of one frame
+    return head.size() >= first + 3 && sbcFrameLength(bytes + first) != 0;
+}
+
+} // namespace
+
 QString weaklyFoundFormat(const QString &path)
 {
     const WeakSuffix kind = weakSuffix(path);
@@ -724,6 +764,8 @@ QString weaklyFoundFormat(const QString &path)
     QFile file;
     if (!openToRead(file, path))
         return {};
+    if (kind == WeakSuffix::Sbc)
+        return startsWithSbcFrames(file) ? QStringLiteral("sbc") : QString();
     const QByteArray head = file.read(4);
     if (head.size() < 4)
         return {};
