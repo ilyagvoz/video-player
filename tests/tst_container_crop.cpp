@@ -257,7 +257,7 @@ private slots:
 
     void mayHaveCropByName()
     {
-        for (const char *name : {"a.mp4", "a.MOV", "a.m4v", "a.qt", "a.3gp", "a.mkv", "a.webm", "a.mk3d"})
+        for (const char *name : {"a.mp4", "a.MOV", "a.m4v", "a.qt", "a.3gp", "a.mkv", "a.webm", "a.mk3d", "a.webmv"})
             QVERIFY2(mayHaveCrop(QLatin1String(name)), name);
         for (const char *name : {"a.avi", "a.ts", "a.mp3", "a.m4a", "a.flac", "a", "mp4"})
             QVERIFY2(!mayHaveCrop(QLatin1String(name)), name);

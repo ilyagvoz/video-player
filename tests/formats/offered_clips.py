@@ -3978,9 +3978,18 @@ def _ogg_pages(data):
 # rate and Content-Type, comes after all their first pages; the skeleton's
 # empty last page follows every stream's headers. FFmpeg reads the skeleton
 # as a data stream (oggparseskeleton.c), which mpv leaves alone.
-def wrap_annodex(out, tmp):
+#
+# An Annodex file of its own (.anx: freedesktop.org's application/annodex)
+# carries a CMML stream too (cmml=True): its text track, as annodex.net's
+# CMML spec has it: a first page of "CMML\0\0\0\0", version 2.0, a granule
+# rate of 1000 a second and no shift, then its XML preamble and <head> as
+# two more headers, and a <clip> at its start. freedesktop.org's database
+# knows an Annodex file by that first packet within 512 bytes of the
+# skeleton's. FFmpeg has no reader of CMML: it lists the stream as of
+# no known kind, which mpv leaves alone.
+def wrap_annodex(out, tmp, cmml=False):
     """{tmp}: FFmpeg's Ogg (Vorbis, or Theora and Vorbis); {out}: that Ogg
-    with a skeleton, replacing it."""
+    with a skeleton (and with cmml, a CMML stream), replacing it."""
     with open(tmp, "rb") as f:
         pages = _ogg_pages(f.read())
     bos = [p for p in pages if p[1] & 2]
@@ -3988,7 +3997,20 @@ def wrap_annodex(out, tmp):
     skeleton = 0x0A0D0A0D
     fishead = (b"fishead\0" + struct.pack("<HHqqqq", 3, 0, 0, 1000, 0, 1000) + bytes(20))
     bones = []
+    text = []
+    if cmml:
+        serial = 0x434D4D4C
+        ident = b"CMML\0\0\0\0" + struct.pack("<HHqqB", 2, 0, 1000, 1, 0)
+        bos = [(serial, 2, 1, _ogg_page(2, 0, serial, 0, ident))] + bos
+        text = [_ogg_page(0, 0, serial, 1, b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'),
+                _ogg_page(0, 0, serial, 2, b"<head><title>Sample</title></head>"),
+                _ogg_page(0, 0, serial, 3, b'<clip id="start" start="npt:0"><desc>Sample</desc></clip>'),
+                _ogg_page(4, 0, serial, 4, b"")]
+        bones.append(b"fisbone\0" + struct.pack("<IIIqqqIB3x", 44, serial, 3, 1000, 1, 0, 0, 0)
+                     + b"Content-Type: text/x-cmml\r\n")
     for serial, _, _, page in bos:
+        if page[27 + page[26]:].startswith(b"CMML"):
+            continue
         packet = page[27 + page[26]:]
         if packet[1:7] == b"vorbis":
             rate, kind, headers, preroll, shift = struct.unpack_from("<I", packet, 12)[0], b"audio/vorbis", 3, 2, 0
@@ -4009,7 +4031,7 @@ def wrap_annodex(out, tmp):
         seen[serial] = seen.get(serial, 1) + ended
     body = _ogg_page(2, 0, skeleton, 0, fishead) + b"".join(p[3] for p in bos)
     body += b"".join(_ogg_page(0, 0, skeleton, 1 + i, bone) for i, bone in enumerate(bones))
-    body += b"".join(p[3] for p in rest[:last_header])
+    body += b"".join(p[3] for p in rest[:last_header]) + b"".join(text)
     body += _ogg_page(4, 0, skeleton, 1 + len(bones), b"")
     body += b"".join(p[3] for p in rest[last_header:])
     with open(out, "wb") as f:
@@ -4199,6 +4221,50 @@ def wrap_dtswav(out, tmp):
     with open(out, "wb") as f:
         f.write(b"RIFF" + struct.pack("<I", 36 + len(body)) + b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt
                 + b"data" + struct.pack("<I", len(body)) + bytes(body))
+# ---- the twentieth group (18 December 2026) ------------------------------------
+# SigmaTel's Motion Video (.smv: cheap MP3 and video players' films, as
+# their makers' converters wrote them): a WAV of IMA ADPCM, then the
+# header "SMV002000" and 24-bit little-endian values (the picture's width
+# and height, the header's length in such values, 1, the size of each
+# picture's block, frames a second, the frames in all, 1, 0, frames to a
+# picture, four of 0x010101), then the pictures: JPEGs, each a few frames
+# one under another, each block its 24-bit size, the JPEG and zeros up to
+# the block's size, as FFmpeg's wavdec.c reads them (multimedia.cx's SMV
+# page has the layout).
+def _split_jpegs(data):
+    out, at = [], 0
+    while True:
+        start = data.find(b"\xff\xd8", at)
+        if start < 0:
+            return out
+        end = data.find(b"\xff\xd9", start)
+        while end >= 0 and data[end + 2:end + 4] not in (b"\xff\xd8", b""):
+            end = data.find(b"\xff\xd9", end + 2)
+        if end < 0:
+            raise ValueError("a JPEG with no end")
+        out.append(data[start:end + 2])
+        at = end + 2
+
+
+def wrap_smv(out, tmp, width=128, height=96, rate=15, per=5):
+    """{tmp}: FFmpeg's JPEGs, `per` frames one under another (tile=1x5); {out}: FFmpeg's IMA ADPCM WAV,
+    replaced by the .smv."""
+    with open(tmp, "rb") as f:
+        jpegs = _split_jpegs(f.read())
+    with open(out, "rb") as f:
+        wav = f.read()
+    if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE" or not jpegs:
+        raise ValueError("FFmpeg wrote no WAV or no JPEG")
+    block = (max(len(j) for j in jpegs) + 3 + 511) // 512 * 512
+
+    def u24(n):
+        return struct.pack("<I", n)[:3]
+
+    head = (b"SMV002000" + u24(width) + u24(height) + u24(16) + u24(1) + u24(block) + u24(rate)
+            + u24(len(jpegs) * per) + u24(1) + u24(0) + u24(per) + u24(0x010101) * 4)
+    body = b"".join((u24(len(j)) + j).ljust(block, b"\0") for j in jpegs)
+    with open(out, "wb") as f:
+        f.write(wav + head + body)
 
 
 def offered(g):
@@ -4611,6 +4677,33 @@ def offered(g):
              steps=[["ffmpeg"] + v(320, 240, rate=30) + ["-c:v", "mpeg1video", "-q:v", "6", "-an", "-f", "mpeg", "{tmp}"],
                     ["ffmpeg"] + a(44100) + ["-c:a", "adpcm_adx", "-f", "adx", "{out}"],
                     wrap_sfd]),
+        # Added 18 December 2026, the twentieth group: names MKVToolNix's
+        # mkvmerge takes formats the app plays by (mkvmerge --list-types:
+        # .evob, .webmv), freedesktop.org's name for an
+        # Annodex file (.anx), and a format of its own (.smv)
+        dict(name="off_evob", file="off_evob.evob", container="MPEG-2 program stream, named .evob (HD DVD's name)",
+             vc="MPEG-2", ac="DTS", size=(320, 180),
+             # Finer pictures and 384 kb/s of DTS: FFmpeg's program streams
+             # carry the pictures well ahead of the sound, and at 768 kb/s
+             # the first half of the file held 23 of the 25 pictures, which
+             # passed as played to the end.
+             args=v() + a() + ["-c:v", "mpeg2video", "-q:v", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "384k",
+                               "-f", "vob"]),
+        dict(name="off_webmv", file="off_webmv.webmv", container="WebM, named .webmv", vc="VP9", ac="Opus",
+             size=(320, 180),
+             args=v() + a() + ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "300k",
+                               "-g", "25", "-threads", "1", "-c:a", "libopus", "-b:a", "48k", "-f", "webm"]),
+        dict(name="off_smv", file="off_smv.smv", container="SigmaTel Motion Video (.smv: cheap players' films)",
+             vc="JPEG, 5 frames a picture, 15 a second", ac="IMA ADPCM, 22 kHz mono", size=(128, 96),
+             steps=[["ffmpeg"] + v(128, 96, rate=15) + ["-vf", "tile=1x5", "-c:v", "mjpeg", "-q:v", "5",
+                                                        "-pix_fmt", "yuvj420p", "-f", "mjpeg", "{tmp}"],
+                    ["ffmpeg"] + a(22050, "mono") + ["-c:a", "adpcm_ima_wav", "-f", "wav", "{out}"],
+                    wrap_smv]),
+        dict(name="off_anx", file="off_anx.anx", container="Annodex (.anx: Ogg with a Skeleton and a CMML stream)",
+             vc="Theora", ac="Vorbis", size=(320, 180),
+             steps=[["ffmpeg"] + v() + a() + ["-c:v", "libtheora", "-q:v", "5", "-c:a", "libvorbis", "-q:a", "2",
+                                             "-f", "ogg", "{tmp}"],
+                    lambda out, tmp: wrap_annodex(out, tmp, cmml=True)]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -5089,6 +5182,18 @@ def offered(g):
              ac="DTS, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "dca", "-strict", "-2", "-b:a", "1152k", "-f", "dts", "{tmp}"],
                     wrap_dtswav]),
+        # Added 18 December 2026, the twentieth group: Dolby, DTS and WebM
+        # sound under the names mkvmerge takes them by
+        dict(name="off_eb3", file="off_eb3.eb3", container="raw E-AC-3, named .eb3", ac="Dolby Digital Plus E-AC-3 5.1",
+             args=sound(layout="5.1") + ["-c:a", "eac3", "-b:a", "192k", "-f", "eac3"]),
+        dict(name="off_truehd", file="off_truehd.truehd", container="raw Dolby TrueHD, named .truehd", ac="TrueHD",
+             args=sound() + ["-c:a", "truehd", "-strict", "-2", "-f", "truehd"]),
+        dict(name="off_true_hd", file="off_true_hd.true-hd", container="raw Dolby TrueHD, named .true-hd",
+             ac="TrueHD", args=sound() + ["-c:a", "truehd", "-strict", "-2", "-f", "truehd"]),
+        dict(name="off_dts_hd", file="off_dts_hd.dts-hd", container="raw DTS, named .dts-hd", ac="DTS core",
+             args=sound() + ["-c:a", "dca", "-strict", "-2", "-b:a", "768k", "-f", "dts"]),
+        dict(name="off_webma", file="off_webma.webma", container="WebM audio, named .webma", ac="Opus",
+             args=sound() + ["-c:a", "libopus", "-b:a", "64k", "-f", "webm"]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

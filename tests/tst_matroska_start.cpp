@@ -534,7 +534,7 @@ private slots:
 
     void names()
     {
-        for (const char *name : {"a.mkv", "a.MKV", "b.webm", "c.mka", "d.mk3d", "e.weba"})
+        for (const char *name : {"a.mkv", "a.MKV", "b.webm", "c.mka", "d.mk3d", "e.weba", "f.webmv", "g.webma"})
             QVERIFY2(isMatroskaFileName(QLatin1String(name)), name);
         for (const char *name : {"a.mp4", "b.mkv.part", "mkv"})
             QVERIFY2(!isMatroskaFileName(QLatin1String(name)), name);

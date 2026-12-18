@@ -40,7 +40,7 @@ bool startsLate(QIODevice &file);
 bool startsLateFile(const QString &path);
 
 /// Whether a file of this name may be Matroska or WebM (.mkv .mk3d .mka
-/// .webm .weba).
+/// .webm .weba, and mkvmerge's .webmv .webma).
 bool isMatroskaFileName(const QString &path);
 
 } // namespace mkvstart

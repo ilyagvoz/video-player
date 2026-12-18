@@ -586,9 +586,20 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   went about 1.4 s). They aren't counted: their length is estimated from
   the rate mpv reads them at, as above (about 17.5 s of 24 s, then
   growing as playback passes it), and seeks aren't cut to it
-  (`medialength::lengthIsHowFarRead`): aptX and aptX HD, SBC and mSBC,
-  AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA. Raw Dolby TrueHD and MLP (.thd, .truehd, .true-hd, .mlp) were
+  (`medialength::lengthIsHowFarRead`): AAC in LATM/LOAS, Sony's MSF and
+  Eurocom's MUSX, MTV, LVF, TechnoTrend's PVA. Raw aptX and aptX HD, SBC
+  and mSBC (Bluetooth captures: .aptx, .aptxhd, .sbc, .msbc) were among
+  them too, and the estimate fell short: 30 s of aptX showed 0:19 (aptX
+  HD 0:22), of SBC 0:05 and of mSBC 0:02, growing only as playback passed
+  it (mpv 0.37 with FFmpeg 6.1, 18 December 2026). They are timed as
+  FFmpeg times them now (`medialength::countBluetoothSound`): aptX by its
+  size alone (no header, no sync: 4-byte blocks, 6 in aptX HD, of 4
+  samples at 48 kHz, the reader's own rate), SBC by its frames, each as
+  long as its header says, up to the first byte where FFmpeg's parser
+  finds no frame (it plays nothing after that), in milliseconds for an
+  hour; a capture still being written is counted again as it grows
+  (`tst_player` `bluetoothSoundIsTimed`, `bluetoothSoundShowsItsLength`,
+  `rawVideoGrowsWithItsFile`). Raw Dolby TrueHD and MLP (.thd, .truehd, .true-hd, .mlp) were
   among them, and a 30 s song showed 0:03 of 0:03 at 3.9 s in, the bar
   only as long as what had played: their access units are counted now, as
   FFmpeg's parser reads and times them (`medialength::countTrueHd`: 40
