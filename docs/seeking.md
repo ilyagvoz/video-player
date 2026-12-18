@@ -473,12 +473,20 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   most (`rawVideoCountedAgainAtAPace`): at most a fifth of a core. The
   size is looked at on the window's thread (a stat, microseconds on a
   local disk) at each seek past the count, and as playback passes it.
-  mpv, once it has seen the file grow, waits seconds at its end for more
-  of it ("File is apparently being appended to"): a seek to one of a
-  grown file's last two pictures lands only then (8 to 18 s with mpv
-  0.37, nothing more written), one to the third from its end at once. In
-  a recording that goes on, the next pictures written end that wait; in
-  one that has stopped, a skip to its end shows the last picture late.
+  mpv's own reader, once it has seen the file grow, waits at each end it
+  meets for more of it, 10 reads of 0.2 s ("File is apparently being
+  appended to"): a seek to one of a grown file's last two pictures landed
+  only then (8 to 18 s with mpv 0.37, nothing more written), one to the
+  third from its end at once, so in a recording that had stopped a skip
+  to its end showed the last picture late, and playback ended late. Such
+  a recording (raw video named so, written to within 30 s as it opens) is
+  now read through the app's own stream (`GrowingMatroska.h`,
+  `rawStreamUrl()`), which waits at its end only while the file still
+  grows (written to within the last 3 s), and wakes at a seek of the
+  player's; once it has stopped, its end is the end at once: Right to it
+  lands in about 50 ms (`tst_player`
+  `rawVideoSkipToAStoppedRecordingsEndLandsAtOnce`). In a recording that
+  goes on, the next pictures written end that wait, as before.
   Sound and films that FFmpeg states no length for and reads with no
   index show the same, how far mpv has read (24 s samples showed 0.6 to
   1.5 s as they opened and about 4.4 s three seconds in, and Right then
@@ -487,8 +495,30 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   growing as playback passes it), and seeks aren't cut to it
   (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA and TiVo's .ty (`tst_player`
-  `rawTrueHdSkipsPastWhatIsRead`). AMV films (cheap MP4 players') showed the
+  PVA (`tst_player`
+  `rawTrueHdSkipsPastWhatIsRead`). TiVo's recordings (.ty, .ty+) can't be
+  seeked in by FFmpeg at all (its reader has no seek and keeps no index):
+  mpv reached only what it had read ahead, so Right just after one opened
+  landed at its start, Right near its end ended it with 0:00 shown, and a
+  seek after its end went to 7.5 s of 22.5. They are read straight through
+  and held whole, as the unindexed films below, with a 1 MiB stream buffer
+  so that FFmpeg's look at their first chunks can go back to the start;
+  their length is read from their first and last chunks' picture times
+  (`medialength::countTiVo`; `tst_player` `tiVoSkipsLand`). A TiVo stamps
+  them with the broadcast's own clock, 33 bits of 90 kHz that roll over to
+  0 every 26.5 hours of it, at any moment of a recording (about one
+  hour-long recording in 25), and FFmpeg's reader hands those times on as
+  they are: in one that rolled over 10 s in, mpv took the fall from
+  95443.7 s to 0 for a new start, and Right just after it opened landed at
+  0.04 s, Right 6 s in at 1.5 s ("Cannot seek in this stream"). Such a
+  recording is read through a stream of the app's own ("vpty://") that
+  moves every time FFmpeg reads in it on by one amount, so that its
+  earliest is 10 s and its clock runs on to its end, and skips land
+  (`TiVoClock.h`; `tst_player` `tiVoSkipsLand`,
+  `aTiVoClockThatRollsOverIsMovedOn`,
+  `aTiVoSoundHeaderSplitOverTwoChunksIsMovedWhole`). One whose clock
+  doesn't come within 5 s of rolling over is read as it is.
+  AMV films (cheap MP4 players') showed the
   same; their frames are counted, as an AVI's are. Adobe's Filmstrip
   (.flm) showed it too, and a skip past what was read ended it: FFmpeg's
   reader loses each picture's time and numbers them from 0 again after a

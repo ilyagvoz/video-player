@@ -2241,6 +2241,112 @@ std::optional<double> countAv1Obu(const QString &path, const std::function<bool(
     return double(ticks) / kRawTicks;
 }
 
+std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn)
+{
+    // As FFmpeg reads it (libavformat/ty.c): 128 KB chunks. A part header
+    // (F5 46 7A BD) fills a chunk of its own; any other starts with its
+    // record count (8 bits, or 16 if its fourth byte's top bit is set),
+    // then 16 bytes for each record (its size in 20 bits, its kind in 4, its
+    // type: E0 video, C0 or BD sound; an extended record has no data), then
+    // the records' data in that order. A video record that isn't a
+    // continued block (kinds 02, 08, 0C) has its PES header within its
+    // first bytes, and FFmpeg stamps the picture with its PTS.
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;   // a read of its end would download it first
+    constexpr qint64 kChunk = 128 * 1024;
+    constexpr int kLook = 32;   // chunks looked through at each end: 4 MB
+    FileBytes bytes(path, kChunk);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 chunks = (bytes.size() + kChunk - 1) / kChunk;
+    struct Times {
+        std::optional<qint64> first, last;   // in the chunk's order; `last` the latest
+        double frame = 0;                    // a picture's seconds, from a sequence header
+    };
+    const auto look = [&](qint64 index) -> std::optional<Times> {
+        const qint64 at = index * kChunk;
+        const qint64 n = std::min(kChunk, bytes.size() - at);
+        const uchar *c = bytes.at(at, n);
+        if (!c || n < 4)
+            return std::nullopt;
+        Times t;
+        if ((quint32(c[0]) << 24 | quint32(c[1]) << 16 | quint32(c[2]) << 8 | c[3]) == 0xF5467ABDu)
+            return t;   // a part header
+        const int records = (c[3] & 0x80) ? (c[1] << 8 | c[0]) : c[0];
+        qint64 data = 4 + qint64(records) * 16;
+        if (data > n)
+            return std::nullopt;
+        for (int r = 0; r < records; ++r) {
+            const uchar *h = c + 4 + r * 16;
+            if (h[0] & 0x80)
+                continue;   // extended data, no bytes of its own
+            const qint64 size = (qint64(h[0]) << 12) | (qint64(h[1]) << 4) | (h[2] >> 4);
+            const int kind = h[2] & 0x0F;
+            if (data + size > n)
+                break;
+            if (h[3] == 0xE0 && kind != 0x02 && kind != 0x08 && kind != 0x0C && size > 4) {
+                const uchar *rec = c + data;
+                for (int o = 0; o < 5 && o + 14 <= size; ++o) {
+                    if (rec[o] || rec[o + 1] || rec[o + 2] != 1 || rec[o + 3] != 0xE0)
+                        continue;
+                    const uchar *p = rec + o + 9;   // the PES header's PTS
+                    const qint64 pts = (qint64((p[0] >> 1) & 7) << 30) | (qint64((p[1] << 8 | p[2]) >> 1) << 15)
+                                       | ((p[3] << 8 | p[4]) >> 1);
+                    if (!t.first)
+                        t.first = pts;
+                    // The latest, across the 33 bits' wrap.
+                    if (!t.last || ((pts - *t.last) & ((qint64(1) << 33) - 1)) < (qint64(1) << 32))
+                        t.last = pts;
+                    break;
+                }
+                // A sequence header among the picture's bytes: its frame
+                // rate code (MPEG-2's table).
+                if (t.frame <= 0) {
+                    static const double kRates[] = {0, 24000.0 / 1001, 24, 25, 30000.0 / 1001, 30, 50,
+                                                    60000.0 / 1001, 60};
+                    for (qint64 i = 0; i + 8 <= std::min<qint64>(size, 64); ++i) {
+                        const uchar *q = c + data + i;
+                        if (q[0] == 0 && q[1] == 0 && q[2] == 1 && q[3] == 0xB3) {
+                            const int code = q[7] & 0x0F;
+                            if (code >= 1 && code <= 8)
+                                t.frame = 1.0 / kRates[code];
+                            break;
+                        }
+                    }
+                }
+            }
+            data += size;
+        }
+        return t;
+    };
+    std::optional<qint64> first, last;
+    double frame = 0;
+    for (qint64 i = 0; i < std::min<qint64>(chunks, kLook) && !first; ++i) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        if (const std::optional<Times> t = look(i)) {
+            first = t->first;
+            frame = t->frame;
+        }
+    }
+    for (qint64 i = chunks - 1; i >= std::max<qint64>(0, chunks - kLook) && !last; --i) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        if (const std::optional<Times> t = look(i))
+            last = t->last;
+    }
+    if (bytes.cutNow() || !first || !last)
+        return std::nullopt;
+    const qint64 ticks = (*last - *first) & ((qint64(1) << 33) - 1);
+    // Its last picture shows for a picture's time too. A span past a day
+    // is no recording's: times that start again part-way (a recording
+    // joined from two), not counted.
+    const double seconds = double(ticks) / 90000 + frame;
+    if (!(seconds > 0) || seconds > 24 * 3600)
+        return std::nullopt;
+    return seconds;
+}
+
 std::optional<double> countFlic(const QString &path, const std::function<bool()> &goOn)
 {
     if (cloudfiles::isCloudOnly(path))
@@ -2323,7 +2429,9 @@ std::optional<double> countRawVideo(const QString &format, const QString &path, 
                                     double *perPicture)
 {
     if (perPicture)
-        *perPicture = 0;   // not known (AV1, FLIC)
+        *perPicture = 0;   // not known (AV1, FLIC, TiVo)
+    if (format == QLatin1String("ty"))
+        return countTiVo(path, goOn);
     if (format == QLatin1String("mpegvideo"))
         return countMpegVideo(path, goOn, perPicture);
     if (format == QLatin1String("m4v"))
@@ -2418,8 +2526,13 @@ bool rawWithNoLength(const QString &format)
     // it opened (mpv 0.41 with FFmpeg 8.0.1, and the Windows build's
     // libmpv under Wine, 17 December 2026), and Right at 3 s landed at
     // 4.3 s (mpv 0.41).
+    // And TiVo's recordings ("ty"), which FFmpeg can't seek in at all
+    // (read straight through: LocalStreams.h, isTiVoRecording()): their
+    // length is read from the times of their first and last pictures
+    // (countTiVo()). With an estimate from the bitrate alone, a 24 s
+    // recording showed 27 s, its 128 KB chunks' padding counted as film.
     static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
-                                     QStringLiteral("obu"), QStringLiteral("flic")};
+                                     QStringLiteral("obu"), QStringLiteral("flic"), QStringLiteral("ty")};
     return kRaw.contains(format);
 }
 
@@ -2428,7 +2541,8 @@ bool lengthIsHowFarRead(const QString &format)
     // Sound with no index or length: Dolby TrueHD and MLP (.thd, .mlp),
     // aptX and aptX HD, SBC and mSBC (Bluetooth captures), AAC in LATM/LOAS,
     // Sony's MSF and Eurocom's MUSX (game music); and films: MTV and LVF
-    // (cheap players' and recorders'), TechnoTrend's PVA, TiVo's .ty.
+    // (cheap players' and recorders'), TechnoTrend's PVA (and TiVo's .ty,
+    // read whole and counted now: rawWithNoLength()).
     // 24 s samples showed 0.6 to 1.5 s as they opened and
     // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
@@ -2442,7 +2556,7 @@ bool lengthIsHowFarRead(const QString &format)
     static const QStringList kRead = {
         QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
         QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
-        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva"),  QStringLiteral("ty")};
+        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva")};
     return kRead.contains(format);
 }
 

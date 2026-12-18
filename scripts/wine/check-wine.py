@@ -477,9 +477,9 @@ NO_SKIPS = {"tst_hdr_colour", "tst_keep_awake", "tst_black_bars", "tst_manifest"
 # How long each test program may run before the check calls it hung: 300 s,
 # and 600 s for tst_player. That one is a few hundred functions, and its
 # time grows with each one added (passing, under Wine 9.0 on 4 cores: 278 s
-# a few merges before, 292 s on 17 December 2026, with rows that wait on Wine's
-# own reading left out), so 300 s, once its time with room to spare, was
-# soon a limit it met while passing. A hang is still caught: within a
+# a few merges before, 292-297 s on 17 December 2026, 306 s on
+# 18 December with every row run), so 300 s, once its time with room to
+# spare, became a limit it met while passing. A hang is still caught: within a
 # function by Qt Test's own watchdog (QTEST_FUNCTION_TIMEOUT, below), and
 # anywhere else by this limit. A function that waits on something Wine
 # does differently fails in its own row (QTRY's timeout) and says so; it is

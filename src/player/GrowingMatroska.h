@@ -43,6 +43,25 @@ struct mpv_stream_cb_info;
 /// 30 s goes through it (isStillBeingWritten()); a whole file, or one cut
 /// short long ago, is read by mpv as before. The file on disk is never
 /// changed.
+///
+/// Raw video recordings still being written (H.263, H.261, MPEG-4 Part 2,
+/// MPEG-1/2 and AV1 with no container: a video call's or a camera's) go
+/// through the same stream, all of the file as it is ("vpgrowraw://",
+/// rawStreamUrl()), for its end alone: there the read waits only while
+/// the file still grows, and once it has stopped, the end is the end at
+/// once. mpv's own reader, once it has seen a file grow, waits at every
+/// end it meets from then on, 10 reads of 0.2 s each ("File is apparently
+/// being appended to, will keep retrying with timeouts"), for as long as
+/// the file is open: in a recording that had grown and then stopped, Right
+/// to its end showed the last picture 8 to 18 s later, and playback ended
+/// there as late (mpv 0.37; tst_player
+/// rawVideoSkipToAStoppedRecordingsEndLandsAtOnce). Its reads go through
+/// the system's own file reads, not a C runtime's: under Wine, whose C
+/// runtime reads nothing more of a file once a read has met its end, the
+/// stream reads what came since all the same (the Windows build's
+/// tst_player under Wine 9.0: the growing raw video tests, whose skips
+/// waited 17.5 s each through mpv's own reader, pass with no such wait:
+/// 20 rows in 28 s).
 namespace growingmkv {
 
 /// How long a file still being written may go without growing and still
@@ -98,14 +117,28 @@ private:
 /// Never call it on the window's thread (a slow drive).
 bool isStillBeingWritten(const QString &path);
 
-/// Registers the "vpgrowmkv" protocol on this mpv core (call once). False
-/// if libmpv refused.
+/// Whether `path` is named as raw video that may be a recording still
+/// being written: .h263, .h261, .m4v and .mp4v, .m1v, .m2v, .mp2v and
+/// .mpv, .obu.
+bool isRawVideoFileName(const QString &path);
+
+/// Whether the file at `path`, named as raw video (isRawVideoFileName()),
+/// is raw video still being written: written to within kWrittenWithinMs,
+/// and not an MP4 (Apple's films are named .m4v too). Never call it on the
+/// window's thread (a slow drive).
+bool isRawVideoStillBeingWritten(const QString &path);
+
+/// Registers the "vpgrowmkv" and "vpgrowraw" protocols on this mpv core
+/// (call once). False if libmpv refused either.
 bool registerProtocol(mpv_handle *mpv);
 
-/// The URL to hand mpv's loadfile for the file at `path`.
+/// The URL to hand mpv's loadfile for the Matroska file at `path`; and for
+/// the raw video recording at `path`, read as it is (rawStreamUrl()).
 QString streamUrl(const QString &path);
+QString rawStreamUrl(const QString &path);
 
-/// True if mpv opened `url` (its stream-open-filename) through this stream.
+/// True if mpv opened `url` (its stream-open-filename) through this stream,
+/// either kind.
 bool isStreamUrl(const QString &url);
 
 /// A seek of the player's on this mpv core is coming: a read of its
@@ -138,5 +171,10 @@ void unwake(mpv_handle *mpv);
 int wakesLeft(mpv_handle *mpv = nullptr);
 int dropWakes();
 int openForTests(mpv_handle *owner, const QString &uri, mpv_stream_cb_info *info);
+
+/// For tests: how long the stream's file may go without growing and still
+/// count as coming, in place of kStillComingMs (so that a test of a
+/// recording that has stopped needn't wait 3 s); 0 puts that back.
+void setStillComingForTests(int ms);
 
 } // namespace growingmkv

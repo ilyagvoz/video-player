@@ -14,6 +14,7 @@
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
+#include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 #include "player/WindowsPaths.h"
@@ -546,11 +547,12 @@ void sayIfStopped(const QString &path, quint64 live, quint64 generation)
 // Whether mpv opened a file by `url` (its stream-open-filename) through one
 // of the app's streams that read it straight through, never seeked in by
 // FFmpeg: a chained Ogg recording's, PS2 music's or xWMA's (RealAudio1.h,
-// linearStreamUrl()) or dictation's (DssEnd.h). mpv seeks only among what
-// it has read of it.
+// linearStreamUrl()), dictation's (DssEnd.h) or a TiVo recording's whose
+// clock rolls over (TiVoClock.h). mpv seeks only among what it has read of
+// it.
 bool readStraightUrl(const QString &url)
 {
-    return realaudio1::isLinearStreamUrl(url) || dssend::isStreamUrl(url);
+    return realaudio1::isLinearStreamUrl(url) || dssend::isStreamUrl(url) || tivoclock::isStreamUrl(url);
 }
 
 } // namespace
@@ -724,11 +726,15 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     // And Amiga IFF sound, read as an AIFF, so that its clock runs and
     // skips land (AmigaSound.h).
     const bool iff = amigasound::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the seven, and a file
+    // And a TiVo recording whose clock rolls over part-way, read with its
+    // times moved on, so that its clock runs on and skips land
+    // (TiVoClock.h).
+    const bool ty = tivoclock::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the eight, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these seven don't.
-    if (wav && rm && ra1 && ts && growing && dss && iff) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these eight don't.
+    if (wav && rm && ra1 && ts && growing && dss && iff && ty) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
@@ -737,7 +743,8 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
                  "some RealVideo files lose their sound on a skip, old RealAudio files may play nothing, "
                  "joined MPEG-TS files show the length of their last piece, and dictation (.dss) may end in "
-                 "a burst, and Amiga sound's clock may stand still");
+                 "a burst, and Amiga sound's clock may stand still, and skips in TiVo recordings whose "
+                 "clock rolls over go astray");
     // Where mpv itself says a file ended (EndPlace.h): without it, the place
     // the window last read counts (MPV_EVENT_END_FILE).
     m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
@@ -2347,7 +2354,7 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // playback or a seek passes it (startLengthEstimate()).
     const bool rawVideo = format == QLatin1String("mpegvideo") || medialength::rawWithNoLength(format);
     // Sound and films with no index or length the same way (raw TrueHD,
-    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA, TiVo): mpv's
+    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA): mpv's
     // length is how far it has read, and Right went 1.4 s, not 5. Not
     // counted: estimated from the bitrate, which a seek isn't cut to.
     if (medialength::lengthIsHowFarRead(format)) {
@@ -3503,9 +3510,13 @@ void MpvPlayer::readLengthNow()
 bool MpvPlayer::seekWaitsForReading(double seconds)
 {
     // As readLengthNow(): mpv's own length, of the file asked for, loaded.
-    // Or a dictation's, counted (countDictationLength()): mpv still seeks
-    // only among what it has read of it.
-    if (!m_mpv || (m_durationOverride >= 0 && !m_dictationCounted) || m_durationEstimated || !m_fileWasLoaded
+    // Or a dictation's, counted (countDictationLength()), or a TiVo
+    // recording's (countRawVideoLength(), medialength::countTiVo()): mpv
+    // still seeks only among what it has read of it. In a 12-minute
+    // recording of 1.2 GB, a click at 90% of the bar 7 s in, and one back
+    // to 10% from 6 minutes, weren't made ("Cannot seek in this stream").
+    if (!m_mpv || (m_durationOverride >= 0 && !m_dictationCounted && !m_rawVideoCounted) || m_durationEstimated
+        || !m_fileWasLoaded
         || m_starting || !readsStraightThrough())
         return false;
     const QVariantMap cache = getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap();
