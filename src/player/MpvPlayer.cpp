@@ -2324,8 +2324,19 @@ void MpvPlayer::endSeek(bool landed)
     // the seek was asked for (seekTo()): paused on a recording, Right past
     // its written part was "held at the end" where the count of that part
     // came before the seek landed, and Play started it again from 0:00.
-    const bool endLanded = landed && m_seekExact && !m_seekPending && m_paused && m_holdAtEnd && m_duration > 0
-                           && !m_durationEstimated && m_seekTarget >= m_duration && !m_seekIntoGrowingRaw;
+    // Paused is the pause asked last (isPauseAsked()), not mpv's report of
+    // it: mpv sends a change of its state only once every other report is
+    // read (mpv_wait_event() in its client.c), so on a busy computer, where
+    // the window reads them late, a pause asked right before the seek comes
+    // after its landing, though mpv had paused before it ran the seek. The
+    // window took the landing as one in a playing file, which mpv takes on
+    // to its end, and mpv, paused on the last frame, never said the end:
+    // the list never finished (tst_window seekBackFromTheListsEndPlays, 2
+    // CI runs of 18 December 2026). A play asked after the pause, not yet
+    // run: mpv plays on to its end and says it there.
+    const bool endLanded = landed && m_seekExact && !m_seekPending && isPauseAsked() && m_holdAtEnd
+                           && m_duration > 0 && !m_durationEstimated && m_seekTarget >= m_duration
+                           && !m_seekIntoGrowingRaw;
     // Paused on sound alone, mpv's time reads short of an exact seek that
     // landed (see m_seekHeld): the place is the target. One that landed
     // late (no more retries above) is where mpv says.
