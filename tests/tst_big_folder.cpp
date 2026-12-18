@@ -2879,8 +2879,12 @@ private slots:
         QVERIFY2(atPast == own, qPrintable(atPast + QStringLiteral(" at 0.7 s; ") + screens));
         QVERIFY2(shown.last() == own, qPrintable(screens));
         // While it opens: black, as while any file starts (A's card, from
-        // before Next, gone too).
-        QVERIFY2(meanwhile == QStringLiteral("(no card)"), qPrintable(screens));
+        // before Next, gone too). But Next from a file shown as sound alone
+        // to a song by its name: that song's own card, at once, as from one
+        // song to the next in a folder of them (the walk of 18 December:
+        // black there for 0.9 s at each song looked broken), never A's.
+        const QString opensAs = next && sound ? QFileInfo(starting).fileName() : QStringLiteral("(no card)");
+        QVERIFY2(meanwhile == opensAs, qPrintable(screens));
         // The title names A only while A is what played last (Next from
         // it); after a stop it said "Video Player", and never A again.
         const QString aTitle = QStringLiteral("chirp_30s.mp4 — Video Player");

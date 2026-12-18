@@ -137,14 +137,18 @@ function(vp_add_test name)
     # 28 s more, a test of its own and up to 3 s at the end of a
     # just-written cut film in six others), which would take each of eight
     # to about 45 s by tests/shard-seconds.txt; nine took 20-40 s beside a
-    # full run here. A new function counts as the program's average until
+    # full run here. Ten since raw TrueHD and MLP are counted (18 December
+    # 2026, about 6 s more): with all 200 functions timed again, CI's nine
+    # shares took 41-60 s, the slowest 0.4 s short of the 60 s cap, and
+    # one had been stopped at it before they were timed again.
+    # A new function counts as the program's average until
     # tests/shard-seconds.txt has its time. The shares start
     # first (their COST, below vp_test_seconds), and three long-radio
     # functions count by their time beside the other tests
     # (tests/shard-seconds-busy.txt).
     if(VP_TEST_SHARDS GREATER 1 AND name STREQUAL "tst_player")
-        set(shards 9)
-        if(VP_TEST_SHARDS GREATER 9)
+        set(shards 10)
+        if(VP_TEST_SHARDS GREATER 10)
             set(shards ${VP_TEST_SHARDS})
         endif()
         foreach(i RANGE 1 ${shards})

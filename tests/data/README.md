@@ -292,10 +292,13 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=3" \
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30000/1001:duration=3" \
        -c:v libaom-av1 -cpu-used 8 -crf 63 \
        -bsf:v av1_metadata=tick_rate=30000/1001:num_ticks_per_picture=1 -f obu av1_64x36_2997_3s.obu
-# Raw Dolby TrueHD and MLP, 1 s of silence each (tst_player joins 10 copies
-# into a 10 s song): they say no length either (lengthIsHowFarRead())
+# Raw Dolby TrueHD and MLP, 1 s of silence each (tst_player joins copies
+# into a 10 or 30 s song): they say no length either, and their access units
+# are counted (countTrueHd()); and TrueHD at 44.1 kHz (1,103 units of 40
+# samples: its last filled out)
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s.thd
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a mlp -strict -2 -f mlp silence_1s.mlp
+ffmpeg -f lavfi -i "anullsrc=r=44100:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s_44k.thd
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't

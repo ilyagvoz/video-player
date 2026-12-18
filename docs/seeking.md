@@ -544,9 +544,16 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   went about 1.4 s). They aren't counted: their length is estimated from
   the rate mpv reads them at, as above (about 17.5 s of 24 s, then
   growing as playback passes it), and seeks aren't cut to it
-  (`medialength::lengthIsHowFarRead`): raw Dolby TrueHD and MLP, aptX and aptX HD, SBC and mSBC,
+  (`medialength::lengthIsHowFarRead`): aptX and aptX HD, SBC and mSBC,
   AAC in LATM/LOAS, Sony's MSF and Eurocom's MUSX, MTV, LVF, TechnoTrend's
-  PVA (`tst_player`
+  PVA. Raw Dolby TrueHD and MLP (.thd, .truehd, .true-hd, .mlp) were
+  among them, and a 30 s song showed 0:03 of 0:03 at 3.9 s in, the bar
+  only as long as what had played: their access units are counted now, as
+  FFmpeg's parser reads and times them (`medialength::countTrueHd`: 40
+  samples each at the stream's base rate, those it drops left out), in
+  about 0.9 s for 2 hours (5 GB) from the disk cache, a disk's reading
+  time otherwise, estimated from the bitrate meanwhile (`tst_player`
+  `trueHdIsTimed`, `trueHdShowsItsLength`,
   `rawTrueHdSkipsPastWhatIsRead`). TiVo's recordings (.ty, .ty+) can't be
   seeked in by FFmpeg at all (its reader has no seek and keeps no index):
   mpv reached only what it had read ahead, so Right just after one opened

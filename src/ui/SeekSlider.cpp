@@ -3,6 +3,7 @@
 #include "ui/Accessibility.h"
 #include "ui/ControlBar.h"
 
+#include <QCursor>
 #include <QGuiApplication>
 #include <QHideEvent>
 #include <QLabel>
@@ -38,7 +39,7 @@ SeekSlider::SeekSlider(QWidget *parent)
     // a window of its own, goes, as a tooltip does.
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state != Qt::ApplicationActive)
-            hideTip();
+            dropTip();
     });
 }
 
@@ -54,8 +55,9 @@ void SeekSlider::setSeekable(bool seekable)
     m_seekable = seekable;
     if (!seekable && isSliderDown())
         setSliderDown(false);
-    if (!seekable)
-        hideTip();
+    // Not seekable: no time under the pointer. Seekable again (the next
+    // file), with the pointer still on the bar: it shows again.
+    refreshTip();
     setToolTip(seekable ? QString() : tr("This file can't be skipped through"));
     // The style sheet draws it by this property (SeekSlider[seekable="false"]).
     setProperty("seekable", seekable);
@@ -85,9 +87,57 @@ void SeekSlider::mouseMoveEvent(QMouseEvent *event)
         QSlider::mouseMoveEvent(event);
     }
     if (m_seekable && maximum() > minimum()) {
+        m_tipWanted = true;
         const int value = isSliderDown() ? sliderPosition() : valueAt(qRound(event->position().x()));
         showTip(ControlBar::formatTime(value / 1000.0), qRound(event->globalPosition().x()));
     }
+}
+
+void SeekSlider::sliderChange(SliderChange change)
+{
+    JumpSlider::sliderChange(change);
+    // A new length (the next song): the time under the pointer is another
+    // now, though the pointer hasn't moved (the walk of 18 December: "3:36"
+    // stood over a 2:30 song until the mouse moved).
+    if (change == SliderRangeChange)
+        refreshTip();
+}
+
+void SeekSlider::changeEvent(QEvent *event)
+{
+    JumpSlider::changeEvent(event);
+    // Greyed while a file starts (no length yet), and back with its length.
+    if (event->type() == QEvent::EnabledChange)
+        refreshTip();
+}
+
+void SeekSlider::refreshTip()
+{
+    if (!m_tipWanted)
+        return;
+    if (!isVisible() || !isEnabled() || !m_seekable || maximum() <= minimum()) {
+        hideTip();   // until there is a length again
+        return;
+    }
+    if (isSliderDown()) {
+        if (m_tip && m_tip->isVisible())
+            showTip(ControlBar::formatTime(sliderPosition() / 1000.0), m_tip->geometry().center().x());
+        return;
+    }
+    const QPoint hand = mapFromGlobal(QCursor::pos());
+    if (!rect().contains(hand)) {
+        dropTip();
+        return;
+    }
+    if (!underMouse()) {
+        // Greyed under the pointer, the bar was told the pointer left, and
+        // back it isn't told it came in until the pointer moves: a tip now
+        // would stay when the pointer then moves off. It comes with that
+        // move.
+        hideTip();
+        return;
+    }
+    showTip(ControlBar::formatTime(valueAt(hand.x()) / 1000.0), mapToGlobal(hand).x());
 }
 
 void SeekSlider::mouseReleaseEvent(QMouseEvent *event)
@@ -97,7 +147,7 @@ void SeekSlider::mouseReleaseEvent(QMouseEvent *event)
     // hold. Over it, it shows the time under the pointer again with the
     // next move.
     if (!rect().contains(event->position().toPoint()))
-        hideTip();
+        dropTip();
 }
 
 void SeekSlider::wheelEvent(QWheelEvent *event)
@@ -140,14 +190,20 @@ void SeekSlider::wheelEvent(QWheelEvent *event)
 void SeekSlider::leaveEvent(QEvent *event)
 {
     JumpSlider::leaveEvent(event);
-    if (!isSliderDown())
+    if (isSliderDown())
+        return;
+    // Qt says the pointer left also when the bar is greyed under it (a file
+    // starting): the tip is back with the bar, if the pointer still is.
+    if (!isEnabled() && rect().contains(mapFromGlobal(QCursor::pos())))
         hideTip();
+    else
+        dropTip();
 }
 
 void SeekSlider::hideEvent(QHideEvent *event)
 {
     JumpSlider::hideEvent(event);
-    hideTip();
+    dropTip();
 }
 
 void SeekSlider::showTip(const QString &text, int x)
@@ -183,4 +239,10 @@ void SeekSlider::hideTip()
 {
     if (m_tip)
         m_tip->hide();
+}
+
+void SeekSlider::dropTip()
+{
+    m_tipWanted = false;
+    hideTip();
 }

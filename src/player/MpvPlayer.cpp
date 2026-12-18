@@ -2386,8 +2386,10 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     // estimated from the bitrate meanwhile, an estimate that grows if
     // playback or a seek passes it (startLengthEstimate()).
     const bool rawVideo = format == QLatin1String("mpegvideo") || medialength::rawWithNoLength(format);
-    // Sound and films with no index or length the same way (raw TrueHD,
-    // MLP, aptX, SBC, LOAS; MSF, MUSX, MTV, LVF, PVA): mpv's
+    // Raw Dolby TrueHD and MLP sound too: their access units are counted
+    // (medialength::countTrueHd()), as FLIC's frames are.
+    // Sound and films with no index or length the same way (raw aptX, SBC,
+    // LOAS; MSF, MUSX, MTV, LVF, PVA): mpv's
     // length is how far it has read, and Right went 1.4 s, not 5. Not
     // counted: estimated from the bitrate, which a seek isn't cut to.
     if (medialength::lengthIsHowFarRead(format)) {
@@ -2408,7 +2410,11 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
     const QString path = m_currentFile;
     // (The checks that quit mid-count read this and sayIfStopped()'s line.)
     qInfo("mpv: counting the length of %s (%s)", qPrintable(QFileInfo(path).fileName()),
-          motionJpeg || rawVideo ? "pictures" : ra144 ? "packets" : mpegAudio ? "frames" : "chunks");
+          rawVideo && (format == QLatin1String("truehd") || format == QLatin1String("mlp")) ? "access units"
+          : motionJpeg || rawVideo                                                             ? "pictures"
+          : ra144                                                                              ? "packets"
+          : mpegAudio                                                                          ? "frames"
+                                                                                               : "chunks");
     QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg, rawVideo, format,
                                           live = m_liveGeneration, quick = m_motionJpegQuickCountBytes,
                                           countBig = m_motionJpegCounted] {
@@ -3430,7 +3436,11 @@ void MpvPlayer::countRawVideoLength(QPointer<MpvPlayer> self, const QString &pat
         self->m_rawCountEnded.start();
         if (!seconds)
             return;
-        qInfo("mpv: raw video (%s), its pictures counted: %.3f s", qPrintable(format), *seconds);
+        qInfo("mpv: raw %s (%s), its %s counted: %.3f s",
+              format == QLatin1String("truehd") || format == QLatin1String("mlp") ? "sound" : "video",
+              qPrintable(format),
+              format == QLatin1String("truehd") || format == QLatin1String("mlp") ? "access units" : "pictures",
+              *seconds);
         if (self->m_endLookKept)
             return;   // another file is asked for: the bar is that file's (forgetLastFilesTime())
         self->m_bitrateTimer->stop();
@@ -4563,6 +4573,17 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data) {
                 const QVariantList tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
                 m_audioOnlyCodec = audioOnlyCodec(tracks);
+                m_videoTrack = VideoTrack::None;
+                for (const QVariant &t : tracks) {
+                    const QVariantMap track = t.toMap();
+                    if (track.value(QStringLiteral("type")).toString() != QLatin1String("video")
+                        || !track.value(QStringLiteral("selected")).toBool())
+                        continue;
+                    m_videoTrack = track.value(QStringLiteral("albumart")).toBool()
+                                           || track.value(QStringLiteral("image")).toBool()
+                                       ? VideoTrack::Still
+                                       : VideoTrack::Moving;
+                }
                 m_hevcVideo = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
                     const QVariantMap track = t.toMap();
                     return track.value(QStringLiteral("type")).toString() == QLatin1String("video")
@@ -4571,6 +4592,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                 });
             }
             updateSeeking();
+            if (m_videoTrack)
+                emit videoTrackKnown();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -4688,6 +4711,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_formatAsked = false;
         m_fileFormat.clear();
         m_audioOnlyCodec.clear();
+        m_videoTrack.reset();
         m_hevcVideo = false;
         m_soundTimesFixed = false;
         m_noSeekStream = false;

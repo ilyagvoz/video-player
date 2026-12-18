@@ -220,6 +220,15 @@ public:
     /// comes. Until then videoSize() may still be the last file's: mpv
     /// reports a picture's size only once its video output is set up for it.
     bool isVideoSizeSettled() const { return m_videoSizeSettled; }
+    /// The video of the file playing now, as mpv picked its tracks: none (a
+    /// song, or video turned off), a still picture (a cover, an image), or
+    /// one that moves. Not known (empty) from the start of each file until
+    /// mpv's answer on its tracks, asked as it loads, comes
+    /// (videoTrackKnown()): long before its picture, if any, is shown
+    /// (isVideoSizeSettled()). Asked without waiting, as a read would wait
+    /// for mpv's core, busy starting the file.
+    enum class VideoTrack { None, Still, Moving };
+    std::optional<VideoTrack> videoTrack() const { return m_videoTrack; }
     /// Changes with each load(): tells whether another file was asked for
     /// since a moment.
     quint64 loadSerial() const { return m_nextLoadToken; }
@@ -402,6 +411,8 @@ public:
 
 signals:
     void fileLoaded(const QString &path);
+    /// videoTrack() is known for the file playing now.
+    void videoTrackKnown();
     /// Playback of `path` stopped. Only Eof and Error mean the file ended on
     /// its own; Stop means it was replaced or stopped.
     ///
@@ -1037,6 +1048,7 @@ private:
     double m_lengthReadNow = -1;     // mpv's length as readLengthNow() read it for this file (< 0: none)
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet
+    std::optional<VideoTrack> m_videoTrack;   // videoTrack()
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
