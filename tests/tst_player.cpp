@@ -14181,10 +14181,20 @@ private slots:
                  qPrintable(QStringLiteral("at %1 s of %2 s").arg(player.shownPosition()).arg(wholeSeconds)));
 
         // Played from half a second before its end: it ends there, as soon.
-        player.setHoldAtEnd(false);
+        // Taken back there while still held, and only then let go: the
+        // skip above may stop where mpv itself holds the end (its
+        // eof-reached, its own seek to the last frame), and a hold let go
+        // there ends the file at once, as it should (the list goes on to a
+        // file added then, MainWindow::updateNavigation()). The seek back
+        // was then refused, nothing was left to play, and the wait for the
+        // end ran into Qt Test's time-out on a busy computer (about 1 run
+        // in 12 with all cores busy).
         player.seekTo(wholeSeconds - 0.5, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 30000);
-        ended.clear();
+        QVERIFY2(ended.isEmpty() && !player.isIdle(), "the file ended at the seek back");
+        QVERIFY2(std::abs(player.shownPosition() - (wholeSeconds - 0.5)) < 0.1,
+                 qPrintable(QStringLiteral("at %1 s of %2 s").arg(player.shownPosition()).arg(wholeSeconds)));
+        player.setHoldAtEnd(false);
         took.restart();
         player.play();
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, 30000);
