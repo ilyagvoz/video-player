@@ -1769,6 +1769,154 @@ private slots:
         }
     }
 
+    // The walk of 18 December: at each change of song the window went
+    // black for about 0.9 s, with no name, before the next song's card came
+    // (the card hid as the next file started, and waited 0.6 s for a
+    // picture that a song never has). Now the card stays up and names each
+    // next song at once, as Next moves on and as a song ends by itself.
+    void aSongsCardStaysUpAsTheNextSongStarts()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *card = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *title = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        auto *words = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintText"));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(card && title && words && video);
+        const QStringList songs = {data("tone.mp3"), data("tone.flac"), data("tone.opus")};
+        m_window->playlist()->insert(0, songs);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && card->isVisible() && words->text() == QStringLiteral("Audio"),
+                                 10000);
+        int hides = 0;
+        struct HideCounter : QObject {
+            int *hides = nullptr;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Hide)
+                    ++*hides;
+                return false;
+            }
+        } counter;
+        counter.hides = &hides;
+        card->installEventFilter(&counter);
+        const auto removeFilter = qScopeGuard([&] { card->removeEventFilter(&counter); });
+        // Next, as the N key does.
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 2 && player->isVideoSizeSettled(), 10000);
+        QCOMPARE(hides, 0);
+        QVERIFY(card->isVisible() && video->isBlanked());
+        QCOMPARE(title->text(), QStringLiteral("tone.flac"));
+        QCOMPARE(words->text(), QStringLiteral("Audio"));
+        // The song's own end: the list moves on by itself.
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 1.0, 5000);
+        player->seek(player->duration() - 0.3);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 3 && player->isVideoSizeSettled(), 10000);
+        QVERIFY(holdmpv::sameFile(loaded.last().at(0).toString(), songs.at(2)));
+        QCOMPARE(hides, 0);
+        QVERIFY(card->isVisible() && video->isBlanked());
+        QCOMPARE(title->text(), QStringLiteral("tone.opus"));
+        QCOMPARE(words->text(), QStringLiteral("Audio"));
+    }
+
+    // The same with covers: a song's card stays until the next song's
+    // cover shows, and after a cover the next song's card is up as it
+    // loads, over black, not over the last cover.
+    void aCoverTakesOverFromASongsCardAndGivesBackToOne()
+    {
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: a cover shows nowhere, a song has its card");
+        MpvPlayer *player = m_window->player();
+        auto *card = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *title = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(card && title && video);
+        const QStringList songs = {data("tone.mp3"), data("tone_cover.mp3"), data("tone.flac")};
+        m_window->playlist()->insert(0, songs);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && card->isVisible(), 10000);
+        // Each time the card goes: whether the cover was there to take its
+        // place.
+        QStringList hides;
+        struct HideWatch : QObject {
+            QStringList *hides = nullptr;
+            MpvPlayer *player = nullptr;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Hide)
+                    *hides << QStringLiteral("%1 settled %2 picture %3")
+                                  .arg(QFileInfo(player->currentFile()).fileName())
+                                  .arg(player->isVideoSizeSettled())
+                                  .arg(player->videoSize().isValid());
+                return false;
+            }
+        } watch;
+        watch.hides = &hides;
+        watch.player = player;
+        card->installEventFilter(&watch);
+        const auto removeFilter = qScopeGuard([&] { card->removeEventFilter(&watch); });
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 2 && player->isVideoSizeSettled() && player->videoSize().isValid()
+                                     && !card->isVisible(),
+                                 10000);
+        QCOMPARE(hides, QStringList{QStringLiteral("tone_cover.mp3 settled 1 picture 1")});
+        QVERIFY(!video->isBlanked());   // the cover shows
+        // After the cover: the song's card is up by the time it has loaded
+        // (MainWindow's own handler runs first), over black.
+        bool upAtLoad = false;
+        QObject context;
+        connect(player, &MpvPlayer::fileLoaded, &context, [&](const QString &path) {
+            if (holdmpv::sameFile(path, songs.at(2)))
+                upAtLoad = card->isVisible() && video->isBlanked() && title->text() == QStringLiteral("tone.flac");
+        });
+        m_window->playRow(2);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 3, 10000);
+        QVERIFY(upAtLoad);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 10000);
+        QVERIFY(card->isVisible() && video->isBlanked());
+    }
+
+    // A film after a song starts as any film does: black until its
+    // picture, never under a card that names it as sound ("Audio").
+    void aFilmAfterASongShowsNoCardForIt()
+    {
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: a film plays as sound alone, with its card");
+        MpvPlayer *player = m_window->player();
+        auto *card = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *title = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(card && title && video);
+        const QString film = data("clip_160x90.mp4");
+        m_window->playlist()->insert(0, {data("tone.mp3"), film});
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 1 && card->isVisible(), 10000);
+        // The card's name, each time it is drawn.
+        QStringList drawn;
+        struct PaintWatch : QObject {
+            QStringList *drawn = nullptr;
+            QLabel *title = nullptr;
+            bool eventFilter(QObject *, QEvent *e) override
+            {
+                if (e->type() == QEvent::Paint)
+                    *drawn << title->text();
+                return false;
+            }
+        } watch;
+        watch.drawn = &drawn;
+        watch.title = title;
+        title->installEventFilter(&watch);
+        const auto removeFilter = qScopeGuard([&] { title->removeEventFilter(&watch); });
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 2 && player->isVideoSizeSettled() && player->videoSize().isValid(),
+                                 10000);
+        QTest::qWait(100);
+        QVERIFY2(!drawn.contains(QStringLiteral("clip_160x90.mp4")), qPrintable(drawn.join(QStringLiteral(", "))));
+        QVERIFY(!card->isVisible() && !video->isBlanked());
+    }
+
     void clearWhileStartingThenDropPlays()
     {
         m_window->openFiles({data("clip_30s.mp4")});
@@ -5552,6 +5700,80 @@ private slots:
         QTRY_VERIFY(tip());
         host.hide();
         QTRY_VERIFY(!tip());
+    }
+
+    // The walk of 18 December: with the pointer resting on the seek bar
+    // as the next song started, the tip kept the time worked out from the
+    // last song's length ("3:36" over a 2:30 song) until the mouse moved.
+    // It follows the new length at once, with the pointer where it is; a
+    // length that goes while the next file starts takes the tip with it,
+    // and it is back with the new one.
+    void seekBarTimeTipFollowsANewLength()
+    {
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        host.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&host));
+        bar->setDuration(240);
+        bar->setSeekable(true);
+        auto *seek = bar->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        QTRY_VERIFY(seek->isVisible() && seek->isEnabled());
+        const auto tip = [] () -> QLabel * {
+            for (QWidget *w : QApplication::topLevelWidgets()) {
+                auto *label = qobject_cast<QLabel *>(w);
+                if (label && label->isVisible() && w->windowType() == Qt::ToolTip)
+                    return label;
+            }
+            return nullptr;
+        };
+        const int x = seek->width() * 9 / 10;
+        const QPoint onBar = seek->mapToGlobal(QPoint(x, seek->height() / 2));
+        const auto timeThere = [&] { return ControlBar::formatTime(seek->valueAt(x) / 1000.0); };
+        // The pointer itself (the X server's), as a hand moves it: Qt is
+        // told it came onto the bar and moved there, as the app reads it
+        // when the length changes.
+        const auto pointTo = [](QPoint at) {
+            QCursor::setPos(at - QPoint(3, 0));
+            QTRY_COMPARE(QCursor::pos(), at - QPoint(3, 0));
+            QCursor::setPos(at);
+            QTRY_COMPARE(QCursor::pos(), at);
+        };
+        pointTo(onBar);
+        QTRY_VERIFY(tip() && tip()->text() == timeThere());
+        const QString before = tip()->text();   // about 3:36
+
+        // The next song, its length known at once.
+        bar->setDuration(150);
+        QVERIFY(tip());
+        QCOMPARE(tip()->text(), timeThere());
+        QVERIFY(tip()->text() != before);   // about 2:15
+
+        // The next, with no length while it starts: the bar is greyed,
+        // and the tip goes with the old length. Back, it shows the new
+        // one at once if Qt has told the bar the pointer is on it again,
+        // else with the pointer's next move; never the old.
+        bar->setDuration(0);
+        QTRY_VERIFY(!tip());
+        bar->setDuration(180);
+        QTest::qWait(50);
+        if (QLabel *shown = tip())
+            QCOMPARE(shown->text(), timeThere());
+        pointTo(onBar);
+        QTRY_VERIFY(tip());
+        QCOMPARE(tip()->text(), timeThere());
+        QVERIFY(tip()->text() != before);   // about 2:42
+
+        // Off the bar, a new length brings no tip.
+        pointTo(host.mapToGlobal(QPoint(500, 20)));
+        QTRY_VERIFY(!tip());
+        bar->setDuration(240);
+        QTest::qWait(50);
+        QVERIFY(!tip());
     }
 
     // The wheel over the seek bar moves through the file, 5 s a notch as
