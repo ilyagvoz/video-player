@@ -51,6 +51,7 @@ set(VP_VIDEO_EXTENSIONS
     rmd div m4e hdv 263 sfd
     evob webmv anx smv
     mjp mpg2 m75 jv
+    dvd mv movie imx kux
     cdg
     m1s mpm mpv1 mp1v sdv lmp4 tps)
 set(VP_AUDIO_EXTENSIONS
@@ -72,6 +73,7 @@ set(VP_AUDIO_EXTENSIONS
     rmj nsa fla aacp dtswav
     eb3 truehd true-hd dts-hd webma
     mpg3 ulw spdif amb str xmd
+    mtaf nsp paf
     qta cdda swa
     mid midi kar rmi smf
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm

@@ -135,6 +135,15 @@ Linux) keep the system's colours, so they read in light and dark mode.
 
 - Single click: play/pause. Double click: fullscreen on/off (delay the single
   click by the double-click interval so a double click doesn't also pause).
+- A click that brings the window forward (another app's window was the
+  active one) only does that, as in most apps: it neither pauses nor plays
+  (`MainWindow::pressBringsWindowForward()`). The system may say the window
+  is active just before that click or just after it: a press in the 300 ms
+  after counts as that click too. A double click there is still fullscreen.
+  On Windows the press on mpv's own window of the picture brings the player
+  forward too: that window takes no keyboard focus, but passes the system's
+  question whether a press activates on to the player's window
+  (`MpvVideoWidget`'s `DirectWindow::nativeEvent()`).
 - Wheel: volume up/down 5 %. Over the seek bar it moves through the file
   instead, 5 s a notch: away from you (or to the right) forward.
 - Right click: menu with Open files…, Open folder…, Add to playlist…,
@@ -380,7 +389,11 @@ tables and Sega's Dreamcast streams (".str"), µ-law sound with no
 header and Sun's audio (".ulw"), synthesizers' preset banks, renderers'
 lighting caches and ambisonic WAV (".amb"), plug-in packages and raw
 Motion JPEG (".mjp"), games' data files, disc images and Konami's
-XMD sound (".xmd"), a Motorola browser's documents and MPEG (".mpm"),
+XMD sound (".xmd"), Nintendo Switch's game packages and Computerized
+Speech Lab's speech files (".nsp"), Personal Ancestral File's family
+trees and Ensoniq PARIS (".paf"), the short names many programs' files take: DVD-flavoured
+program streams (".dvd"), Silicon Graphics' movies (".mv", ".movie") and
+Simbiosis's IMAX films (".imx"), a Motorola browser's documents and MPEG (".mpm"),
 LibreOffice's settings and Apple's 3GPP (".sdv"), Tinn-R's scripts and
 MPEG-TS (".tps"), MP4 under GOM Player's name, which a driver installer
 registers too (".lmp4"), and an audio CD's tracks as AIFF, which a disc
@@ -391,14 +404,15 @@ doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx", ".smv", ".ulw", ".str", ".amb", ".mjp", ".xmd" and ".cdda", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx", ".smv", ".ulw", ".str", ".amb", ".mjp", ".xmd", ".dvd", ".mv", ".movie", ".imx", ".nsp", ".paf" and ".cdda", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
 spatial indexes, split archives' parts, Maya's renders, comic books of
 scans, family trees with their photos, a sampler's state with its sounds,
 print jobs, HDR photos, visual novels' archives, Flash projects,
 investigators' charts, fire simulations, an hour's call as raw µ-law, a
-game's string tables in every language, a CD track as raw CD audio)
+game's string tables in every language, a Switch game, a CD track as raw
+CD audio)
 can pass 16 MB, and whose media comes a few files to a folder:
 those are looked inside at any size. Picked by
 hand (opened, dropped, Open with), such a file is still tried. Raw G.722

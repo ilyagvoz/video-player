@@ -360,7 +360,8 @@ bool isProvedByItsHead(const QString &suffix)
                                         "musx", "pdv", "stx", "way", "sdx", "302", "daud", "722",
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw",
-                                        "amb", "mjp", "xmd", "mpm", "sdv", "lmp4", "tps", "cdda"};
+                                        "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "nsp", "paf", "mpm", "sdv",
+                                        "lmp4", "tps", "cdda"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -614,12 +615,14 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // MPEG-1's ('0010'), as FFmpeg's mpeg.c reads the pack. PostScript
     // starts "%!", Encapsulated PostScript with a binary header C5 D0 D3 C6.
     // Sega's Sofdec films under MPC-BE's name for them (.sfd) the same:
-    // MPEG-1 system streams. FontForge's fonts start "SplineFontDB:".
+    // MPEG-1 system streams. FontForge's fonts start "SplineFontDB:". And
+    // DVD-flavoured program streams under FFmpeg's name for them (.dvd).
     // QuickTime Player's and Windows Media Player's name for MPEG (.mpm)
     // the same, or MPEG video alone: its sequence header's start code, 00
     // 00 01 B3, as FFmpeg's mpegvideodec.c looks for it. A Motorola
     // browser's documents don't start so.
-    if (suffix == QLatin1String("ps") || suffix == QLatin1String("sfd") || suffix == QLatin1String("mpm"))
+    if (suffix == QLatin1String("ps") || suffix == QLatin1String("sfd") || suffix == QLatin1String("dvd")
+        || suffix == QLatin1String("mpm"))
         return (at(head, 0, "\x00\x00\x01\xba", 4) && head.size() > 4
                 && ((uchar(head[4]) & 0xc0) == 0x40 || (uchar(head[4]) & 0xf0) == 0x20))
                || (suffix == QLatin1String("mpm") && at(head, 0, "\x00\x00\x01\xb3", 4));
@@ -686,6 +689,31 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
         return head.size() >= 10 && at(head, 0, "xmd", 3) && (byte(head, 3) == 1 || byte(head, 3) == 2)
                && (byte(head, 4) | byte(head, 5)) != 0
                && (byte(head, 6) | byte(head, 7) | byte(head, 8) | byte(head, 9)) != 0;
+    // Silicon Graphics' movies (.mv, .movie), as FFmpeg's mvdec.c probes
+    // them: "MOVI" and a version below 3.
+    if (suffix == QLatin1String("mv") || suffix == QLatin1String("movie"))
+        return head.size() >= 6 && at(head, 0, "MOVI") && byte(head, 4) == 0 && byte(head, 5) < 3;
+    // Simbiosis Interactive's IMAX films (.imx), as FFmpeg's imx.c probes
+    // them: "IMAX", a frame count and a rate that aren't 0, then 02 01.
+    if (suffix == QLatin1String("imx"))
+        return at(head, 0, "IMAX") && (byte(head, 4) | byte(head, 5) | byte(head, 6) | byte(head, 7)) != 0
+               && (byte(head, 8) | byte(head, 9)) != 0 && at(head, 10, "\x02\x01", 2);
+    // Computerized Speech Lab's speech files (.nsp), as FFmpeg's nspdec.c
+    // probes them: "FORMDS16". Nintendo Switch's packages start "PFS0".
+    if (suffix == QLatin1String("nsp"))
+        return at(head, 0, "FORMDS16");
+    // Ensoniq PARIS under its other name (.paf, as .fap), as FFmpeg's
+    // epafdec.c probes it: "fap " with 1 (little-endian) at byte 8, or
+    // " paf" with 0 (big-endian), a zero at 4, and a rate and a channel
+    // count that aren't 0. Personal Ancestral File's family trees are a
+    // database of their own.
+    if (suffix == QLatin1String("paf")) {
+        const bool little = at(head, 0, "fap ") && at(head, 8, "\x01\0\0\0", 4);
+        const bool big = at(head, 0, " paf") && at(head, 8, "\0\0\0\0", 4);
+        return (little || big) && at(head, 4, "\0\0\0\0", 4) && head.size() >= 24
+               && (byte(head, 12) | byte(head, 13) | byte(head, 14) | byte(head, 15)) != 0
+               && (byte(head, 20) | byte(head, 21) | byte(head, 22) | byte(head, 23)) != 0;
+    }
     // 3GPP under Apple's name for it (.sdv) and MP4 under GOM Player's and
     // PotPlayer's (.lmp4): ISO base media, its first box "ftyp" with a
     // brand that isn't a photo's (isIsoMedia(), which also takes the boxes

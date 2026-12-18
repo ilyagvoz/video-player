@@ -817,6 +817,24 @@ bool isLayeredWindow(QWindow *w)
 #endif
 }
 
+/// Whether a press of the left button on the native window `w`, while its
+/// window is behind another app's, makes that window the active one, as
+/// Windows asks the window under the pointer first (WM_MOUSEACTIVATE; Qt's
+/// own answer for a window that takes no keyboard focus is no). True
+/// elsewhere, where the system doesn't ask the window.
+bool pressActivatesItsWindow(QWindow *w)
+{
+#ifdef Q_OS_WIN
+    const HWND hwnd = reinterpret_cast<HWND>(w->winId());
+    return SendMessageW(hwnd, WM_MOUSEACTIVATE, WPARAM(GetAncestor(hwnd, GA_ROOT)),
+                        MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN))
+           == MA_ACTIVATE;
+#else
+    Q_UNUSED(w);
+    return true;
+#endif
+}
+
 /// Moves the system's pointer to `to` in `widget` as a hand on a mouse
 /// does: in a few steps, where QTest::mouseMove() jumps there at once, with
 /// a single move. When mpv's own window comes up under a resting pointer,
@@ -5969,6 +5987,52 @@ private slots:
         QVERIFY(steps.isEmpty());
     }
 
+    // A click on the picture of a window behind another app's only brings
+    // it forward, as in most apps: what plays goes on. The walk of 18
+    // December found that click pausing the film (and, at the end of the
+    // list, starting the last file again). The click can come before the
+    // window is told it is the active one, or just after, as systems differ;
+    // neither pauses. Once the window is the one in use, a click pauses as
+    // ever.
+    void aClickThatBringsTheWindowForwardDoesNotPause()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->position() > 0.2, 10000);
+        QVERIFY(!player->isPaused());
+        auto *picture = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(picture);
+        const auto click = [&] { QTest::mouseClick(picture, Qt::LeftButton, {}, QPoint(20, 20)); };
+        // A single click waits this long for a second one (fullscreen).
+        const int clickWait = QApplication::doubleClickInterval() + 300;
+
+        // Another app's window, the active one.
+        QWidget other;
+        other.setWindowTitle(QStringLiteral("Another app"));
+        other.resize(300, 200);
+        other.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&other));
+        other.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&other));
+        QVERIFY(!m_window->isActiveWindow());
+
+        // The click before the window is told it is the active one.
+        click();
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "a click on the window behind another app's paused the film");
+
+        // Just after: the window was told first.
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        click();
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "the click that brought the window forward paused the film");
+
+        // The window in use: a click pauses.
+        click();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 3000);
+    }
+
     // The wheel over the video turns the volume up when moved away from you,
     // as on the volume slider, also with macOS's natural scrolling, where Qt
     // reports the same movement with its sign turned round ("inverted").
@@ -7657,6 +7721,11 @@ private slots:
         // Qt 6.10 makes it one, MpvVideoWidget.cpp, before
         // directWindowFormat()).
         QVERIFY(!isLayeredWindow(direct));
+        // It takes no keyboard focus, but a press on it brings the player
+        // forward from behind another app's window as a press anywhere else
+        // on it does (Windows: Qt alone answered no, and the press did
+        // nothing, MpvVideoWidget's DirectWindow::nativeEvent()).
+        QVERIFY2(pressActivatesItsWindow(direct), "a press on the picture leaves the player behind another app's window");
 
         // On screen, the bar's dark shade over the picture, with the bar laid
         // over it there (paused, the bar stays). The screen of an X11 display

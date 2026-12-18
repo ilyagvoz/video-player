@@ -120,6 +120,13 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // Brothers' JV films (.jv), their games' cut scenes, which both
         // engines read. .mjp is other programs' name too (sharedExtensions())
         "mjp", "mpg2", "m75", "jv",
+        // Films of formats of their own, through readers both engines carry:
+        // DVD-flavoured MPEG-2 program streams (.dvd, as FFmpeg's own muxer
+        // names them), Silicon Graphics' movies (.mv, .movie), Simbiosis
+        // Interactive's IMAX game films (.imx) and Youku's downloads (.kux: an FLV after its own
+        // header). .dvd, .mv, .movie and .imx are other programs' names too
+        // (sharedExtensions())
+        "dvd", "mv", "movie", "imx", "kux",
         // CD+Graphics (.cdg): karaoke discs' pictures, as rippers save them
         // beside the song, MP3+G, played with that song as their sound
         // (isKaraokePictures())
@@ -262,6 +269,11 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // AICA ADPCM) and Konami's XMD. .ulw, .amb, .str and .xmd are other
         // programs' names too (sharedExtensions())
         "mpg3", "ulw", "spdif", "amb", "str", "xmd",
+        // Sound formats of their own, through readers both engines carry:
+        // Konami's MTAF (.mtaf), Computerized Speech Lab's speech files
+        // (.nsp) and Ensoniq PARIS under its other name (.paf, as .fap).
+        // .nsp and .paf are other programs' names too (sharedExtensions())
+        "mtaf", "nsp", "paf",
         // Apple's QuickTime audio (.qta: Voice Memos on iPhone and Mac since
         // iOS 18.2; a QuickTime file whose stereo AAC track plays, beside
         // a spatial APAC track that neither engine decodes), and AIFF and MP3
@@ -363,7 +375,9 @@ QString baseName(const QString &path);
 // sample here proves) and .ulw (µ-law sound with no header, from which no
 // rate can be read), .amb (synthesizers' preset banks, renderers' lighting
 // caches), .mjp (plug-in packages, XML or INI text), .xmd (games' data
-// files, disc images), .mpm (a Motorola browser's documents), .sdv
+// files, disc images), .nsp (Nintendo Switch's game packages), .paf
+// (Personal Ancestral File's family trees), .dvd, .mv, .movie and .imx (short names many programs' files
+// take too), .mpm (a Motorola browser's documents), .sdv
 // (LibreOffice registers it as a configuration file), .tps (the Tinn-R
 // editor registers it), .lmp4 and .cdda (a driver installer, DriverPack,
 // and a disc tool, UltraISO, register these names too; what they keep
@@ -381,6 +395,7 @@ const QSet<QString> &sharedExtensions()
                                                          "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                                          "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd",
                                                          "anx", "smv", "str", "ulw", "amb", "mjp", "xmd",
+                                                         "dvd", "mv", "movie", "imx", "nsp", "paf",
                                                          "mpm", "sdv", "lmp4", "tps", "cdda"};   // never destroyed, as above
     return set;
 }
@@ -420,9 +435,12 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // renderers' lighting caches (.amb: four channels of a field recording
 // pass 16 MB in a minute), raw Motion JPEG (.mjp: a camera's minute is
 // tens of megabytes), Konami's sound and games' data and disc images
-// (.xmd) and audio CDs' tracks (.cdda: a disc tool's copy of one may be
-// raw CD audio with no header, which passes 16 MB in two minutes and no
-// engine here can read): game sound, Playdate video,
+// (.xmd), Nintendo Switch's game packages (.nsp: gigabytes), family trees
+// with their photos (.paf) and the short names many programs' files take
+// (.dvd, .mv, .movie, .imx), whose films are tens of megabytes too, and
+// audio CDs' tracks (.cdda: a disc tool's copy of one may be raw CD audio
+// with no header, which passes 16 MB in two minutes and no engine here
+// can read): game sound, Playdate video,
 // samplers' dumps, D-Cinema reels, G.722 calls, Amiga sounds, tracker
 // songs, cheap players' films, and films and songs saved under other
 // players' names come a few files to a folder too. Not R Markdown's notebooks (.rmd) or FontForge's
@@ -441,7 +459,9 @@ bool lookedInsideAtAnySize(const QString &suffix)
            || suffix == QLatin1String("ps") || suffix == QLatin1String("wmp") || suffix == QLatin1String("nsa")
            || suffix == QLatin1String("fla") || suffix == QLatin1String("anx") || suffix == QLatin1String("smv")
            || suffix == QLatin1String("ulw") || suffix == QLatin1String("str") || suffix == QLatin1String("amb")
-           || suffix == QLatin1String("mjp") || suffix == QLatin1String("xmd") || suffix == QLatin1String("cdda");
+           || suffix == QLatin1String("mjp") || suffix == QLatin1String("xmd") || suffix == QLatin1String("dvd")
+           || suffix == QLatin1String("mv") || suffix == QLatin1String("movie") || suffix == QLatin1String("imx")
+           || suffix == QLatin1String("nsp") || suffix == QLatin1String("paf") || suffix == QLatin1String("cdda");
 }
 
 // A file named as media under a shared name (sharedExtensions()) that

@@ -160,7 +160,8 @@ Layer keepPlainChildWindow(QWindow *window)
 } // namespace
 
 /// The native window mpv draws into directly. It sits exactly over the video
-/// widget, takes no keyboard focus (the keys stay with the window's widgets)
+/// widget, takes no keyboard focus (the keys stay with the window's widgets,
+/// though a press on it makes their window the active one, nativeEvent()),
 /// and, where the system lets it, lets the mouse through to the widgets
 /// under it, so the window behaves as if it weren't there. Where the system
 /// hands it mouse events anyway, or it doesn't ask to let them through
@@ -271,6 +272,30 @@ protected:
         }
         return QWindow::event(e);
     }
+
+#ifdef Q_OS_WIN
+    // A press on the picture of a window behind another app's makes the
+    // window the active one, as a press anywhere else on it does. Windows
+    // first asks the window under the pointer whether the press activates
+    // (WM_MOUSEACTIVATE), and Qt answers no for a window that takes no
+    // keyboard focus, as this one, without asking the windows it sits in
+    // (Qt 6.10's qwindowscontext.cpp): the press reached the player, which
+    // stayed behind the other app's window. Windows' own answer for a child
+    // window (DefWindowProc) passes the question on to its parent, whose
+    // answer counts, as with mpv's own window in plain mpv; and a child
+    // window is never the one activated: the player's window is, and the
+    // keyboard stays with its widgets. Pen and touch (WM_POINTERACTIVATE)
+    // are left as Qt answers them.
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override
+    {
+        const auto *msg = static_cast<const MSG *>(message);
+        if (eventType == "windows_generic_MSG" && msg->message == WM_MOUSEACTIVATE) {
+            *result = DefWindowProcW(msg->hwnd, msg->message, msg->wParam, msg->lParam);
+            return true;
+        }
+        return QWindow::nativeEvent(eventType, message, result);
+    }
+#endif
 
 private:
 #if QT_CONFIG(draganddrop)

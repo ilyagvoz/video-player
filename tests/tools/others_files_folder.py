@@ -194,6 +194,19 @@ STRANGERS = {
     "level1.xmd": b"KON\0" + struct.pack("<I", 16) + bytes([0x5a]) * 900,
     "Disc.xmd": bytes(0x8000) + b"\x01CD001\x01\0" + b" " * 2040,
     "Empty.xmd": b"xmd\0" + struct.pack("<HI", 44100, 0x15000) + bytes([0x11]) * 600,
+    # Under the twenty-second group's names: a Nintendo Switch package
+    # (.nsp: "PFS0", its file count and string table), a disc's own data
+    # (.dvd), a list of shell renames (.mv), a screenplay (.movie), a
+    # "MOVI" of a version FFmpeg doesn't read (.mv), another program's
+    # binary data (.imx) and Personal Ancestral File's family tree (.paf):
+    # each would fail.
+    "Game.nsp": b"PFS0" + struct.pack("<III", 2, 0x40, 0) + bytes(0x30) + b"main\0main.npdm\0" + bytes(0x200),
+    "Menu.dvd": b"DVDVIDEO-VMG" + bytes(0x2000),
+    "rename.mv": b"mv old_name.txt new_name.txt\nmv draft.doc final.doc\n",
+    "Scene.movie": b"INT. KITCHEN - NIGHT\n\nA kettle boils. ANNA reads at the table.\n",
+    "Old.mv": b"MOVI" + struct.pack(">H", 3) + bytes(600),
+    "Level.imx": b"IMX\x01" + struct.pack("<IIH", 7, 512, 0x0201) + bytes([0x5a]) * 900,
+    "Family.paf": b"PAF5" + struct.pack("<I", 0x200) + b" " * 1200,
     # A Motorola browser's document (.mpm, here a web page), LibreOffice's
     # settings (.sdv, XML), a Tinn-R script (.tps) and an audio CD's track
     # copied as raw CD audio with no header (.cdda: a slow wave).

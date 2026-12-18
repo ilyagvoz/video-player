@@ -86,7 +86,11 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// audio and µ-law with no header (.ulw); ambisonic WAV and synthesizers'
 /// preset banks or renderers' lighting caches (.amb), raw Motion JPEG and
 /// plug-in packages (.mjp), Konami's XMD and games' data or disc images
-/// (.xmd); MPEG and a Motorola browser's documents (.mpm), 3GPP and
+/// (.xmd); DVD-flavoured program streams (.dvd), Silicon Graphics' movies
+/// (.mv, .movie), Simbiosis's IMAX films (.imx): short names many programs'
+/// files take too; Computerized Speech Lab's files and Nintendo Switch's
+/// packages (.nsp), Ensoniq PARIS and Personal Ancestral File's family
+/// trees (.paf); MPEG and a Motorola browser's documents (.mpm), 3GPP and
 /// LibreOffice's files (.sdv), MP4 (.lmp4), MPEG-TS and the Tinn-R
 /// editor's files (.tps), AIFF (.cdda): names other programs register too.
 /// Such a file is media only if its first bytes say so
@@ -117,8 +121,8 @@ bool isProvedByItsHead(const QString &suffix);
 /// (.fmt), "FTMN" version 3 (.ftm), and ProTracker's or its kin's tag at
 /// 1080 after a song length of 1 to 128 at 950 (.fst), ASF's header
 /// object's GUID (.lsf, .wmp), and a pack header's start code with MPEG-1's
-/// or MPEG-2's marker bits after it (.ps, .sfd, .mpm; for .mpm also MPEG
-/// video's sequence header, 00 00 01 B3), and "FLV", a version from 0 to
+/// or MPEG-2's marker bits after it (.ps, .sfd, .dvd, .mpm; for .mpm also
+/// MPEG video's sequence header, 00 00 01 B3), and "FLV", a version from 0 to
 /// 4 and a data offset past its header (.fxm), ".RMF" or ".RMP" and two
 /// zeros, or ".ra" FD (.rmd), "NSVf" or "NSVs" (.nsa), "fLaC" or an
 /// ID3v2 tag of version 2 to 4 (.fla), an Ogg page's "OggS", version 0 and
@@ -126,9 +130,13 @@ bool isProvedByItsHead(const QString &suffix);
 /// Stream" at byte 213 (.str), ".snd" (.ulw), a WAV's "RIFF" or "RIFX" and
 /// "WAVE" at byte 8, or "RF64" or "BW64" with "WAVE" and "ds64" (.amb), FF D8
 /// FF (.mjp), "xmd" with 1 or 2 channels, a rate and a size that aren't
-/// 0 (.xmd), "ftyp" at byte 4 with a brand that isn't a photo's (.sdv,
-/// .lmp4), three MPEG-TS packets' sync bytes, 188 or 192 bytes apart
-/// (.tps), and "FORM" with "AIFF" or "AIFC" at byte 8 (.cdda). True for any head under another
+/// 0 (.xmd), "MOVI" and a version below 3 (.mv, .movie), "IMAX", a frame
+/// count and rate that aren't 0 and 02 01 (.imx), "FORMDS16" (.nsp),
+/// "fap " with 1 or " paf" with 0 at byte 8, a zero
+/// at 4, a rate and a channel count that aren't 0 (.paf), "ftyp" at byte 4
+/// with a brand that isn't a photo's (.sdv, .lmp4), three MPEG-TS packets'
+/// sync bytes, 188 or 192 bytes apart (.tps), and "FORM" with "AIFF" or
+/// "AIFC" at byte 8 (.cdda). True for any head under another
 /// name. Looks at no disk.
 bool headProvesMedia(const QString &suffix, const QByteArray &head);
 
