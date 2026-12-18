@@ -135,6 +135,11 @@ Linux) keep the system's colours, so they read in light and dark mode.
 
 - Single click: play/pause. Double click: fullscreen on/off (delay the single
   click by the double-click interval so a double click doesn't also pause).
+- A click that brings the window forward (another app's window was the
+  active one) only does that, as in most apps: it neither pauses nor plays
+  (`MainWindow::pressBringsWindowForward()`). The system may say the window
+  is active just before that click or just after it: a press in the 300 ms
+  after counts as that click too. A double click there is still fullscreen.
 - Wheel: volume up/down 5 %. Over the seek bar it moves through the file
   instead, 5 s a notch: away from you (or to the right) forward.
 - Right click: menu with Open files…, Open folder…, Add to playlist…,

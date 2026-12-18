@@ -5969,6 +5969,52 @@ private slots:
         QVERIFY(steps.isEmpty());
     }
 
+    // A click on the picture of a window behind another app's only brings
+    // it forward, as in most apps: what plays goes on. The walk of 18
+    // December found that click pausing the film (and, at the end of the
+    // list, starting the last file again). The click can come before the
+    // window is told it is the active one, or just after, as systems differ;
+    // neither pauses. Once the window is the one in use, a click pauses as
+    // ever.
+    void aClickThatBringsTheWindowForwardDoesNotPause()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("clip_30s.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->position() > 0.2, 10000);
+        QVERIFY(!player->isPaused());
+        auto *picture = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(picture);
+        const auto click = [&] { QTest::mouseClick(picture, Qt::LeftButton, {}, QPoint(20, 20)); };
+        // A single click waits this long for a second one (fullscreen).
+        const int clickWait = QApplication::doubleClickInterval() + 300;
+
+        // Another app's window, the active one.
+        QWidget other;
+        other.setWindowTitle(QStringLiteral("Another app"));
+        other.resize(300, 200);
+        other.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&other));
+        other.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&other));
+        QVERIFY(!m_window->isActiveWindow());
+
+        // The click before the window is told it is the active one.
+        click();
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "a click on the window behind another app's paused the film");
+
+        // Just after: the window was told first.
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        click();
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "the click that brought the window forward paused the film");
+
+        // The window in use: a click pauses.
+        click();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 3000);
+    }
+
     // The wheel over the video turns the volume up when moved away from you,
     // as on the volume slider, also with macOS's natural scrolling, where Qt
     // reports the same movement with its sign turned round ("inverted").
