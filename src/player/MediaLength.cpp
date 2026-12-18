@@ -2613,7 +2613,9 @@ std::optional<double> countBluetoothSound(const QString &format, const QString &
     // files cut, with junk at the start and in the middle, and a broken
     // CRC (ffprobe with FFmpeg 6.1, 18 December 2026).
     static constexpr int kRates[4] = {16000, 32000, 44100, 48000};
-    double seconds = 0;
+    // Samples at each rate, timed at the end: 60,000 frames of 0.5 ms
+    // added one by one came to under 30 s, shown as 0:29.
+    qint64 samplesAt[4] = {};
     qint64 frames = 0;
     for (qint64 pos = 0; pos < size;) {
         if (goOn && !goOn())
@@ -2624,11 +2626,11 @@ std::optional<double> countBluetoothSound(const QString &format, const QString &
             break;   // the file ends inside a frame's header
         qint64 length = 0;
         int samples = 0;
-        int rate = 0;
+        int rate = 0;   // kRates' index
         if (h[0] == 0xAD && h[1] == 0 && h[2] == 0) {
             length = 57;
             samples = 120;
-            rate = 16000;
+            rate = 0;   // 16 kHz
         } else if (h[0] == 0x9C) {
             const int blocks = (((h[1] >> 4) & 3) + 1) * 4;
             const int mode = (h[1] >> 2) & 3;   // mono, dual channel, stereo, joint stereo
@@ -2638,18 +2640,21 @@ std::optional<double> countBluetoothSound(const QString &format, const QString &
             length = 4 + subbands * channels / 2
                      + (((mode == 1) + 1) * blocks * bitpool + (mode == 3) * subbands + 7) / 8;
             samples = blocks * subbands;
-            rate = kRates[h[1] >> 6];
+            rate = h[1] >> 6;
         } else {
             break;   // no frame starts here: FFmpeg's parser reads no further
         }
         if (length > size - pos)
             break;   // a frame cut off by the file's end: not played
-        seconds += double(samples) / rate;
+        samplesAt[rate] += samples;
         ++frames;
         pos += length;
     }
     if (bytes.cutNow() || frames == 0 || (goOn && !goOn()))
         return std::nullopt;
+    double seconds = 0;
+    for (int i = 0; i < 4; ++i)
+        seconds += double(samplesAt[i]) / kRates[i];
     return seconds;
 }
 
