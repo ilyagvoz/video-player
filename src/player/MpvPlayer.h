@@ -708,6 +708,9 @@ private:
     /// `hold` (counted: holds within a hold are kept): a file there can't
     /// end on its own meanwhile (dropReadAhead()).
     void holdOpenForADrop(bool hold);
+    /// mpv holds the file open at its end while an exact seek that may find
+    /// no keyframe to decode from runs (sendSeek(), m_seekHoldsEnd).
+    void holdEndForSeek(bool hold);
     /// Drops what mpv read ahead (mpv's drop-buffers, then the commands in
     /// `then`, "; ..." in one list), only if a file is there, and nothing
     /// this window queued for mpv can still end it: within a hold
@@ -854,6 +857,16 @@ private:
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~MpvPlayer)
     bool m_holdAtEnd = false;
     int m_dropHolds = 0;   // holdOpenForADrop()
+    // An exact seek in MPEG-TS (or a file whose format mpv hasn't said yet)
+    // runs: mpv holds the file open at its end, not paused there, until it
+    // lands (holdEndForSeek()). Past the last keyframe of a film whose
+    // keyframes are far apart, FFmpeg's seek finds none to decode from,
+    // and mpv met the file's end: with nothing to hold it, the file ended,
+    // and the list went on to the next one.
+    bool m_seekHoldsEnd = false;
+    // That hold let go, with nothing else holding the end, in this file:
+    // mpv ends the file at an end it says from now on (applyEndReached()).
+    bool m_seekHoldLetGo = false;
     // Stops and keep-open changes queued for mpv that it hasn't run yet;
     // and whether, a stop run, the file it ends may still be there (until
     // mpv says that a file ended, or started): no drop meanwhile

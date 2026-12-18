@@ -146,8 +146,32 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   a keyframe gap too late (9 s in a TS with 10 s between keyframes). When an
   exact seek lands more than 0.3 s late, the player seeks again starting
   earlier (mpv's `hr-seek-demuxer-offset`: the lateness plus 1 s, doubling,
-  at most 60 s, for that file only). From then on that file's seeks land on
-  the first try.
+  at most 60 s, for that file only, up to six times). From then on that
+  file's seeks land on the first try. With three tries (2, 4 and 8 s back)
+  a seek to 9 s in a TS with a keyframe every 10 s showed 10 s, and stayed
+  there.
+- **MPEG-TS, past its last keyframe** (a screen recording, or a film made
+  with FFmpeg's x264 defaults: a keyframe every 250 pictures, 10 s at 25 a
+  second): FFmpeg reads on from the place it finds to the next keyframe,
+  and there is none, so an exact seek there decoded nothing and mpv met
+  the file's end. Where the end wasn't held (more files after it in the
+  list), mpv ended the file: Undo of a cleared list, or a move back, into
+  the last stretch of such a recording, or the bar taken there, went on to
+  the next file. While an exact seek runs in a TS file (or one whose format
+  mpv hasn't said yet, as it opens), mpv holds the file open at its end,
+  not paused there; it goes back to the last picture, and the seek goes
+  again from further back, as above, until it lands. The end it met isn't
+  said, and the hold goes as the seek lands, so the film plays on to its
+  own end as before. A seek to the end itself, or past it, is unchanged
+  (`tst_player` `exactSeekInTransportStreamPastItsLastKeyframeLands`,
+  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`). So is
+  one into the file's last second (where a late landing isn't sought
+  again), or in a film with one keyframe, more than a minute past it: mpv
+  ends the file there, as before. The end it met then is left to mpv, not
+  said as an end held: the window took that for a film played to its end
+  and played the next file, though paused, where it had waited paused
+  (`tst_player` `exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore`,
+  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code
