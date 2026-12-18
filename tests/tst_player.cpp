@@ -144,6 +144,127 @@ void showLog(MpvPlayer &player)
     });
 }
 
+// The picture mpv shows (decoded, before it is drawn), as 8-bit B, G, R and
+// a byte left over, row after row (mpv's "screenshot-raw"); empty if mpv
+// has none, or gave it in another form.
+struct Picture {
+    int width = 0;
+    int height = 0;
+    QByteArray bgr0;   // width * 4 bytes a row
+};
+
+Picture shownPicture(mpv_handle *mpv)
+{
+    const char *args[] = {"screenshot-raw", "video", nullptr};
+    mpv_node result{};
+    if (mpv_command_ret(mpv, args, &result) < 0)
+        return {};
+    const auto free = qScopeGuard([&] { mpv_free_node_contents(&result); });
+    if (result.format != MPV_FORMAT_NODE_MAP)
+        return {};
+    Picture picture;
+    qint64 stride = 0;
+    const mpv_byte_array *data = nullptr;
+    bool bgr0 = false;
+    for (int i = 0; i < result.u.list->num; ++i) {
+        const char *key = result.u.list->keys[i];
+        const mpv_node &v = result.u.list->values[i];
+        if (std::strcmp(key, "w") == 0 && v.format == MPV_FORMAT_INT64)
+            picture.width = int(v.u.int64);
+        else if (std::strcmp(key, "h") == 0 && v.format == MPV_FORMAT_INT64)
+            picture.height = int(v.u.int64);
+        else if (std::strcmp(key, "stride") == 0 && v.format == MPV_FORMAT_INT64)
+            stride = v.u.int64;
+        else if (std::strcmp(key, "format") == 0 && v.format == MPV_FORMAT_STRING)
+            bgr0 = std::strcmp(v.u.string, "bgr0") == 0;
+        else if (std::strcmp(key, "data") == 0 && v.format == MPV_FORMAT_BYTE_ARRAY)
+            data = v.u.ba;
+    }
+    if (!bgr0 || !data || picture.width <= 0 || picture.height <= 0 || stride < picture.width * 4
+        || qint64(data->size) < stride * picture.height)
+        return {};
+    for (int y = 0; y < picture.height; ++y)
+        picture.bgr0.append(static_cast<const char *>(data->data) + y * stride, picture.width * 4);
+    return picture;
+}
+
+// How far apart two pictures of one size are: the mean difference of their
+// B, G and R values, 0 to 255 (-1: not the same size, or none).
+double pictureDifference(const Picture &a, const Picture &b)
+{
+    if (a.bgr0.isEmpty() || a.width != b.width || a.height != b.height)
+        return -1;
+    const auto *x = reinterpret_cast<const uchar *>(a.bgr0.constData());
+    const auto *y = reinterpret_cast<const uchar *>(b.bgr0.constData());
+    qint64 sum = 0;
+    for (qsizetype i = 0; i < a.bgr0.size(); ++i) {
+        if (i % 4 != 3)
+            sum += std::abs(int(x[i]) - int(y[i]));
+    }
+    return double(sum) / double(a.bgr0.size() / 4 * 3);
+}
+
+// The share of a picture that is flat mid-grey (what FFmpeg makes up for a
+// picture the one decoded refers to and it hasn't got), 0 to 1.
+double greyShare(const Picture &p)
+{
+    const auto *b = reinterpret_cast<const uchar *>(p.bgr0.constData());
+    qsizetype grey = 0;
+    for (qsizetype i = 0; i + 3 < p.bgr0.size(); i += 4) {
+        const int blue = b[i], green = b[i + 1], red = b[i + 2];
+        if (std::abs(red - green) < 10 && std::abs(green - blue) < 10 && red > 105 && red < 155)
+            ++grey;
+    }
+    return p.bgr0.isEmpty() ? 0 : double(grey) / double(p.bgr0.size() / 4);
+}
+
+// The pictures mpv shows after exact seeks to `places` in the file at
+// `path`, with an mpv core of its own that starts each seek from the
+// file's start (hr-seek-demuxer-offset of 1000 s, nothing else set): the
+// film as it is there, whatever the file's keyframes. Empty on a failure.
+std::vector<Picture> picturesFromTheStart(const QString &path, const std::vector<double> &places)
+{
+    mpv_handle *mpv = mpv_create();
+    if (!mpv)
+        return {};
+    const auto destroy = qScopeGuard([&] { mpv_terminate_destroy(mpv); });
+    for (const auto &[name, value] : {std::pair{"vo", "null"}, {"ao", "null"}, {"pause", "yes"}, {"config", "no"},
+                                      {"terminal", "no"}, {"hwdec", "no"}, {"hr-seek", "yes"},
+                                      {"hr-seek-demuxer-offset", "1000"}}) {
+        if (mpv_set_option_string(mpv, name, value) < 0)
+            return {};
+    }
+    if (mpv_initialize(mpv) < 0)
+        return {};
+    const auto waitFor = [&](mpv_event_id id) {
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 30000) {
+            const mpv_event *e = mpv_wait_event(mpv, 1.0);
+            if (e->event_id == id)
+                return true;
+            if (e->event_id == MPV_EVENT_END_FILE || e->event_id == MPV_EVENT_SHUTDOWN)
+                return false;
+        }
+        return false;
+    };
+    const QByteArray file = path.toUtf8();
+    const char *load[] = {"loadfile", file.constData(), nullptr};
+    if (mpv_command(mpv, load) < 0 || !waitFor(MPV_EVENT_FILE_LOADED) || !waitFor(MPV_EVENT_PLAYBACK_RESTART))
+        return {};
+    std::vector<Picture> pictures;
+    for (const double place : places) {
+        const QByteArray to = QByteArray::number(place, 'f', 3);
+        const char *seek[] = {"seek", to.constData(), "absolute+exact", nullptr};
+        if (mpv_command(mpv, seek) < 0 || !waitFor(MPV_EVENT_PLAYBACK_RESTART))
+            return {};
+        pictures.push_back(shownPicture(mpv));
+        if (pictures.back().bgr0.isEmpty())
+            return {};
+    }
+    return pictures;
+}
+
 // Ogg pages (RFC 3533 6), to make long chained Ogg files at run time from a
 // short one in tests/data: a page's bytes, which oggPage() writes again
 // with another stream, page number, granule position and flags.
@@ -2198,6 +2319,59 @@ private slots:
         QVERIFY(positionKept);
         QVERIFY(!rmindex::lacksIndexFile(media("clip_160x90.mp4")));
         QVERIFY(!rmindex::lacksIndexFile(media("no such file.rm")));
+    }
+
+    // HEVC in MPEG-TS (DVB-T2 broadcasts, TV recorders, x265's own TS):
+    // FFmpeg's TS reader lands an exact seek on whatever picture is there,
+    // not on a keyframe. Ubuntu's FFmpeg 6.1 then showed grey blocks where
+    // the film was (87-91 % of the picture flat grey, in the test data's
+    // clip: open GOPs, a keyframe every 2 s), held there while paused;
+    // FFmpeg 8 (the Windows and Mac builds') showed the next keyframe's
+    // picture, late, and the player sought again from further back. The
+    // player looks at how far apart the file's keyframes are as it opens
+    // it, and starts exact seeks further back than that
+    // (MpvPlayer::lookForKeyframeGap()): each seek lands at once (one
+    // playback restart), on the place asked for, and shows the picture
+    // mpv shows there decoding from the file's start.
+    void exactSeekInHevcTransportStreamShowsTheFilm()
+    {
+        const QString path = media("seek_hevc_opengop2s.ts");
+        const std::vector<double> places = {3.3, 7.7, 5.1, 9.9};
+        const std::vector<Picture> film = picturesFromTheStart(path, places);
+        QCOMPARE(film.size(), places.size());
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+        // The look at the keyframes runs on a thread of its own (a few
+        // milliseconds here); a seek before it ends goes as before.
+        if (!QTest::qWaitFor(
+                [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble() > 0; }, 5000))
+            qInfo("no word of the file's keyframes after 5 s");
+        for (size_t i = 0; i < places.size(); ++i) {
+            const double target = places[i];
+            const qsizetype restarts = restarted.size();
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            const Picture shown = shownPicture(player.handle());
+            const double off = pictureDifference(shown, film[i]);
+            qInfo("to %.1f s: at %.3f s after %lld restarts, %.1f %% grey, %.2f from the film (%.1f %% grey)",
+                  target, at, qint64(restarted.size() - restarts), 100 * greyShare(shown), off,
+                  100 * greyShare(film[i]));
+            QVERIFY2(std::abs(at - target) < 0.05, qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
+            QVERIFY2(off >= 0 && off < 2.0,
+                     qPrintable(QStringLiteral("at %1 s the picture is %2 from the film's (%3 % grey)")
+                                    .arg(target)
+                                    .arg(off)
+                                    .arg(100 * greyShare(shown))));
+            QCOMPARE(restarted.size() - restarts, qsizetype(1));
+        }
     }
 
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
@@ -9617,7 +9791,7 @@ private slots:
             QVERIFY2(!medialength::countMpegVideo(media(other)), other);
         QVERIFY(!medialength::countMpegVideo(dir.filePath(QStringLiteral("none.m2v"))));
         // The other raw streams mpv gives no length but how far it has read.
-        for (const char *format : {"m4v", "h261", "h263", "obu", "ty"})
+        for (const char *format : {"m4v", "h261", "h263", "obu", "ty", "truehd", "mlp"})
             QVERIFY2(medialength::rawWithNoLength(QString::fromLatin1(format)), format);
         for (const char *format : {"mpegvideo", "mjpeg", "h264", "hevc", "mpeg", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2", ""})
             QVERIFY2(!medialength::rawWithNoLength(QString::fromLatin1(format)), format);
@@ -9625,10 +9799,12 @@ private slots:
         // not counted but estimated; not Filmstrip (read by mpv's reader of
         // raw pictures, which knows its length), nor FLIC (counted: estimated
         // first, it showed 1.6 s of 30), nor what has a length of its own.
-        for (const char *format : {"truehd", "mlp", "aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva"})
+        for (const char *format : {"aptx", "aptx_hd", "sbc", "loas", "msf", "musx", "mtv", "lvf", "pva"})
             QVERIFY2(medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
-        // (FLIC and TiVo's .ty are counted: countFlic(), countTiVo(), tiVoSkipsLand.)
-        for (const char *format : {"filmstrip", "flic", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", "ty", ""})
+        // (FLIC, TiVo's .ty, TrueHD and MLP are counted: countFlic(),
+        // countTiVo(), countTrueHd(); tiVoSkipsLand, trueHdShowsItsLength.)
+        for (const char *format : {"filmstrip", "flic", "m4v", "mpegvideo", "ac3", "mp3", "avi", "mpeg", "ty", "truehd",
+                                   "mlp", ""})
             QVERIFY2(!medialength::lengthIsHowFarRead(QString::fromLatin1(format)), format);
     }
 
@@ -10071,6 +10247,143 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         QVERIFY2(std::abs(player.duration() - 30) < 0.001, qPrintable(QString::number(player.duration(), 'f', 4)));
+    }
+
+    // Where each access unit of a raw TrueHD or MLP stream starts: its
+    // length, in 16-bit words, is the low 12 bits of its first two bytes.
+    static QList<qsizetype> trueHdUnits(const QByteArray &bytes)
+    {
+        QList<qsizetype> units;
+        for (qsizetype pos = 0; pos + 4 <= bytes.size();) {
+            units.append(pos);
+            const qsizetype length = ((quint8(bytes[pos]) << 8 | quint8(bytes[pos + 1])) & 0xFFF) * 2;
+            if (length == 0)
+                break;
+            pos += length;
+        }
+        return units;
+    }
+
+    // Raw Dolby TrueHD and MLP are timed as FFmpeg times them: each access
+    // unit 40 samples at the stream's base rate, those FFmpeg's parser
+    // drops left out. The numbers of units are ffprobe's (-count_packets,
+    // FFmpeg 6.1) for the same bytes: 30 s of silence at 48 kHz, 1,200
+    // units a second, a major sync every 16 units.
+    void trueHdIsTimed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song.thd"));
+        const auto count = [&](const QByteArray &bytes, const char *format = "truehd",
+                               const std::function<bool()> &goOn = {}) {
+            return writeFile(path, bytes) ? medialength::countRawVideo(QString::fromLatin1(format), path, goOn)
+                                          : std::nullopt;
+        };
+        const auto units = [](std::optional<double> s, double want) {
+            return s && std::abs(*s * 1200 - want) < 1e-6;
+        };
+        const QByteArray song = picture("silence_1s.thd").repeated(30);
+        QVERIFY(!song.isEmpty());
+        QVERIFY(units(count(song), 36000));
+        QVERIFY(units(count(picture("silence_1s.mlp").repeated(30), "mlp"), 36000));
+        // 44.1 kHz: 1,103 units in each second as FFmpeg writes it (its
+        // last unit filled out with silence), 40 samples each.
+        const std::optional<double> k44 = count(picture("silence_1s_44k.thd").repeated(30));
+        QVERIFY2(k44 && std::abs(*k44 - 30 * 1103 * 40 / 44100.0) < 1e-9, qPrintable(QString::number(k44.value_or(-1))));
+        const QList<qsizetype> at = trueHdUnits(song);
+        QCOMPARE(at.size(), 36000);
+        // The second major sync's CRC broken: that unit and the 15 after it,
+        // up to the next major sync, dropped.
+        QByteArray damaged = song;
+        damaged[at[16] + 4 + 20] = char(damaged[at[16] + 4 + 20] ^ 0xFF);
+        QVERIFY(units(count(damaged), 35984));
+        // A unit's parity broken (its substream's header): it and those up
+        // to the next major sync dropped.
+        damaged = song;
+        damaged[at[19] + 4] = char(damaged[at[19] + 4] ^ 0x01);
+        QVERIFY(units(count(damaged), 35987));
+        // A unit of length 0: the same.
+        damaged = song;
+        damaged[at[37]] = char(damaged[at[37]] & 0xF0);
+        damaged[at[37] + 1] = 0;
+        QVERIFY(units(count(damaged), 35989));
+        // Bytes before the first major sync are skipped; a last unit the
+        // file's end cuts off isn't played.
+        QByteArray junk(100, '\0');
+        for (int i = 0; i < junk.size(); ++i)
+            junk[i] = char(i);
+        QVERIFY(units(count(junk + song), 36000));
+        QVERIFY(units(count(song.chopped(5)), 35999));
+        // Told to stop, or no major sync: nothing.
+        QVERIFY(!count(song, "truehd", [] { return false; }));
+        QVERIFY(!count(junk));
+        QVERIFY(!count(song.left(3)));
+        QVERIFY(!count({}));
+        QVERIFY(!count(picture("tone.flac")));
+        QVERIFY(!medialength::countTrueHd(dir.filePath(QStringLiteral("none.thd"))));
+    }
+
+    // A 30 s raw TrueHD or MLP song shows 30 s soon after it opens, and
+    // Right and Left move 5 s and land there. FFmpeg states no length for
+    // it, and mpv's was how far it had read; estimated from its bitrate, a
+    // 30 s song showed 0:03 of 0:03 at 3.9 s in (the app on Ubuntu and
+    // under Wine, 17 December 2026), the bar's end only as far as playback.
+    // Under the names Blu-ray rippers give it (.truehd, .true-hd) the same.
+    void trueHdShowsItsLength_data()
+    {
+        QTest::addColumn<QString>("piece");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<double>("seconds");
+        QTest::newRow(".thd, 48 kHz") << QStringLiteral("silence_1s.thd") << QStringLiteral("song.thd") << 30.0;
+        QTest::newRow(".truehd, 44.1 kHz") << QStringLiteral("silence_1s_44k.thd") << QStringLiteral("song.truehd")
+                                           << 30 * 1103 * 40 / 44100.0;
+        QTest::newRow(".true-hd") << QStringLiteral("silence_1s.thd") << QStringLiteral("song.true-hd") << 30.0;
+        QTest::newRow(".mlp") << QStringLiteral("silence_1s.mlp") << QStringLiteral("song.mlp") << 30.0;
+    }
+
+    void trueHdShowsItsLength()
+    {
+        QFETCH(QString, piece);
+        QFETCH(QString, name);
+        QFETCH(double, seconds);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        QVERIFY(writeFile(path, picture(qPrintable(piece)).repeated(30)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        QElapsedTimer opened;
+        opened.start();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // Soon: a count of 1 MB takes milliseconds.
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - seconds) < 0.001,
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+        QVERIFY2(opened.elapsed() < 5000, qPrintable(QString::number(opened.elapsed())));
+        QVERIFY(player.canSeek());
+        for (const auto &[from, by] : {std::pair{3.0, 5.0}, std::pair{6.0, -5.0}, std::pair{20.0, 5.0},
+                                       std::pair{27.0, -5.0}}) {
+            player.seekTo(from, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            player.seekRelative(by, true);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.shownPosition() - (from + by)) < 0.15,
+                     qPrintable(QStringLiteral("from %1 s by %2 s: at %3 s")
+                                    .arg(from).arg(by).arg(player.shownPosition())));
+        }
+        // Played from a second before its end, it ends there, and its
+        // length stays.
+        player.seekTo(seconds - 1, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(ended.count() > 0, kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(std::abs(player.duration() - seconds) < 0.001,
+                 qPrintable(QString::number(player.duration(), 'f', 4)));
     }
 
     // What isn't such a stream, or can't be timed, isn't counted; nor is a
@@ -10891,10 +11204,10 @@ private slots:
     // Raw Dolby TrueHD (.thd) and MLP (.mlp) also say no length, and mpv's
     // is how far it has read: a 24 s song showed 4.4 s as it opened, and a
     // skip ahead was cut to that (the seek sweep on main, 17 December
-    // 2026). Their length is estimated from their bitrate (they aren't
-    // counted: medialength::lengthIsHowFarRead()), and a skip goes as far
-    // as asked. 10 s of silence, 1 s of it joined
-    // ten times over (FFmpeg times such a stream by its frames alone).
+    // 2026). Their length is estimated from their bitrate as they open,
+    // then counted (medialength::countTrueHd()), and a skip goes as far as
+    // asked. 10 s of silence, 1 s of it joined ten times over (FFmpeg times
+    // such a stream by its frames alone).
     void rawTrueHdSkipsPastWhatIsRead_data()
     {
         QTest::addColumn<QString>("piece");

@@ -535,6 +535,10 @@ private:
     /// Nothing plays but the list still has files (its last file couldn't
     /// be played, say): what happened, in place of the start screen.
     void showStoppedList();
+    /// The card of a file of sound alone: the name of `path` (the file
+    /// playing, or the one starting), and "Audio" (or why no picture can
+    /// show).
+    void showSoundCard(const QString &path);
     void hideControlsIfIdle();
     void fadeControls(bool show);
     bool controlsMustStay() const;
@@ -680,6 +684,15 @@ private:
     QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
     bool m_goneCheckWaits = false;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
+    // The card of a file of sound alone (its name, "Audio") is what shows:
+    // it stays up while the next file starts, with that file's name, until
+    // that one turns out to have a picture (showSoundCard()).
+    bool m_soundCard = false;
+    // The video of the file loaded, read as it loaded (onFileLoaded()):
+    // none known yet until then.
+    std::optional<MpvPlayer::VideoTrack> m_videoTrack;
+    // The file starting, or loaded, came after a song (playCurrent()).
+    bool m_afterSong = false;
     // The current file's, while it is fetched before it can play
     // (waitForDownload()); m_loadPending is true meanwhile.
     cloudfiles::Download *m_download = nullptr;

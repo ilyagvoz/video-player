@@ -2425,6 +2425,148 @@ std::optional<double> countFlic(const QString &path, const std::function<bool()>
     return frames * tick;
 }
 
+std::optional<double> countTrueHd(const QString &path, const std::function<bool()> &goOn)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    // As FFmpeg reads it (libavformat/mlpdec.c, libavcodec/mlp_parser.c and
+    // mlp_parse.c, the same in FFmpeg 6.1 to 8.0 and on its master, 18
+    // December 2026): access units one after another, each starting with
+    // 4 bytes, a parity nibble and its length in 16-bit words (12 bits),
+    // then its input timing (16 bits). Some (one in 16, as FFmpeg writes
+    // them; one in 128 at most) hold a major sync next: F8 72 6F BA
+    // (TrueHD) or BB (MLP), the stream's rate and the number of its
+    // substreams, ending in a CRC. FFmpeg's parser starts at the first
+    // major sync, and each access unit after it is a packet that lasts
+    // 40 << (rate bits & 7) samples (1/1200 s at 48, 96 or 192 kHz,
+    // 1/1102.5 s at 44.1, 88.2 or 176.4 kHz), in the time of the stream's
+    // first rate. It drops an access unit that fails its check (a major
+    // sync's CRC, another's parity nibble over its header and its
+    // substreams' headers, a length of 0) and searches for the next major
+    // sync from the byte after that unit's start, and a last unit the file
+    // cuts off. Counted as FFmpeg's packets were, in 30 s files cut, with
+    // a junk start, a broken CRC, a broken parity and a length of 0 (ffprobe
+    // with FFmpeg 6.1, 18 December 2026).
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    const auto be16 = [](const uchar *p) { return quint32(p[0]) << 8 | p[1]; };
+    const auto be32 = [&](const uchar *p) { return be16(p) << 16 | be16(p + 2); };
+    const auto isSync = [&](const uchar *p) { return (be32(p) & 0xFFFFFFFE) == 0xF8726FBA; };
+    // FFmpeg's CRC-16 of a major sync (ff_mlp_checksum16()): polynomial
+    // 0x2D, from 0, as av_crc() gives it, its two bytes swapped.
+    const auto crc = [](const uchar *p, qint64 n) {
+        quint32 c = 0;
+        for (qint64 i = 0; i < n; ++i) {
+            c ^= quint32(p[i]) << 8;
+            for (int b = 0; b < 8; ++b)
+                c = (c & 0x8000) ? (c << 1) ^ 0x2D : c << 1;
+        }
+        c &= 0xFFFF;
+        return quint32((c >> 8) | (c << 8)) & 0xFFFF;
+    };
+    const auto le16 = [](const uchar *p) { return quint32(p[0]) | quint32(p[1]) << 8; };
+    // Each unit's samples, and the first rate (FFmpeg's time base).
+    quint64 samples = 0;
+    quint32 unitSamples = 0;
+    int firstRate = 0;
+    int substreams = 0;
+    bool inSync = false;
+    qint64 pos = 0;
+    while (pos < size) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        if (!inSync) {
+            // The next major sync, 4 bytes into a unit: a unit starts 4
+            // bytes before it.
+            quint32 state = 0;
+            qint64 found = -1;
+            for (qint64 at = pos, n = 0; at < size && found < 0; at += n) {
+                const uchar *data = nextWindow(bytes, at, &n, goOn);
+                if (!data)
+                    return std::nullopt;
+                for (qint64 i = 0; i < n; ++i) {
+                    state = state << 8 | data[i];
+                    const qint64 unit = at + i - 7;
+                    if ((state & 0xFFFFFFFE) == 0xF8726FBA && unit >= pos) {
+                        found = unit;
+                        break;
+                    }
+                }
+            }
+            if (found < 0)
+                break;
+            pos = found;
+            inSync = true;
+        }
+        pauseForTests();
+        const uchar *head = bytes.at(pos, 4);
+        if (!head)
+            break;   // the file ends inside the unit's header
+        const qint64 length = qint64(be16(head) & 0xFFF) * 2;
+        if (length == 0) {
+            inSync = false;   // FFmpeg's guard against an endless loop
+            ++pos;
+            continue;
+        }
+        if (length > size - pos)
+            break;   // a unit cut off by the file's end: not played
+        // A major sync, after the unit's header, is at most 28 + 2 + 15 * 2
+        // bytes; the unit's header and 15 substreams' at most 4 + 15 * 4.
+        const qint64 have = std::min<qint64>(length, 4 + 64);
+        const uchar *u = bytes.at(pos, have);
+        if (!u)
+            return std::nullopt;
+        bool ok = true;
+        if (have >= 8 && isSync(u + 4)) {
+            const uchar *m = u + 4;
+            qint64 headerSize = 28;
+            if (have - 4 >= 28 && m[3] == 0xBA && (m[25] & 1))
+                headerSize += 2 + (m[26] >> 4) * 2;
+            if (have - 4 < headerSize) {
+                ok = false;
+            } else if ((crc(m, headerSize - 4) ^ le16(m + headerSize - 4)) != le16(m + headerSize - 2)) {
+                ok = false;
+            } else {
+                const int rateBits = m[3] == 0xBA ? m[4] >> 4 : m[5] >> 4;
+                if (rateBits != 0xF && firstRate == 0)
+                    firstRate = ((rateBits & 8) ? 44100 : 48000) << (rateBits & 7);
+                unitSamples = 40u << (rateBits & 7);
+                substreams = m[16] >> 4;
+            }
+        } else {
+            // The parity nibble, over the unit's header and each
+            // substream's (2 bytes, or 4 where its top bit is set).
+            quint32 parity = 0;
+            qint64 p = 0;
+            for (int i = -1; i < substreams && ok; ++i) {
+                const bool four = i < 0 || (p + 2 <= have && (u[p] & 0x80));
+                const qint64 n = four ? 4 : 2;
+                if (p + n > have) {
+                    ok = false;   // FFmpeg reads into its padding: not a unit it plays
+                    break;
+                }
+                for (qint64 k = 0; k < n; ++k)
+                    parity ^= u[p + k];
+                p += n;
+            }
+            if (ok && (((parity >> 4) ^ parity) & 0xF) != 0xF)
+                ok = false;
+        }
+        if (!ok) {
+            inSync = false;
+            ++pos;
+            continue;
+        }
+        samples += unitSamples;
+        pos += length;
+    }
+    if (bytes.cutNow() || samples == 0 || firstRate == 0 || (goOn && !goOn()))
+        return std::nullopt;
+    return double(samples) / firstRate;
+}
+
 std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn,
                                     double *perPicture)
 {
@@ -2444,6 +2586,8 @@ std::optional<double> countRawVideo(const QString &format, const QString &path, 
         return countAv1Obu(path, goOn);
     if (format == QLatin1String("flic"))
         return countFlic(path, goOn);
+    if (format == QLatin1String("truehd") || format == QLatin1String("mlp"))
+        return countTrueHd(path, goOn);
     return std::nullopt;
 }
 
@@ -2531,18 +2675,25 @@ bool rawWithNoLength(const QString &format)
     // length is read from the times of their first and last pictures
     // (countTiVo()). With an estimate from the bitrate alone, a 24 s
     // recording showed 27 s, its 128 KB chunks' padding counted as film.
-    static const QStringList kRaw = {QStringLiteral("m4v"), QStringLiteral("h261"), QStringLiteral("h263"),
-                                     QStringLiteral("obu"), QStringLiteral("flic"), QStringLiteral("ty")};
+    // And raw Dolby TrueHD and MLP ("truehd", "mlp": .thd, .truehd,
+    // .mlp): estimated from their bitrate, a 30 s song showed 0:03 of
+    // 0:03 at 3.9 s in, its bar only as long as what had played (mpv's
+    // length 5.2 s; the app under Wine and on Ubuntu, 17 December 2026):
+    // their access units are counted (countTrueHd()).
+    static const QStringList kRaw = {QStringLiteral("m4v"),  QStringLiteral("h261"), QStringLiteral("h263"),
+                                     QStringLiteral("obu"),  QStringLiteral("flic"), QStringLiteral("ty"),
+                                     QStringLiteral("truehd"), QStringLiteral("mlp")};
     return kRaw.contains(format);
 }
 
 bool lengthIsHowFarRead(const QString &format)
 {
-    // Sound with no index or length: Dolby TrueHD and MLP (.thd, .mlp),
-    // aptX and aptX HD, SBC and mSBC (Bluetooth captures), AAC in LATM/LOAS,
-    // Sony's MSF and Eurocom's MUSX (game music); and films: MTV and LVF
+    // Sound with no index or length: aptX and aptX HD, SBC and mSBC
+    // (Bluetooth captures), AAC in LATM/LOAS, Sony's MSF and Eurocom's
+    // MUSX (game music); and films: MTV and LVF
     // (cheap players' and recorders'), TechnoTrend's PVA (and TiVo's .ty,
-    // read whole and counted now: rawWithNoLength()).
+    // read whole and counted now, as Dolby TrueHD and MLP are:
+    // rawWithNoLength()).
     // 24 s samples showed 0.6 to 1.5 s as they opened and
     // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
@@ -2554,9 +2705,9 @@ bool lengthIsHowFarRead(const QString &format)
     // frames are counted (countFlic(), rawWithNoLength()), and this check
     // comes first, so with it here a 30 s film showed about 1.6 s.
     static const QStringList kRead = {
-        QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"), QStringLiteral("aptx_hd"),
-        QStringLiteral("sbc"),    QStringLiteral("loas"), QStringLiteral("msf"),  QStringLiteral("musx"),
-        QStringLiteral("mtv"),    QStringLiteral("lvf"),  QStringLiteral("pva")};
+        QStringLiteral("aptx"), QStringLiteral("aptx_hd"), QStringLiteral("sbc"), QStringLiteral("loas"),
+        QStringLiteral("msf"),  QStringLiteral("musx"),    QStringLiteral("mtv"), QStringLiteral("lvf"),
+        QStringLiteral("pva")};
     return kRead.contains(format);
 }
 

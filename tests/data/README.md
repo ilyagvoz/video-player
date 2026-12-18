@@ -64,6 +64,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
        -c:v libx264 -preset veryslow -crf 51 -g 100 -keyint_min 100 \
        -sc_threshold 0 -pix_fmt yuv420p -an -f mpegts seek_gop10s.ts
 
+# 12 s MPEG-TS, HEVC 160x90, 25 fps, x265's open GOPs: an IDR picture, then
+# a CRA picture every 2 s, with RASL pictures before each (tst_player: an
+# exact seek between two shows the film, not grey blocks; tst_ts_joins: the
+# gap between its random-access pictures is found)
+ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=12" \
+       -c:v libx265 -preset medium -crf 32 \
+       -x265-params "keyint=50:min-keyint=50:scenecut=0" -pix_fmt yuv420p \
+       -an -f mpegts -fflags +bitexact seek_hevc_opengop2s.ts
+
 # 12 s MPEG-TS as a TV recording: H.264 160x90, 25 fps, B-frames, a
 # keyframe every second, and MP2 mono sound (tst_player: a recording that
 # grew and stopped, skipped to its end; and one that plays on as it grows)
@@ -300,10 +309,13 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=3" \
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30000/1001:duration=3" \
        -c:v libaom-av1 -cpu-used 8 -crf 63 \
        -bsf:v av1_metadata=tick_rate=30000/1001:num_ticks_per_picture=1 -f obu av1_64x36_2997_3s.obu
-# Raw Dolby TrueHD and MLP, 1 s of silence each (tst_player joins 10 copies
-# into a 10 s song): they say no length either (lengthIsHowFarRead())
+# Raw Dolby TrueHD and MLP, 1 s of silence each (tst_player joins copies
+# into a 10 or 30 s song): they say no length either, and their access units
+# are counted (countTrueHd()); and TrueHD at 44.1 kHz (1,103 units of 40
+# samples: its last filled out)
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s.thd
 ffmpeg -f lavfi -i "anullsrc=r=48000:cl=mono:d=1" -c:a mlp -strict -2 -f mlp silence_1s.mlp
+ffmpeg -f lavfi -i "anullsrc=r=44100:cl=mono:d=1" -c:a truehd -strict -2 -f truehd silence_1s_44k.thd
 # Files FFmpeg can't seek in (MediaLength.h, seekingFor()): a raw H.264
 # stream with no length, 10 s; a Flash .swf whose length grows as it plays,
 # 10 s. Then RealMedia with RealAudio 14.4 sound alone, 6 s: FFmpeg can't
@@ -405,6 +417,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
 | tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
 | screen_recording_gop10s.ts | MPEG-TS as a screen recording: H.264 160x90 5 fps with B-frames, a keyframe every 10 s, MP2 mono, 40 s (176 KB) |

@@ -108,6 +108,13 @@ public:
     /// The widgets over the picture as they are laid over it (for tests).
     QImage overlayImage() const { return m_overlay; }
 
+    /// Black in place of any picture, while `on`: what shows over it (a
+    /// song's card) stands for a file that has no picture, or none yet, and
+    /// the picture before it (the last song's cover) must not show through
+    /// until mpv draws one of the new file's.
+    void setBlanked(bool on);
+    bool isBlanked() const { return m_blanked; }
+
     /// Constant, so a new video's resolution never changes the layout.
     QSize sizeHint() const override { return {960, 540}; }
     QSize minimumSizeHint() const override { return {160, 90}; }
@@ -187,6 +194,7 @@ private:
     bool m_inputNotPassed;                    // the native window gets the mouse
     bool m_directBroken = false;              // the native window failed: not again
     bool m_direct = false;
+    bool m_blanked = false;                    // setBlanked()
     bool m_checkPosted = false;
     QPointer<DirectWindow> m_directWindow;    // owned by m_directContainer
     QPointer<QWidget> m_directContainer;      // the parent's child, beside this one
