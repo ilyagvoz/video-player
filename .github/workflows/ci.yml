@@ -202,10 +202,21 @@ jobs:
       #   inputs that a dependency generates; there are none here, no .ui or
       #   generated headers), so the long test files start compiling at
       #   once instead of after the libraries are linked.
+      # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
+      #   once, so the five longest test files (tst_player.cpp 16-19 s on 4
+      #   cores, tst_window.cpp, tst_playlist.cpp, tst_window_size.cpp,
+      #   tst_big_folder.cpp) take Ninja's other 2 places as soon as their moc
+      #   is done. Ninja started them after every file of the app's libraries,
+      #   and tst_player.cpp was then compiled alone at the end, 3 cores idle.
+      #   Here, on 4 cores, 18 December 2026: a change to LocalStreams.h and
+      #   tst_player.cpp (19 files) 21.5-22.0 s to 18.0-18.3 s; #561's
+      #   change (70 steps) 25.7-25.9 s to 24.7-24.8 s; a build from nothing
+      #   69 s to 61 s.
       - name: Configure (Debug, window test and app-quit test on)
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
+            -DVP_SHORT_COMPILE_JOBS=4 \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
             -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=3 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \

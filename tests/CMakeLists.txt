@@ -1561,3 +1561,34 @@ foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek t
         target_sources(${name} PRIVATE NoSystemMediaKeys.cpp)
     endif()
 endforeach()
+
+# Linux CI only (ci.yml sets VP_SHORT_COMPILE_JOBS to 4, its runners'
+# cores): at most that many of the app's and the tests' files compile at
+# once, and the five longest test files to compile go in a pool of their own
+# beside them (on 4 cores here: tst_player.cpp 16-19 s, tst_window.cpp up to
+# 20 s when MpvPlayer.h changes, tst_playlist.cpp 10-13 s,
+# tst_window_size.cpp and tst_big_folder.cpp 7-12 s). Ninja otherwise starts
+# the files that are ready in the order they are written, the app's
+# libraries before the tests, so tst_player.cpp started late and was
+# compiled alone at the end, the other cores idle. Empty: no pools, Ninja's
+# own -j. Set here, after every target is made, so that only the test build
+# reads it.
+set(VP_SHORT_COMPILE_JOBS "" CACHE STRING
+    "Ninja: most files compiled at once besides the longest test files (empty: no limit)")
+if(VP_SHORT_COMPILE_JOBS AND CMAKE_GENERATOR MATCHES "Ninja")
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS
+        vp_short_compiles=${VP_SHORT_COMPILE_JOBS} vp_long_compiles=5)
+    get_property(vp_src_targets DIRECTORY ${PROJECT_SOURCE_DIR}/src PROPERTY BUILDSYSTEM_TARGETS)
+    get_property(vp_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(name IN LISTS vp_src_targets vp_test_targets)
+        get_target_property(type ${name} TYPE)
+        if(type MATCHES "^(EXECUTABLE|STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY)$")
+            set_property(TARGET ${name} PROPERTY JOB_POOL_COMPILE vp_short_compiles)
+        endif()
+    endforeach()
+    foreach(name tst_player tst_window tst_playlist tst_window_size tst_big_folder)
+        if(TARGET ${name})
+            set_property(TARGET ${name} PROPERTY JOB_POOL_COMPILE vp_long_compiles)
+        endif()
+    endforeach()
+endif()

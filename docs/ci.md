@@ -279,6 +279,17 @@ How the time is kept down, all inside the one job:
   files start compiling at once. Tried and not taken: precompiled Qt
   headers (10 % less compiling, but a 150-200 MB file per group of programs
   in a 200 MB cache) and clang (3 s less than GCC with `-g1`).
+- **The longest test files compile first** (`VP_SHORT_COMPILE_JOBS=4`,
+  `tests/CMakeLists.txt`): at most 4 of the other files compile at once,
+  and `tst_player.cpp`, `tst_window.cpp`, `tst_playlist.cpp`,
+  `tst_window_size.cpp` and `tst_big_folder.cpp` take Ninja's other 2
+  places as soon as their moc is done. Ninja (1.11) started the files that
+  were ready in the order they are written, the app's libraries first, so
+  `tst_player.cpp` (16-19 s on 4 cores) began late and was compiled alone
+  at the end. On 4 cores here, 18 December 2026: a change to
+  `LocalStreams.h` and `tst_player.cpp` (19 files, like #568) 21.5-22.2 s
+  to 18.0-18.3 s; #561's change (70 steps, the cores busy throughout)
+  25.7-25.9 s to 24.7-24.8 s; a build from nothing 69 s to 61 s.
 - **`MpvPlayer.h` includes as little as it can.** Half of the runs on
   16-17 December 2026 compiled 31-47 files again (40-60 s of the job, the
   cores busy throughout), and those runs had 18-82 s of room against
