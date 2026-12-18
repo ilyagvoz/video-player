@@ -2567,11 +2567,97 @@ std::optional<double> countTrueHd(const QString &path, const std::function<bool(
     return double(samples) / firstRate;
 }
 
+std::optional<double> countBluetoothSound(const QString &format, const QString &path,
+                                          const std::function<bool()> &goOn)
+{
+    const bool aptX = format == QLatin1String("aptx");
+    const bool aptXHd = format == QLatin1String("aptx_hd");
+    if ((!aptX && !aptXHd && format != QLatin1String("sbc")) || cloudfiles::isCloudOnly(path))
+        return std::nullopt;
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    const qint64 size = bytes.size();
+    if (aptX || aptXHd) {
+        // As FFmpeg reads it (libavformat/aptxdec.c, libavcodec/aptxdec.c,
+        // the same in FFmpeg 6.1 to 8.0): no header and no sync, blocks of 4
+        // bytes (aptX HD: 6) one after another, each 4 stereo samples at
+        // 48 kHz, the reader's own rate, as no byte of the file says one
+        // (a capture made at 44.1 kHz plays faster, in FFmpeg as here).
+        // Its length is its size: a 30 s file, 1,440,000 bytes (aptX HD
+        // 2,160,000), decoded to 30 s (FFmpeg 6.1, 18 December 2026). The
+        // whole blocks of a last packet the file's end cuts short are
+        // played too. A block that fails aptX's sync check drops its
+        // packet's sound (1,024 samples) but not its place in the file.
+        const qint64 block = aptX ? 4 : 6;
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
+        if (bytes.cutNow() || size < block)
+            return std::nullopt;
+        return double(size / block * 4) / 48000;
+    }
+    // SBC and mSBC as FFmpeg reads them (libavformat/sbcdec.c,
+    // libavcodec/sbc_parser.c, the same in FFmpeg 6.1 to 8.0): frames one
+    // after another, each one's header saying its length and samples.
+    // SBC's: 9C, then the rate (16, 32, 44.1 or 48 kHz), the blocks (4 to
+    // 16), the channel mode and the subbands (4 or 8) in one byte, and the
+    // bitpool in the next; each frame lasts blocks × subbands samples.
+    // mSBC's (Bluetooth calls' wideband sound): AD 00 00, 57 bytes, 120
+    // samples at 16 kHz. FFmpeg's parser times each frame as its header
+    // says, whatever its CRC (the decoder drops its sound, not its time),
+    // and stops at the first byte where no frame starts: no frame after it
+    // is played (junk in the middle of a 30 s file ended it there; junk
+    // before its first frame, nothing played). A last frame the file's end
+    // cuts off isn't played. Counted as FFmpeg's packets were, in 30 s
+    // files cut, with junk at the start and in the middle, and a broken
+    // CRC (ffprobe with FFmpeg 6.1, 18 December 2026).
+    static constexpr int kRates[4] = {16000, 32000, 44100, 48000};
+    double seconds = 0;
+    qint64 frames = 0;
+    for (qint64 pos = 0; pos < size;) {
+        if (goOn && !goOn())
+            return std::nullopt;
+        pauseForTests();
+        const uchar *h = bytes.at(pos, std::min<qint64>(3, size - pos));
+        if (!h || size - pos < 3)
+            break;   // the file ends inside a frame's header
+        qint64 length = 0;
+        int samples = 0;
+        int rate = 0;
+        if (h[0] == 0xAD && h[1] == 0 && h[2] == 0) {
+            length = 57;
+            samples = 120;
+            rate = 16000;
+        } else if (h[0] == 0x9C) {
+            const int blocks = (((h[1] >> 4) & 3) + 1) * 4;
+            const int mode = (h[1] >> 2) & 3;   // mono, dual channel, stereo, joint stereo
+            const int subbands = ((h[1] & 1) + 1) * 4;
+            const int bitpool = h[2];
+            const int channels = mode == 0 ? 1 : 2;
+            length = 4 + subbands * channels / 2
+                     + (((mode == 1) + 1) * blocks * bitpool + (mode == 3) * subbands + 7) / 8;
+            samples = blocks * subbands;
+            rate = kRates[h[1] >> 6];
+        } else {
+            break;   // no frame starts here: FFmpeg's parser reads no further
+        }
+        if (length > size - pos)
+            break;   // a frame cut off by the file's end: not played
+        seconds += double(samples) / rate;
+        ++frames;
+        pos += length;
+    }
+    if (bytes.cutNow() || frames == 0 || (goOn && !goOn()))
+        return std::nullopt;
+    return seconds;
+}
+
 std::optional<double> countRawVideo(const QString &format, const QString &path, const std::function<bool()> &goOn,
                                     double *perPicture)
 {
     if (perPicture)
-        *perPicture = 0;   // not known (AV1, FLIC, TiVo)
+        *perPicture = 0;   // not known (AV1, FLIC, TiVo, sound)
     if (format == QLatin1String("ty"))
         return countTiVo(path, goOn);
     if (format == QLatin1String("mpegvideo"))
@@ -2588,6 +2674,8 @@ std::optional<double> countRawVideo(const QString &format, const QString &path, 
         return countFlic(path, goOn);
     if (format == QLatin1String("truehd") || format == QLatin1String("mlp"))
         return countTrueHd(path, goOn);
+    if (format == QLatin1String("aptx") || format == QLatin1String("aptx_hd") || format == QLatin1String("sbc"))
+        return countBluetoothSound(format, path, goOn);
     return std::nullopt;
 }
 
@@ -2680,20 +2768,25 @@ bool rawWithNoLength(const QString &format)
     // 0:03 at 3.9 s in, its bar only as long as what had played (mpv's
     // length 5.2 s; the app under Wine and on Ubuntu, 17 December 2026):
     // their access units are counted (countTrueHd()).
-    static const QStringList kRaw = {QStringLiteral("m4v"),  QStringLiteral("h261"), QStringLiteral("h263"),
-                                     QStringLiteral("obu"),  QStringLiteral("flic"), QStringLiteral("ty"),
-                                     QStringLiteral("truehd"), QStringLiteral("mlp")};
+    // And raw aptX and aptX HD, SBC and mSBC (Bluetooth captures: "aptx",
+    // "aptx_hd", "sbc"): estimated from their bitrate, 30 s showed 0:19
+    // (aptX) and 0:02, then 0:09 (SBC) on main (the TrueHD review, 18
+    // December 2026): aptX is timed by its size, SBC's frames are counted
+    // (countBluetoothSound()).
+    static const QStringList kRaw = {QStringLiteral("m4v"),    QStringLiteral("h261"), QStringLiteral("h263"),
+                                     QStringLiteral("obu"),    QStringLiteral("flic"), QStringLiteral("ty"),
+                                     QStringLiteral("truehd"), QStringLiteral("mlp"),  QStringLiteral("aptx"),
+                                     QStringLiteral("aptx_hd"), QStringLiteral("sbc")};
     return kRaw.contains(format);
 }
 
 bool lengthIsHowFarRead(const QString &format)
 {
-    // Sound with no index or length: aptX and aptX HD, SBC and mSBC
-    // (Bluetooth captures), AAC in LATM/LOAS, Sony's MSF and Eurocom's
-    // MUSX (game music); and films: MTV and LVF
+    // Sound with no index or length: AAC in LATM/LOAS, Sony's MSF and
+    // Eurocom's MUSX (game music); and films: MTV and LVF
     // (cheap players' and recorders'), TechnoTrend's PVA (and TiVo's .ty,
-    // read whole and counted now, as Dolby TrueHD and MLP are:
-    // rawWithNoLength()).
+    // read whole and counted now, as Dolby TrueHD and MLP, aptX and SBC
+    // are: rawWithNoLength()).
     // 24 s samples showed 0.6 to 1.5 s as they opened and
     // 4.1 to 4.5 s three seconds in, and Right then went 0.4 to 1.5 s, not
     // 5; the bar's end kept a second or so ahead of playback (mpv 0.41 with
@@ -2704,10 +2797,8 @@ bool lengthIsHowFarRead(const QString &format)
     // (localstreams::filmstripOf()). Nor Autodesk's FLIC, the same too: its
     // frames are counted (countFlic(), rawWithNoLength()), and this check
     // comes first, so with it here a 30 s film showed about 1.6 s.
-    static const QStringList kRead = {
-        QStringLiteral("aptx"), QStringLiteral("aptx_hd"), QStringLiteral("sbc"), QStringLiteral("loas"),
-        QStringLiteral("msf"),  QStringLiteral("musx"),    QStringLiteral("mtv"), QStringLiteral("lvf"),
-        QStringLiteral("pva")};
+    static const QStringList kRead = {QStringLiteral("loas"), QStringLiteral("msf"), QStringLiteral("musx"),
+                                      QStringLiteral("mtv"),  QStringLiteral("lvf"), QStringLiteral("pva")};
     return kRead.contains(format);
 }
 
