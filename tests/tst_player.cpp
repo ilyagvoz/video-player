@@ -144,6 +144,127 @@ void showLog(MpvPlayer &player)
     });
 }
 
+// The picture mpv shows (decoded, before it is drawn), as 8-bit B, G, R and
+// a byte left over, row after row (mpv's "screenshot-raw"); empty if mpv
+// has none, or gave it in another form.
+struct Picture {
+    int width = 0;
+    int height = 0;
+    QByteArray bgr0;   // width * 4 bytes a row
+};
+
+Picture shownPicture(mpv_handle *mpv)
+{
+    const char *args[] = {"screenshot-raw", "video", nullptr};
+    mpv_node result{};
+    if (mpv_command_ret(mpv, args, &result) < 0)
+        return {};
+    const auto free = qScopeGuard([&] { mpv_free_node_contents(&result); });
+    if (result.format != MPV_FORMAT_NODE_MAP)
+        return {};
+    Picture picture;
+    qint64 stride = 0;
+    const mpv_byte_array *data = nullptr;
+    bool bgr0 = false;
+    for (int i = 0; i < result.u.list->num; ++i) {
+        const char *key = result.u.list->keys[i];
+        const mpv_node &v = result.u.list->values[i];
+        if (std::strcmp(key, "w") == 0 && v.format == MPV_FORMAT_INT64)
+            picture.width = int(v.u.int64);
+        else if (std::strcmp(key, "h") == 0 && v.format == MPV_FORMAT_INT64)
+            picture.height = int(v.u.int64);
+        else if (std::strcmp(key, "stride") == 0 && v.format == MPV_FORMAT_INT64)
+            stride = v.u.int64;
+        else if (std::strcmp(key, "format") == 0 && v.format == MPV_FORMAT_STRING)
+            bgr0 = std::strcmp(v.u.string, "bgr0") == 0;
+        else if (std::strcmp(key, "data") == 0 && v.format == MPV_FORMAT_BYTE_ARRAY)
+            data = v.u.ba;
+    }
+    if (!bgr0 || !data || picture.width <= 0 || picture.height <= 0 || stride < picture.width * 4
+        || qint64(data->size) < stride * picture.height)
+        return {};
+    for (int y = 0; y < picture.height; ++y)
+        picture.bgr0.append(static_cast<const char *>(data->data) + y * stride, picture.width * 4);
+    return picture;
+}
+
+// How far apart two pictures of one size are: the mean difference of their
+// B, G and R values, 0 to 255 (-1: not the same size, or none).
+double pictureDifference(const Picture &a, const Picture &b)
+{
+    if (a.bgr0.isEmpty() || a.width != b.width || a.height != b.height)
+        return -1;
+    const auto *x = reinterpret_cast<const uchar *>(a.bgr0.constData());
+    const auto *y = reinterpret_cast<const uchar *>(b.bgr0.constData());
+    qint64 sum = 0;
+    for (qsizetype i = 0; i < a.bgr0.size(); ++i) {
+        if (i % 4 != 3)
+            sum += std::abs(int(x[i]) - int(y[i]));
+    }
+    return double(sum) / double(a.bgr0.size() / 4 * 3);
+}
+
+// The share of a picture that is flat mid-grey (what FFmpeg makes up for a
+// picture the one decoded refers to and it hasn't got), 0 to 1.
+double greyShare(const Picture &p)
+{
+    const auto *b = reinterpret_cast<const uchar *>(p.bgr0.constData());
+    qsizetype grey = 0;
+    for (qsizetype i = 0; i + 3 < p.bgr0.size(); i += 4) {
+        const int blue = b[i], green = b[i + 1], red = b[i + 2];
+        if (std::abs(red - green) < 10 && std::abs(green - blue) < 10 && red > 105 && red < 155)
+            ++grey;
+    }
+    return p.bgr0.isEmpty() ? 0 : double(grey) / double(p.bgr0.size() / 4);
+}
+
+// The pictures mpv shows after exact seeks to `places` in the file at
+// `path`, with an mpv core of its own that starts each seek from the
+// file's start (hr-seek-demuxer-offset of 1000 s, nothing else set): the
+// film as it is there, whatever the file's keyframes. Empty on a failure.
+std::vector<Picture> picturesFromTheStart(const QString &path, const std::vector<double> &places)
+{
+    mpv_handle *mpv = mpv_create();
+    if (!mpv)
+        return {};
+    const auto destroy = qScopeGuard([&] { mpv_terminate_destroy(mpv); });
+    for (const auto &[name, value] : {std::pair{"vo", "null"}, {"ao", "null"}, {"pause", "yes"}, {"config", "no"},
+                                      {"terminal", "no"}, {"hwdec", "no"}, {"hr-seek", "yes"},
+                                      {"hr-seek-demuxer-offset", "1000"}}) {
+        if (mpv_set_option_string(mpv, name, value) < 0)
+            return {};
+    }
+    if (mpv_initialize(mpv) < 0)
+        return {};
+    const auto waitFor = [&](mpv_event_id id) {
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 30000) {
+            const mpv_event *e = mpv_wait_event(mpv, 1.0);
+            if (e->event_id == id)
+                return true;
+            if (e->event_id == MPV_EVENT_END_FILE || e->event_id == MPV_EVENT_SHUTDOWN)
+                return false;
+        }
+        return false;
+    };
+    const QByteArray file = path.toUtf8();
+    const char *load[] = {"loadfile", file.constData(), nullptr};
+    if (mpv_command(mpv, load) < 0 || !waitFor(MPV_EVENT_FILE_LOADED) || !waitFor(MPV_EVENT_PLAYBACK_RESTART))
+        return {};
+    std::vector<Picture> pictures;
+    for (const double place : places) {
+        const QByteArray to = QByteArray::number(place, 'f', 3);
+        const char *seek[] = {"seek", to.constData(), "absolute+exact", nullptr};
+        if (mpv_command(mpv, seek) < 0 || !waitFor(MPV_EVENT_PLAYBACK_RESTART))
+            return {};
+        pictures.push_back(shownPicture(mpv));
+        if (pictures.back().bgr0.isEmpty())
+            return {};
+    }
+    return pictures;
+}
+
 // Ogg pages (RFC 3533 6), to make long chained Ogg files at run time from a
 // short one in tests/data: a page's bytes, which oggPage() writes again
 // with another stream, page number, granule position and flags.
@@ -2256,6 +2377,59 @@ private slots:
         QVERIFY(positionKept);
         QVERIFY(!rmindex::lacksIndexFile(media("clip_160x90.mp4")));
         QVERIFY(!rmindex::lacksIndexFile(media("no such file.rm")));
+    }
+
+    // HEVC in MPEG-TS (DVB-T2 broadcasts, TV recorders, x265's own TS):
+    // FFmpeg's TS reader lands an exact seek on whatever picture is there,
+    // not on a keyframe. Ubuntu's FFmpeg 6.1 then showed grey blocks where
+    // the film was (87-91 % of the picture flat grey, in the test data's
+    // clip: open GOPs, a keyframe every 2 s), held there while paused;
+    // FFmpeg 8 (the Windows and Mac builds') showed the next keyframe's
+    // picture, late, and the player sought again from further back. The
+    // player looks at how far apart the file's keyframes are as it opens
+    // it, and starts exact seeks further back than that
+    // (MpvPlayer::lookForKeyframeGap()): each seek lands at once (one
+    // playback restart), on the place asked for, and shows the picture
+    // mpv shows there decoding from the file's start.
+    void exactSeekInHevcTransportStreamShowsTheFilm()
+    {
+        const QString path = media("seek_hevc_opengop2s.ts");
+        const std::vector<double> places = {3.3, 7.7, 5.1, 9.9};
+        const std::vector<Picture> film = picturesFromTheStart(path, places);
+        QCOMPARE(film.size(), places.size());
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+        // The look at the keyframes runs on a thread of its own (a few
+        // milliseconds here); a seek before it ends goes as before.
+        if (!QTest::qWaitFor(
+                [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble() > 0; }, 5000))
+            qInfo("no word of the file's keyframes after 5 s");
+        for (size_t i = 0; i < places.size(); ++i) {
+            const double target = places[i];
+            const qsizetype restarts = restarted.size();
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            const Picture shown = shownPicture(player.handle());
+            const double off = pictureDifference(shown, film[i]);
+            qInfo("to %.1f s: at %.3f s after %lld restarts, %.1f %% grey, %.2f from the film (%.1f %% grey)",
+                  target, at, qint64(restarted.size() - restarts), 100 * greyShare(shown), off,
+                  100 * greyShare(film[i]));
+            QVERIFY2(std::abs(at - target) < 0.05, qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
+            QVERIFY2(off >= 0 && off < 2.0,
+                     qPrintable(QStringLiteral("at %1 s the picture is %2 from the film's (%3 % grey)")
+                                    .arg(target)
+                                    .arg(off)
+                                    .arg(100 * greyShare(shown))));
+            QCOMPARE(restarted.size() - restarts, qsizetype(1));
+        }
     }
 
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the
