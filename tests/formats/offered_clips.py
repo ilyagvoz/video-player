@@ -4416,6 +4416,217 @@ def wrap_amb(out, tmp):
     wav[fmt + 32:fmt + 48] = AMBISONIC_PCM
     with open(out, "wb") as f:
         f.write(wav)
+
+# ---- the twenty-second group (18 December 2026) ---------------------------------
+# More formats FFmpeg reads and seeks in that no free tool writes: films
+# and sound from old computers and games, each written here around
+# FFmpeg's own sound and pictures; ADPCM and DPCM coded as the twenty-first
+# group's are, choosing sample by sample the code whose decoding (as
+# FFmpeg decodes it, from the same state) comes nearest the sound.
+# IMA ADPCM's steps and how its step index moves (FFmpeg's
+# ff_adpcm_step_table and ff_adpcm_index_table): DERF's steps end with
+# these, and MTAF's step index moves as IMA's does.
+_IMA_STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80,
+              88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598,
+              658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+              3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289,
+              16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
+_IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8] * 2
+
+
+# Konami's MTAF (.mtaf: FFmpeg's mtaf.c and adpcm.c, 48 kHz stereo): a
+# 2 KB header ("MTAF", "HEAD" at 0x40, the samples a channel at 0x5c, one
+# stream at 0x61), then blocks of 0x110 bytes, each 256 samples of both
+# channels: four bytes FFmpeg skips, each channel's step index and
+# prediction, then each channel's 128 bytes of codes, the first in the low
+# nibble. Each code adds or takes a step of the step's row, the step index
+# moving as IMA's does.
+_MTAF_STEPS = [
+    [1, 5, 9, 13, 16, 20, 24, 28], [2, 6, 11, 15, 20, 24, 29, 33],
+    [2, 7, 13, 18, 23, 28, 34, 39], [3, 9, 15, 21, 28, 34, 40, 46],
+    [3, 11, 18, 26, 33, 41, 48, 56], [4, 13, 22, 31, 40, 49, 58, 67],
+    [5, 16, 26, 37, 48, 59, 69, 80], [6, 19, 31, 44, 57, 70, 82, 95],
+    [7, 22, 38, 53, 68, 83, 99, 114], [9, 27, 45, 63, 81, 99, 117, 135],
+    [10, 32, 53, 75, 96, 118, 139, 161], [12, 38, 64, 90, 115, 141, 167, 193],
+    [15, 45, 76, 106, 137, 167, 198, 228], [18, 54, 91, 127, 164, 200, 237, 273],
+    [21, 65, 108, 152, 195, 239, 282, 326], [25, 77, 129, 181, 232, 284, 336, 388],
+    [30, 92, 153, 215, 276, 338, 399, 461], [36, 109, 183, 256, 329, 402, 476, 549],
+    [43, 130, 218, 305, 392, 479, 567, 654], [52, 156, 260, 364, 468, 572, 676, 780],
+    [62, 186, 310, 434, 558, 682, 806, 930], [73, 221, 368, 516, 663, 811, 958, 1106],
+    [87, 263, 439, 615, 790, 966, 1142, 1318], [104, 314, 523, 733, 942, 1152, 1361, 1571],
+    [124, 374, 623, 873, 1122, 1372, 1621, 1871], [148, 445, 743, 1040, 1337, 1634, 1932, 2229],
+    [177, 531, 885, 1239, 1593, 1947, 2301, 2655], [210, 632, 1053, 1475, 1896, 2318, 2739, 3161],
+    [251, 753, 1255, 1757, 2260, 2762, 3264, 3766], [299, 897, 1495, 2093, 2692, 3290, 3888, 4486],
+    [356, 1068, 1781, 2493, 3206, 3918, 4631, 5343], [424, 1273, 2121, 2970, 3819, 4668, 5516, 6365],
+]
+
+
+def _mtaf_codes(samples, pred, step):
+    codes = []
+    for x in samples:
+        row = _MTAF_STEPS[step]
+        best = None
+        for n in range(16):
+            p = max(-32768, min(32767, pred - row[n & 7] if n & 8 else pred + row[n & 7]))
+            if best is None or abs(p - x) < best[0]:
+                best = (abs(p - x), n, p)
+        _, n, pred = best
+        step = max(0, min(31, step + _IMA_INDEX[n]))
+        codes.append(n)
+    return codes, pred, step
+
+
+def wrap_mtaf(out, tmp):
+    """{tmp}: FFmpeg's 16-bit stereo PCM at 48 kHz; {out}: the .mtaf."""
+    pcm = _s16(tmp)
+    blocks = len(pcm) // 2 // 256
+    state = [(0, 0), (0, 0)]
+    body = bytearray()
+    for b in range(blocks):
+        heads, runs = [], []
+        for c in range(2):
+            pred, step = state[c]
+            heads.append((step, pred))
+            codes, pred, step = _mtaf_codes(pcm[c::2][b * 256:(b + 1) * 256], pred, step)
+            state[c] = (pred, step)
+            runs.append(bytes(codes[i] | codes[i + 1] << 4 for i in range(0, 256, 2)))
+        body += bytes(4) + struct.pack("<HHhHhH", heads[0][0], heads[1][0], heads[0][1], 0, heads[1][1], 0)
+        body += runs[0] + runs[1]
+    head = bytearray(0x800)
+    head[0:4], head[0x40:0x44] = b"MTAF", b"HEAD"
+    struct.pack_into("<I", head, 0x5c, blocks * 256)
+    head[0x61] = 1
+    with open(out, "wb") as f:
+        f.write(bytes(head) + bytes(body))
+
+
+# Computerized Speech Lab's speech files (.nsp: FFmpeg's nspdec.c; KayPENTAX's
+# speech analysis): "FORMDS16" and the size, a "HEDR" chunk (its date, the
+# rate, the length, each channel's peak), then "SDA_", one channel of
+# 16-bit PCM.
+def wrap_nsp(out, tmp, rate=16000):
+    """{tmp}: FFmpeg's 16-bit mono PCM; {out}: the .nsp."""
+    with open(tmp, "rb") as f:
+        pcm = f.read()
+    hedr = b"Dec 18 2026 12:00:00" + struct.pack("<IIhhhh", rate, len(pcm) // 2, 0x7fff, -1, 0, 0)
+    chunks = b"HEDR" + struct.pack("<I", len(hedr)) + hedr + b"SDA_" + struct.pack("<I", len(pcm)) + pcm
+    with open(out, "wb") as f:
+        f.write(b"FORMDS16" + struct.pack("<I", len(chunks)) + chunks)
+
+
+# Xilam's DERF (.adp: FFmpeg's derf.c and dpcm.c, the sound of Xilam's
+# games): "DERF", the channel count, the data's size; then a byte for
+# each sample, the channels in turn, a sign (its high bit) and the index of
+# a step that adds to or takes from the channel's last sample, at 22.05 kHz.
+_DERF_STEPS = list(range(15)) + [16] + _IMA_STEPS[9:]
+
+
+def wrap_derf(out, tmp):
+    """{tmp}: FFmpeg's 16-bit stereo PCM at 22.05 kHz; {out}: the .adp."""
+    pcm = _s16(tmp)
+    last, body = [0, 0], bytearray()
+    for i, x in enumerate(pcm):
+        c = i & 1
+        d = x - last[c]
+        k = min(range(len(_DERF_STEPS)), key=lambda k: abs(abs(d) - _DERF_STEPS[k]))
+        last[c] = max(-32768, min(32767, last[c] - _DERF_STEPS[k] if d < 0 else last[c] + _DERF_STEPS[k]))
+        body.append((0x80 if d < 0 else 0) | k)
+    with open(out, "wb") as f:
+        f.write(b"DERF" + struct.pack("<II", 2, len(body)) + bytes(body))
+
+
+# Ensoniq PARIS under its other name (.paf: FFmpeg's epafdec.c, as .fap
+# above), here in its big-endian form: " paf", a zero, 0 for big-endian,
+# the rate, codec 0 (16-bit PCM) and the channel count, then the sound
+# from byte 2048, 16-bit big-endian.
+def wrap_paf_be(out, tmp, rate=44100, channels=2):
+    """{tmp}: FFmpeg's 16-bit big-endian PCM; {out}: the .paf."""
+    with open(tmp, "rb") as f:
+        pcm = f.read()
+    head = b" paf" + struct.pack(">IIIII", 0, 0, rate, 0, channels)
+    with open(out, "wb") as f:
+        f.write(head.ljust(2048, b"\0") + pcm)
+
+
+# Silicon Graphics' movies (.mv, .movie: FFmpeg's mvdec.c), version 2:
+# "MOVI", the rate, a sound track and a picture track described, a
+# title; then an index of each frame's place and sizes, and each frame's
+# sound (16-bit big-endian PCM) followed by its picture, raw ARGB.
+SGI_SIZE = (160, 120)
+
+
+def wrap_sgi_movie(out, tmp, fps=15, rate=22050):
+    """{tmp}: FFmpeg's ARGB frames; {out}: its 16-bit big-endian stereo PCM, replaced by the movie."""
+    w, h = SGI_SIZE
+    with open(tmp, "rb") as f:
+        frames = f.read()
+    with open(out, "rb") as f:
+        sound = f.read()
+    count = len(frames) // (w * h * 4)
+    per = rate // fps * 4
+    head = b"MOVI" + struct.pack(">H", 2) + bytes(10) + struct.pack(">d", fps)
+    head += struct.pack(">HHIIII", 1, 0, count, 2, w, h) + bytes(12)    # 1 sound track; raw ARGB pictures
+    head += struct.pack(">IIII", rate, 2, 401, 2) + bytes(8)              # 16-bit, twos-complement, stereo
+    head += b"Video Player test".ljust(128, b"\0") + bytes(256 + 128)
+    pos = len(head) + 20 * count
+    index, data = bytearray(), bytearray()
+    for n in range(count):
+        snd = sound[n * per:(n + 1) * per].ljust(per, b"\0")
+        pic = frames[n * w * h * 4:(n + 1) * w * h * 4]
+        index += struct.pack(">III", pos + len(data), len(snd), len(pic)) + bytes(8)
+        data += snd + pic
+    with open(out, "wb") as f:
+        f.write(head + bytes(index) + bytes(data))
+
+
+# Simbiosis Interactive's IMAX films (.imx: FFmpeg's imx.c and the
+# Simbiosis IMX decoder, 320x160 at 256 colours, 8-bit sound at 22.05 kHz):
+# "IMAX", the frame count, the rate, 02 01; then chunks of a size and a
+# kind: a 6-bit palette (AA98), a frame (AA97: here runs of up to 63
+# pixels written as they are), its sound (AA99), and an end (AAFF). The
+# picture is FFmpeg's test picture as 256-colour RGB 3-3-2, a palette with
+# each frame, so a seek has it.
+IMX_SIZE = (320, 160)
+
+
+def wrap_imx(out, tmp, fps=10, rate=22050):
+    """{tmp}: FFmpeg's RGB 3-3-2 frames; {out}: its 8-bit sound, replaced by the .imx."""
+    w, h = IMX_SIZE
+    with open(tmp, "rb") as f:
+        frames = f.read()
+    with open(out, "rb") as f:
+        sound = f.read()
+    count = len(frames) // (w * h)
+    per = rate // fps
+    palette = b"".join(bytes([(i >> 5) * 63 // 7, (i >> 2 & 7) * 63 // 7, (i & 3) * 63 // 3]) for i in range(256))
+    data = bytearray(b"IMAX" + struct.pack("<IHH", count, fps, 0x102) + bytes(10))
+    for n in range(count):
+        pic = frames[n * w * h:(n + 1) * w * h]
+        video = b"".join(bytes([0x40 | len(pic[k:k + 63])]) + pic[k:k + 63] for k in range(0, len(pic), 63))
+        snd = sound[n * per:(n + 1) * per].ljust(per, b"\x80")
+        data += struct.pack("<II", len(palette), 0xAA98) + palette
+        data += struct.pack("<II", len(video), 0xAA97) + video
+        data += struct.pack("<II", len(snd), 0xAA99) + snd
+    data += struct.pack("<II", 0, 0xAAFF)
+    with open(out, "wb") as f:
+        f.write(bytes(data))
+
+
+# Youku's downloads (.kux: FFmpeg's flvdec.c): "KDK" and two zeros, and the
+# FLV at 0xE40000, its data offset counted from the start of the file.
+KUX_FLV_AT = 0xE40000
+
+
+def wrap_kux(out, tmp):
+    """{tmp}: FFmpeg's FLV; {out}: the .kux."""
+    with open(tmp, "rb") as f:
+        flv = bytearray(f.read())
+    struct.pack_into(">I", flv, 5, KUX_FLV_AT + struct.unpack_from(">I", flv, 5)[0])
+    with open(out, "wb") as f:
+        f.write(b"KDK\0\0")
+        f.seek(KUX_FLV_AT)
+        f.write(flv)
+
 # ---- karaoke discs' pictures (18 December 2026) ---------------------------------
 # CD+Graphics (.cdg: karaoke discs' pictures, as rippers save them beside
 # the song, "MP3+G"; the app plays them with that song as their sound, and
@@ -4914,6 +5125,32 @@ def offered(g):
              steps=[["ffmpeg"] + v(*JV_SIZE) + ["-pix_fmt", "rgb8", "-f", "rawvideo", "{tmp}"],
                     ["ffmpeg"] + a(22050, "mono") + ["-c:a", "pcm_u8", "-f", "u8", "{out}"],
                     wrap_jv]),
+        # Added 18 December 2026, the twenty-second group: film formats
+        # FFmpeg reads and seeks in: DVD-flavoured MPEG-2 program streams
+        # under its muxer's name (.dvd), and, written here, Silicon
+        # Graphics' movies (.mv, .movie), Simbiosis Interactive's IMAX
+        # game films (.imx) and Youku's downloads (.kux: an FLV after
+        # Youku's own 14 MB header)
+        dict(name="off_dvd", file="off_dvd.dvd", container="DVD-flavoured MPEG-2 program stream (.dvd)",
+             vc="MPEG-2", ac="AC-3", size=(320, 180), args=v() + a() + MPEG2 + AC3 + ["-f", "dvd"]),
+        dict(name="off_mv", file="off_mv.mv", container="Silicon Graphics movie (.mv), version 2",
+             vc="raw ARGB, 15 frames a second", ac="PCM 16-bit big-endian, 22.05 kHz stereo", size=SGI_SIZE,
+             steps=[["ffmpeg"] + v(*SGI_SIZE, rate=15) + ["-pix_fmt", "argb", "-f", "rawvideo", "{tmp}"],
+                    ["ffmpeg"] + a(22050) + ["-c:a", "pcm_s16be", "-f", "s16be", "{out}"],
+                    wrap_sgi_movie]),
+        dict(name="off_movie", file="off_movie.movie", container="Silicon Graphics movie (.movie), version 2",
+             vc="raw ARGB, 15 frames a second", ac="PCM 16-bit big-endian, 22.05 kHz stereo", size=SGI_SIZE,
+             steps=[["ffmpeg"] + v(*SGI_SIZE, rate=15) + ["-pix_fmt", "argb", "-f", "rawvideo", "{tmp}"],
+                    ["ffmpeg"] + a(22050) + ["-c:a", "pcm_s16be", "-f", "s16be", "{out}"],
+                    wrap_sgi_movie]),
+        dict(name="off_imx", file="off_imx.imx", container="Simbiosis Interactive IMAX film (.imx)",
+             vc="Simbiosis IMX, 256 colours, 10 frames a second", ac="PCM 8-bit, 22.05 kHz", size=IMX_SIZE,
+             steps=[["ffmpeg"] + v(*IMX_SIZE, rate=10) + ["-pix_fmt", "rgb8", "-f", "rawvideo", "{tmp}"],
+                    ["ffmpeg"] + a(22050, "mono") + ["-c:a", "pcm_u8", "-f", "u8", "{out}"],
+                    wrap_imx]),
+        dict(name="off_kux", file="off_kux.kux", container="Youku download (.kux: FLV after Youku's header)",
+             vc="H.264", ac="AAC", size=(320, 180),
+             steps=[["ffmpeg"] + v() + a(44100) + X264 + ["-g", "25"] + AAC + ["-f", "flv", "{tmp}"], wrap_kux]),
         dict(name="off_cdg", file="off_cdg.cdg", container="CD+Graphics (.cdg: karaoke discs' pictures)",
              vc="CD+G, 16 colours, 300 packets a second (written byte by byte)", ac="(none)", size=(300, 216),
              data=lambda: cdg_file(1.0)),
@@ -5433,6 +5670,25 @@ def offered(g):
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_dcstr]),
         dict(name="off_xmd", file="off_xmd.xmd", container="Konami XMD (.xmd)", ac="Konami XMD ADPCM, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_xmd]),
+        # Added 18 December 2026, the twenty-second group: sound formats
+        # FFmpeg reads and seeks in: High Voltage Software's ALP under its
+        # other name (.pcm), which FFmpeg writes, and, written here, Konami's
+        # MTAF (.mtaf), Computerized Speech Lab's speech files (.nsp),
+        # Xilam's DERF (.adp) and Ensoniq PARIS under its other name (.paf),
+        # big-endian
+        dict(name="off_alp_pcm", file="off_alp_pcm.pcm", container="High Voltage ALP (.pcm)",
+             ac="IMA ADPCM (ALP), 44.1 kHz stereo",
+             args=sound(44100) + ["-c:a", "adpcm_ima_alp", "-f", "alp", "-type", "pcm"]),
+        dict(name="off_mtaf", file="off_mtaf.mtaf", container="Konami MTAF (.mtaf)", ac="Konami MTAF ADPCM, 48 kHz stereo",
+             steps=[["ffmpeg"] + sound(48000) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_mtaf]),
+        dict(name="off_nsp", file="off_nsp.nsp", container="Computerized Speech Lab NSP (.nsp)",
+             ac="PCM 16-bit, 16 kHz mono",
+             steps=[["ffmpeg"] + sound(16000, "mono") + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_nsp]),
+        dict(name="off_derf", file="off_derf.adp", container="Xilam DERF (.adp)", ac="DERF DPCM, 22.05 kHz stereo",
+             steps=[["ffmpeg"] + sound(22050) + ["-c:a", "pcm_s16le", "-f", "s16le", "{tmp}"], wrap_derf]),
+        dict(name="off_paf", file="off_paf.paf", container="Ensoniq PARIS, big-endian (.paf)",
+             ac="PCM 16-bit big-endian, 44.1 kHz stereo",
+             steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16be", "-f", "s16be", "{tmp}"], wrap_paf_be]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

@@ -20,6 +20,7 @@ exits 1. About 2 s.
 """
 
 import argparse
+import math
 import os
 import random
 import re
@@ -194,6 +195,23 @@ STRANGERS = {
     "level1.xmd": b"KON\0" + struct.pack("<I", 16) + bytes([0x5a]) * 900,
     "Disc.xmd": bytes(0x8000) + b"\x01CD001\x01\0" + b" " * 2040,
     "Empty.xmd": b"xmd\0" + struct.pack("<HI", 44100, 0x15000) + bytes([0x11]) * 600,
+    # Under the twenty-second group's names: a Nintendo Switch package
+    # (.nsp: "PFS0", its file count and string table), raw 16-bit sound
+    # with no header (.pcm), a headerless GameCube ADPCM stream and a DERF
+    # with no channels (.adp), a disc's own data (.dvd), a list of shell
+    # renames (.mv), a screenplay (.movie), a "MOVI" of a version FFmpeg
+    # doesn't read (.mv), another program's binary data (.imx) and Personal
+    # Ancestral File's family tree (.paf): each would fail.
+    "Game.nsp": b"PFS0" + struct.pack("<III", 2, 0x40, 0) + bytes(0x30) + b"main\0main.npdm\0" + bytes(0x200),
+    "Voice.pcm": b"".join(struct.pack("<h", int(8000 * math.sin(i / 7))) for i in range(4000)),
+    "Track.adp": bytes([0x22, 0x00, 0x22, 0x00]) + bytes([0x31, 0x13, 0x0f, 0xf0] * 2000),
+    "Silent.adp": b"DERF" + struct.pack("<II", 0, 4096) + bytes([0x81, 0x01]) * 600,
+    "Menu.dvd": b"DVDVIDEO-VMG" + bytes(0x2000),
+    "rename.mv": b"mv old_name.txt new_name.txt\nmv draft.doc final.doc\n",
+    "Scene.movie": b"INT. KITCHEN - NIGHT\n\nA kettle boils. ANNA reads at the table.\n",
+    "Old.mv": b"MOVI" + struct.pack(">H", 3) + bytes(600),
+    "Level.imx": b"IMX\x01" + struct.pack("<IIH", 7, 512, 0x0201) + bytes([0x5a]) * 900,
+    "Family.paf": b"PAF5" + struct.pack("<I", 0x200) + b" " * 1200,
 }
 
 LOADFILE = re.compile(r'Run command: loadfile, .*?args=\[url="((?:[^"\\]|\\.)*)"')

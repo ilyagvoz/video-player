@@ -804,7 +804,8 @@ AC ED 00 05); a .msf at any size, as the summary of a big mail folder
 passes the 16 MB past which other shared names are taken unread. Tried and
 left out: Ada sources share .ads, Switch packages
 .nsp, genealogy files .paf; KuGou's .kux holds its video 15 MB into the
-file, too big a sample; QCELP voice memos (.qcp) have no free encoder;
+file, too big a sample (all three offered since the twenty-second group,
+.nsp and .paf where their first bytes prove them); QCELP voice memos (.qcp) have no free encoder;
 LC3 (Bluetooth LE Audio) is still not decoded by the Mac's FFmpeg.
 
 Added after that: the forms most real files of these types take, each
@@ -1219,8 +1220,9 @@ check the app already made for a song's tag, `hasTrackerTag()`, through
 16 MB. Each part of that guard, and each new name's place in the list,
 broken alone, failed `tst_playlist`.
 
-Not taken from that database: .movie (SGI's films) and .mxmf (Mobile XMF
-ringtones), which neither engine reads; .uni (MikMod's songs) and .xi
+Not taken from that database: .movie (SGI's films: both engines read
+them after all, and they are offered since the twenty-second group) and
+.mxmf (Mobile XMF ringtones), which neither engine reads; .uni (MikMod's songs) and .xi
 (FastTracker 2's instruments), which libopenmpt doesn't open; .qtvr
 (QuickTime VR: panoramas to turn, not films); and .aa, .aax and .aaxc
 (Audible's books, locked to their buyer).
@@ -1229,8 +1231,8 @@ Tried and left out: FMOD's sound banks
 (.fsb), as FFmpeg reads only FSB3 and FSB4 with PCM, ADPCM, XMA2 or DSP,
 and most games' files are FSB5 with Vorbis; CRI's .hca, Interplay's .acm,
 Sony's .aea, Yamaha's .vqf, Bonk, OptimFROG DualStream (.osq), RK Audio
-(.rka), Cryo's .apc and Bink Audio (.binka), as no free tool makes a
-sample of them; AC-4 (no decoder); Codec 2, AVS2, AVS3 and EVC (.c2, .avs2, .avs3,
+(.rka), Cryo's .apc (the twenty-second group wrote one: see there) and
+Bink Audio (.binka), as no free tool makes a sample of them; AC-4 (no decoder); Codec 2, AVS2, AVS3 and EVC (.c2, .avs2, .avs3,
 .evc), as their decoders need libraries the Mac's engine pins leave out.
 
 Added for the seventeenth group (17 December 2026): 11 more types offered
@@ -1639,6 +1641,96 @@ from the sound's bitrate alone, so mpv showed 18 s for a 1 s film and
 in it); .iss (Funcom's sound: no seek); .tmv (8088flex films: after a
 seek the times start again at 0); .dnxhd, .dnxhr and .vc2 (raw streams with
 no times: no length, no seek); .dvb (other files under the name).
+
+Added for the twenty-second group (18 December 2026): 10 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here, all formats both engines read and seek in. Films: DVD-flavoured
+MPEG-2 program streams under the name FFmpeg's own dvd muxer writes them by
+(.dvd, MPEG-2 with AC-3), Silicon Graphics' movies (.mv and .movie: version
+2, raw ARGB pictures and 16-bit big-endian sound, FFmpeg's mvdec.c),
+Simbiosis Interactive's IMAX game films (.imx: 320x160 at 256 colours with
+8-bit sound, FFmpeg's imx.c) and Youku's downloads (.kux: an FLV after
+Youku's own header, read by FFmpeg's flvdec.c from byte 0xE40000). Sound:
+High Voltage Software's ALP under its other name (.pcm: IMA ADPCM, as
+FFmpeg's alp muxer writes it with `-type pcm`; .tun is offered already),
+Konami's MTAF (.mtaf), Computerized Speech Lab's speech files (.nsp:
+"FORMDS16", then 16-bit PCM), Xilam's DERF (.adp: DPCM, the sound of
+Xilam's games) and Ensoniq PARIS under its other name (.paf, as .fap,
+here in its big-endian form, " paf"). FFmpeg has no muxer or encoder for
+all but the first, .pcm and .paf, so their samples are written here
+(offered_clips.py) around FFmpeg's own test picture and sine: the SGI movie
+and IMAX film frame by frame (the IMAX film's picture as RGB 3-3-2 with its
+palette before every frame, so a seek lands on a whole picture), the KUX by
+moving FFmpeg's FLV to byte 0xE40000 and counting its data offset from the
+start of the file, as flvdec.c reads it, and the MTAF and DERF sound by
+choosing, sample by sample, the code whose decoding (as FFmpeg's adpcm.c
+and dpcm.c decode it, from the same state) comes nearest the sine. Each
+decodes as loud as the sine it was made from. Earlier groups left out SGI's
+.movie ("neither engine reads"), and the types added later on 16 December
+2026 Switch packages' .nsp, genealogy files' .paf and .kux (its
+film 14 MB into the file, too big a sample): both engines read SGI's films, each of the other three is
+listed now only where its first bytes prove it, and the .kux sample is
+mostly zeros, which the clips' cache keeps small. In Ubuntu 26.04 (FFmpeg
+8.0.1, mpv 0.41), each new sample plays to its end in the app; with the
+app's sound off (`aid=no`) all 10 fail, and with its picture off
+(`vid=no`) all 5 videos; each cut to half its length fails; random bytes
+under each of the ten names play nothing in mpv. 30 s copies of each played at their own speed in the app, with the
+Right and Left keys moving 5 s forward and back and the file playing on to
+its end. The Windows build's pinned libmpv under Wine played each sample
+with its sound and picture, and the 30 s copies there with Right and Left
+landing 5 s on and back.
+
+| Video | |
+|---|---|
+| DVD-flavoured MPEG-2 program stream .dvd (AC-3) | Silicon Graphics movie .mv (raw ARGB, 16-bit PCM) |
+| Silicon Graphics movie .movie (the same) | Simbiosis IMAX film .imx (256 colours, 8-bit PCM) |
+| Youku download .kux (H.264, AAC in FLV) | |
+
+| Audio-only | |
+|---|---|
+| High Voltage ALP .pcm (IMA ADPCM) | Konami MTAF .mtaf (MTAF ADPCM, 48 kHz) |
+| Computerized Speech Lab .nsp (16-bit PCM, 16 kHz) | Xilam DERF .adp (DERF DPCM) |
+| Ensoniq PARIS .paf (big-endian 16-bit PCM) | |
+
+Eight of the names are other programs' too: Nintendo Switch's game
+packages are .nsp, raw sound with no header (no rate to play it at) is
+.pcm, GameCube's headerless ADPCM streams are .adp, Personal Ancestral
+File's family trees .paf, and .dvd, .mv, .movie and .imx are short names
+many programs' files take. A folder lists
+such a file only where the media's first bytes start it, as FFmpeg probes
+it (`media::headProvesMedia()`): a pack header's 00 00 01 BA with MPEG-2's
+or MPEG-1's marker bits (.dvd, as .ps), "MOVI" and a version below 3 (.mv,
+.movie), "IMAX", a frame count and a rate that aren't 0 and 02 01 (.imx),
+"ALP ", a header of 8 or 12 bytes and "ADPCM" (.pcm), "FORMDS16" (.nsp),
+"DERF" and 1 or 2 channels (.adp), "fap " with 1 or " paf" with 0 at
+byte 8, a rate and a channel count (.paf), at any size: a Switch game is
+gigabytes, an album of raw sound passes 16 MB, and a family tree can hold
+its photos. Picked by hand, such a file is still tried.
+`tst_playlist` (`twentySecondGroupIsListedAndProvedByItsHead`) and
+`app_others_files_folder`, whose folder now holds ten other programs'
+files under those names, test it. Each guard broken alone, and each name
+taken out of the shared names, the names looked inside at any size or the
+offered list, failed `tst_playlist`.
+
+Tried and left out after the Windows build's run under Wine: Cryo's APC
+(.apc), as mpv drops its first 0.37 s (two packets with no time) and
+decodes the rest from the wrong ADPCM state, 19 dB too quiet, on both
+engines; Beam Software's SIFF sound (.son), as the Windows build's newer
+FFmpeg started it 2 s in and ended it with read errors, 4 s of a 6 s
+sample (Ubuntu 26.04's played it whole).
+
+Not taken: Maxis XA (.xa: after a seek back FFmpeg's xa.c keeps counting
+from where it was and ends the sound early; the app's list ended there);
+raw G.723.1 (.tco: still no length, as above); Psygnosis' YOP films (.yop:
+after a seek FFmpeg's yop.c gives no times, and a third seek ended the
+film); Gremlin's GDV films (.gdv: no seek); American Laser Games' MM
+films (.mm: FFmpeg guesses 4.7 s for a 30 s film); ITU's G.729 bitstreams
+(.bit: 2.5 s guessed for 30 s); EA's CDATA (.cdata: wrong times); Magic
+Lantern's MLV (.mlv: the sound's times are wrong, and cameras write 14-bit
+lossless pictures); RED's R3D (.r3d: FFmpeg seeks to a byte numbered as a
+frame); BFI films (.bfi: times broken by a seek); Amiga CDXL under its
+other name (.xl: FFmpeg's reader refuses every seek); IFF ANIM, DFA,
+id's CIN, VMD, Bethesda VID and Delphine's CIN (no seek or no length).
 
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
