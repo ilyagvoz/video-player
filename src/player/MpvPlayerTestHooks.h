@@ -32,6 +32,11 @@ bool formatAnswerHeld(const MpvPlayer &player);
 /// kReadingWaitMaxMs), for all players; 0: as the app has it.
 void setReadingWaitLimit(int ms);
 
+/// The longest an exact seek waits for the look at an MPEG-TS file's HEVC
+/// keyframes (MpvPlayer::seekTo(), kKeyframeLookWaitMs), for all players;
+/// 0: it goes at once, as before the look; < 0: as the app has it.
+void setKeyframeLookWaitLimit(int ms);
+
 /// Right before what mpv read ahead is dropped (MpvPlayer::dropReadAhead():
 /// a jump into what a growing file got since, or reading on in it), the
 /// window's thread waits, as on a busy computer, until mpv has met the

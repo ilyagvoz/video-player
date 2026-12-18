@@ -2386,9 +2386,14 @@ private slots:
     {
         constexpr int kLookMs = 2000;
         MpvPlayer::setFileLookDelayForTests(kLookMs);
+        // The seek goes at once, as if it had waited for the look as long as
+        // it may (hevcTsSeekBeforeTheKeyframeLookShowsTheFilm), with no
+        // offset: so its retry and the look overlap.
+        mpvtesthooks::setKeyframeLookWaitLimit(0);
         const auto undo = qScopeGuard([] {
             MpvPlayer::setFileLookDelayForTests(0);
             mpvtesthooks::readNextTsLandingEarly(0);
+            mpvtesthooks::setKeyframeLookWaitLimit(-1);
         });
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -2426,6 +2431,86 @@ private slots:
         QVERIFY2(std::abs(at - target) < 0.05, qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
         // The look's, not the 0 the file opened with.
         QCOMPARE(offset(), 3.0);
+    }
+
+    // An exact seek in an HEVC TS file asked before the look at its
+    // keyframes has answered: the way back after Undo of a cleared list, or
+    // a move back, seeks as the file opens; a slow drive keeps the look
+    // longer. Made with no offset, FFmpeg 8 (the Windows and Mac builds')
+    // decoded nothing in the file's last stretch after its last
+    // random-access picture (here from about 9.5 s): mpv had no picture and
+    // no time, and closed the file (in the app, a film with sound lost its
+    // picture and played on as sound alone). FFmpeg 6.1 (Linux) showed grey
+    // blocks. The seek waits for the look (MpvPlayer::seekTo(),
+    // kKeyframeLookWaitMs) and shows the film; a look slower than that wait
+    // has the seek start kUnknownGapOffset (12 s) back until it answers.
+    void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm_data()
+    {
+        QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("playing");
+        QTest::addColumn<int>("waitLimitMs");   // < 0: the app's
+        QTest::newRow("paused") << 9.9 << false << -1;
+        QTest::newRow("playing") << 9.9 << true << -1;
+        QTest::newRow("look slower than the wait") << 11.2 << false << 200;
+    }
+
+    void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm()
+    {
+        QFETCH(double, target);
+        QFETCH(bool, playing);
+        QFETCH(int, waitLimitMs);
+        constexpr int kLookMs = 1000;
+        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        mpvtesthooks::setKeyframeLookWaitLimit(waitLimitMs);
+        const auto undo = qScopeGuard([] {
+            MpvPlayer::setFileLookDelayForTests(0);
+            mpvtesthooks::setKeyframeLookWaitLimit(-1);
+        });
+        const QString path = media("seek_hevc_opengop2s.ts");
+        const std::vector<Picture> film = picturesFromTheStart(path, {target});
+        QCOMPARE(film.size(), size_t(1));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+        const auto offset = [&] { return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble(); };
+        QCOMPARE(offset(), 0.0);
+        QVERIFY2(disklooks::stillRunning() > 0, "the look at the keyframes has answered already: no test");
+
+        if (playing)
+            player.play();
+        player.seekTo(target, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
+        const QVariant at = player.getMpvProperty(QStringLiteral("time-pos"));
+        qInfo("to %.1f s: at %s, offset %.1f s, %s", target, qPrintable(at.toString()), offset(),
+              ended.isEmpty() ? "the file open" : "the file ended");
+        QVERIFY2(ended.isEmpty() && !player.isIdle(), "the seek ended the file");
+        QVERIFY2(at.isValid(), "mpv has no time: no picture");
+        // Playing, mpv's time may have moved on a little since it landed.
+        QVERIFY2(at.toDouble() >= target - 0.05 && at.toDouble() < target + (playing ? 0.5 : 0.05),
+                 qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at.toDouble())));
+        if (!playing) {
+            const Picture shown = shownPicture(player.handle());
+            const double off = pictureDifference(shown, film[0]);
+            QVERIFY2(off >= 0 && off < 2.0, qPrintable(QStringLiteral("the picture is %1 from the film's (%2 % grey)")
+                                                           .arg(off)
+                                                           .arg(100 * greyShare(shown))));
+        }
+        if (waitLimitMs > 0) {
+            // It went before the look answered, from 12 s back; the look's
+            // own offset takes its place once it answers.
+            QCOMPARE(offset(), 12.0);
+            QVERIFY2(disklooks::waitForAll(kTimeoutMs), "the look never ended");
+            QTRY_COMPARE_WITH_TIMEOUT(offset(), 3.0, kTimeoutMs);
+        } else {
+            QCOMPARE(offset(), 3.0);
+        }
     }
 
     // An exact seek in an MPEG-TS file whose keyframes are 10 s apart: the

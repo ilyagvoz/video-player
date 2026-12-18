@@ -1095,6 +1095,18 @@ std::optional<double> keyframeGapOfFile(const QString &path, const std::function
     return keyframeGap(file, goOn);
 }
 
+bool hasHevcVideoFile(const QString &path)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return false;
+    QFile file;
+    if (!localstreams::openToRead(file, path) || file.isSequential())
+        return false;
+    const QByteArray head = file.read(256 * 1024);
+    const auto [packet, first] = packetsOf(head);
+    return packet != 0 && first >= 0 && hevcPidIn(head, packet, first) >= 0;
+}
+
 void setMostLookMsForTest(qint64 ms)
 {
     g_mostLookMs = ms;

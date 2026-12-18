@@ -226,6 +226,12 @@ std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &
 /// it off the window's thread.
 std::optional<double> keyframeGapOfFile(const QString &path, const std::function<bool()> &goOn = {});
 
+/// Whether the file at `path` holds HEVC video in MPEG-TS, as keyframeGap()
+/// finds it by the tables in the file's first 256 KB: the files it looks
+/// at further. False if it can't be read or is only in the cloud. Reads
+/// those 256 KB at most; call it off the window's thread.
+bool hasHevcVideoFile(const QString &path);
+
 /// Registers the "vpts" protocol on this mpv core (call once). False if
 /// libmpv refused.
 bool registerProtocol(mpv_handle *mpv);

@@ -612,13 +612,18 @@ private:
     /// (and held there, as at an end). Looked at again as it grows, its
     /// length is the file's (tsjoin::lengthOfFile()).
     void lookForTsGrowth();
-    /// An MPEG-TS file with HEVC video (applyFileFormat()): FFmpeg finds
-    /// no keyframe in it to start a seek from, and Ubuntu's HEVC decoder
-    /// (FFmpeg 6.1) shows the pictures before the next one as grey blocks
-    /// (tsjoin::keyframeGap()). Its keyframes are looked for on a thread,
-    /// and exact seeks then start further back than the longest gap
-    /// between them (hr-seek-demuxer-offset, kKeyframeGapMargin more).
+    /// An MPEG-TS file with HEVC video (any file that opens, looked at as
+    /// it does): FFmpeg finds no keyframe in it to start a seek from, and
+    /// Ubuntu's HEVC decoder (FFmpeg 6.1) shows the pictures before the
+    /// next one as grey blocks (tsjoin::keyframeGap()). Its keyframes are
+    /// looked for on a thread, and exact seeks then start further back
+    /// than the longest gap between them (hr-seek-demuxer-offset,
+    /// kKeyframeGapMargin more). An exact seek asked before the look has
+    /// answered waits for it (seekTo(), endKeyframeWait()).
     void lookForKeyframeGap();
+    /// The look at the keyframes has answered (`answered`), or the seek
+    /// waiting for it has waited long enough: that seek goes now.
+    void endKeyframeWait(bool answered);
     /// The same for an MP3 or AVI found cut short (countFramesIfNeeded()):
     /// counted again once its size reaches the bytes its header states.
     void lookForSoundGrowth();
@@ -991,6 +996,18 @@ private:
     int m_earlyRetries = 0;          // seeks again to this target after landing early (endSeek())
     double m_earlyLanding = -1;      // where the last of those landed
     double m_offsetBeforeEarly = -1; // m_demuxerOffset before them, set back with the next seek asked for
+    // The look at an MPEG-TS file's HEVC keyframes (lookForKeyframeGap()):
+    // the file it runs for (m_fileGeneration; 0: none), whether it found
+    // HEVC video in MPEG-TS, and whether an exact seek waits for it
+    // (seekTo(), m_keyframeWait the limit) or has waited for it as long as
+    // one may in this file. A seek that waited that long starts
+    // kUnknownGapOffset back until the look answers (m_offsetProvisional).
+    quint64 m_keyframeLookFor = 0;
+    bool m_hevcTsFound = false;
+    bool m_seekWaitsForKeyframes = false;
+    bool m_keyframeWaitOver = false;
+    bool m_offsetProvisional = false;
+    QTimer *m_keyframeWait = nullptr;
     bool m_ownSeekWatch = false;     // an exact seek to an MPEG-TS file's end landed: mpv may seek on its own
     bool m_ownSeekRan = false;       // ... and has
     QElapsedTimer m_ownSeekClock;    // since it did
@@ -1060,7 +1077,6 @@ private:
     bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet
     std::optional<VideoTrack> m_videoTrack;   // videoTrack()
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
-    bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
     bool m_pictureOff = false;       // setVideoOn(false): files play as sound alone
