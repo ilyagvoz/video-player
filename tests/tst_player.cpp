@@ -2509,6 +2509,64 @@ private slots:
         }
     }
 
+    // An exact seek past the last keyframe of an MPEG-TS film whose
+    // keyframes are 10 s apart (0, 10 and 20 s in): FFmpeg finds no
+    // keyframe after the place it seeks to, nothing can be decoded from
+    // there, and mpv ended the file, the end not held (more files after it
+    // in the list): the window went on to the next file. Undo of a cleared
+    // list, or a move back, made such a seek the moment the file opened; the
+    // bar, a click on it or Left made the same seek once it played. And
+    // one a moment before a keyframe (9 s) showed that keyframe, 1 s late:
+    // the seeks from 2, 4 and 8 s further back all found the same one. Each
+    // lands where asked, and the film plays on to its own end from there.
+    void exactSeekInTransportStreamPastItsLastKeyframeLands_data()
+    {
+        QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("asItOpens");
+        QTest::addColumn<bool>("playing");
+        QTest::newRow("as it opens, paused, 20 s") << 20.0 << true << false;
+        QTest::newRow("as it opens, playing, 22 s") << 22.0 << true << true;
+        QTest::newRow("as it opens, paused, 9 s") << 9.0 << true << false;
+        QTest::newRow("open, paused, 23 s") << 23.0 << false << false;
+        QTest::newRow("open, playing, 21 s") << 21.0 << false << true;
+        QTest::newRow("open, paused, 19 s") << 19.0 << false << false;
+    }
+
+    void exactSeekInTransportStreamPastItsLastKeyframeLands()
+    {
+        QFETCH(double, target);
+        QFETCH(bool, asItOpens);
+        QFETCH(bool, playing);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        if (asItOpens)
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] { player.seekTo(target, true); });
+        if (playing)
+            player.play();
+        else
+            player.pause();
+        player.load(media("seek_gop10s.ts"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        if (!asItOpens) {
+            QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 20 && !restarted.isEmpty(), kTimeoutMs);
+            player.seekTo(target, true);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
+        QVERIFY2(ended.isEmpty(), "the seek ended the file");
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(at >= target - 0.05 && at < target + (playing ? 0.6 : 0.15),
+                 qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at)));
+        QCOMPARE(player.isPaused(), !playing);
+        // Played on from there, it ends at its own end, as any film does.
+        if (!playing)
+            player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs + 25000);
+        QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
     // The bar taken to the end of an ordinary MPEG-TS file (finished long
     // ago), or Right past it, shows its last picture, paused. FFmpeg finds
     // a place in a TS file by its clock, not by its keyframes: near the end
