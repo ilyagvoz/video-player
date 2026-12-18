@@ -554,15 +554,18 @@ same scripts run on the owner's own computers (see "Run it yourself").
 
 ## The sound after a skip
 
-`skip_sound.py` plays each clip of steady sound alone (the sine tone; 195 of
+`skip_sound.py` plays each clip of steady sound alone (the sine tone; 202 of
 them) in the app with no window, skips once from 0.6 s, 1 s on, as Right
 does (`vp-test-skip`, below), and measures the sound on its way to the
 output: each channel's level and offset (DC), in blocks of 0.1 s, by
 FFmpeg's `astats` filter in the app's own player, written to the app's log.
 It measures the file played straight through by FFmpeg the same way. A clip
 fails when its sound before the skip, or from 0.2 to 1 s after its landing,
-is more than 2 dB or 0.01 of full scale off the same stretch played straight
-through, or the skip landed more than 0.75 s off. Some game and phone
+is more than 1 dB or 0.01 of full scale off the same stretch played straight
+through, in any of its channels (one silent where the file's isn't fails),
+or the skip landed more than 0.75 s off. A clip the app refuses to skip in
+fails, but for Shorten, which the app refuses by design (`REFUSES`), and
+which fails if it skips. Some game and phone
 formats store each sample as a change from the one before (ALP's .tun and
 .pcm, MCA, SMAF's .mmf, Dreamcast .str, Westwood .aud, Olympus .dss, DERF's
 .adp), and sound decoded
@@ -570,8 +573,8 @@ from anywhere but the file's start played wrong to its end after a skip, 3
 to 26 dB off or shifted off centre, though the skip landed where it should;
 the app now decodes such sound again from the start for each skip
 (`soundFromStart()` in `src/player/MediaLength.cpp`). Without that, the
-check fails those eight; right ones are within 0.32 dB and 0.0032 (18 December
-2026). CI runs it after the lanes, 16 clips at a time (about 26 s):
+check fails those eight; right ones are within 0.32 dB and 0.0032, and the
+smallest fault, LP dictation's, was 1.5 dB (18 December 2026). CI runs it after the lanes, 16 clips at a time (about 26 s):
 
 ```sh
 QT_QPA_PLATFORM=offscreen python3 tests/formats/skip_sound.py --app build/bin/VideoPlayer \

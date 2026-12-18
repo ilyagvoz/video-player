@@ -924,7 +924,21 @@ slowly enough that a skip near the end of an hour's call would take many
 seconds. The format check skips in every clip of steady sound and holds
 the sound after the skip to the file's own at that place, played straight
 through (`tests/formats/skip_sound.py`); without the decoding from the
-start, it fails the six offered types above.
+start, it fails the eight offered types above.
+
+A key held down, or quick presses, in such a file: while mpv decodes for
+one skip, the next waits for it to land, the newest only, and the window
+asks nothing of mpv meanwhile (`MpvPlayer::seekTo()`, `endSeek()`). mpv
+answers nothing else as it decodes a file it holds from its start, and
+each repeat used to start a new decode from the start: in an hour of LP
+dictation or .aud the window stood still for up to 8 s on Linux and 9 s
+under Wine, and skips landed seconds after the key was let go. Now the
+window answers within 15 ms, and the last skip lands 0.5 to 1.6 s after
+the key (2 s of Left from 58 minutes, Ubuntu 26.04, 4 cores; tst_player
+aKeyHeldInLongDictationKeepsTheWindowAnswering). In LP dictation longer
+than mpv holds (about an hour and a half, `kDictationHoldBytes`), a seek
+goes once mpv holds all it may from the file's start, and mpv reads on as
+it decodes; a skip there costs a decode from the start, about 2 s an hour.
 
 ## What stays slow
 

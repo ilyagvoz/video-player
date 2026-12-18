@@ -15,16 +15,18 @@ way to the output, before and after the skip: each channel's level (RMS) and
 offset (DC), by FFmpeg's astats filter in the app's player (SKIP_FILTER). It
 measures the file played straight through by FFmpeg the same way
 (reference()). A clip passes when, before the skip and after it, every
-channel is within LEVEL_SLACK dB of that level at the same place, its offset
-within DC_SLACK, and the skip landed within LAND_SLACK of where it was asked
-to go. Where FFmpeg can't read the file as the app does (a cue sheet, raw
+channel of the file is there, within LEVEL_SLACK dB of that level at the same
+place (a channel gone silent fails), its offset within DC_SLACK, and the
+skip landed within LAND_SLACK of where it was asked to go. A clip the app
+won't skip in fails, unless it is of a type the app refuses by design
+(REFUSES: Shorten). Where FFmpeg can't read the file as the app does (a cue sheet, raw
 µ-law), the sound after the skip is held to the sound before it.
 
 Which clips: --only names them; --audio-only takes every clip of the
 manifest that is sound alone, made from FFmpeg's steady tone (sine, as
 tests/formats/generate_clips.py makes it), so that a measure over a stretch
-of 0.8 s is the same wherever it starts (not MIDI, tracker music, speech or
-the ready-made samples: STEADY_NOT).
+of 0.8 s is the same wherever it starts (not MIDI played by the app's
+synthesizer, tracker music, speech or the ready-made samples: STEADY_NOT).
 
 Usage:
   python3 tests/formats/skip_sound.py --app build/bin/VideoPlayer --clips clips \\
@@ -89,17 +91,24 @@ MEASURE_FOR = 0.8
 # measured with mpv 0.41 and FFmpeg 8.0.1, 18 December 2026 (the review of
 # file types batch 22 and this check's own runs). A right one is within
 # 0.32 dB and 0.0032 of FFmpeg's own decoding (every steady clip, same
-# runs): a lossy codec's level moves a little, never by this much.
-LEVEL_SLACK = 2.0
+# runs): a lossy codec's level moves a little, never by this much. The
+# smallest fault, Olympus LP dictation's, was 1.5 dB at its least (+5 s from
+# 4 s in a 20 s copy, the second look at #586): 1 dB lets no fault through.
+LEVEL_SLACK = 1.0
+# Below this a channel counts as silent: the app's silent channels of 5.1
+# E-AC-3 read -119 dB, FFmpeg's own -inf.
+SILENT_DB = -90.0
 DC_SLACK = 0.01
 LAND_SLACK = 0.75
 # Clips of sound alone that are not the steady tone (or not all through):
-# MIDI and tracker music (notes), speech codecs' ready-made samples (G.729,
+# MIDI played by the app's synthesizer and tracker music (notes; not MIDI's
+# sample dumps, .sds and .sdx, which hold the tone), speech codecs'
+# ready-made samples (G.729,
 # AMR-WB, LC3, DSS SP: a recording, or frames written byte by byte), FFmpeg's
 # synthesizers (SBaGen's binaural beat, the wave synth), and the ones made
 # loud at their start (loud_start), or whose sound ends early by design
 # (sound_ends), or that are chained from parts.
-STEADY_NOT = ("MIDI", "tracker music", "G.729", "AMR wideband", "LC3", "DSS SP", "binaural",
+STEADY_NOT = ("MIDI (the app's synthesizer", "tracker music", "G.729", "AMR wideband", "LC3", "DSS SP", "binaural",
               "wave synth", "IAMF", "chained", "1.5 s + 1.5 s", "ambisonics")
 # Musepack SV8 clips of 3 s: FFmpeg's reader (mpc8) seeks past the end of
 # such a short file, and any skip ends it (mpv: "stream level seek from
@@ -111,6 +120,11 @@ SHORT = 10.0
 # What the app's log says of a file it can't skip through
 # (MpvPlayer::updateSeeking()).
 REFUSED = "can't be seeked in: the seek bar and keys leave it playing"
+# The sound clips the app refuses to skip in, by design
+# (medialength::seekingFor()): Shorten. Any other clip that refuses fails,
+# and so does one of these that skips: a type made unskippable would
+# otherwise pass.
+REFUSES = ("Shorten",)
 # The app is started anew for each clip; this bounds one clip's whole run.
 CLIP_LIMIT = 30.0
 CLIP_MIN = 5.0
@@ -250,14 +264,15 @@ def logged_runs(text):
 
 
 def summary(blocks):
-    """{channel: (median rms_db, median dc)} of blocks."""
+    """{channel: (median rms_db, median dc)} of blocks. A channel silent in
+    every block is kept, its level -inf: a channel gone silent is a fault."""
     channels = sorted({ch for b in blocks for ch in b}, key=int)
     out = {}
     for ch in channels:
         rms = [b[ch][0] for b in blocks if ch in b and math.isfinite(b[ch][0])]
-        dc = [b[ch][1] for b in blocks if ch in b]
-        if rms and dc:
-            out[ch] = (statistics.median(rms), statistics.median(dc))
+        dc = [b[ch][1] for b in blocks if ch in b and math.isfinite(b[ch][1])]
+        if any(ch in b for b in blocks):
+            out[ch] = (statistics.median(rms) if rms else -math.inf, statistics.median(dc) if dc else 0.0)
     return out
 
 
@@ -288,10 +303,15 @@ def compare(measured, wanted, when):
         problems.append(f"no sound measured {when}")
     if not w:
         problems.append(f"no sound in the file {when}, played with no skip")
+    if m and w:
+        for ch in sorted(set(w) - set(m), key=int):
+            problems.append(f"channel {ch} {when}: missing")
+        for ch in sorted(set(m) - set(w), key=int):
+            problems.append(f"channel {ch} {when}: not in the file")
     for ch in sorted(set(m) & set(w), key=int):
         (rm, dm), (rw, dw) = m[ch], w[ch]
-        if abs(rm - rw) > LEVEL_SLACK:
-            problems.append(f"channel {ch} {when}: {rm:.1f} dB, not {rw:.1f} dB ({rm - rw:+.1f})")
+        if abs(max(rm, SILENT_DB) - max(rw, SILENT_DB)) > LEVEL_SLACK:
+            problems.append(f"channel {ch} {when}: {rm:.1f} dB, not {rw:.1f} dB")
         if abs(dm - dw) > DC_SLACK:
             problems.append(f"channel {ch} {when}: offset {dm:+.3f}, not {dw:+.3f}")
     return problems, m, w
@@ -373,10 +393,16 @@ def skip_one(app, ffmpeg, clip, clips_dir, log_dir, extra, skip_at=SKIP_AT, skip
         text = log.read()
     # A file the app can't skip through (medialength::seekingFor(): Shorten,
     # raw H.264...) plays on and says "This file can't be skipped through":
-    # nothing to judge, and nothing wrong.
+    # nothing to judge, and right only for the types that do so by design.
+    clip_text = (clip.get("audio_codec") or "") + " " + (clip.get("container") or "")
+    refuses = any(word in clip_text for word in REFUSES)
     if REFUSED in text:
         r["refused"] = True
+        if not refuses:
+            r["problems"].append("the app refused to skip in it")
         return r
+    if refuses:
+        r["problems"].append("the app skipped in it, though it should refuse (REFUSES)")
     if skipped_at is None:
         r["problems"].append("the clip never played to the skip's place")
         return r
