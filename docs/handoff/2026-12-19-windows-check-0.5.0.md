@@ -113,15 +113,24 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    `build\test-logs\` (the one with `drag bar` and `pictures N (M new)`), and
    its `FAIL!` line if it failed.
 6. **Window checks, done by you with computer use**, only if this session
-   has it (otherwise write each as NOT CHECKED, "no computer use here"). Use
-   the build's own copy, with a settings folder of its own. Claude Code
-   doesn't keep a variable set in one call for the next, so set it and start
-   the player in the same call, as this one line (the one exception to "one
-   command per call"):
-   `$env:VP_SETTINGS_DIR = "$PWD\dist\hands-on-settings"; Start-Process -FilePath stage\VideoPlayer.exe -ArgumentList "$PWD\tests\data\seek_longgop.mp4"`
-   If no player window is there once that call has ended, don't start it
-   another way: write A, B, D and E as NOT CHECKED ("the player ended with
-   the call").
+   has it (otherwise write each as NOT CHECKED, "no computer use here").
+   - **Look again first**, since the owner may have opened their player
+     during the build: `Get-Process VideoPlayer -ErrorAction SilentlyContinue`.
+     If it lists a player, leave the rest of step 6 out and write A, B, D
+     and E as NOT CHECKED ("the owner's player was open"). Otherwise run
+     `Get-Date`, for the settings check below.
+   - **Start the build's own copy** with a settings folder and a
+     single-instance key of its own. The key keeps it apart from the owner's
+     player: without it, a player of theirs that opened meanwhile would take
+     the clip, and you would be testing and closing theirs. Claude Code
+     doesn't keep a variable set in one call for the next, so set both and
+     start the player in the same call, as this one line (the one exception
+     to "one command per call"; the quotes around the clip's path keep a
+     space in the folder's path from splitting it):
+     `$env:VP_SETTINGS_DIR = "$PWD\dist\hands-on-settings"; $env:VP_INSTANCE_KEY = 'vp-hands-on-0.5.0'; Start-Process -FilePath stage\VideoPlayer.exe -ArgumentList ('"{0}"' -f "$PWD\tests\data\seek_longgop.mp4")`
+     If no player window is there once that call has ended, don't start it
+     another way: write A, B, D and E as NOT CHECKED ("the player ended with
+     the call").
    - **A. Fit on a maximised window.** Maximise the window, show the
      controls, click Fit (or press W). Good: the window takes its fitted
      size within about half a second, with no black bars at the top or
@@ -143,8 +152,8 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    - Check that the player kept its settings in its own folder:
      `Get-ChildItem -Path dist\hands-on-settings -Recurse -Filter *.ini | Select-Object FullName, LastWriteTime`
      Good: `dist\hands-on-settings\VideoPlayer\Video Player.ini`, written
-     during these checks. Write `Hands-on settings: their own`. If it isn't
-     there, or is older than these checks, the player used the owner's own
+     after the time `Get-Date` gave. Write `Hands-on settings: their own`.
+     If it isn't there, or is older than that, the player used the owner's own
      settings, and their player may now open at the test window's size and
      place. Don't change or delete anything in the owner's settings or the
      registry to undo that: write `Hands-on settings: the owner's (<what the
