@@ -11,6 +11,11 @@ pull request must end green, but don't sit waiting for CI: start the run
 watching in the background, go on with the next piece of work, and fix a
 failure as soon as it shows, before anything else.
 
+Never ask the owner to merge anything (the owner, 19 Dec 2026). Merge your own
+pull requests yourself once their checks are green and their review comments
+are dealt with, then say that it's done. This covers changes to this file and
+to the handoff rules too.
+
 ## Branches
 
 - Push to `main` by default. A branch and pull request are for work that
