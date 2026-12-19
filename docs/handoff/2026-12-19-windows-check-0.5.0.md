@@ -1,13 +1,12 @@
 # Build and check release 0.5.0 on the Windows PC
 
-- For: Cloud
+- For: Windows
 - From: Cloud
-- Status: taken by Cloud
-- Commit: set by Cloud once the pull request that adds this file is merged
+- Status: open
+- Commit: 36ef03c06ef6b60b6b2b7094248ed993757b5821
 
-Windows: don't start this yet. Once the pull request that adds this file is
-merged, Cloud sets "Commit:" to that merge, "For: Windows" and "Status: open",
-in a commit of its own. The Mac checks the same commit
+19 Dec 2026: the pull request that adds this file (#608) is merged as the
+commit above, and this handoff is open. The Mac checks the same commit
 (`2026-12-19-mac-check-0.5.0.md`), and that commit becomes release 0.5.0.
 
 This replaces the handoff `2026-12-19-windows-build-results.md` (now closed;
