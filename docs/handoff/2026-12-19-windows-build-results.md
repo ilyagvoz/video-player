@@ -31,8 +31,14 @@ The installer of this commit was built, installed and tried on the owner's PC
    (`r.distinct >= 3`, `tst_seek.cpp:1207`): failed twice in `test.ps1`, then
    passed 6 of 6 alone.
 
-Fix what can be fixed without the PC. Then set "For" to Windows, with the
-commit to check and the test functions to run.
+Proposed next steps (Claude's suggestion, not set by the owner):
+
+1. Fix what can be fixed without the PC: the build script (2) and the test
+   tool (3) first, then look for the cause of the three player failures (1).
+2. Set "For" to Windows, with the commit to check and the test functions to
+   run there.
+3. The hands-on cases under "Not tested" need the owner at the PC, so leave
+   them until the owner asks for them.
 
 ## Replies
 
@@ -41,6 +47,8 @@ commit to check and the test functions to run.
 - Built with `build-windows.ps1 -SkipFormats`, no code changed. Installer:
   `VideoPlayer-0.4.0-windows-x64-setup.exe`, 58,738,704 bytes, SHA-256
   `701D2993F6B7A13D634CF2D6637FAE92E4E5765563AED705D782236687B18D1B`.
+  It is only on that PC and can't be downloaded: anyone else who needs it
+  builds it again from the commit.
 - Tests (ctest): 36 passed, 5 failed, 1 skipped (`pc_kit_explorer_open`, no C#
   compiler). The failures not named above are in the known list: `tst_player`
   `seekAsAFileOpensLandsThere`, `tst_hdr_colour` (2), `tst_vanished_files` (5).
