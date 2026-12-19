@@ -609,7 +609,11 @@ if ($script:PreviousDir -and -not $Install) {
     Write-Host 'The smoke test can install this new build over it, in its folder, as an upgrade: your settings and "Open with" entries stay, and this build stays installed (even if a later check fails).' -ForegroundColor Yellow
     $answer = ''
     try { $answer = Read-Host 'Replace your installed Video Player with this build? Type y and Enter for yes; just Enter keeps it and skips the smoke test' } catch { }
-    if ($answer -notmatch '^\s*(y|yes)\s*$') {
+    # As a string: with no input at all (a shell that gives the script none,
+    # as Claude Code's), Windows PowerShell 5.1's Read-Host gives an empty
+    # result, not '', and -notmatch on that gives nothing, so no answer
+    # replaced the installed copy (the PC's 0.5.0 check).
+    if ("$answer" -notmatch '^\s*(y|yes)\s*$') {
         $script:KeepInstalled = $true
         Write-Host 'Keeping your installed copy; the smoke test will be skipped.'
     }
@@ -1090,6 +1094,12 @@ function Test-OnlyKnownFailures {
 # so that the installer is still made.
 Step 'Tests (ctest)' {
     Remove-Item -LiteralPath $LastTestLog, $CtestOutput, $KnownFailures -Force -ErrorAction SilentlyContinue
+    # QtTest writes nothing when its program has no console (a shell with
+    # none, as Claude Code's): every Qt test's output in ctest's log was
+    # empty, and known-failures.py called each failed program new (the PC's
+    # 0.5.0 check). Qt writes to the error output then, which ctest keeps.
+    $stderrLogging = $env:QT_FORCE_STDERR_LOGGING
+    $env:QT_FORCE_STDERR_LOGGING = '1'
     $failed = $null
     try {
         try {
@@ -1099,6 +1109,7 @@ Step 'Tests (ctest)' {
         }
     } finally {
         Save-StepOutput $CtestOutput
+        $env:QT_FORCE_STDERR_LOGGING = $stderrLogging
     }
     if ($null -ne $failed) {
         # Only ctest's own failure (Exec's message), never ctest missing.
@@ -1193,6 +1204,9 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
         Write-Host "Please don't touch the mouse or keyboard until it ends." -ForegroundColor Yellow
         $env:VP_REQUIRE_PIXELS = '1'
         $env:QTEST_FUNCTION_TIMEOUT = '60000'
+        # As in the ctest step: QtTest's lines in the log with no console too.
+        $stderrLogging = $env:QT_FORCE_STDERR_LOGGING
+        $env:QT_FORCE_STDERR_LOGGING = '1'
         # This ctest run writes its own LastTest.log: the ctest step's (read
         # above) goes first, so it can't stand in for this one's.
         Remove-Item -LiteralPath $LastTestLog, $WindowOutput -Force -ErrorAction SilentlyContinue
@@ -1201,6 +1215,7 @@ if (Test-Path (Join-Path $Build 'bin\tst_window_size.exe')) {
         } finally {
             Save-StepOutput $WindowOutput
             Remove-Item env:VP_REQUIRE_PIXELS, env:QTEST_FUNCTION_TIMEOUT -ErrorAction SilentlyContinue
+            $env:QT_FORCE_STDERR_LOGGING = $stderrLogging
         }
     }
     if ($Results['Window-size test on the desktop'] -ne 'NOT RUN') {

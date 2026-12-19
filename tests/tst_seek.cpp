@@ -49,6 +49,7 @@
 #include <cmath>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 namespace {
 
@@ -144,6 +145,26 @@ public:
     /// seek all the same, and shows the picture as soon as the window can be
     /// seen, but until then no new picture is there to record.
     bool wasCovered() const { return m_covered; }
+    /// Where the watch stands, for a check that failed: the playback-restarts
+    /// it saw, whether it waits for a frame drawn for mpv, and the video
+    /// widget's frames and way to the screen.
+    QString state() const
+    {
+        return QStringLiteral("%1 playback-restarts; %2; frames asked %3, answered %4; %5%6%7")
+            .arg(m_restarts)
+            .arg(m_restarted ? QStringLiteral("waiting for the next frame drawn for mpv")
+                             : QStringLiteral("waiting for no frame"))
+            .arg(m_video->framesAsked())
+            .arg(m_video->framesAnswered())
+            .arg(m_video->isDirect()
+                     ? QStringLiteral("drawn in the native window (%1 frames there)").arg(m_video->framesDrawnDirect())
+                     : QStringLiteral("drawn by Qt"))
+            .arg(m_video->directPending() ? QStringLiteral(", a change of that pending") : QString())
+            .arg(m_covered ? QStringLiteral("; the window was covered at some moment") : QString());
+    }
+    /// The watch's clock start on QElapsedTimer's reference clock, which
+    /// SeekPacing's log lines are on too.
+    qint64 startRef() const { return m_clock.msecsSinceReference(); }
     /// A file with no picture: a seek counts at its playback-restart.
     void setSoundOnly(bool soundOnly) { m_soundOnly = soundOnly; }
 
@@ -279,6 +300,18 @@ public:
     }
 
     int sent() const { return m_sent; }
+    /// The log's lines, each with its time in ms from `startRef` on
+    /// QElapsedTimer's reference clock (PictureWatch::startRef()), from
+    /// `fromMs` on: the last 600 (a drag of 1.5 s logs about 450).
+    QStringList lines(qint64 startRef, qint64 fromMs) const
+    {
+        QStringList out;
+        for (const auto &[at, text] : m_lines) {
+            if (at - startRef >= fromMs)
+                out << QStringLiteral("%1 ms %2").arg(at - startRef).arg(text);
+        }
+        return out.mid(std::max<qsizetype>(0, out.size() - 600));
+    }
     /// Seeks that waited for a keyframe seek's picture and went with it.
     int waited() const { return m_waited; }
     /// The longest time from a picture with a seek waiting behind it to
@@ -313,6 +346,7 @@ private:
     void line(const QString &text)
     {
         const qint64 now = m_clock.elapsed();
+        m_lines.append({m_clock.msecsSinceReference() + now, text.trimmed()});
         const bool waitingGoes = text.contains(QLatin1String("the waiting seek goes"));
         const bool closes = text.contains(QLatin1String(" sent: "))
                             || (text.contains(QLatin1String("not made")) && !waitingGoes)
@@ -362,6 +396,7 @@ private:
     int m_waited = 0;
     qint64 m_longestWaitMs = 0;
     QStringList m_faults;
+    QList<std::pair<qint64, QString>> m_lines;   // on QElapsedTimer's reference clock
 };
 
 double median(QList<double> v)
@@ -417,6 +452,8 @@ struct Result {
     int timeouts = 0;
     int exactRepeats = 0;   ///< repeats of a held key, in a burst, that asked for an exact seek
     double barErr = 0;      ///< once settled, the largest gap between the bar's time and mpv's (s)
+    qint64 t0 = -1;         ///< the first press, or the grab, on the watch's clock (ms)
+    qint64 up = -1;         ///< the key or the mouse let go, on the same clock (ms)
 };
 
 } // namespace
@@ -443,6 +480,7 @@ private:
     // do the key tests skip; the mouse tests run on. Everywhere else a
     // window that won't become active fails.
     bool m_active = false;
+    QString m_settled;   // what settle() waited for, the last time
 
     bool openFile(const QString &path)
     {
@@ -700,8 +738,50 @@ private:
     {
         QTest::qWait(300);
         MpvPlayer *player = m_window->player();
-        (void)QTest::qWaitFor([&] { return !player->isKeyframeSeek() && !player->isSeeking(); }, 30000);
-        return m_watch->waitSettled(quietMs);
+        const qint64 from = m_watch->now();
+        const bool done = QTest::qWaitFor([&] { return !player->isKeyframeSeek() && !player->isSeeking(); }, 30000);
+        const qint64 seeksDone = m_watch->now();
+        const Picture last = m_watch->waitSettled(quietMs);
+        m_settled = QStringLiteral("from %1 ms: %2 at %3 ms, then the last picture waited for until %4 ms")
+                        .arg(from)
+                        .arg(done ? QStringLiteral("the player's seeks done (none running, the last exact)")
+                                  : QStringLiteral("the player's seeks NOT done after 30 s"))
+                        .arg(seeksDone)
+                        .arg(m_watch->now());
+        return last;
+    }
+
+    /// What the watch and the player saw in `r`, printed before a check of
+    /// it fails: the drag test fails now and then on the owner's PC (2
+    /// pictures, then none for 1.7 s), and passes alone, with nothing to say
+    /// where the chain from seek to picture broke. (The Mac's one failure, a
+    /// held key's landing 10.7 s short, was a covered window:
+    /// PictureWatch::wasCovered().) Every picture counted, each check's
+    /// state, and the player's seek log, all in ms on the watch's clock.
+    void tellWhatWasSeen(const Result &r, const SeekPacing &log) const
+    {
+        QStringList lines;
+        lines << QStringLiteral("Seen (ms on the watch's clock; pressed or grabbed at %1, let go at %2):")
+                     .arg(r.t0)
+                     .arg(r.up);
+        for (const Picture &p : m_watch->pictures())
+            lines << QStringLiteral("  picture at %1 ms: %2 s (mpv said the seek was done at %3 ms)")
+                         .arg(p.at)
+                         .arg(p.pos, 0, 'f', 3)
+                         .arg(p.restartAt);
+        lines << QStringLiteral("  the watch: ") + m_watch->state();
+        const MpvPlayer *player = m_window->player();
+        lines << QStringLiteral("  the player: %1, the last seek %2; shown %3 s, asked %4 s; the window %5")
+                     .arg(player->isSeeking() ? QStringLiteral("seeking") : QStringLiteral("not seeking"))
+                     .arg(player->isKeyframeSeek() ? QStringLiteral("a keyframe one") : QStringLiteral("exact"))
+                     .arg(player->shownPosition(), 0, 'f', 3)
+                     .arg(player->position(), 0, 'f', 3)
+                     .arg(m_window->isActiveWindow() ? QStringLiteral("active") : QStringLiteral("not active"));
+        lines << QStringLiteral("  settling: ") + m_settled;
+        lines << QStringLiteral("  the player's seek log (vp.seek), from the press or grab:");
+        for (const QString &line : log.lines(m_watch->startRef(), r.t0))
+            lines << QStringLiteral("    ") + line;
+        qInfo("%s", qPrintable(lines.join(QLatin1Char('\n'))));
     }
 
     /// The key held down for `holdMs`, repeating every `repeatMs` as a
@@ -767,6 +847,8 @@ private:
         pressDue(t0 + holdMs);
         player->holdPlaybackRestartsForTests(false);
         const qint64 up = m_watch->now();
+        r.t0 = t0;
+        r.up = up;
         release(key);
         QList<Picture> during;
         for (const Picture &p : m_watch->pictures())
@@ -897,6 +979,8 @@ private:
             QTest::qWait(16);
         }
         const qint64 up = m_watch->now();
+        r.t0 = t0;
+        r.up = up;
         if (qEnvironmentVariableIsSet("VP_SEEK_TRACE"))
             qInfo("drag of %d moves took %lld ms", steps, up - t0);
         const double asked = m_bar->sliderPosition() / 1000.0;
@@ -1037,6 +1121,12 @@ private slots:
         report(r);
         qInfo("pacing: %d seeks sent; %d waited for a keyframe seek's picture and went %lld ms after it at most",
               pacing.sent(), pacing.waited(), pacing.longestWaitMs());
+        // What it saw, before a check below fails (not before a skip).
+        const bool pacingFails = pacing.sent() < 3 || pacing.waited() < 1 || !pacing.faults().isEmpty();
+        const bool picturesFail = r.exactRepeats != 0 || r.distinct < 3 || r.maxGapMs >= 1500
+            || std::abs(r.landErr) >= 0.25 || r.settleMs < 0 || r.settleMs >= 3000;
+        if (pacingFails || (picturesFail && !m_watch->wasCovered()))
+            tellWhatWasSeen(r, pacing);
         QVERIFY2(pacing.sent() >= 3, "the seek log shows no seeks sent: have its words changed (MpvPlayer.cpp, lcSeek)?");
         QVERIFY2(pacing.waited() >= 1,
                  "a repeat that came while a keyframe seek ran didn't wait for its picture (or the seek log's words changed)");
@@ -1249,9 +1339,14 @@ private slots:
     {
         if (m_measureOnly)
             VP_SKIP("measuring");
+        // The player's seek log, kept for a failure: its pacing isn't
+        // checked here.
+        SeekPacing log;
         const Result r = barDrag(0.1, 0.7, 1500);
         report(r);
         SKIP_IF_COVERED();
+        if (r.distinct < 3 || std::abs(r.landErr) >= 0.25)
+            tellWhatWasSeen(r, log);
         QVERIFY2(r.distinct >= 3, "the picture must follow the handle");
         QVERIFY2(std::abs(r.landErr) < 0.25, "letting go lands where the handle is");
     }

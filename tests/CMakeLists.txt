@@ -405,6 +405,14 @@ if(Python3_Interpreter_FOUND)
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/known_failures_test.py"
                      "${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}")
     set_tests_properties(local_build_known_failures PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+    # The PC build replaces the installed player only on a yes: its question,
+    # cut out of build-windows.ps1, under PowerShell (pwsh, on CI; Windows
+    # PowerShell on the PC; skipped elsewhere without it), with a stand-in
+    # Read-Host giving nothing, as Windows PowerShell 5.1's did with no input
+    # on the PC's 0.5.0 check, and other answers. A few seconds.
+    add_test(NAME local_build_replace_question
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_replace_question_test.py")
+    set_tests_properties(local_build_replace_question PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     # The local build's summary ends on the clipboard and in a file beside
     # the log, also when the run stops early (Ctrl+C, a stop, an error): the
     # Mac script's own code under bash (also as bash 3.2) with stand-ins for
@@ -1415,7 +1423,8 @@ set(vp_test_seconds
     tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
-    local_build_known_failures 7 tst_window_size_small_1.75x 1)
+    local_build_known_failures 7 local_build_replace_question 5
+    tst_window_size_small_1.75x 1)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)
 math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
