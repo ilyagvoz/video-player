@@ -11,6 +11,11 @@ pull request must end green, but don't sit waiting for CI: start the run
 watching in the background, go on with the next piece of work, and fix a
 failure as soon as it shows, before anything else.
 
+Never ask the owner to merge anything (the owner, 19 Dec 2026). Merge your own
+pull requests yourself once their checks are green and their review comments
+are dealt with, then say that it's done. This covers changes to this file and
+to the handoff rules too.
+
 ## Branches
 
 - Push to `main` by default. A branch and pull request are for work that
@@ -42,6 +47,25 @@ are in `docs/handoff/README.md`.
   this file.
 - The repository is public: no user names, private paths, video titles or
   secrets in a handoff.
+
+# On the owner's computers
+
+By the owner's decision (19 Dec 2026), Claude builds, tests, installs and
+tries the app on the owner's PC and Mac by itself, end to end, without asking
+first and without giving the owner steps to do.
+
+- Do the checks in the app's window yourself, with computer use where the
+  session has it: the project's own sample files, and a settings folder of
+  their own (`VP_SETTINGS_DIR`), so the owner's player keeps its settings.
+- What only a person can do (closing a lid, plugging in a display), or what
+  this session has no way to do, is written down as "not checked", with the
+  reason. It is never passed, and never handed to the owner.
+- Only commits on `main`, or your own work on this app, are built and run
+  there.
+- What stays off limits: typing a password, giving an administrator approval,
+  changing the computer's settings or permissions, opening the owner's own
+  files, ending a program you didn't start. If a step needs one of these,
+  leave that step out, do the rest, and say so.
 
 # Testing
 
@@ -105,8 +129,10 @@ What to name for the area:
   Windows, if it fails there too, add it to `tests/known-failures-windows.txt`;
   on the owner's Mac, to `tests/known-failures-macos.txt` (only
   `build-macos.sh` reads that one).
-- On the owner's own computer, warn before a run that opens windows (anything
-  but plain lite): mouse and keyboard must be left alone. On a Mac `test.sh`
+- On the owner's own computer, say so when a run that opens windows starts
+  (anything but plain lite), since mouse and keyboard must be left alone, but
+  don't wait for an answer. If someone is using the computer, do the work that
+  opens no window first. On a Mac `test.sh`
   runs the tests that open windows last, in one block, with a red note on
   screen saying so (`scripts/local/hands-off.swift`, which never takes the
   focus: a window that did would leave every later test window inactive).
@@ -152,4 +178,6 @@ Before a push or PR, read which workflows it starts.
 Only after a lite run with the changed area passed. Install over the copy that
 is there, as the installer's `/CURRENTUSER` update does: uninstalling first (as
 the smoke test in `build-windows.ps1` does) can reset the owner's default video
-app. If Video Player is running, ask the owner to close it; never end it.
+app. If a Video Player that you didn't start is running, never end it: do the
+rest first and look again at the end. If it is still open, leave the install out
+and say so.
