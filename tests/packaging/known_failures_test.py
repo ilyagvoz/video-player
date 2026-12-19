@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PC build's ctest step: known failures don't stop it, others do (run by ctest).
+"""The PC's and the Mac's build ctest step: known failures don't count, others do (run by ctest).
 
 scripts/local/build-windows.ps1 makes the installer only after its ctest step
 passes. tests/known-failures-windows.txt lists the test functions that fail on
@@ -7,7 +7,9 @@ the owner's PC with plain main too; scripts/local/test.ps1 doesn't count them,
 and the build script must not either, or the PC run stops before the
 installer every time (the owner's PC, 19 December 2026). When ctest fails,
 the script asks scripts/local/known-failures.py, and passes the step only if
-every failure is on that list. This test:
+every failure is on that list. scripts/local/build-macos.sh does the same
+with tests/known-failures-macos.txt (its ctest step is a check: a failure
+there fails the run's verdict, not the disk image). This test:
 
 1. runs known-failures.py on ctest's own LastTest.log and printed output, from
    a real ctest run (the ctest that runs this test, on stand-in tests that
@@ -22,7 +24,14 @@ every failure is on that list. This test:
    with a stand-in ctest: known failures only pass the step and are named as
    notes; a new failure, ctest missing, or no Python fail it. Without pwsh
    those runs are named as not run (on CI, where pwsh is expected, a
-   failure). Not on Windows (the stand-ins start by their #! line).
+   failure). Not on Windows (the stand-ins start by their #! line);
+3. runs the Mac script's own run_tests, only_known_failures, step machinery
+   and ctest step (with its notes) under bash, and again as bash 3.2 (the
+   Mac's /bin/bash), with a stand-in ctest that leaves a real run's logs:
+   known failures only pass the step and are named as notes; a new failure,
+   a timeout, a crash, a missing list, no Python, or ctest missing fail it;
+   a run where every test passed has no note, even with an earlier run's
+   known-failure lines left in place. Not on Windows.
 
 Usage: known_failures_test.py     (exit 0 when every case holds)
 """
@@ -40,6 +49,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 TOOL = os.path.join(REPO, "scripts", "local", "known-failures.py")
 PC = os.path.join(REPO, "scripts", "local", "build-windows.ps1")
+MAC = os.path.join(REPO, "scripts", "local", "build-macos.sh")
+BASH = shutil.which("bash")
 FAILURES = []
 
 KNOWN = """# A comment line
@@ -146,6 +157,17 @@ def ctest_run(tmp, name, tests):
     return os.path.join(build, "Testing", "Temporary", "LastTest.log"), r.stdout.decode("utf-8", "replace")
 
 
+RUNS = {}
+
+
+def case_run(tmp, name):
+    """ctest_run of the case of that name in CASES, made once and shared:
+    each run reads its logs and leaves them as they are."""
+    if name not in RUNS:
+        RUNS[name] = ctest_run(tmp, name, next(tests for n, tests, _c, _w in CASES if n == name))
+    return RUNS[name]
+
+
 def matches(lines, want):
     """The lines wanted; a wanted line may end in "(*)": any reason (how
     ctest names a signal differs between its versions)."""
@@ -164,7 +186,7 @@ def test_tool(tmp):
     for name, tests, code, want in CASES:
         if os.name == "nt" and any(t[2] == "signal" for t in tests):
             continue   # no SIGUSR1 on Windows
-        log, printed = ctest_run(tmp, name, tests)
+        log, printed = case_run(tmp, name)
         out = os.path.join(tmp, "ctest-output.txt")
         write(out, printed)
         rc, lines, err = run_tool(known, log, out)
@@ -186,7 +208,7 @@ def test_tool(tmp):
     # A row that can't be read (here with a terminal's colour codes after it)
     # leaves the list short of ctest's own count: that counts, whatever the
     # rows read say. And a Windows crash's reason ("Exit code 0x...") is read.
-    log, printed = ctest_run(tmp, "count", CASES[0][1])
+    log, printed = case_run(tmp, CASES[0][0])
     out = os.path.join(tmp, "ctest-output.txt")
     rows = printed.replace("\t  2 - tst_hdr_colour (Failed)", "\t  2 - tst_hdr_colour (Failed)\x1b[0m")
     write(out, rows)
@@ -330,12 +352,7 @@ def test_pc(tmp):
     except LookupError as e:
         expect("PC: the script's ctest step and its functions are there", False, str(e))
         return
-    runs = {}
-    for name, tests, _code, _want in CASES:
-        if name in ("only known failures", "a known and a new failure", "no failed test"):
-            log, printed = ctest_run(tmp, "pc " + name, tests)
-            runs[name] = (log, printed)
-
+    runs = {name: case_run(tmp, name) for name in ("only known failures", "a known and a new failure", "no failed test")}
     r = pc_run(tmp, pwsh, body, runs["only known failures"])
     expect("PC, only known failures: the step passes, and names each as a note",
            (r["result"] or "").startswith("PASS") and r["blocked"] == "False"
@@ -360,6 +377,152 @@ def test_pc(tmp):
            r["result"] == "FAIL" and r["blocked"] == "True", "%r %r\n%s" % (r["result"], r["blocked"], r["out"]))
 
 
+def mac_parts(text):
+    """The pieces of build-macos.sh that its ctest step runs, as text to source."""
+    out = []
+    for rx, what in (
+            (r"^STEPS=\(\)$.*?^STARTED_ALL=\$SECONDS$", "STEPS=() block"),
+            (r"^record\(\) \{[^\n]*\}$", "record()"),
+            (r"^run_logged\(\) \{\n.*?^\}$", "run_logged()"),
+            (r"^step\(\) \{\n.*?^\}$", "step()"),
+            (r"^test_notes\(\) \{\n.*?^\}$", "test_notes()"),
+            (r"^NOTES_AWK='\n.*?^\}'$", "NOTES_AWK"),
+            (r"^from_src\(\) \{[^\n]*\}$", "from_src()"),
+            (r"^run_tests\(\) \{\n.*?^\}$", "run_tests()"),
+            (r"^only_known_failures\(\) \{\n.*?^\}$", "only_known_failures()"),
+            (r'^step "Tests \(ctest\)" run_tests check\n.*?^fi$', "the ctest step with its notes")):
+        m = re.search(rx, text, re.M | re.S)
+        if not m:
+            raise LookupError("no %s in %s" % (what, MAC))
+        out.append(m.group(0))
+    return "\n\n".join(out) + "\n"
+
+
+MAC_HEAD = r"""set -uo pipefail
+ROOT="$FAKE_ROOT"; SRC="$FAKE_SRC"; BUILD="$FAKE_BUILD"; STATE="$FAKE_STATE"; VENV="$FAKE_VENV"
+C_CYAN='' C_GREEN='' C_RED='' C_YELLOW='' C_OFF=''
+with_brew() { :; }
+"""
+
+MAC_TAIL = r"""
+echo "RESULT=${RESULTS[0]}"
+echo "FAILED=$FAILED"
+echo "BLOCKED=$BLOCKED"
+printf '%s\n' "${NOTES[0]:-}" | sed -n 's/^/NOTE=/p'
+"""
+
+
+def mac_run(tmp, body, case, ctest=True, python=True, listed=True, compat=None, stale=False):
+    work = tempfile.mkdtemp(prefix="mac-", dir=tmp)
+    dirs = {k: os.path.join(work, k) for k in ("root", "src", "build", "state", "venv", "fixture")}
+    for d in dirs.values():
+        os.makedirs(d)
+    os.makedirs(os.path.join(dirs["venv"], "bin"))
+    os.makedirs(os.path.join(dirs["root"], "scripts", "local"))
+    shutil.copy(TOOL, os.path.join(dirs["root"], "scripts", "local"))
+    if listed:
+        os.makedirs(os.path.join(dirs["src"], "tests"))
+        write(os.path.join(dirs["src"], "tests", "known-failures-macos.txt"), KNOWN)
+    if python:
+        os.symlink(sys.executable, os.path.join(dirs["venv"], "bin", "python"))
+    log, printed = case
+    shutil.copy(log, os.path.join(dirs["fixture"], "LastTest.log"))
+    write(os.path.join(dirs["fixture"], "printed.txt"), printed)
+    if stale:   # an earlier run's lines, left in place
+        write(os.path.join(dirs["state"], "known-failures.txt"), "known: tst_seek clickSeeksOnce\n")
+    failed = "The following tests FAILED:" in printed
+    if ctest:
+        os.makedirs(os.path.join(dirs["build"], "Testing", "Temporary"))
+        p = os.path.join(dirs["venv"], "bin", "ctest")
+        with open(p, "w") as f:
+            f.write('#!/bin/sh\ncp "%s" "%s"\ncat "%s"\nexit %d\n'
+                    % (os.path.join(dirs["fixture"], "LastTest.log"),
+                       os.path.join(dirs["build"], "Testing", "Temporary", "LastTest.log"),
+                       os.path.join(dirs["fixture"], "printed.txt"), 8 if failed else 0))
+        os.chmod(p, 0o755)
+    script = os.path.join(work, "harness.sh")
+    with open(script, "w") as f:
+        f.write(MAC_HEAD + body + MAC_TAIL)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "VP_", "BASH_COMPAT"))}
+    env.update(FAKE_ROOT=dirs["root"], FAKE_SRC=dirs["src"], FAKE_BUILD=dirs["build"], FAKE_STATE=dirs["state"],
+               FAKE_VENV=dirs["venv"], LC_ALL="C")
+    if compat:
+        env["BASH_COMPAT"] = compat
+    r = subprocess.run([BASH, script], cwd=work, env=env, capture_output=True, timeout=120)
+    out = (r.stdout + r.stderr).decode("utf-8", "replace")
+    res = re.search(r"^RESULT=(.*)$", out, re.M)
+    failed_ = re.search(r"^FAILED=(.*)$", out, re.M)
+    blocked = re.search(r"^BLOCKED=(.*)$", out, re.M)
+    notes = re.findall(r"^NOTE=(.*)$", out, re.M)
+    return dict(result=res.group(1).strip() if res else None, failed=failed_.group(1).strip() if failed_ else None,
+                blocked=blocked.group(1).strip() if blocked else None, notes=notes, out=out[-3000:])
+
+
+MAC_LEFT_OUT = ["not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; "
+                "Linux CI runs it)",
+                "not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set "
+                "Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the "
+                "test at this Mac's own scaling)"]
+
+
+def test_mac(tmp):
+    with open(MAC, encoding="utf-8") as f:
+        text = f.read()
+    expect("Mac: the ctest step asks known-failures.py about the Mac's known list, ctest's log and its output",
+           "scripts/local/known-failures.py" in text and "tests/known-failures-macos.txt" in text
+           and os.path.exists(os.path.join(REPO, "tests", "known-failures-macos.txt")))
+    if os.name == "nt" or not BASH:
+        print("note: the Mac script's ctest step was not run here (%s)" % ("Windows" if os.name == "nt" else "no bash"))
+        return
+    try:
+        body = mac_parts(text)
+    except LookupError as e:
+        expect("Mac: the script's ctest step and its functions are there", False, str(e))
+        return
+    runs = {name: case_run(tmp, name) for name in (
+        "only known failures", "a known and a new failure", "no failed test",
+        "a timeout, though its output names only a known failure",
+        "a crash ctest names by its signal, listed before a known failure")}
+    known_notes = ["note: tst_seek: clickSeeksOnce failed, a known failure on this Mac (not counted)",
+                   "note: tst_hdr_colour: naturalColour failed, a known failure on this Mac (not counted)"]
+
+    def passed(r):
+        return (r["result"] or "").startswith("PASS") and r["failed"] == "0"
+
+    def failed(r):
+        # A check: the run's verdict fails, the later steps still run.
+        return r["result"] == "FAIL" and r["failed"] == "1" and r["blocked"] == "0" \
+            and not any("known failure" in n for n in r["notes"])
+
+    for compat in (None, "3.2"):
+        how = "bash" if not compat else "bash 3.2"
+        r = mac_run(tmp, body, runs["only known failures"], compat=compat)
+        expect("Mac (%s), only known failures: the step passes, and names each as a note" % how,
+               passed(r) and r["notes"] == MAC_LEFT_OUT + known_notes,
+               "%r %r %r\n%s" % (r["result"], r["failed"], r["notes"], r["out"]))
+        r = mac_run(tmp, body, runs["a known and a new failure"], compat=compat)
+        expect("Mac (%s), a known and a new failure: the step fails, no known-failure note" % how, failed(r),
+               "%r %r %r %r\n%s" % (r["result"], r["failed"], r["blocked"], r["notes"], r["out"]))
+    r = mac_run(tmp, body, runs["a timeout, though its output names only a known failure"])
+    expect("Mac, a timeout whose output names only a known failure: the step fails", failed(r),
+           "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
+    r = mac_run(tmp, body, runs["a crash ctest names by its signal, listed before a known failure"])
+    expect("Mac, a crash beside a known failure: the step fails", failed(r),
+           "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
+    r = mac_run(tmp, body, runs["no failed test"], stale=True)
+    expect("Mac, every test passes, an earlier run's known-failure lines left in place: the step passes, no note",
+           passed(r) and r["notes"] == MAC_LEFT_OUT, "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
+    r = mac_run(tmp, body, runs["only known failures"], listed=False)
+    expect("Mac, only known failures but the code has no Mac list: the step fails", failed(r),
+           "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
+    r = mac_run(tmp, body, runs["only known failures"], python=False)
+    expect("Mac, only known failures but no Python to tell: the step fails", failed(r),
+           "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
+    r = mac_run(tmp, body, runs["only known failures"], ctest=False)
+    expect("Mac, ctest missing: the step fails, known list or not", failed(r),
+           "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
+
+
 CMAKE = shutil.which("cmake")
 CTEST = shutil.which("ctest")
 
@@ -372,6 +535,7 @@ def main():
     try:
         test_tool(tmp)
         test_pc(tmp)
+        test_mac(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILURES:

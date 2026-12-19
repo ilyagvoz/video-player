@@ -395,10 +395,12 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(local_build_not_tested PROPERTIES TIMEOUT 60)
     # The PC build's ctest step passes when its only failures are those of
     # tests/known-failures-windows.txt (plain main has them on the owner's PC
-    # too), so that the installer is still made; any other failure stops it:
-    # scripts/local/known-failures.py on a real ctest's logs, and the PC
-    # script's own step under PowerShell 7 (on CI; skipped elsewhere without
-    # it). About 4 s.
+    # too), so that the installer is still made; any other failure stops it.
+    # The Mac build's ctest step does the same with
+    # tests/known-failures-macos.txt. scripts/local/known-failures.py on a
+    # real ctest's logs, the PC script's own step under PowerShell 7 (on CI;
+    # skipped elsewhere without it), and the Mac script's own step under
+    # bash and as bash 3.2. About 6 s.
     add_test(NAME local_build_known_failures
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/known_failures_test.py")
     set_tests_properties(local_build_known_failures PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
@@ -1405,7 +1407,7 @@ set(vp_test_seconds
     tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
-    local_build_known_failures 6 tst_window_size_small_1.75x 1)
+    local_build_known_failures 7 tst_window_size_small_1.75x 1)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)
 math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
