@@ -1201,6 +1201,84 @@ private slots:
         QVERIFY(failed.isEmpty());
     }
 
+    // mpv's hardware decoder fails on a broken frame as mpv makes a seek
+    // (on the Mac, VideoToolbox at the end of a film cut short, in the last
+    // second before the cut): the decoder mpv goes on with gets none of what
+    // mpv sent the one that failed, and the seek never landed
+    // (MpvPlayer::seekAgainAfterFallback()). mpv is asked for it
+    // again, makes it once more, and it lands where it was asked to. No
+    // hardware decoder here: the player is told what mpv's log would say
+    // (leaveHardwareDecodingForTests()), and mpv's word that the seek landed
+    // is held until then, as if mpv had lost the seek. (Not for long: mpv
+    // has made it, and a second on, checkSeekIgnored() would end it.)
+    void aSeekMpvRunsAsItLeavesHardwareDecodingIsMadeAgain_data()
+    {
+        QTest::addColumn<bool>("paused");
+        QTest::addColumn<double>("target");
+        QTest::newRow("paused, by the cut") << true << 14.0;   // its last picture is at 14.6 s
+        QTest::newRow("playing") << false << 8.0;
+    }
+
+    void aSeekMpvRunsAsItLeavesHardwareDecodingIsMadeAgain()
+    {
+        QFETCH(bool, paused);
+        QFETCH(double, target);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("Half.mp4"));
+        QVERIFY(QFile::copy(media("clip_30s.mp4"), path));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.resize(file.size() / 2));
+            // Cut short long ago, not a download still being written.
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        // The seeks mpv makes, counted by a client of the test's own.
+        mpv_handle *watch = mpv_create_client(player.handle(), "test-seeks");
+        QVERIFY(watch);
+        const auto unwatch = qScopeGuard([&] { mpv_destroy(watch); });
+        int seeksMade = 0;
+        const auto seeks = [&] {
+            for (const mpv_event *event = mpv_wait_event(watch, 0); event->event_id != MPV_EVENT_NONE;
+                 event = mpv_wait_event(watch, 0)) {
+                if (event->event_id == MPV_EVENT_SEEK)
+                    ++seeksMade;
+            }
+            return seeksMade;
+        };
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        player.play();
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isStarting() && player.duration() > 10, kTimeoutMs);
+        if (paused) {
+            player.pause();
+            QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        }
+        seeks();
+        seeksMade = 0;
+
+        player.holdPlaybackRestartsForTests(true);
+        auto unhold = qScopeGuard([&] { player.holdPlaybackRestartsForTests(false); });
+        player.seekTo(target, true);
+        QTRY_VERIFY_WITH_TIMEOUT(seeks() == 1, kTimeoutMs);   // mpv makes it
+        QVERIFY(player.isSeeking());
+        player.leaveHardwareDecodingForTests();
+        QTRY_VERIFY2_WITH_TIMEOUT(seeks() == 2, "the seek wasn't asked for again", kTimeoutMs);
+        unhold.dismiss();
+        player.holdPlaybackRestartsForTests(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(player.position() >= target - 0.1 && player.position() < 14.9,
+                 qPrintable(QString::number(player.position())));
+        QCOMPARE(player.currentFile(), path);
+        QCOMPARE(seeks(), 2);
+    }
+
     // A song cut off part-way (an interrupted download) whose first frame
     // states how many follow, as LAME's and FFmpeg's MP3s do: FFmpeg takes
     // that length and says nothing at the end. The half that is there
