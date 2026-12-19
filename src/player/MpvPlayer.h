@@ -609,6 +609,7 @@ private:
     /// A dictation's length, from the frames its blocks state, counted in
     /// the background: it overrides mpv's where that is off.
     void countDictationLength();
+    void countMusepackLength();
     /// Such a file still being written as it opened (a download, a copy)
     /// grows: looked at again (its size, then its frames), its length
     /// grows with it, and once it is whole, it has the length it states.
@@ -632,8 +633,9 @@ private:
     /// The look at the keyframes has answered (`answered`), or the seek
     /// waiting for it has waited long enough: that seek goes now.
     void endKeyframeWait(bool answered);
-    /// Speex in Ogg: exact seeks start kOggSpeexOffset earlier (FFmpeg's
-    /// index of an Ogg Speex file pairs pages with later times).
+    /// FLAC or Speex in Ogg: exact seeks start kOggFlacOffset or
+    /// kOggSpeexOffset earlier (FFmpeg's index of such a file pairs pages
+    /// with later times).
     void useOggPageOffset();
     /// No answer from that look yet, and no seek may wait for it longer:
     /// exact seeks start kUnknownGapOffset back until it answers.

@@ -209,6 +209,12 @@ ENGINES_CANT_PLAY = {}
 # format check), and a track's pictures with its MP3 beside them as their
 # sound under Wine (tst_player karaokePicturesPlayWithTheirSong) and by
 # Ubuntu 26.04's mpv 0.41 (--audio-files, as the app sets it).
+# The twenty-third group, on 18 December 2026: names other players and
+# systems give formats the app plays: MPEG-1 as .m1s, .mpm, .mpv1 and
+# .mp1v, 3GPP as .sdv, MP4 as .lmp4, MPEG-TS as .tps, Apple's QuickTime
+# audio (.qta: AAC beside a spatial APAC track), AIFF as .cdda and MP3 as
+# .swa, played to the end, with Right and Left landing on 30 s copies,
+# under Wine and by Ubuntu 26.04's libmpv.
 PLAYED_ON_BOTH = set("""
     3g2 3ga 3gp2 3gpp adts aif aifc alac amr amv asf av1 divx dtshd
     dvr-ms evo f4v gsm h264 h265 hevc it ivf kar m1v m2p m2t m2v m4r m4v
@@ -238,6 +244,7 @@ PLAYED_ON_BOTH = set("""
     dvd mv movie imx kux mtaf pcm nsp adp paf
     cdg
     flic
+    m1s mpm mpv1 mp1v sdv lmp4 tps qta cdda swa
 """.split())
 
 # Offered types no free tool can make a sample of: untested, but both

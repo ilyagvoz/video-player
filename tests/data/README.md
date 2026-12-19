@@ -304,6 +304,11 @@ ffmpeg -i tone.mp3 -i cover_sq.png -map 0 -map 1 -c copy -id3v2_version 3 \
        -disposition:v attached_pic tone_cover.mp3
 ffmpeg -i tone.m4a -i cover_43.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.m4a
 ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.flac
+# FLAC in Ogg, 8 s, 8 kHz mono, a different tone each second (400 Hz,
+# then 200 Hz higher each second: stepTone()), in FFmpeg's 1 s pages
+# (FFmpeg 6.1; tst_player oggFlacSkipLandsWhereTheClockSays)
+ffmpeg -f lavfi -i "aevalsrc='0.1*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
+       -ac 1 -c:a flac -compression_level 12 -f ogg steps_8s.oga
 # Speex in Ogg, 24 s, 8 kHz, speexenc 1.2.1 (Ubuntu 24.04) at its lowest
 # bitrate with two frames to a packet: 10.2 s pages (tst_player
 # oggSpeexSkipLandsWhereTheClockSays)
@@ -440,6 +445,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=0.5" \
 # rate (tst_player)
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
        -c:v vc2 -b:v 100k -f dirac dirac_64x36_30fps.drc
+
+# Musepack SV8, 12 s, mono 44.1 kHz, a tone of 400 Hz rising 200 Hz each
+# second (tst_player's stepTone()), so the pitch says where in the file the
+# sound is: FFmpeg's own seek in SV8 lands 0.8 to 1.7 s late
+# (LocalStreams.h, isMusepackFileName()). mpcenc is Ubuntu's
+# musepack-tools (1.30.1); its packets are 1.67 s long. About 38 KB
+ffmpeg -f lavfi -i "aevalsrc=0.4*sin(2*PI*(400*t+200*floor(t)*t-100*floor(t)*floor(t)-100*floor(t))):s=44100:d=12" \
+       -c:a pcm_s16le steps.wav
+mpcenc --telephone steps.wav steps_12s.mpc
 ```
 
 | File | Content |
@@ -514,6 +528,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
+| steps_8s.oga | FLAC in Ogg, 8 kHz mono, 8 s, a different tone each second, in 1 s pages (66 KB): skipped into after mpv has read it all, each second's tone is where the clock says (tst_player oggFlacSkipLandsWhereTheClockSays) |
 | steps_24s.spx | Speex in Ogg, 8 kHz, 24 s, speexenc's lowest bitrate with two frames to a packet: 10.2 s pages (7 KB). Skipped into after mpv has read it all, the sound runs from the target to the end and no further (tst_player oggSpeexSkipLandsWhereTheClockSays) |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |

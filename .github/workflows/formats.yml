@@ -104,7 +104,11 @@ jobs:
       - name: Start the job's clock
         run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
+      # Checking out takes 1-6 s (238 runs of these workflows, December 2026).
+      # On 19 December 2026 one fetch hung, silent, until the job's 5-minute
+      # cap; this limit fails such a hang after 1 minute instead.
       - uses: actions/checkout@v5
+        timeout-minutes: 1
 
       # Installing the packages is the slowest step to set up (30-55 s with
       # apt, even from cached .deb files: dpkg unpacks ~300 packages and runs

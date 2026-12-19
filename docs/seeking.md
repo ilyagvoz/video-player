@@ -362,6 +362,24 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   (`vpwav://`, `src/player/WavHeaderFix.h`) that reads it as it is, with
   only those four header bytes put right; files whose figure is within 2 %
   open as before, and the file on disk is never changed.
+- **FLAC in Ogg** (.oga, and .ogg holding FLAC): FFmpeg's Ogg reader
+  (6.1 to 9.1, and the master of December 2026 in the Windows engine)
+  times only the packet that ends a page, and counts the others on from
+  where it was asked to start. Every packet it has read goes into FFmpeg's
+  list of places with its page's position, so all but one entry per page
+  pair the page's start with a later time. A skip into what has been read
+  (back, or forward into what mpv read ahead) starts at the page and counts
+  from such a time: the sound played from up to a page earlier than the
+  place asked for (1 s as FFmpeg writes them, 0.34 s as the flac tool
+  does), while the clock showed that place, ran on and then stepped back
+  to the sound at the next page. The bar to 12.0 s in a 24 s song played
+  from 11.16 s; the clock moved 1.1 s in the 2 s after the click. In such a
+  file exact seeks start 2 s earlier (`hr-seek-demuxer-offset`,
+  `kOggFlacOffset`): mpv decodes the mis-timed page, drops it as before
+  the target, and lands by the next page's own time. Ogg Vorbis and Opus
+  time each page's first packet themselves, and plain .flac files don't go
+  through Ogg: they are left as they were. Measured on the Linux, Mac and
+  Windows engines alike (`tst_player oggFlacSkipLandsWhereTheClockSays`).
 - **RealMedia with RealAudio 14.4 sound, as FFmpeg writes it** (videos,
   and sound alone, .rm or .ra by FFmpeg's name; .rmvb, and .rv, .rvx and
   .rax, the names freedesktop.org's MIME database gives RealMedia, go the
@@ -404,29 +422,19 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   place played and 50 MB behind it; a skip further away than that goes
   to FFmpeg's search, as before. A file whose header names an index
   (RealProducer's) is opened as any other.
-- **Speex in Ogg** (.spx, and .ogg or .oga holding Speex): FFmpeg's Ogg
-  reader (6.1 to 9.1, and the master of December 2026 in the Windows
-  engine) times only the packet that ends a page, and counts the others on
-  from where it was asked to start. Every packet it has read goes into
-  FFmpeg's list of places with its page's position, so all but one entry
-  per page pair the page's start with a later time. A skip into what has
-  been read (back, or forward into what mpv read ahead) starts at the page
-  and counts from such a time: the sound played from up to a page earlier
-  than the place asked for while the clock showed that place, then stepped
-  back at the next page. A page holds up to 255 packets of 20 ms or more:
-  1 s as FFmpeg writes them (skips up to 0.95 s early), 1 to 2 s as
-  speexenc writes ordinary speech, 5.1 s at its lowest bitrates and with
-  VBR over quiet stretches, 10.2 s there with two frames to a packet (up to
-  9.8 s early; the clock itself landed seconds early too). In such a file
-  exact seeks start 11 s earlier (`hr-seek-demuxer-offset`,
-  `kOggSpeexOffset`): mpv decodes the mis-timed page, drops it as before
-  the target, and lands by the next page's own time, about 20 ms more per
-  skip. Ogg Vorbis and Opus time a page's first packet themselves and are
-  left as they were, and so is Speex beside a moving picture (Theora):
-  FFmpeg then finds the place by the picture's times, and the sound lands
-  right. Measured from the sound on the Linux engine (FFmpeg
-  6.1 and 8.0) and the Windows engine (`tst_player
-  oggSpeexSkipLandsWhereTheClockSays`).
+- **Speex in Ogg** (.spx, and .ogg or .oga holding Speex): the same fault
+  as FLAC in Ogg (above; FFmpeg's Speex code times a page's first packet
+  only at the very start of the file), with longer pages. A page holds up
+  to 255 packets of 20 ms or more: 1 s as FFmpeg writes them (skips up to
+  0.95 s early), 1 to 2 s as speexenc writes ordinary speech, 5.1 s at its
+  lowest bitrates and with VBR over quiet stretches, 10.2 s there with two
+  frames to a packet (up to 9.8 s early; the clock itself landed seconds
+  early too). In such a file exact seeks start 11 s earlier
+  (`kOggSpeexOffset`; 2 s and 6 s fell short), about 20 ms more per skip.
+  Speex beside a moving picture (Theora) is left as it was: FFmpeg then
+  finds the place by the picture's times, and the sound lands right.
+  Measured from the sound on the Linux engine (FFmpeg 6.1 and 8.0) and the
+  Windows engine (`tst_player oggSpeexSkipLandsWhereTheClockSays`).
 - **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
   FFmpeg guesses from its first frames' bitrate: an hour-long file that is
   quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
@@ -881,6 +889,19 @@ off for a moment; reading it ahead into mpv's usual 150 MB hold fixed
 those, took up to 250 MB more, and moved the same fault to skips just past what
 was held (tst_player dahuaExportSkipsLand,
 dahuaExportBeyondWhatIsReadWholeStaysAsItIs).
+
+Musepack SV8 (.mpc, .mpp, .mp+) is timed by FFmpeg in packets of 1.67 s
+(at 44.1 kHz), and its reader takes the second place in the file's seek
+table, which is the third packet, for the second (FFmpeg 8.0, 9.1 and
+master). A seek to anywhere from 0.84 s to 5.85 s, as Left back near the
+start makes, landed 1.67 s late, the clock showing the place asked for and
+running 1.67 s behind the sound to the end, in songs of any length; in a
+3 s song any skip ended it. And its stated length is whole packets, up to
+1.67 s short. The file is read whole into mpv's cache as it is, and held
+(`localstreams::isMusepackFileName`): every skip lands among what mpv
+holds, where asked. Its length is the header's samples
+(`medialength::musepackSv8Length`; tst_player
+musepackSkipLandsWhereTheClockSays, `steps_12s.mpc`).
 
 ## Amiga sound
 

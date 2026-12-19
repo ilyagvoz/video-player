@@ -1203,14 +1203,14 @@ def check_clip_bars():
 #    app's player tells most files' length (LENGTH_SLACK), but not those of
 #    MPV_BLIND, the few it can't tell or tells far too short (measured on
 #    Ubuntu 26.04 with the app, 13 December 2026: raw H.264 and HEVC
-#    streams, none; raw Dirac, 0.03 s; Musepack, 1.67 of 3 s). So each
+#    streams, none; raw Dirac, 0.03 s; Musepack told 1.67 of 3 s until
+#    the app read its header's length, 18 December). So each
 #    clip's length must be no less than its FFmpeg or sox commands make it
 #    (the "duration=" of its test source, or a "-t"), but a single picture
 #    (one_frame: its bar is not used); and those clips must be among the
 #    ones so checked. The clips with no such command are ready-made files
 #    or data written here, and the app's player tells each one's length.
-MPV_BLIND = ["off_h264", "off_h265", "off_hevc", "off_264", "off_265", "drc_dirac_raw",
-             "off_mpc", "off_mpp", "off_mp_plus"]
+MPV_BLIND = ["off_h264", "off_h265", "off_hevc", "off_264", "off_265", "drc_dirac_raw"]
 
 
 def commanded_lengths(clip):

@@ -373,28 +373,36 @@ constexpr int kKeyframeLookWaitMs = 3000;
 // pictures, 10.4 s at 24 a second) with kKeyframeGapMargin.
 constexpr double kUnknownGapOffset = 12.0;
 
-// Speex in Ogg (.spx, and .ogg or .oga holding Speex): FFmpeg's Ogg reader
-// (6.1 to 9.1, and the master of December 2026 in the Windows engine) times
-// only the packet that ends a page (a page's first packet only at the very
-// start of the file), and counts the others on from where it was asked to
-// start. Every packet it has read goes into FFmpeg's list of places (its
-// generic index) with its page's position, so all but one entry per page
-// pair the page's start with a later time. A skip into what has been read
-// (back, or forward into what mpv read ahead) starts at the page and
-// counts from such a time: the sound played from up to a page earlier than
-// the place asked for, while the clock showed that place and stepped back
-// at the next page ("Invalid audio PTS"); where the page held more than a
-// few seconds the clock landed early too. A page holds up to 255 packets
-// of one or more 20 ms frames: 1 s as FFmpeg writes them, about 1 to 2 s
-// as speexenc writes ordinary speech, 5.1 s at its lowest bitrates and with
-// VBR over quiet stretches, 10.2 s with two frames to a packet there.
-// Exact seeks in such a file start this much earlier (mpv's
-// hr-seek-demuxer-offset): mpv decodes the mis-timed page and drops it as
-// before the target, and lands by the next page's own time (tst_player
-// oggSpeexSkipLandsWhereTheClockSays). Ogg Vorbis and Opus time a page's
-// first packet themselves: they need none, nor Speex beside a moving
-// picture (useOggPageOffset()). Decoding 11 s more of Speex added about
-// 20 ms to an exact seek.
+// FLAC in Ogg (.oga): FFmpeg's Ogg reader (6.1 to 9.1 and its master)
+// times only the packet that ends a page; it times the others by counting
+// on from where it was asked to start. Each packet it has read goes into
+// FFmpeg's list of places (its generic index) with the place of its page,
+// so once a stretch has been played every entry but one per page is a
+// later time paired with the start of an earlier stretch. A seek back into
+// it, or forward into what mpv has read ahead, starts at the page and
+// counts from the entry's time: the sound plays from the page's start,
+// up to a page (1 s as FFmpeg writes them, 0.34 s as the flac tool does)
+// before the place asked for, while the clock shows that place, and the
+// clock steps back to the sound at the next page. Exact seeks there start
+// this much earlier (mpv's hr-seek-demuxer-offset): mpv decodes that
+// mis-timed page and drops it as before the target, and lands by the next
+// page's own time (tst_player oggFlacSkipLandsWhereTheClockSays). Ogg
+// Vorbis and Opus time a page's first packet themselves, and FLAC files
+// aren't read through Ogg: neither needs it. Decoding 2 s more of FLAC
+// takes about a millisecond.
+constexpr double kOggFlacOffset = 2.0;
+
+// Speex in Ogg (.spx, and .ogg or .oga holding Speex): the same as FLAC
+// above (FFmpeg's Speex code times a page's first packet only at the very
+// start of the file), but its pages are longer. A page holds up to 255
+// packets of one or more 20 ms frames: 1 s as FFmpeg writes them, about 1
+// to 2 s as speexenc writes ordinary speech, 5.1 s at its lowest bitrates
+// and with VBR over quiet stretches, 10.2 s with two frames to a packet
+// there. Skips landed up to a page early (9.8 s), and where the page held
+// more than a few seconds the clock landed early too; 2 s and 6 s fell
+// short (tst_player oggSpeexSkipLandsWhereTheClockSays). Not beside a
+// moving picture (useOggPageOffset()). Decoding 11 s more of Speex added
+// about 20 ms to an exact seek.
 constexpr double kOggSpeexOffset = 11.0;
 
 // kKeyframeLookWaitMs, or a test's (mpvtesthooks::setKeyframeLookWaitLimit()).
@@ -2794,6 +2802,10 @@ void MpvPlayer::countFramesIfNeeded(const QString &format)
         countDictationLength();
         return;
     }
+    if (format == QLatin1String("mpc8")) {
+        countMusepackLength();
+        return;
+    }
     const quint64 generation = m_fileGeneration;
     const bool mpegAudio = format.contains(QLatin1String("mp3")) || format.contains(QLatin1String("mp2"));
     const bool avi = format.contains(QLatin1String("avi"));
@@ -3016,6 +3028,35 @@ void MpvPlayer::countDictationLength()
             qInfo("mpv: the dictation says it lasts %.1f s; its %lld frames last %.1f s", self->m_duration,
                   count.frames, s);
             self->m_dictationCounted = true;
+            self->setDurationOverride(std::max(s, self->m_position));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::countMusepackLength()
+{
+    // FFmpeg states Musepack SV8's length in whole packets of 1.67 s, up to
+    // one short; its header states its samples (medialength::
+    // musepackSv8Length()), and the sound plays to them, so the bar and a
+    // skip near the end go that far. Within a few milliseconds of what FFmpeg
+    // decodes: the last frame's padding (up to 0.036 s) is no sound.
+    QPointer<MpvPlayer> self(this);
+    const QString path = m_currentFile;
+    const quint64 generation = m_fileGeneration;
+    if (path.contains(QLatin1String("://")))
+        return;
+    QThreadPool::globalInstance()->start([self, path, generation] {
+        if (!QFileInfo(path).isFile() || cloudfiles::isCloudOnly(path))
+            return;
+        const std::optional<double> seconds = medialength::musepackSv8Length(path);
+        if (!seconds)
+            return;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+            if (!self || self->m_fileGeneration != generation || self->m_endLookKept)
+                return;
+            if (std::abs(s - self->m_duration) < 0.01)
+                return;   // mpv's length is right already
+            qInfo("mpv: the file says it lasts %.2f s; its header's samples last %.2f s", self->m_duration, s);
             self->setDurationOverride(std::max(s, self->m_position));
         }, Qt::QueuedConnection);
     });
@@ -3254,15 +3295,23 @@ void MpvPlayer::endKeyframeWait(bool answered)
 void MpvPlayer::useOggPageOffset()
 {
     // Once both are known, the file's format (applyFileFormat()) and its
-    // tracks (the track list), whichever comes last. Not with a moving
-    // picture: FFmpeg then finds the place by the picture's own times,
-    // and the sound lands right (Theora with Speex, 60 s).
-    if (m_fileFormat != QLatin1String("ogg") || m_soundCodec != QLatin1String("speex")
-        || m_videoTrack.value_or(VideoTrack::None) == VideoTrack::Moving || m_demuxerOffset >= kOggSpeexOffset)
+    // tracks (the track list), whichever comes last. FLAC in Ogg:
+    // kOggFlacOffset. Speex in Ogg: kOggSpeexOffset, but not beside a
+    // moving picture: FFmpeg then finds the place by the picture's own
+    // times, and the sound lands right (Theora with Speex, 60 s).
+    if (m_fileFormat != QLatin1String("ogg"))
         return;
-    m_demuxerOffset = kOggSpeexOffset;
+    double offset = 0;
+    if (m_soundCodec == QLatin1String("flac"))
+        offset = kOggFlacOffset;
+    else if (m_soundCodec == QLatin1String("speex") && m_videoTrack.value_or(VideoTrack::None) != VideoTrack::Moving)
+        offset = kOggSpeexOffset;
+    if (offset == 0 || m_demuxerOffset >= offset)
+        return;
+    m_demuxerOffset = offset;
     mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
-    qCDebug(lcSeek, "[%05lld] Speex in Ogg: exact seeks start %.0f s earlier", seekLogClock(), m_demuxerOffset);
+    qCDebug(lcSeek, "[%05lld] %s in Ogg: exact seeks start %.0f s earlier", seekLogClock(),
+            qPrintable(m_soundCodec), m_demuxerOffset);
 }
 
 void MpvPlayer::useUnknownGapOffset()

@@ -2241,6 +2241,69 @@ std::optional<double> countAv1Obu(const QString &path, const std::function<bool(
     return double(ticks) / kRawTicks;
 }
 
+std::optional<double> musepackSv8Length(const QString &path)
+{
+    // As FFmpeg's reader takes it (libavformat/mpc8.c): "MPCK", then chunks
+    // of a two-letter key, their size (with the key and the size) in 7 bits
+    // a byte, the top bit set on all but the last, and their data. The
+    // stream header ("SH") holds a CRC (4 bytes), the version (8), the
+    // samples (the encoder's silence at the start among them: FFmpeg plays
+    // it), that silence's count, then the rate's index in the top 3 bits
+    // of the next byte.
+    FileBytes bytes(path);
+    if (!bytes.open(false) || bytes.size() < 10)
+        return std::nullopt;
+    // An ID3v2 tag first (its size is "syncsafe": 7 bits a byte), as FFmpeg
+    // skips one before any reader.
+    qint64 start = 0;
+    if (const uchar *t = bytes.at(0, 10); t && t[0] == 'I' && t[1] == 'D' && t[2] == '3')
+        start = 10 + ((qint64(t[6] & 0x7F) << 21) | ((t[7] & 0x7F) << 14) | ((t[8] & 0x7F) << 7) | (t[9] & 0x7F))
+                + ((t[5] & 0x10) ? 10 : 0);
+    const qint64 look = std::min<qint64>(bytes.size() - start, FileBytes::kWindow);
+    const uchar *d = look >= 4 ? bytes.at(start, look) : nullptr;
+    if (!d || std::memcmp(d, "MPCK", 4) != 0)
+        return std::nullopt;
+    qint64 pos = 4;
+    const auto varlen = [&](qint64 &at) -> std::optional<qint64> {
+        qint64 v = 0;
+        for (int i = 0; i < 9 && at < look; ++i) {
+            const uchar c = d[at++];
+            v = (v << 7) | (c & 0x7F);
+            if (!(c & 0x80))
+                return v;
+        }
+        return std::nullopt;
+    };
+    while (pos + 2 < look) {
+        const qint64 chunk = pos;
+        const bool header = d[pos] == 'S' && d[pos + 1] == 'H';
+        qint64 at = pos + 2;
+        const std::optional<qint64> size = varlen(at);
+        if (!size || *size < at - chunk)
+            return std::nullopt;
+        if (header) {
+            at += 5;   // CRC, version
+            const std::optional<qint64> samples = varlen(at);
+            if (!samples || !varlen(at) || at >= look || *samples <= 0)
+                return std::nullopt;
+            static constexpr int kRates[4] = {44100, 48000, 37800, 32000};
+            const int index = d[at] >> 5;
+            if (index > 3)
+                return std::nullopt;
+            return double(*samples) / kRates[index];
+        }
+        if (d[pos] < 'A' || d[pos] > 'Z' || d[pos + 1] < 'A' || d[pos + 1] > 'Z')
+            return std::nullopt;   // not a chunk's key: not SV8 as FFmpeg reads it
+        // A chunk that runs past what was read is refused before its size
+        // (up to 2^63 - 1) is added to its place, where it could overflow:
+        // the stream header can't come after it anyway.
+        if (*size > look - chunk)
+            return std::nullopt;
+        pos = chunk + *size;
+    }
+    return std::nullopt;
+}
+
 std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn)
 {
     // As FFmpeg reads it (libavformat/ty.c): 128 KB chunks. A part header

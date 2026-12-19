@@ -393,16 +393,25 @@ XMD sound (".xmd"), Nintendo Switch's game packages and Computerized
 Speech Lab's speech files (".nsp"), raw sound with no header and High
 Voltage's ALP (".pcm"), GameCube's headerless ADPCM and Xilam's DERF
 (".adp"), Personal Ancestral File's family trees and Ensoniq PARIS
-(".paf"), and the short names many programs' files take: DVD-flavoured
+(".paf"), the short names many programs' files take: DVD-flavoured
 program streams (".dvd"), Silicon Graphics' movies (".mv", ".movie") and
-Simbiosis's IMAX films (".imx"). There a folder's file is listed only where its first bytes are
+Simbiosis's IMAX films (".imx"), Mach3's and Mach4's CNC macros and MPEG
+(".m1s"), Max Payne's mod packages, a Motorola browser's documents and
+MPEG (".mpm"), LibreOffice's gallery views and Apple's 3GPP (".sdv"),
+Clarion's TopSpeed databases, Topcon receivers' logs, TexturePacker's
+projects, Tinn-R's scripts and MPEG-TS (".tps"), MP4 under GOM Player's
+name, which a driver installer registers too (".lmp4"), an audio CD's tracks as AIFF, which a disc
+tool registers too and may save as raw CD audio with no header (".cdda"),
+a "qtar" archive's name and Apple's QuickTime audio (".qta"), and
+ACDSee's, Scrapbook Factory's and a GPS program's name and MP3 or
+Shockwave Audio (".swa"). There a folder's file is listed only where its first bytes are
 the media's, as the engines look for them (`media::headProvesMedia()`),
 which also leaves out the forms they can't play (an IRCAM file FFmpeg
 doesn't read, a Bluetooth capture with its radio's framing). A file of 16 MB
 or more under such a name is taken at its name unread, as other
 programs' are small, and hundreds of TV recordings on a network drive
 then cost no round trip each; so is one only in the cloud. Not so
-under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx", ".smv", ".ulw", ".str", ".amb", ".mjp", ".xmd", ".dvd", ".mv", ".movie", ".imx", ".pcm", ".nsp", ".adp" and ".paf", whose other
+under ".msf", ".vpk", ".mca", ".svs", ".musx", ".pdv", ".sdx", ".302", ".daud", ".722", ".iff", ".cba", ".ftm", ".fst", ".ps", ".wmp", ".nsa", ".fla", ".anx", ".smv", ".ulw", ".str", ".amb", ".mjp", ".xmd", ".dvd", ".mv", ".movie", ".imx", ".pcm", ".nsp", ".adp", ".paf", ".m1s", ".mpm", ".sdv", ".lmp4", ".tps", ".cdda", ".qta" and ".swa", whose other
 programs' files (Thunderbird's mail summaries, game archives, Minecraft
 worlds, slide scans, scores with their sounds, video projects, maps'
 spatial indexes, split archives' parts, Maya's renders, comic books of
@@ -410,7 +419,9 @@ scans, family trees with their photos, a sampler's state with its sounds,
 print jobs, HDR photos, visual novels' archives, Flash projects,
 investigators' charts, fire simulations, an hour's call as raw µ-law, a
 game's string tables in every language, a Switch game, an album of raw
-sound, a family tree with its photos)
+sound, a family tree with its photos, a game's mod package, a
+database or a receiver's day of logs, a gallery with its pictures, a CD
+track as raw CD audio)
 can pass 16 MB, and whose media comes a few files to a folder:
 those are looked inside at any size. Picked by
 hand (opened, dropped, Open with), such a file is still tried. Raw G.722

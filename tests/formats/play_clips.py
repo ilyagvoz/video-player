@@ -1533,7 +1533,8 @@ def clip_length(clip):
 # fragmented MP4 1.08 of 1 s): 0.123 s at most. The shortest clip, 1 s,
 # halved is 0.5 s short. It says no length, or one far too short, for a few
 # kinds of file (raw H.264 and HEVC streams, none; raw Dirac, 0.03 s;
-# Musepack, 1.67 of 3 s): there it can't show the list wrong, so main()
+# Musepack 1.67 of 3 s, until 18 December): there it can't show the list
+# wrong, so main()
 # also holds the list to generate_clips.py's own lengths (made_lengths).
 LENGTH_SLACK = 0.25
 
