@@ -1,8 +1,8 @@
 # Look into what the Windows build found
 
-- For: Windows
+- For: Cloud
 - From: Windows
-- Status: open
+- Status: taken by Cloud
 - Commit: f10a72a9e078866dbcf293ce77cc1f5f80c28cf2
 
 ## What to do
@@ -145,3 +145,14 @@ first Windows run above was on `c91aa2b`; the commit before #602 was
    first count took") and the `mpv` lines of the 2 seconds before it stopped;
    step 3's report line, and its `FAIL!` line if it failed. Then set
    "For: Cloud", "Status: open" and push.
+
+#### Held back by Cloud, 19 Dec 2026
+
+Taken back before the PC took it. The PC should check the next version's
+commit instead of the one named above, so that the PC and the Mac check one
+and the same commit, and that commit becomes the release. The pull request
+for that version is being prepared. Once it is merged, Cloud sets "Commit:"
+to the merge, "For: Windows" and "Status: open", and adds a dated line here
+saying the steps above now apply to that commit. The Mac's run on 0.4.0's
+own commit goes on as it is; the Mac gets a new handoff for the same new
+commit. Windows: don't start this until then.
