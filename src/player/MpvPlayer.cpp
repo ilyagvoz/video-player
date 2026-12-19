@@ -1133,6 +1133,12 @@ bool MpvPlayer::countsRawVideoAgainForTests() const
 {
     return m_rawRecounting;
 }
+
+void MpvPlayer::leaveHardwareDecodingForTests()
+{
+    onWakeup();   // what mpv reported before is read first, as before its log line
+    onLeftHardwareDecoding();
+}
 #endif
 
 void MpvPlayer::onPlaybackRestart()
@@ -2257,6 +2263,8 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // back, and at or after it going forward (mpv picks that from where the
     // picture is), so the picture always moves the way it was asked to.
     const QString flags = exact ? QStringLiteral("absolute+exact") : QStringLiteral("absolute+keyframes");
+    m_sentSeekTarget = targetText;   // sent again as it was, if mpv loses it (seekAgainAfterFallback())
+    m_sentSeekFlags = flags;
     // Its playback-restart is the first one after mpv runs it
     // (MPV_EVENT_SEEK), once it has replied to this very command: one that
     // comes before belongs to something mpv did before it ran the seek (the
@@ -2299,12 +2307,28 @@ void MpvPlayer::onSeekDone()
     endSeek(true);
 }
 
+void MpvPlayer::onLeftHardwareDecoding()
+{
+    // If that was the file's last data (a file cut short), mpv may never go
+    // on: the new decoder waits for packets that were all sent before it
+    // (checked on macOS 26 with VideoToolbox, mpv of 3 December 2026). A
+    // seek mpv runs then never lands: it is sent again.
+    m_fallbackAt = m_position;
+    m_fallbackCheck->start();
+    seekAgainAfterFallback();
+}
+
 void MpvPlayer::checkDecoderAfterFallback()
 {
     if (!m_mpv || m_position != m_fallbackAt)
         return;   // gone, or decoding on
-    if (m_paused) {
-        m_fallbackCheck->start();   // a paused file stands still anyway: look again
+    // A paused file stands still anyway, and so does a seek's place until
+    // it lands (one mpv ran as it left hardware decoding went again, from
+    // the start: seekAgainAfterFallback()): look again. Restarting the
+    // decoder in the middle of a seek would lose what mpv sent it once
+    // more, with no seek of mpv's own after it to read it again.
+    if (m_paused || m_seeking) {
+        m_fallbackCheck->start();
         return;
     }
     // Standing still with all its data read: decoded again from here, in
@@ -2315,6 +2339,48 @@ void MpvPlayer::checkDecoderAfterFallback()
         return;
     qInfo("mpv: the decoder stood still after leaving hardware decoding: this file is decoded in software");
     mpv_set_property_string(m_mpv, "file-local-options/hwdec", "no");
+}
+
+void MpvPlayer::seekAgainAfterFallback()
+{
+    // Only a seek that mpv runs now: one it hasn't run yet starts the
+    // decoder over when it runs, as every seek does.
+    if (!m_seeking || !m_seekTaken || m_seekNotRunYet || m_sentSeekTarget.isEmpty())
+        return;
+    // mpv's new decoder gets none of what mpv sent the hardware one: the
+    // pictures it had decoded and not yet handed on (up to four held back
+    // by mpv itself, more by the decoder in a film with B-frames), the
+    // packets, and the file's end if mpv had sent that too. In a file cut
+    // short the broken frame is the last, and FFmpeg's decoder, which
+    // decodes in several threads, reports it only as it is emptied at the
+    // end: mpv has sent all of the file by then, its new decoder waits for
+    // packets that never come, and the seek never lands. Seen on a Mac
+    // (VideoToolbox, mpv 0.42-248) as a skip to the last picture of a film
+    // cut off half-way that was still running 5 s on (tst_window
+    // wholeFilmThatWarnsIsNotCutShortAfterNext, "half missing, Next on a
+    // busy computer"). On Linux, with that mpv's fallback forced, the
+    // same; and there Play, the switch to software decoding
+    // (checkDecoderAfterFallback()) and waiting didn't help: only another
+    // seek or another file did, and the film was never said to be cut
+    // short. Asked again, mpv decodes from the keyframe once more, in the
+    // decoder it has now, and the seek lands where it was asked to. The
+    // same command, under a number of its own: its playback-restart is the
+    // first after mpv runs it (onSeekTaken()), and the lost seek's, should
+    // it come all the same, is before that.
+    ++m_seekSerial;
+    m_seekTaken = false;
+    qCDebug(lcSeek, "[%05lld] #%llu sent again: %s %s (mpv left hardware decoding as it made the seek)",
+            seekLogClock(), m_seekSerial, qPrintable(m_sentSeekTarget), qPrintable(m_sentSeekFlags));
+    growingmkv::wake(m_mpv);
+    NodeBuilder node(QVariantList{QStringLiteral("seek"), m_sentSeekTarget, m_sentSeekFlags});
+    if (mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node()) < 0) {
+        m_seekTaken = true;
+        const quint64 serial = m_seekSerial;
+        QMetaObject::invokeMethod(this, [this, serial] {
+            if (m_seeking && m_seekSerial == serial)
+                endSeek(false);
+        }, Qt::QueuedConnection);
+    }
 }
 
 void MpvPlayer::checkSeekIgnored()
@@ -5629,14 +5695,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (m_seeking && m_seekTaken && std::strstr(msg->text, "Cannot seek in this stream"))
             endSeek(false);
         // mpv's hardware decoder failed on a broken frame and it moves on to
-        // the next decoder (in the end FFmpeg's own). If that was the file's
-        // last data (a file cut short), mpv may never go on: the new decoder
-        // waits for packets that were all sent before it (checked on
-        // macOS 26 with VideoToolbox, mpv of 3 December 2026).
-        if (std::strstr(msg->text, "Attempting next decoding method")) {
-            m_fallbackAt = m_position;
-            m_fallbackCheck->start();
-        }
+        // the next decoder (in the end FFmpeg's own).
+        if (std::strstr(msg->text, "Attempting next decoding method"))
+            onLeftHardwareDecoding();
         // mpv stopped the file it plays as a playlist that names itself
         // (MPV_EVENT_END_FILE). mpv hands out its log after its other
         // events: the file's end may have come already, said as a stop and

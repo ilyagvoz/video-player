@@ -5469,6 +5469,11 @@ private slots:
             QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
         }
         MpvPlayer *player = m_window->player();
+        // Said in the failure of a seek that didn't land as asked.
+        const auto seekSeen = [](const MpvPlayer &p) {
+            return (p.isSeeking() ? QStringLiteral("still seeking to %1 s") : QStringLiteral("landed at %1 s"))
+                .arg(p.position(), 0, 'f', 3);
+        };
         QStringList warnings;
         QObject scope;
         connect(player, &MpvPlayer::logMessage, &scope, [&warnings](const QString &, const QString &text) {
@@ -5514,7 +5519,8 @@ private slots:
                 player->pause();
                 const double lastRead = half ? 14.0 : 28.0;
                 player->seekTo(lastRead, true);
-                QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1, 5000);
+                QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1,
+                                          qPrintable(seekSeen(*player)), 5000);
                 QTest::qWait(100);
                 const double readAt = player->position();
                 QVERIFY2(half || readAt < player->duration() - 0.5, qPrintable(QString::number(player->duration())));
@@ -5609,8 +5615,13 @@ private slots:
             // on where it ended shows that it played to its end.
             player->pause();
             const double lastRead = half ? 14.0 : 28.0;
+            // Half the film: on a Mac, Apple's hardware decoder fails on the
+            // broken frame at the cut as mpv makes this seek, which then
+            // never landed until the player sent it again
+            // (MpvPlayer::seekAgainAfterFallback()).
             player->seekTo(lastRead, true);
-            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1, 5000);
+            QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1,
+                                      qPrintable(seekSeen(*player)), 5000);
             QTest::qWait(100);
             qInfo("Read last at %.3f s", player->position());
             QVERIFY2(half || player->position() < player->duration() - 0.5,
