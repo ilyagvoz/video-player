@@ -62,7 +62,9 @@ everywhere, QuickTime and MP4 on macOS through AVFoundation; a few
 milliseconds, never a decode), as mpv will show it: turned by the rotation,
 its pixels made square (wide ones widen the picture, tall ones heighten it,
 cut to whole pixels as mpv does) and cut to the part the container says to
-show (a clean aperture, a PixelCrop).
+show (a clean aperture, a PixelCrop). A VR video that opens in its flat
+view (docs/vr.md) is read as that view's size: 16:9, not the stored
+frame's two eyes.
 
 - **The first video** (one file opened with the app): the window opens at
   the fitted size (`WindowSizer::showFittedTo()`), not at the remembered one.
@@ -203,6 +205,10 @@ has exactly the video's shape, so the picture fills it to the last pixel.
 - **Turned and non-square-pixel video:** Fit goes by the picture as shown,
   as rule 1 does: a phone video stored 1280 x 720 and turned upright gets a
   portrait window, an HDV video stored 1440 x 1080 a 16:9 one.
+- **VR video:** Fit goes by the picture as shown here too: the flat view's
+  16:9, or, with V off, the stored frame (two eyes side by side, 2:1).
+  V keeps the window's size, as any change of picture does (rule 1);
+  turning the view (J, L, I, K) changes nothing of its size (docs/vr.md).
 - **Pressed while the next file starts:** mpv tells the new picture's size
   only once that picture is shown, a moment after the file has loaded (longer
   for large files), and until then the size known is the last file's. A Fit
@@ -440,7 +446,8 @@ first, then fits the window to the picture that is left.
   `video-crop` set for the file, and taking a trim off never clears one
   (`MpvPlayer::isVideoCropSetForFile()`). Files whose frames reach mpv in
   another size than the look finds them (a crop filter in the player) are
-  not trimmed either.
+  not trimmed either; nor is a VR video's flat view, whose `video-crop` is
+  the whole view.
 
 Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
 

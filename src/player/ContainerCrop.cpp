@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
+#include <QRegularExpression>
 
 #include <cmath>
 #include <cstring>
@@ -184,14 +185,19 @@ std::optional<Box> findChild(Reader &file, qint64 from, qint64 to, const char *t
 }
 
 // The clean aperture of one sample description entry (a "visual sample
-// entry", QuickTime's "image description": 78 bytes of fields, then boxes).
-Crop cropOfSampleEntry(const QByteArray &entry)
+// entry", QuickTime's "image description": 78 bytes of fields, then boxes),
+// and, given `header`, its frame and what its boxes say of a VR picture.
+Crop cropOfSampleEntry(const QByteArray &entry, Header *header = nullptr)
 {
     Crop crop;
     constexpr int kFields = 8 + 78;
     if (entry.size() < kFields)
         return crop;
     crop.frame = QSize(int(bigEndian(entry, 8 + 24, 2)), int(bigEndian(entry, 8 + 26, 2)));
+    if (header) {
+        header->frame = crop.frame;
+        header->vr = vrview::fromSampleEntryBoxes(entry.mid(kFields));
+    }
     for (int at = kFields; at + 8 <= entry.size();) {
         const quint64 size = bigEndian(entry, at, 4);
         if (size < 8 || size > quint64(entry.size() - at))
@@ -253,8 +259,12 @@ constexpr quint32 kPixelCropRight = 0x54DD;
 constexpr quint32 kDisplayWidth = 0x54B0;
 constexpr quint32 kDisplayHeight = 0x54BA;
 constexpr quint32 kDisplayUnit = 0x54B2;
+constexpr quint32 kStereoMode = 0x53B8;
 constexpr quint32 kProjection = 0x7670;
+constexpr quint32 kProjectionType = 0x7671;
+constexpr quint32 kProjectionPrivate = 0x7672;
 constexpr quint32 kProjectionPoseRoll = 0x7675;
+constexpr quint64 kMaxProjectionPrivate = 4096;
 constexpr quint32 kCluster = 0x1F43B675;
 constexpr quint64 kUnknownSize = ~quint64(0);
 
@@ -377,6 +387,8 @@ Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget, MatroskaP
         quint64 width = 0, height = 0, top = 0, bottom = 0, left = 0, right = 0;
         quint64 displayWidth = 0, displayHeight = 0, displayUnit = 0;
         double roll = 0;
+        std::optional<quint64> stereoMode, projectionType;
+        QByteArray projectionPrivate;
         const qint64 end = videoElement->end(at);
         for (qint64 in = videoElement->body; in < end && budget-- > 0;) {
             const std::optional<Element> e = elementAt(file, in, end);
@@ -400,9 +412,14 @@ Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget, MatroskaP
                         break;
                     if (f->id == kProjectionPoseRoll)
                         roll = readFloat(file, *f).value_or(0.0);
+                    else if (f->id == kProjectionType)
+                        projectionType = readUnsigned(file, *f);
+                    else if (f->id == kProjectionPrivate && f->size <= kMaxProjectionPrivate)
+                        projectionPrivate = file.read(f->body, qint64(f->size), f->body + qint64(f->size));
                     p = f->end(e->end(end));
                 }
                 break;
+            case kStereoMode: stereoMode = readUnsigned(file, *e); break;
             default: break;
             }
             if (field)
@@ -422,13 +439,32 @@ Crop matroskaTracks(Reader &file, qint64 from, qint64 to, int &budget, MatroskaP
                 picture->display = QSize(int(displayWidth), int(displayHeight));
             picture->displayUnit = displayUnit;
             picture->roll = std::isfinite(roll) ? roll : 0.0;
+            picture->vr = vrview::fromMatroska(projectionType, projectionPrivate, stereoMode);
         }
         return crop;   // the first video track's, crop or none
     }
     return {};
 }
 
-Crop mp4(Reader &file)
+// Google's first form of spherical video: an XML document in a "uuid" box
+// of the track (sphericalUuid()), read up to 64 KiB.
+vrview::Metadata sphericalXmlOf(Reader &file, const Box &trak, int &budget)
+{
+    const QByteArray uuid = vrview::sphericalUuid();
+    for (qint64 at = trak.body; budget-- > 0;) {
+        const std::optional<Box> box = findChild(file, at, trak.end, "uuid", budget);
+        if (!box)
+            break;
+        at = box->end;
+        if (box->end - box->body < 16 || file.read(box->body, 16, box->end) != uuid)
+            continue;
+        const qint64 length = qMin<qint64>(box->end - box->body - 16, 64 * 1024);
+        return vrview::fromSphericalXml(file.read(box->body + 16, length, box->end));
+    }
+    return {};
+}
+
+Crop mp4(Reader &file, Header *header = nullptr)
 {
     int budget = kMaxBoxes;
     const qint64 size = file.size();
@@ -465,7 +501,16 @@ Crop mp4(Reader &file)
         const quint64 entrySize = bigEndian(stsd, 8, 4);
         if (entrySize < 8 || entrySize > quint64(stsd.size() - 8))
             return {};
-        return cropOfSampleEntry(stsd.mid(8, int(entrySize)));   // the first video track's
+        const Crop crop = cropOfSampleEntry(stsd.mid(8, int(entrySize)), header);   // the first video track's
+        // Google's first form, where the sample entry says nothing of a
+        // sphere; one that says the picture is flat (Apple's) is kept unless
+        // the XML says it is VR.
+        if (header && !header->vr.marked) {
+            const vrview::Metadata xml = sphericalXmlOf(file, *trak, budget);
+            if (xml.marked)
+                header->vr = xml;
+        }
+        return crop;
     }
     return {};
 }
@@ -579,7 +624,30 @@ Crop readMatroska(QIODevice &file)
     return matroska(reader);
 }
 
-Crop cropOf(const QString &path)
+Header readMp4Header(QIODevice &file)
+{
+    Reader reader(file);
+    Header header;
+    header.crop = mp4(reader, &header);
+    if (!header.crop.isValid())
+        header.crop = Crop();
+    return header;
+}
+
+Header readMatroskaHeader(QIODevice &file)
+{
+    Reader reader(file);
+    MatroskaPicture picture;
+    Header header;
+    header.crop = matroska(reader, &picture);
+    if (!header.crop.isValid())
+        header.crop = Crop();
+    header.frame = picture.frame;
+    header.vr = picture.vr;
+    return header;
+}
+
+Header headerOf(const QString &path)
 {
     // Unbuffered: the file is read only as Reader asks, in its few reads
     // (QFile's own buffer would read 16 KB at a time, past what is needed).
@@ -588,12 +656,23 @@ Crop cropOf(const QString &path)
         return {};
     Reader reader(file);
     const QByteArray head = reader.read(0, 8, reader.size());
-    Crop crop;
-    if (head.startsWith(QByteArray("\x1A\x45\xDF\xA3", 4)))
-        crop = matroska(reader);
-    else if (head.size() == 8)
-        crop = mp4(reader);
-    return crop.isValid() ? crop : Crop();
+    Header header;
+    if (head.startsWith(QByteArray("\x1A\x45\xDF\xA3", 4))) {
+        MatroskaPicture picture;
+        header.crop = matroska(reader, &picture);
+        header.frame = picture.frame;
+        header.vr = picture.vr;
+    } else if (head.size() == 8) {
+        header.crop = mp4(reader, &header);
+    }
+    if (!header.crop.isValid())
+        header.crop = Crop();
+    return header;
+}
+
+Crop cropOf(const QString &path)
+{
+    return headerOf(path).crop;
 }
 
 MatroskaPicture matroskaPictureOf(const QString &path)
@@ -628,6 +707,24 @@ QString videoCropFor(const Crop &crop)
     if (!crop.isValid())
         return {};
     return QStringLiteral("%1x%2+0+0").arg(crop.rect.width()).arg(crop.rect.height());
+}
+
+QString videoCropForFilters(const QVariantList &filters)
+{
+    // filterFor()'s entry, as mpv gives it back: "lavfi-crop" with
+    // w "[min(W,iw)]" and h "[min(H,ih)]" (the brackets may be gone).
+    static const QRegularExpression kFirstNumber(QStringLiteral("(\\d+)"));
+    for (const QVariant &entry : filters) {
+        const QVariantMap map = entry.toMap();
+        if (map.value(QStringLiteral("name")).toString() != QLatin1String("lavfi-crop"))
+            continue;
+        const QVariantMap params = map.value(QStringLiteral("params")).toMap();
+        const QRegularExpressionMatch w = kFirstNumber.match(params.value(QStringLiteral("w")).toString());
+        const QRegularExpressionMatch h = kFirstNumber.match(params.value(QStringLiteral("h")).toString());
+        if (w.hasMatch() && h.hasMatch())
+            return QStringLiteral("%1x%2+0+0").arg(w.captured(1), h.captured(1));
+    }
+    return {};
 }
 
 } // namespace containercrop
