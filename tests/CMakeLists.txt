@@ -402,7 +402,8 @@ if(Python3_Interpreter_FOUND)
     # skipped elsewhere without it), and the Mac script's own step under
     # bash and as bash 3.2. About 6 s.
     add_test(NAME local_build_known_failures
-             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/known_failures_test.py")
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/known_failures_test.py"
+                     "${CMAKE_COMMAND}" "${CMAKE_CTEST_COMMAND}" "${CMAKE_GENERATOR}" "${CMAKE_MAKE_PROGRAM}")
     set_tests_properties(local_build_known_failures PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     # The local build's summary ends on the clipboard and in a file beside
     # the log, also when the run stops early (Ctrl+C, a stop, an error): the

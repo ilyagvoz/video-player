@@ -33,7 +33,12 @@ there fails the run's verdict, not the disk image). This test:
    a run where every test passed has no note, even with an earlier run's
    known-failure lines left in place. Not on Windows.
 
-Usage: known_failures_test.py     (exit 0 when every case holds)
+Usage: known_failures_test.py [<cmake> <ctest> [<generator> [<make program>]]]
+       (exit 0 when every case holds). ctest passes the project's own: the
+       stand-ins' project is then made with the generator the project was
+       built with, so it needs no build tool that the build didn't (in
+       scripts/local/linux.sh's container there is Ninja but no make). With
+       none given: cmake and ctest from the PATH, and CMake's own generator.
 """
 
 import fnmatch
@@ -152,7 +157,11 @@ def ctest_run(tmp, name, tests):
             lines.append("set_tests_properties(%s PROPERTIES TIMEOUT %d)" % (test, timeout))
     with open(os.path.join(src, "CMakeLists.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
-    subprocess.run([CMAKE, "-S", src, "-B", build], check=True, capture_output=True, timeout=120)
+    gen = (["-G", GENERATOR] if GENERATOR else []) + (["-DCMAKE_MAKE_PROGRAM=" + MAKE] if MAKE else [])
+    r = subprocess.run([CMAKE, "-S", src, "-B", build] + gen, capture_output=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError("the stand-ins' project didn't configure (%s):\n%s"
+                           % (" ".join([CMAKE] + gen), (r.stdout + r.stderr).decode("utf-8", "replace")[-3000:]))
     r = subprocess.run([CTEST, "--test-dir", build, "--output-on-failure"], capture_output=True, timeout=120)
     return os.path.join(build, "Testing", "Temporary", "LastTest.log"), r.stdout.decode("utf-8", "replace")
 
@@ -523,8 +532,12 @@ def test_mac(tmp):
            "%r %r\n%s" % (r["result"], r["notes"], r["out"]))
 
 
-CMAKE = shutil.which("cmake")
-CTEST = shutil.which("ctest")
+# The project's own cmake, ctest, generator and make program, as ctest
+# passes them (tests/CMakeLists.txt), or what this PATH has.
+ARGS = sys.argv[1:] + [""] * 4
+CMAKE = ARGS[0] or shutil.which("cmake")
+CTEST = ARGS[1] or shutil.which("ctest")
+GENERATOR, MAKE = ARGS[2], ARGS[3]
 
 
 def main():
