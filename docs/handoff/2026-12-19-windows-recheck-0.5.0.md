@@ -11,9 +11,10 @@ above, sets `For: Windows` and `Status: open`, and pushes that; until then
 there is nothing to do here.
 
 The PC's check of 36ef03c passed (`2026-12-19-windows-check-0.5.0.md`, whose
-replies say what was found), but the Mac's failed, and its fixes move release
-0.5.0 to a new commit. So the installer the PC kept is not the release's any
-more. What that pull request changes for the PC:
+replies say what was found), but the Mac's failed, and its fixes (on `main`
+since efd123b) and that pull request's move release 0.5.0 to the commit
+above. So the installer the PC kept is not the release's any more. What
+changed for the PC since 36ef03c:
 
 - **`build-windows.ps1`, fault 1 of the PC's reply:** both of its ctest runs
   now set `QT_FORCE_STDERR_LOGGING=1`, so QtTest's lines reach ctest's log
@@ -22,9 +23,10 @@ more. What that pull request changes for the PC:
 - **`build-windows.ps1`, fault 2:** the answer to "Replace your installed
   Video Player?" is now read as a string: no answer keeps the installed copy.
   To replace it, answer `y` (step 2 does, with `-Install`).
-- **The player:** on Windows only a call that does nothing changed (Cmd+? is
-  the Mac's; F1 is untouched). `tst_seek`'s drag test now says what it saw
-  when it fails.
+- **The player:** on Windows, one line: the main window stops following
+  which window has the focus as it is destroyed (the Mac's tests crashed
+  there with the Keyboard Shortcuts list open). Cmd+? is the Mac's alone; F1
+  is untouched. `tst_seek`'s drag test now says what it saw when it fails.
 
 ## What to do
 
