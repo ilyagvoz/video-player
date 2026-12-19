@@ -714,10 +714,11 @@ private slots:
 #endif
     }
 
-    // The player's window can go with its list of keys still open (its close
-    // button, with the list behind it). The list, as it went, gave the focus
-    // away, which set the menu items for the window in front: they were gone
-    // already, and the player crashed.
+    // The player's window destroyed with its list of keys still open, as by
+    // the test above. The list, as it went, gave the focus away, which set
+    // the menu items for the window in front: they were gone already, and
+    // the program crashed. (The app itself didn't, closed by its window's
+    // button with the list open: 0.5.0 on a Mac, 19 December.)
     void theWindowClosesWithTheKeyListOpen()
     {
         const QList<QAction *> actions = m_window->actions();
