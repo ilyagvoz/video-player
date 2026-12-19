@@ -72,6 +72,7 @@ tst_player steadySlowDownloadWaitsAFewSecondsAndSaysSo 14.55
 tst_player downloadInBurstsPlaysWholeAndReadsOnOnce 14.49
 tst_player aDropAsTheFilmEndsEndsItOrPlaysOn 14.05
 tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.24
+tst_player aDownloadThatComesWholeAsItWaitsAtItsEdgeSaysItHasAllCome 12.90
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 10.78
 tst_player exactSeekInTransportStreamPastItsLastKeyframeLands 10.55
 tst_player dahuaExportSkipsLand 8.04

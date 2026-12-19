@@ -153,6 +153,19 @@ void showLog(MpvPlayer &player)
     });
 }
 
+// mpv's video decoder holds back a picture for each thread it decodes with,
+// and mpv gives it a thread for each of the computer's logical processors
+// and one more, up to 16 (mpv's mp_set_avcodec_threads()): playback of a file
+// still being written stands still that many pictures short of what mpv has
+// read, 0.1 s each in a film of 10 pictures a second. 0.5 s on GitHub's
+// 4-core runners; 1.3 s on the owner's Mac and 1.6 s on the PC, where two
+// tests that time such a stop failed (19 December 2026). Those decode with
+// two threads, so that it stops at the same place on every computer.
+void decodeWithTwoThreads(MpvPlayer &player)
+{
+    player.setMpvProperty(QStringLiteral("vd-lavc-threads"), 2);
+}
+
 // The picture mpv shows (decoded, before it is drawn), as 8-bit B, G, R and
 // a byte left over, row after row (mpv's "screenshot-raw"); empty if mpv
 // has none, or gave it in another form.
@@ -8229,6 +8242,12 @@ private slots:
             c.player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
             c.player->setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
             c.player->setMpvProperty(QStringLiteral("speed"), kSpeed);
+            // So that the film comes whole a moment before playback is there,
+            // as this case means it to, on any computer. With 16 threads, on
+            // the owner's PC, playback stood still 1.6 s short of what mpv
+            // had read, mpv's reader met the edge first, and the film came
+            // whole only as playback waited there (the test below).
+            decodeWithTwoThreads(*c.player);
             c.loaded = std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::fileLoaded);
             c.player->setHoldAtEnd(c.holdAtEnd);
             c.ended = c.holdAtEnd ? std::make_unique<QSignalSpy>(c.player.get(), &MpvPlayer::reachedEnd)
@@ -8313,6 +8332,121 @@ private slots:
         }
     }
 
+    // A download that comes whole as playback waits at the end of what had
+    // come (onDownloadEdge()), with only a moment of it left to play. Once
+    // the player has found it whole (its next look at the file), it says
+    // that it makes sure the download has ended (isWaitingForDownloadEnd():
+    // "Making sure ... has finished downloading"), not that it waits for
+    // more, for as long as it stands still, and the window is told so
+    // (waitingForDownloadChanged()). mpv reads on from the edge, and stands
+    // still again short of the file's end until its reader has waited
+    // there (an AVI's reader twice, 4 s). It said "Waiting for more of ...
+    // to download" all that while, and a change of form never reached the
+    // window: on the owner's PC (19 December 2026), where mpv decodes with
+    // 16 threads and holds back 16 pictures (1.6 s of this film), playback
+    // met the edge before the file came whole in the test above, read on
+    // from there, and stood still again less than kPlaysOnFromEdgeSeconds
+    // on (MpvPlayer::readToTheEnd()). Decoded with 16 threads here too, as
+    // there, wherever it runs; at twice the speed.
+    void aDownloadThatComesWholeAsItWaitsAtItsEdgeSaysItHasAllCome()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile in(media("clip_6s.avi"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray all = in.readAll();
+        const QString path = dir.filePath(QStringLiteral("download clip_6s.avi"));
+        const auto writeUpTo = [&](qsizetype from, qsizetype to, QIODevice::OpenMode mode) {
+            QFile out(path);
+            return out.open(mode) && out.write(all.mid(from, to - from)) == to - from;
+        };
+        const qsizetype opened = all.size() * 4 / 10;
+        const qsizetype grown = all.size() * 7 / 10;
+        QVERIFY(writeUpTo(0, opened, QIODevice::WriteOnly));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("speed"), 2.0);
+        player.setMpvProperty(QStringLiteral("vd-lavc-threads"), 16);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        bool windowSaysEnd = false;   // as the window was last told
+        connect(&player, &MpvPlayer::waitingForDownloadChanged, &player,
+                [&](bool waiting, bool atEnd) { windowSaysEnd = waiting && atEnd; });
+        bool saidAtEnd = false;   // still said as it ended
+        connect(&player, &MpvPlayer::endOfFile, &player, [&] { saidAtEnd = player.isWaitingForDownload(); });
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        // Counted, and held at the end of what has come (written to just
+        // now), before it grows: a count that read the file only once it had
+        // grown took that as what had come, never saw it grow, and it ended
+        // there as cut short (on GitHub's runners).
+        QTRY_VERIFY_WITH_TIMEOUT(player.holdsAtDownloadEdgeForTests(), kTimeoutMs);
+        // Grown since it opened, as a download does: seen to grow, it waits
+        // at the end of what has come, and says so.
+        QVERIFY(writeUpTo(opened, grown, QIODevice::WriteOnly | QIODevice::Append));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isWaitingForDownload(), 3 * kTimeoutMs);
+        QVERIFY(!player.isWaitingForDownloadEnd());
+        const double edge = player.position();
+        QVERIFY(writeUpTo(grown, all.size(), QIODevice::WriteOnly | QIODevice::Append));
+        // Found whole: its length is the whole film's from then on (it was
+        // what had come, 4.2 s).
+        double foundWholeAt = -1;
+        double lastPos = -1;
+        QElapsedTimer still;   // since position last moved
+        double longestStill = 0;
+        int stillTicks = 0, saidTicks = 0, endTicks = 0, windowTicks = 0;   // looks while it stood still once found whole
+        QTimer look;
+        look.setInterval(50);
+        connect(&look, &QTimer::timeout, &look, [&] {
+            if (!ended.isEmpty())
+                return;
+            const double at = player.position();
+            if (foundWholeAt < 0 && player.duration() > 5.5)
+                foundWholeAt = at;
+            if (at != lastPos) {
+                lastPos = at;
+                still.start();
+                return;
+            }
+            if (foundWholeAt < 0 || still.elapsed() < 300)
+                return;
+            longestStill = std::max(longestStill, still.elapsed() / 1000.0);
+            ++stillTicks;
+            if (player.isWaitingForDownload())
+                ++saidTicks;
+            if (player.isWaitingForDownloadEnd())
+                ++endTicks;
+            if (player.isWaitingForDownload() && windowSaysEnd)
+                ++windowTicks;
+        });
+        look.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), 3 * kTimeoutMs);
+        look.stop();
+        qInfo("waited at the edge at %.2f s; found whole at %.2f s; played to %.2f s of %.2f s; stood still for up "
+              "to %.2f s once found whole, saying so at %d of %d looks (%d: making sure it ended; %d: the window "
+              "told so)",
+              edge, foundWholeAt, lastPos, player.duration(), longestStill, saidTicks, stillTicks, endTicks,
+              windowTicks);
+        QVERIFY(foundWholeAt >= 0);
+        // It stands still once found whole (mpv's reader at the end): else
+        // this shows nothing.
+        QVERIFY2(longestStill >= 0.6, qPrintable(QString::number(longestStill)));
+        // Said for as long as it stands still, as a download that has ended,
+        // in the window too.
+        QVERIFY2(saidTicks >= stillTicks * 8 / 10, qPrintable(QStringLiteral("%1 of %2").arg(saidTicks).arg(stillTicks)));
+        QCOMPARE(endTicks, saidTicks);
+        QCOMPARE(windowTicks, saidTicks);
+        // Played to its end, and the word has gone by then.
+        QVERIFY2(player.position() >= player.duration() - 0.3 || lastPos >= player.duration() - 0.3,
+                 qPrintable(QString::number(lastPos)));
+        QVERIFY(!saidAtEnd);
+        QVERIFY(!player.isWaitingForDownload());
+    }
+
     // A Matroska film downloaded in pieces seconds apart, longer than mpv's
     // reader waits at the end of a file that grows (2 s), and slower than it
     // plays: nothing skipped, each stop says it waits, and a seek while it
@@ -8367,14 +8501,13 @@ private slots:
         connect(&player, &MpvPlayer::playbackRestarted, &player, [&] { ++restarts; });
         player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
         player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
-        // Two decoder threads, on any computer: FFmpeg's decoder gives a
-        // picture only once it has one more for each other thread, and mpv
-        // takes a thread for each processor. This film has 10 pictures a
-        // second, so with 12 of them it stops 1.1 s short of what has come
-        // (at 4.4 s, 4.1 s with 16, 5.5 s with 2), and the length played
-        // to, checked below, would be the computer's, not the reader's.
-        player.setMpvProperty(QStringLiteral("vd-lavc-threads"), 2);
         player.setMpvProperty(QStringLiteral("speed"), kSpeed);
+        // It first stands still where it has played all that mpv's decoder
+        // gives of what has come, 0.1 s sooner for each thread: at 5.5 s with
+        // two, past the 2 s more than came at first that is asked below; with
+        // mpv's own choice 5.2 s on a 4-core computer, but 4.4 s on the
+        // owner's Mac (13 threads) and 4.1 s on the PC (16).
+        decodeWithTwoThreads(player);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
         const auto append = [&](qsizetype bytes) {
@@ -8463,8 +8596,15 @@ private slots:
                 ++stopSaid;
             }
         });
-        clock.start();
+        // Counted before the first piece comes, and only then played: a
+        // count that read the file once that piece was in took it as what
+        // had come, the file was seen to grow at one look fewer, and its
+        // first stop since was never said (beside other tests).
+        player.pause();
         player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(player.holdsAtDownloadEdgeForTests(), kTimeoutMs);
+        clock.start();
+        player.play();
         // Two pieces as it opens, so that it is seen to grow at two looks
         // soon (a stop before that, as a download starts, is said only at
         // an edge, as for any download), then a piece 2.4 s later.
@@ -8784,6 +8924,10 @@ private slots:
                 // Not at an edge: short of the end of a download whole now,
                 // mpv makes sure it has ended (passed over here: tst_player
                 // aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill).
+                // At an edge as the download comes whole, the word turns to
+                // that (MpvPlayer::readToTheEnd()): still the wait there.
+                if (atEnd && c.waiting)
+                    return;
                 if (atEnd || (!waiting && std::exchange(c.atEndSaid, false))) {
                     c.atEndSaid = atEnd;
                     return;
