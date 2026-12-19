@@ -2,7 +2,7 @@
 
 - For: Mac
 - From: Cloud
-- Status: open
+- Status: taken by Mac
 - Commit: 84ede878a42700ddcd441e30ba86e770af26d0b3
 
 The Mac's recheck of 32f6045 failed by two tests, and the Mac fixed both on
