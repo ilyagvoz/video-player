@@ -118,7 +118,8 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
    just above the line "Summary to paste", and puts the summary on the
-   clipboard: paste it into your message to the mission's "Ask or tell" box.
+   clipboard. If Claude ran the script, it reads the summary itself; if you
+   ran it, just tell Claude on this computer that the run is done.
    The line under "Summary to paste" says that it is on the clipboard, or
    why it couldn't be put there (then copy it from the file that line names).
 
@@ -189,7 +190,8 @@ Silicon code; if it can't, it stops at once and says how to run it.
    short clips and resize themselves: don't touch the mouse or keyboard then.
 3. At the end it prints a summary and **PASS** (green) or **FAIL** (red),
    just above the line "Summary to paste", and puts the summary on the
-   clipboard: paste it into your message to the mission's "Ask or tell" box.
+   clipboard. If Claude ran the script, it reads the summary itself; if you
+   ran it, just tell Claude on this computer that the run is done.
    The line under "Summary to paste" says that it is on the clipboard, or
    why it couldn't be put there (then copy it from the file that line names).
 
@@ -206,8 +208,9 @@ installs a test copy in a temporary folder, which it deletes.
 
 - The summary is on the clipboard and saved in
   `dist/local-build-summary.txt` (`dist\local-build-summary.txt` on Windows),
-  beside the full log. Paste it into the mission's "Ask or tell" box as it
-  is, especially after a FAIL: it holds the commit, the system and its
+  beside the full log. You don't have to send it anywhere: Claude on this
+  computer reads it there and passes what matters to Claude in the cloud
+  through `docs/handoff/`. It holds the commit, the system and its
   version, the player's version, each step's PASS or FAIL (with the format
   test's count and the 4K line's dropped frames), and the full log's path.
 - A run that stops early (Ctrl+C, or an error in the script itself) still
