@@ -27,6 +27,7 @@
 #include <QTest>
 #include <QScopeGuard>
 #include <QUrl>
+#include <cmath>
 
 #include <algorithm>
 #include <memory>
@@ -3046,28 +3047,24 @@ private slots:
     // The twenty-second group (18 December 2026): DVD-flavoured MPEG-2
     // program streams (.dvd), Silicon Graphics' movies (.mv, .movie),
     // Simbiosis Interactive's IMAX films (.imx), Youku's downloads (.kux);
-    // Konami's MTAF (.mtaf), Computerized Speech Lab's speech files (.nsp)
-    // and Ensoniq PARIS under its other name (.paf). All but .kux and .mtaf
-    // are other programs' names too (Nintendo Switch's packages are .nsp,
-    // Personal Ancestral File's family trees .paf): a folder lists those
-    // only where the media's first bytes start them, as FFmpeg probes them,
-    // at any size; picked by hand, each is still tried. High Voltage's ALP
-    // (.pcm) and Xilam's DERF (.adp) are not offered: each sample is a
-    // change from the one before, and after a seek FFmpeg starts that
-    // running sum again from zero, so the sound plays quiet or off centre
-    // to the file's end.
+    // Konami's MTAF (.mtaf), High Voltage's ALP (.pcm), Computerized Speech
+    // Lab's speech files (.nsp), Xilam's DERF (.adp) and Ensoniq PARIS
+    // under its other name (.paf). All but .kux and .mtaf are other
+    // programs' names too (Nintendo Switch's packages are .nsp, raw sound
+    // with no header .pcm, GameCube's headerless ADPCM .adp, Personal
+    // Ancestral File's family trees .paf): a folder lists
+    // those only where the media's first bytes start them, as FFmpeg probes
+    // them, at any size; picked by hand, each is still tried.
     void twentySecondGroupIsListedAndProvedByItsHead()
     {
         for (const char *name : {"clip.dvd", "Clip.DVD", "clip.mv", "clip.movie", "clip.imx", "clip.kux"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(media::hasVideoExtension(name), name);
         }
-        for (const char *name : {"song.mtaf", "song.nsp", "Song.NSP", "song.paf"}) {
+        for (const char *name : {"song.mtaf", "song.pcm", "song.nsp", "Song.NSP", "song.adp", "song.paf"}) {
             QVERIFY2(media::hasMediaExtension(name), name);
             QVERIFY2(!media::hasVideoExtension(name), name);
         }
-        for (const char *name : {"song.pcm", "song.adp"})
-            QVERIFY2(!media::hasMediaExtension(name), name);
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -3084,7 +3081,9 @@ private slots:
         const QByteArray movi = QByteArray("MOVI\x00\x02", 6) + QByteArray(10, '\0')
                                 + QByteArray("\x40\x2e\0\0\0\0\0\0", 8);
         const QByteArray imax("IMAX\x0a\0\0\0\x0a\0\x02\x01", 12);
+        const QByteArray alp("ALP \x0c\0\0\0ADPCM\0\x02\0\x44\xac\0\0", 20);
         const QByteArray nsp("FORMDS16\x50\x77\x01\0HEDR", 16);
+        const QByteArray derf("DERF\x02\0\0\0\x08\x07\x02\0", 12);
         const QByteArray paf = QByteArray(" paf\0\0\0\0\0\0\0\0\0\0\xac\x44\0\0\0\0\0\0\0\x02", 24);
         const QByteArray kux("KDK\0\0", 5);
         QByteArray mtaf(0x800, '\0');
@@ -3095,7 +3094,9 @@ private slots:
         QVERIFY(write("clip.mv", movi + body));
         QVERIFY(write("clip.movie", movi + body));
         QVERIFY(write("clip.imx", imax + body));
+        QVERIFY(write("song.pcm", alp + body));
         QVERIFY(write("song.nsp", nsp + body));
+        QVERIFY(write("song.adp", derf + body));
         QVERIFY(write("song.paf", paf + body));
         // Names no other program is known to use: listed at their name.
         QVERIFY(write("clip.kux", kux + body));
@@ -3105,15 +3106,26 @@ private slots:
         QVERIFY(writeBig("Film.mv", movi + body));
         QVERIFY(writeBig("Film.movie", movi + body));
         QVERIFY(writeBig("Film.imx", imax + body));
+        QVERIFY(writeBig("Long.pcm", alp + body));
         QVERIFY(writeBig("Long.nsp", nsp + body));
+        QVERIFY(writeBig("Long.adp", derf + body));
         QVERIFY(writeBig("Long.paf", paf + body));
         // Other programs' files under the names, as others_files_folder.py
         // holds them: a Nintendo Switch package ("PFS0"; past 16 MB too, as
-        // a game is gigabytes), a disc's own data, shell renames, a
-        // screenplay, a "MOVI" of a version FFmpeg doesn't read, another
-        // program's binary data, Personal Ancestral File's family tree;
-        // each past 16 MB too.
+        // a game is gigabytes), raw 16-bit sound with no header, a
+        // headerless GameCube ADPCM stream, a DERF with no channels, a
+        // disc's own data, shell renames, a screenplay, a "MOVI" of a
+        // version FFmpeg doesn't read, another program's binary data,
+        // Personal Ancestral File's family tree; each past 16 MB too.
         const QByteArray switchPackage = QByteArray("PFS0\x02\0\0\0\x40\0\0\0\0\0\0\0", 16) + QByteArray(0x200, '\0');
+        QByteArray rawPcm;
+        for (int i = 0; i < 4000; ++i) {
+            const qint16 v = qint16(8000 * std::sin(i / 7.0));
+            rawPcm += char(v & 0xff);
+            rawPcm += char((v >> 8) & 0xff);
+        }
+        const QByteArray dtk = QByteArray("\x22\x00\x22\x00", 4) + QByteArray("\x31\x13\x0f\xf0", 4).repeated(2000);
+        const QByteArray derfNoChannels = QByteArray("DERF\0\0\0\0\0\x10\0\0", 12) + QByteArray(1200, '\x81');
         const QByteArray discData = QByteArray("DVDVIDEO-VMG") + QByteArray(0x2000, '\0');
         const QByteArray renames("mv old_name.txt new_name.txt\nmv draft.doc final.doc\n");
         const QByteArray screenplay("INT. KITCHEN - NIGHT\n\nA kettle boils. ANNA reads at the table.\n");
@@ -3122,6 +3134,10 @@ private slots:
         const QByteArray familyTree = QByteArray("PAF5\x00\x02\0\0", 8) + QByteArray(1200, '\x20');
         QVERIFY(write("Game.nsp", switchPackage));
         QVERIFY(writeBig("Big game.nsp", switchPackage));
+        QVERIFY(write("Voice.pcm", rawPcm));
+        QVERIFY(writeBig("Long voice.pcm", rawPcm));
+        QVERIFY(write("Track.adp", dtk));
+        QVERIFY(write("Silent.adp", derfNoChannels));
         QVERIFY(write("Menu.dvd", discData));
         QVERIFY(write("rename.mv", renames));
         QVERIFY(write("Scene.movie", screenplay));
@@ -3135,10 +3151,11 @@ private slots:
         QVERIFY(writeBig("Big rename.mv", renames));
         QVERIFY(writeBig("Big scene.movie", screenplay));
         QVERIFY(writeBig("Big level.imx", otherImx));
+        QVERIFY(writeBig("Big track.adp", dtk));
         QVERIFY(writeBig("Big family.paf", familyTree));
-        const QStringList media = {"Film.dvd", "Film.imx",   "Film.movie", "Film.mv",   "Long.nsp",
-                                   "Long.paf", "clip.dvd",   "clip.imx",   "clip.kux",  "clip.movie",
-                                   "clip.mv",  "song.mtaf",  "song.nsp",   "song.paf"};
+        const QStringList media = {"Film.dvd",  "Film.imx", "Film.movie", "Film.mv",   "Long.adp",  "Long.nsp",
+                                   "Long.paf",  "Long.pcm", "clip.dvd",   "clip.imx",  "clip.kux",  "clip.movie",
+                                   "clip.mv",   "song.adp", "song.mtaf",  "song.nsp",  "song.paf",  "song.pcm"};
         QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
         expanded.sort();
         QCOMPARE(expanded, media);
@@ -3149,24 +3166,28 @@ private slots:
         QCOMPARE(scanned, media);
 
         // Picked by hand, each is still tried.
-        for (const char *name : {"Game.nsp", "Big game.nsp", "Menu.dvd", "rename.mv", "Scene.movie", "Old.mv",
-                                 "Level.imx", "Family.paf", "Cut.paf", "Big menu.dvd", "Big rename.mv",
-                                 "Big scene.movie", "Big level.imx", "Big family.paf"}) {
+        for (const char *name : {"Game.nsp", "Big game.nsp", "Voice.pcm", "Long voice.pcm", "Track.adp", "Silent.adp",
+                                 "Menu.dvd", "rename.mv", "Scene.movie", "Old.mv", "Level.imx", "Family.paf",
+                                 "Cut.paf", "Big menu.dvd", "Big rename.mv", "Big scene.movie", "Big level.imx",
+                                 "Big track.adp", "Big family.paf"}) {
             const QString path = dir.filePath(QLatin1String(name));
             QCOMPARE(media::expandPaths({path}), QStringList{path});
         }
 
         // The names, and the heads: each byte of each mark pinned.
-        for (const char *name : {"dvd", "mv", "movie", "imx", "nsp", "paf"})
+        for (const char *name : {"dvd", "mv", "movie", "imx", "pcm", "nsp", "adp", "paf"})
             QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
         for (const char *name : {"kux", "mtaf"})
             QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
-        const QList<QPair<const char *, QByteArray>> heads = {{"dvd", dvd}, {"mv", movi},  {"movie", movi},
-                                                              {"imx", imax}, {"nsp", nsp}, {"paf", paf}};
+        const QList<QPair<const char *, QByteArray>> heads = {
+            {"dvd", dvd}, {"mv", movi}, {"movie", movi}, {"imx", imax},
+            {"pcm", alp}, {"nsp", nsp}, {"adp", derf},   {"paf", paf}};
         // How many first bytes are the mark under each name.
-        const QHash<QString, int> marks = {{"dvd", 4}, {"mv", 6}, {"movie", 6}, {"imx", 4}, {"nsp", 8}, {"paf", 12}};
-        const QList<QByteArray> strangers = {switchPackage, discData, renames,    screenplay, moviVersion3,
-                                             otherImx,      familyTree, kux,      mtaf};
+        const QHash<QString, int> marks = {{"dvd", 4}, {"mv", 6},  {"movie", 6}, {"imx", 4},
+                                           {"pcm", 14}, {"nsp", 8}, {"adp", 8},  {"paf", 12}};
+        const QList<QByteArray> strangers = {switchPackage, rawPcm,   dtk,         derfNoChannels, discData,
+                                             renames,       screenplay, moviVersion3, otherImx,     familyTree,
+                                             kux,           mtaf};
         for (const auto &[name, head] : heads) {
             const QString suffix = QLatin1String(name);
             QVERIFY2(media::headProvesMedia(suffix, head), name);
@@ -3224,6 +3245,24 @@ private slots:
             QVERIFY2(!media::headProvesMedia(QStringLiteral("imx"), changed), qPrintable(QString::number(i)));
         }
         QVERIFY(!media::headProvesMedia(QStringLiteral("imx"), imax.left(11)));
+        // .pcm: a header of 8 or 12 bytes, "ADPCM" and its zero.
+        QByteArray eight = alp;
+        eight[4] = '\x08';
+        QVERIFY(media::headProvesMedia(QStringLiteral("pcm"), eight));
+        for (int size : {0, 4, 10, 16, 8 + 256, 12 + 65536}) {
+            QByteArray changed = alp;
+            changed.replace(4, 4, QByteArray::fromRawData(reinterpret_cast<const char *>(&size), 4));
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("pcm"), changed), qPrintable(QString::number(size)));
+        }
+        // .adp: 1 or 2 channels.
+        QByteArray mono = derf;
+        mono[4] = '\x01';
+        QVERIFY(media::headProvesMedia(QStringLiteral("adp"), mono));
+        for (int channels : {0, 3, 2 + 256}) {
+            QByteArray changed = derf;
+            changed.replace(4, 4, QByteArray::fromRawData(reinterpret_cast<const char *>(&channels), 4));
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("adp"), changed), qPrintable(QString::number(channels)));
+        }
         // .paf: "fap " with 1 (little-endian) or " paf" with 0 (big-endian)
         // at byte 8, a zero at 4, a rate and a channel count that aren't 0
         // (any byte of each will do), as offered_clips.py's .fap and .paf.

@@ -2807,6 +2807,49 @@ bool lengthIsHowFarRead(const QString &format)
     return kRead.contains(format);
 }
 
+bool soundFromStart(const QString &format, const QString &audioOnlyCodec)
+{
+    // Sound whose every sample is stored as a change from the one before,
+    // carried from packet to packet, with nothing in the file to start
+    // afresh from: FFmpeg's decoder starts those running values from zero
+    // after a seek, so the sound after it is wrong to the end of the file,
+    // though the seek lands where it was asked to. In the app, a skip in
+    // each offered sample against the same stretch played straight through
+    // (tests/formats/skip_sound.py: 3 s clips, 20 s, 10-minute and 1-hour
+    // copies; mpv 0.41 with FFmpeg 8.0.1, 18 December 2026): High Voltage's
+    // ALP (.tun, and .pcm, "alp", IMA ADPCM) 21 to 24 dB too quiet;
+    // Capcom's MCA ("mca", Nintendo DSP ADPCM) an offset of 0.02 to 0.32 of
+    // full scale; Yamaha's SMAF (.mmf, "mmf") 5 to 9 dB too loud with an
+    // offset of 0.15 to 0.24; Dreamcast streams (.str, "dcstr", AICA ADPCM)
+    // 2.5 to 4.6 dB too loud, an offset of 0.05 to 0.09; Olympus dictation
+    // in LP mode (.dss, "dss", G.723.1) 3 dB too loud, and 4 s on a
+    // full-scale offset, a loud noise (in SP mode, "dss_sp", right: not
+    // here); Xilam's DERF (.adp,
+    // "derf", DPCM) 5 dB too loud, an offset of 0.09; Westwood's AUD (.aud,
+    // "wsaud", IMA ADPCM) is read straight through for its start
+    // (localstreams::isWestwoodAud()), and a seek in what mpv holds of it
+    // was wrong the same way. Decoded again from the file's start, every
+    // one matched the sound played straight through (mpv's
+    // hr-seek-demuxer-offset as long as the target: its reader seeks to
+    // 0 s exactly, the one place ALP's reader can go back to;
+    // MpvPlayer::sendSeek()). A skip to 10 s before the end of an hour's
+    // file then took 0.35 s (.mmf), 0.38 s (.aud), 0.55 s (.tun) and 1.3 s
+    // (.dss); of 10 minutes, 0.31 s (.str) and 0.71 s (.mca), on 4 cores.
+    // Each file of the other offered types came back right after a seek,
+    // or right within half a second as speech decoders settle (Speex, AMR,
+    // GSM). Not G.729 (.g729, .act): its sound after a seek is as loud,
+    // within 0.4 dB from 2 s on, its wave a little off, as in any player;
+    // and it decodes slowly enough that a skip near the end of an hour's
+    // call would take many seconds.
+    static const QStringList kFromStart = {QStringLiteral("alp"),   QStringLiteral("mca"),
+                                           QStringLiteral("mmf"),   QStringLiteral("dcstr"),
+                                           QStringLiteral("wsaud"), QStringLiteral("dss"),
+                                           QStringLiteral("derf")};
+    if (format == QLatin1String("dss"))
+        return audioOnlyCodec == QLatin1String("g723_1");
+    return kFromStart.contains(format);
+}
+
 bool implausibleVideoLength(double seconds, qint64 bytes)
 {
     return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;
@@ -2858,6 +2901,7 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
         s.canSeek = false;
         s.clockRuns = false;
     }
+    s.fromStart = s.canSeek && soundFromStart(format, audioOnlyCodec);
     return s;
 }
 

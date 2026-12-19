@@ -88,10 +88,12 @@ constexpr int kProvedNameSniffBytes = 1468;
 /// plug-in packages (.mjp), Konami's XMD and games' data or disc images
 /// (.xmd); DVD-flavoured program streams (.dvd), Silicon Graphics' movies
 /// (.mv, .movie), Simbiosis's IMAX films (.imx): short names many programs'
-/// files take too; Computerized Speech Lab's files and Nintendo Switch's
-/// packages (.nsp), Ensoniq PARIS and Personal Ancestral File's family
-/// trees (.paf); MPEG and Mach3's CNC macros (.m1s), MPEG, Max Payne's mod
-/// packages and a Motorola browser's documents (.mpm), 3GPP and
+/// files take too; High Voltage's ALP and
+/// raw sound with no header (.pcm), Computerized Speech Lab's files and
+/// Nintendo Switch's packages (.nsp), Xilam's DERF and GameCube's
+/// headerless ADPCM (.adp), Ensoniq PARIS and Personal Ancestral File's
+/// family trees (.paf); MPEG and Mach3's CNC macros (.m1s), MPEG, Max
+/// Payne's mod packages and a Motorola browser's documents (.mpm), 3GPP and
 /// LibreOffice's gallery views (.sdv), MP4 (.lmp4), MPEG-TS, TopSpeed
 /// databases and other programs' files (.tps), AIFF and raw CD audio
 /// (.cdda), QuickTime audio and a "qtar" archive (.qta), MP3 or Shockwave
@@ -135,8 +137,9 @@ bool isProvedByItsHead(const QString &suffix);
 /// "WAVE" at byte 8, or "RF64" or "BW64" with "WAVE" and "ds64" (.amb), FF D8
 /// FF (.mjp), "xmd" with 1 or 2 channels, a rate and a size that aren't
 /// 0 (.xmd), "MOVI" and a version below 3 (.mv, .movie), "IMAX", a frame
-/// count and rate that aren't 0 and 02 01 (.imx), "FORMDS16" (.nsp),
-/// "fap " with 1 or " paf" with 0 at byte 8, a zero
+/// count and rate that aren't 0 and 02 01 (.imx), "ALP ", a header size of
+/// 8 or 12 and "ADPCM" (.pcm), "FORMDS16" (.nsp), "DERF" with 1 or 2
+/// channels (.adp), "fap " with 1 or " paf" with 0 at byte 8, a zero
 /// at 4, a rate and a channel count that aren't 0 (.paf), "ftyp" at byte 4
 /// with a brand that isn't a photo's (.sdv, .lmp4), three MPEG-TS packets'
 /// sync bytes, 188 or 192 bytes apart (.tps), "FORM" with "AIFF" or

@@ -270,10 +270,12 @@ const QSet<QString> &mediaExtensions(bool videoOnly = false)
         // programs' names too (sharedExtensions())
         "mpg3", "ulw", "spdif", "amb", "str", "xmd",
         // Sound formats of their own, through readers both engines carry:
-        // Konami's MTAF (.mtaf), Computerized Speech Lab's speech files
-        // (.nsp) and Ensoniq PARIS under its other name (.paf, as .fap).
-        // .nsp and .paf are other programs' names too (sharedExtensions())
-        "mtaf", "nsp", "paf",
+        // Konami's MTAF (.mtaf), High Voltage Software's ALP (.pcm),
+        // Computerized Speech Lab's speech files (.nsp), Xilam's DERF (.adp)
+        // and Ensoniq PARIS under its other name (.paf, as .fap). .pcm,
+        // .nsp, .adp and .paf are other programs' names too
+        // (sharedExtensions())
+        "mtaf", "pcm", "nsp", "adp", "paf",
         // Apple's QuickTime audio (.qta: Voice Memos on iPhone and Mac since
         // iOS 26; a QuickTime file whose stereo AAC track plays, beside
         // a spatial APAC track that neither engine decodes), and AIFF and MP3
@@ -375,8 +377,10 @@ QString baseName(const QString &path);
 // sample here proves) and .ulw (µ-law sound with no header, from which no
 // rate can be read), .amb (synthesizers' preset banks, renderers' lighting
 // caches), .mjp (plug-in packages, XML or INI text), .xmd (games' data
-// files, disc images), .nsp (Nintendo Switch's game packages), .paf
-// (Personal Ancestral File's family trees), .dvd, .mv, .movie and .imx (short names many programs' files
+// files, disc images), .nsp (Nintendo Switch's game packages), .pcm (raw
+// sound with no header, from which no rate can be read), .adp (GameCube's
+// headerless ADPCM streams), .paf (Personal Ancestral File's family
+// trees), .dvd, .mv, .movie and .imx (short names many programs' files
 // take too), .m1s (Mach3's and Mach4's CNC macros, text), .mpm (Max
 // Payne's mod packages, a Motorola browser's documents), .sdv
 // (LibreOffice's gallery views), .tps (Clarion's TopSpeed databases,
@@ -399,8 +403,9 @@ const QSet<QString> &sharedExtensions()
                                                          "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                                          "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd",
                                                          "anx", "smv", "str", "ulw", "amb", "mjp", "xmd",
-                                                         "dvd", "mv", "movie", "imx", "nsp", "paf",
-                                                         "m1s", "mpm", "sdv", "lmp4", "tps", "cdda", "qta", "swa"};   // never destroyed, as above
+                                                         "dvd", "mv", "movie", "imx", "pcm", "nsp", "adp",
+                                                         "paf", "m1s", "mpm", "sdv", "lmp4", "tps", "cdda", "qta",
+                                                         "swa"};   // never destroyed, as above
     return set;
 }
 
@@ -439,7 +444,8 @@ constexpr qint64 kOtherAppsFileMaxBytes = 16 * 1024 * 1024;
 // renderers' lighting caches (.amb: four channels of a field recording
 // pass 16 MB in a minute), raw Motion JPEG (.mjp: a camera's minute is
 // tens of megabytes), Konami's sound and games' data and disc images
-// (.xmd), Nintendo Switch's game packages (.nsp: gigabytes), family trees
+// (.xmd), Nintendo Switch's game packages (.nsp: gigabytes), raw sound
+// with no header (.pcm, .adp: an album's worth passes 16 MB), family trees
 // with their photos (.paf) and the short names many programs' files take
 // (.dvd, .mv, .movie, .imx), whose films are tens of megabytes too, Max
 // Payne's mod packages (.mpm: tens of megabytes), TopSpeed databases and
@@ -467,7 +473,8 @@ bool lookedInsideAtAnySize(const QString &suffix)
            || suffix == QLatin1String("ulw") || suffix == QLatin1String("str") || suffix == QLatin1String("amb")
            || suffix == QLatin1String("mjp") || suffix == QLatin1String("xmd") || suffix == QLatin1String("dvd")
            || suffix == QLatin1String("mv") || suffix == QLatin1String("movie") || suffix == QLatin1String("imx")
-           || suffix == QLatin1String("nsp") || suffix == QLatin1String("paf") || suffix == QLatin1String("cdda")
+           || suffix == QLatin1String("pcm") || suffix == QLatin1String("nsp") || suffix == QLatin1String("adp")
+           || suffix == QLatin1String("paf") || suffix == QLatin1String("cdda")
            || suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm") || suffix == QLatin1String("sdv")
            || suffix == QLatin1String("lmp4") || suffix == QLatin1String("tps") || suffix == QLatin1String("qta")
            || suffix == QLatin1String("swa");

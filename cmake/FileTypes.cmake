@@ -73,7 +73,7 @@ set(VP_AUDIO_EXTENSIONS
     rmj nsa fla aacp dtswav
     eb3 truehd true-hd dts-hd webma
     mpg3 ulw spdif amb str xmd
-    mtaf nsp paf
+    mtaf pcm nsp adp paf
     qta cdda swa
     mid midi kar rmi smf
     mod xm it s3m mptm stm 669 mtm nst wow stk m15 umx okt ult far ptm digi dbm gdm

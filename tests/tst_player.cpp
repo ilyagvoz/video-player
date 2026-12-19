@@ -77,6 +77,14 @@ QString media(const char *name)
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
 constexpr int kTimeoutMs = 10000;
+// A seek in sound decoded again from the file's start (MpvPlayer::sendSeek(),
+// medialength::soundFromStart()): its time is the decode's, up to the place,
+// and that is CPU. An hour of Olympus LP dictation (G.723.1) decoded to
+// 3500 s took 1.5 s on one free core and 3 s on half of one; on GitHub's
+// runners, with 16 or more busy tests on 4 cores, 1170 s of it took about
+// 7 s and 3500 s more than 10 (18 December 2026). The tests wait for these
+// as long as that, and say how long it took where it matters.
+constexpr int kDecodeFromStartMs = 3 * kTimeoutMs;
 
 // Bits written most significant first, as the headers of raw MPEG-4,
 // H.263 and H.261 video are.
@@ -3451,14 +3459,16 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
             restarted.clear();
             player.seekTo(3500, /*exact=*/true);
+            // LP's seeks decode from its start (kDecodeFromStartMs).
             QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where("as it loads", 3500)),
-                                      kTimeoutMs);
+                                      kDecodeFromStartMs);
             QTRY_VERIFY2_WITH_TIMEOUT(at(3500), qPrintable(where("as it loads", 3500)), kTimeoutMs);
             QVERIFY(player.canSeek());
             const auto seekTo = [&](double target) {
                 restarted.clear();
                 player.seekTo(target, /*exact=*/true);
-                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs);
+                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); },
+                                       kDecodeFromStartMs);
             };
             for (const double target : {600.0, 10.0, 3500.0}) {
                 QVERIFY2(seekTo(target), qPrintable(where("paused", target)));
@@ -3535,13 +3545,86 @@ private slots:
                 .arg(readAtSeek)
                 .arg(readTo());
         };
-        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()), kTimeoutMs);
+        // About 4 s of reading, then the decode from the start (kDecodeFromStartMs).
+        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()),
+                                  kDecodeFromStartMs);
         // Landed (a moment for mpv's report of the sound's time): a seek that
         // went short has landed too, elsewhere, and fails here at once.
         const auto landed = [&] { return sound().isValid() && std::abs(sound().toDouble() - kTarget) < 0.15; };
         QVERIFY2(QTest::qWaitFor(landed, 2000), qPrintable(where()));
         qInfo("landed at %.3f s, %lld ms after the seek; mpv had read to %.1f s then", sound().toDouble(),
               clock.elapsed() - startedMs, readAtSeek);
+    }
+
+    // A key held down near the end of an hour of Olympus LP dictation,
+    // whose every seek decodes the sound again from the file's start
+    // (medialength::soundFromStart()): the window is never kept waiting on
+    // mpv, and once the key is let go the seeks settle on the last place
+    // asked for, one decode from the start at a time (MpvPlayer::seekTo()).
+    // Each repeat (every 33 ms, MainWindow::seekBy()) started a new decode
+    // from the start, replacing the one running, and each call waited for
+    // mpv, which answers nothing as it decodes: the window stood still for
+    // up to 8 s, and seeks went on landing seconds after the key was let go
+    // (the second look at #586); here each repeat waited up to 170 ms. Each
+    // repeat now asks nothing of mpv while a decode runs, and the window
+    // waits no more than 250 ms at a time, as in tst_big_folder. (Past all
+    // mpv holds, aDictationLongerThanWhatIsHeldSeeksAnywhere.)
+    void aKeyHeldInLongDictationKeepsTheWindowAnswering()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("hour.dss"));
+        QVERIFY(writeLongDss(path, dssend::kCodecLp, 44, 2727));   // 3600 s, all held
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        constexpr double kFrom = 3500;
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > kFrom, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        restarted.clear();
+        player.seekTo(kFrom, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kDecodeFromStartMs);
+
+        constexpr qint64 kStallMs = 250;
+        qint64 longestGap = 0;
+        QElapsedTimer beat;
+        beat.start();
+        QTimer heart;
+        heart.setInterval(10);
+        connect(&heart, &QTimer::timeout, &player, [&] { longestGap = std::max(longestGap, beat.restart()); });
+        heart.start();
+        qint64 longestCall = 0;
+        int repeats = 0;
+        QElapsedTimer held;
+        held.start();
+        while (held.elapsed() < 2000) {
+            QElapsedTimer call;
+            call.start();
+            player.seekRelative(-5, /*exact=*/false);   // a repeat of a held Left
+            longestCall = std::max(longestCall, call.elapsed());
+            ++repeats;
+            QTest::qWait(33);
+        }
+        const double target = player.position();   // the last place asked for
+        QVERIFY2(std::abs(target - (kFrom - 5.0 * repeats)) < 0.5,
+                 qPrintable(QStringLiteral("%1 repeats from %2 s shown at %3 s").arg(repeats).arg(kFrom).arg(target)));
+        QElapsedTimer settle;
+        settle.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kDecodeFromStartMs);
+        const qint64 settledMs = settle.elapsed();
+        heart.stop();
+        qInfo("%d repeats: the longest call took %lld ms, the longest wait between beats %lld ms; settled %lld ms "
+              "after the key",
+              repeats, longestCall, longestGap, settledMs);
+        QVERIFY2(longestCall <= 100, qPrintable(QStringLiteral("a repeat took %1 ms").arg(longestCall)));
+        QVERIFY2(longestGap <= kStallMs, qPrintable(QStringLiteral("the window waited %1 ms").arg(longestGap)));
+        QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && std::abs(sound().toDouble() - target) < 0.15,
+                                  qPrintable(QStringLiteral("sound at '%1', not %2 s").arg(sound().toString()).arg(target)),
+                                  2000);
     }
 
     // A dictation's length, shown as it opens, is all of it: the frames its
@@ -3650,13 +3733,28 @@ private slots:
     // and playing; the place shown never drops to 0:00 on the way (the file
     // is opened again from its start, out of sight), the list's file is not
     // said to end or load again, and pause and volume stay as they were.
+    void aDictationLongerThanWhatIsHeldSeeksAnywhere_data()
+    {
+        QTest::addColumn<int>("codec");
+        QTest::addColumn<int>("frames");
+        QTest::addColumn<int>("times");
+        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
+        QTest::newRow("SP") << int(dssend::kCodecSp) << 506 << 100;
+        // LP, each seek decoded again from the start (medialength::
+        // soundFromStart()): from a file opened again, as mpv reads on
+        // through it. 20 minutes.
+        QTest::newRow("LP") << int(dssend::kCodecLp) << 44 << 909;
+    }
+
     void aDictationLongerThanWhatIsHeldSeeksAnywhere()
     {
+        QFETCH(int, codec);
+        QFETCH(int, frames);
+        QFETCH(int, times);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("long.dss"));
-        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
-        QVERIFY(writeLongDss(path, dssend::kCodecSp, 506, 100));
+        QVERIFY(writeLongDss(path, codec, frames, times));
         // About 170 s ahead and 40 s behind (mpv keeps about 24 KB a second
         // of SP).
         localstreams::setDictationHoldForTests("4MiB", "1MiB");
@@ -3687,7 +3785,7 @@ private slots:
         };
         player.pause();
         player.load(path);
-        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1200, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1195, kTimeoutMs);
         QTRY_COMPARE_WITH_TIMEOUT(player.volume(), 37.0, kTimeoutMs);
         QVERIFY(player.isPaused());
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
@@ -3705,7 +3803,7 @@ private slots:
             volumeSaid.clear();
             lengths.clear();
             player.seekTo(target, /*exact=*/true);
-            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs))
+            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kDecodeFromStartMs))
                 return false;
             // The place shown on the way: the target, never 0:00 or where
             // mpv stood as it read up to it.
@@ -9316,6 +9414,79 @@ private slots:
         // A real 30-hour recording, and a tiny test clip.
         QVERIFY(!medialength::implausibleVideoLength(30 * 3600, 20LL * 1000 * 1000 * 1000));
         QVERIFY(!medialength::implausibleVideoLength(30, 30000));
+    }
+
+    // Game and phone sound stored as changes from one sample to the next
+    // (MediaLength.cpp, soundFromStart()): a seek in it decodes again from
+    // the file's start, so that the sound after it is right. What it sounds
+    // like is checked by the format check (tests/formats/skip_sound.py),
+    // with a sample of each offered type.
+    void deltaCodedSoundSeeksFromItsStart()
+    {
+        using medialength::seekingFor;
+        for (const char *format : {"alp", "mca", "mmf", "dcstr", "wsaud", "derf"}) {
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 0).fromStart, format);
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 3600).fromStart, format);
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 3600).canSeek, format);
+        }
+        // Olympus dictation in LP mode (G.723.1); not in SP mode, whose
+        // sound comes back right after a seek, nor before mpv says which.
+        QVERIFY(seekingFor(QStringLiteral("dss"), 3600, QStringLiteral("g723_1")).fromStart);
+        QVERIFY(!seekingFor(QStringLiteral("dss"), 3600, QStringLiteral("dss_sp")).fromStart);
+        QVERIFY(!seekingFor(QStringLiteral("dss"), 3600).fromStart);
+        // Others decode on from wherever the seek lands; and a file that
+        // can't seek has no seek to make from the start.
+        for (const char *format : {"mov,mp4,m4a,3gp,3g2,mj2", "wav", "adx", "brstm", "bcstm", "g729", "shn", "h264", ""})
+            QVERIFY2(!seekingFor(QString::fromLatin1(format), 30).fromStart, format);
+
+        // Westwood's .aud: read straight through and held whole, so that
+        // mpv's seek to its start, as the sound is turned on, can't lose its
+        // first chunks (LocalStreams.h, isWestwoodAud()). Its header as
+        // FFmpeg's reader tells it: the rate, the sizes, flags, kind 99 (IMA
+        // ADPCM), then the first chunk's sizes and its mark.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        QByteArray aud = QByteArray::fromHex("2256" "00080000" "00200000" "00" "63");   // 22050 Hz, mono, IMA ADPCM
+        aud += QByteArray::fromHex("0004" "0008" "afde0000") + QByteArray(1024, '\x11');
+        const QString music = write(QStringLiteral("score.AUD"), aud);
+        QVERIFY(!music.isEmpty());
+        QVERIFY(localstreams::isWestwoodAudFileName(music));
+        QVERIFY(localstreams::isWestwoodAud(music));
+        const localstreams::Route route = localstreams::routeFor(music);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(music));
+        QVERIFY(route.readWhole);
+        QVERIFY(route.holdAll);
+        // Westwood's SND1 (kind 1) is read the same way; a rate past 48 kHz,
+        // another kind or no chunk mark is not Westwood's, and plays as it is.
+        QByteArray snd1 = aud;
+        snd1[11] = 1;
+        QVERIFY(localstreams::isWestwoodAud(write(QStringLiteral("voice.aud"), snd1)));
+        QByteArray fast = aud;
+        fast[0] = char(0x80);
+        fast[1] = char(0xbb);   // 48000 Hz still is
+        QVERIFY(localstreams::isWestwoodAud(write(QStringLiteral("fast.aud"), fast)));
+        fast[1] = char(0xbc);   // 48256 Hz is not
+        QByteArray kind = aud;
+        kind[11] = 2;
+        QByteArray mark = aud;
+        mark[16] = 0;
+        for (const auto &[name, bytes] : {std::pair{"faster.aud", fast}, {"kind.aud", kind}, {"mark.aud", mark},
+                                          {"short.aud", aud.left(19)}}) {
+            const QString path = write(QString::fromLatin1(name), bytes);
+            QVERIFY2(!localstreams::isWestwoodAud(path), name);
+            QVERIFY2(localstreams::routeFor(path).url.isEmpty(), name);
+        }
+        // Under another name it is not looked at.
+        const QString renamed = write(QStringLiteral("score.raw"), aud);
+        QVERIFY(!localstreams::isWestwoodAudFileName(renamed));
+        QVERIFY(localstreams::routeFor(renamed).url.isEmpty());
     }
 
     // Formats FFmpeg can't seek in: any seek ends playback there and then
