@@ -200,7 +200,6 @@ add_library(vp_ui OBJECT
     ui/EmptyState.h
     ui/ExternalOpen.cpp
     ui/ExternalOpen.h
-    ui/HelpKey.h
     ui/Icons.cpp
     ui/Icons.h
     ui/Accessibility.cpp
@@ -240,14 +239,6 @@ elseif(APPLE)
     set_source_files_properties(ui/ComeForwardMac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 else()
     target_sources(vp_ui PRIVATE ui/ComeForwardNone.cpp)
-endif()
-# Cmd+? opens the Keyboard Shortcuts list on a Mac, before macOS's own Help
-# search takes the key (ui/HelpKey.h): AppKit, linked above.
-if(APPLE)
-    target_sources(vp_ui PRIVATE ui/HelpKeyMac.mm)
-    set_source_files_properties(ui/HelpKeyMac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-else()
-    target_sources(vp_ui PRIVATE ui/HelpKeyNone.cpp)
 endif()
 if(WIN32)
     # WindowSizer asks the desktop window manager which part of the window's

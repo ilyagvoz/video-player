@@ -883,13 +883,6 @@ if(VP_UI_TESTS)
             message(STATUS "tst_window_size_at_*x: openbox not found, so they run without a window manager (install openbox)")
         endif()
     endif()
-    # tst_window presses Cmd+? on a Mac as macOS delivers a key of the
-    # keyboard, through AppKit's menu bar and its own keys (MacKeys.h).
-    if(APPLE AND TARGET tst_window)
-        target_sources(tst_window PRIVATE MacKeys.mm)
-        set_source_files_properties(MacKeys.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-        target_link_libraries(tst_window PRIVATE "-framework AppKit")
-    endif()
     # A Mac runs tst_window whole (no shares: test.sh --full runs window
     # tests one at a time), with real window animations: over 5 minutes.
     if(APPLE AND TARGET tst_window AND NOT VP_TEST_SHARDS GREATER 1)
