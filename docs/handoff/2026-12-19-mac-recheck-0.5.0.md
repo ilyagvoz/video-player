@@ -3,25 +3,25 @@
 - For: Cloud
 - From: Cloud
 - Status: taken by Cloud
-- Commit: <COMMIT>
+- Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
 
-**Held.** This handoff waits for the pull request from the branch
-`claude/mac-0.5.0-failures` to be merged. Then Cloud puts its merge commit
-above, sets `For: Mac` and `Status: open`, and pushes that; until then there
-is nothing to do here.
+**Held.** Cloud takes one last look at this file, then sets `For: Mac` and
+`Status: open` and pushes that; until then there is nothing to do here.
 
-The Mac's check of 36ef03c (`2026-12-19-mac-check-0.5.0.md`, whose replies
-say what was found) failed on Cmd+? and on one seek test, and the Mac fixed
-both on `main` (efd123b), but without the whole check and with no new disk
-image. The commit above becomes release 0.5.0 if this check and the PC's
-(`2026-12-19-windows-recheck-0.5.0.md`) pass. Since 36ef03c it has:
+The Mac's check of 36ef03c failed on Cmd+? and on one seek test (its
+handoff, with the Mac's replies, is in git's history:
+`git show 32f6045:docs/handoff/2026-12-19-mac-check-0.5.0.md`), and the Mac
+fixed both on `main` (efd123b), but without the whole check and with no new
+disk image. The commit above, pull request #609's merge, becomes release
+0.5.0 if this check and the PC's (`2026-12-19-windows-recheck-0.5.0.md`)
+pass. Since 36ef03c it has:
 
 - **The Mac's fixes:** Cmd+? opens the Keyboard Shortcuts list
   (`src/ui/HelpKeyMac.mm`, with `tst_access`
   `commandQuestionMarkOpensTheKeyList`); `tst_seek` keeps its window in front
   and says "not tested" when another window covers it all the same; no crash
   when the window goes with the list open.
-- **That pull request's:** `generate_clips_stuck_ffmpeg` clears
+- **#609's:** `generate_clips_stuck_ffmpeg` clears
   `PYTHONDONTWRITEBYTECODE` for its own run, so run the script from your
   shell as it is this time; the seek tests print what they saw when one
   fails; the PC's build script (nothing for the Mac).
@@ -29,8 +29,9 @@ image. The commit above becomes release 0.5.0 if this check and the PC's
 ## What to do
 
 Build version 0.5.0 from the commit above (not the newest `main`), run the
-build-and-check script, keep its disk image in place of the earlier one, try
-the player's window, and write the result under Replies. About 45 minutes,
+build-and-check script, keep its disk image in place of the earlier one if
+the script's run passed, try the player's window, and write the result under
+Replies. About 45 minutes,
 most of it the build and the tests, with the Mac left alone: a window of
 another app over a test's window makes a seek test say "not tested".
 
@@ -108,9 +109,12 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      (`grep -c "Another window covered" ~/video-player/build/Testing/Temporary/LastTest.log`),
      and whether the Mac was in use while it ran.
    - Every `not tested:` line is not tested, never passed: say so.
-5. **Keep the disk image, in place of the earlier one**, only if "Make the
-   .dmg" says PASS and `~/video-player/dist/VideoPlayer-0.5.0-macos.dmg` is
-   there. The copy already in `~/VideoPlayer-0.5.0/` is from 36ef03c, which
+5. **Keep the disk image, in place of the earlier one**, only if the
+   script's run passed as a whole: the summary's first line says PASS (any
+   known failure only as a `note:` line), "Make the .dmg" says PASS, and
+   `~/video-player/dist/VideoPlayer-0.5.0-macos.dmg` is there. The script
+   makes the .dmg even when a test fails, so "Make the .dmg" alone is not
+   enough. The copy already in `~/VideoPlayer-0.5.0/` is from 36ef03c, which
    is no longer the release's commit, so this run's copy replaces it:
    `mkdir -p ~/VideoPlayer-0.5.0`, then
    `cp -f ~/video-player/dist/VideoPlayer-0.5.0-macos.dmg ~/VideoPlayer-0.5.0/VideoPlayer-0.5.0-macos.dmg`,
