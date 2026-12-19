@@ -42,7 +42,8 @@ struct mpv_handle;
 /// isXwma(), isWestwoodAud(), Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
 /// .nuv, Nintendo's .thp and Nullsoft's .nsv) are read straight through
 /// and held whole the same way (isUnindexedFilm()); security cameras' .dav
-/// is read as it is, ahead into mpv's cache (isDahuaExport()).
+/// is read as it is, ahead into mpv's cache (isDahuaExport()), and so is
+/// Musepack SV8, held whole (isMusepackFileName()).
 /// And Amiga IFF sound is read as an AIFF ("vpiff://", AmigaSound.h).
 /// And karaoke pictures (.cdg) play with the song beside them as their
 /// sound (Route::song).
@@ -506,6 +507,34 @@ bool isDahuaExportFileName(const QString &path);
 /// off to just past what it held, where a skip landed before. Reads the
 /// file's first 5 bytes.
 bool isDahuaExport(const QString &path);
+
+/// Whether `path` is named as Musepack (.mpc, and the older .mpp and
+/// .mp+). One that is SV8, as Musepack's encoder (mpcenc) has written since
+/// 2009 (medialength::musepackSv8Length() reads its header), is read as it
+/// is, ahead into mpv's cache and held whole (Route::readWhole,
+/// Route::holdAll): mpv then finds every place among the packets it holds,
+/// timed as FFmpeg read them in order. FFmpeg's own seek in SV8 goes by the
+/// file's seek table, a place every second packet (each 1.67 s at 44.1
+/// kHz), and takes the second one for the second packet where it is the
+/// third (libavformat/mpc8.c, mpc8_parse_seektable(): its time `i`, not `i
+/// << seekd`; the same in FFmpeg 8.0, 9.1 and master, 18 December 2026).
+/// So a seek to anywhere from 0.84 s to 5.85 s, as Left back to the start
+/// makes, landed 1.67 s late, with the clock showing the place asked for
+/// and running 1.67 s behind the sound to the end; in a 3 s song that
+/// third packet is past the end, and any skip ended it. FFmpeg rounds the
+/// place to the nearest packet first, so a seek elsewhere can land up to
+/// 0.84 s late; the player then seeks again from further back
+/// (MpvPlayer, kLateSeek), and near the start that went into the wrong
+/// packet too. Measured in the app with each skip's sound
+/// compared with the file decoded straight through (mpv 0.41 with FFmpeg
+/// 8.0.1, 18 December 2026): Right from 1 s landed at 7.70 s for 6.02 and
+/// Left from 7 s at 3.70 for 2.02 (a 3-minute song), back from 30 minutes
+/// in at 4.71 for 3.02 (an hour's). Among the packets mpv holds, each skip
+/// landed where it was asked to. An hour at Musepack's usual quality (about
+/// 170 kbit/s) is about 75 MB, well within kHoldAllBytes. SV7 and older
+/// (FFmpeg's "mpc" reader, a seek table of single frames) are left as they
+/// are.
+bool isMusepackFileName(const QString &path);
 
 /// Whether `path` is named as a file that may be read straight through
 /// and held whole (isChainedOgg(), isPs2Stream(), isXwma(),

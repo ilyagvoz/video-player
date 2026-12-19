@@ -435,6 +435,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=0.5" \
 # rate (tst_player)
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
        -c:v vc2 -b:v 100k -f dirac dirac_64x36_30fps.drc
+
+# Musepack SV8, 12 s, mono 44.1 kHz, a tone of 400 Hz rising 200 Hz each
+# second (tst_player's stepTone()), so the pitch says where in the file the
+# sound is: FFmpeg's own seek in SV8 lands 0.8 to 1.7 s late
+# (LocalStreams.h, isMusepackFileName()). mpcenc is Ubuntu's
+# musepack-tools (1.30.1); its packets are 1.67 s long. About 38 KB
+ffmpeg -f lavfi -i "aevalsrc=0.4*sin(2*PI*(400*t+200*floor(t)*t-100*floor(t)*floor(t)-100*floor(t))):s=44100:d=12" \
+       -c:a pcm_s16le steps.wav
+mpcenc --telephone steps.wav steps_12s.mpc
 ```
 
 | File | Content |

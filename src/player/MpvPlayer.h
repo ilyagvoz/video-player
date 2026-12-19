@@ -609,6 +609,7 @@ private:
     /// A dictation's length, from the frames its blocks state, counted in
     /// the background: it overrides mpv's where that is off.
     void countDictationLength();
+    void countMusepackLength();
     /// Such a file still being written as it opened (a download, a copy)
     /// grows: looked at again (its size, then its frames), its length
     /// grows with it, and once it is whole, it has the length it states.

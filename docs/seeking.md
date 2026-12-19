@@ -859,6 +859,19 @@ those, took up to 250 MB more, and moved the same fault to skips just past what
 was held (tst_player dahuaExportSkipsLand,
 dahuaExportBeyondWhatIsReadWholeStaysAsItIs).
 
+Musepack SV8 (.mpc, .mpp, .mp+) is timed by FFmpeg in packets of 1.67 s
+(at 44.1 kHz), and its reader takes the second place in the file's seek
+table, which is the third packet, for the second (FFmpeg 8.0, 9.1 and
+master). A seek to anywhere from 0.84 s to 5.85 s, as Left back near the
+start makes, landed 1.67 s late, the clock showing the place asked for and
+running 1.67 s behind the sound to the end, in songs of any length; in a
+3 s song any skip ended it. And its stated length is whole packets, up to
+1.67 s short. The file is read whole into mpv's cache as it is, and held
+(`localstreams::isMusepackFileName`): every skip lands among what mpv
+holds, where asked. Its length is the header's samples
+(`medialength::musepackSv8Length`; tst_player
+musepackSkipLandsWhereTheClockSays, `steps_12s.mpc`).
+
 ## Amiga sound
 
 FFmpeg's IFF reader hands an Amiga sample (.8svx, .svx, .iff, .16sv) over
