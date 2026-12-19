@@ -194,6 +194,18 @@ jobs:
           key: ccache-formats-u2604-release-v8-${{ github.sha }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
           restore-keys: ${{ inputs.cold && 'no-older-cache-on-a-cold-run' || 'ccache-formats-u2604-release-v8-' }}
 
+      # The version line of the installed FFmpeg, as inputs.json records it
+      # (generate_clips.py --ffmpeg-version), for the clips' key (next
+      # step). No clip can be made without a working FFmpeg, so the job
+      # fails here if it doesn't run.
+      - name: Name FFmpeg's version
+        id: ffmpeg
+        run: |
+          line=$(python3 tests/formats/generate_clips.py --ffmpeg-version) || {
+            echo "::error::FFmpeg doesn't run, so no clip can be made"; exit 1; }
+          echo "FFmpeg: $line"
+          echo "id=$(printf '%s' "$line" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       # The clips as an earlier run made them. They are made only from what
       # the key names: the runner image with its package list (FFmpeg, sox,
       # mpcenc), the two scripts that make them, and the files those
@@ -215,13 +227,15 @@ jobs:
       # byte (inputs.json next to them, which the script writes from what it
       # really opened: generate_clips.py --check-inputs, in the next step);
       # if not, they are made anew. A run started with "cold" takes none.
-      # inputs.json also holds the version line of the FFmpeg that made
-      # them, which the key doesn't name (the package list names FFmpeg, not
-      # its version, and a lost snapshot can bring another one onto the same
-      # image): so the check runs on clips found by the exact key too, and
-      # clips made by another FFmpeg are made anew. Clips made anew in place
-      # of an exact match aren't saved, as that key is taken; such a run
-      # costs what a run that makes its clips costs, until the key changes.
+      # The key also names FFmpeg's version line (the step above): the
+      # package list names FFmpeg, not its version, and a lost snapshot can
+      # bring another one onto the same image. Clips made by another FFmpeg
+      # are then not found, by the exact key or the earlier runs' prefix, so
+      # they are made anew once and saved under the new key. inputs.json
+      # holds that line too, and the check runs on clips found by the exact
+      # key as well. Should it still fail there, the clips are made anew but
+      # not saved, as that key is taken (a cache's key can't be written
+      # twice), until the key changes.
       # Like every cache here, it is written only by this workflow's own
       # runs, and a pull request's runs can't write main's.
       - name: Restore the clips
@@ -229,8 +243,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v9-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py') }}-${{ hashFiles('tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
-          restore-keys: ${{ inputs.cold && 'no-older-clips-on-a-cold-run' || format('format-clips-v9-{0}-{1}-', steps.image.outputs.id, hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py')) }}
+          key: format-clips-v9-${{ steps.image.outputs.id }}-${{ steps.ffmpeg.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py') }}-${{ hashFiles('tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
+          restore-keys: ${{ inputs.cold && 'no-older-clips-on-a-cold-run' || format('format-clips-v9-{0}-{1}-{2}-', steps.image.outputs.id, steps.ffmpeg.outputs.id, hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py')) }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
