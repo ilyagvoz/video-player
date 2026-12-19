@@ -149,6 +149,22 @@ BODIES = {
 }
 
 
+def system_path(work, clip):
+    """The system's own tools for the harness's PATH. A Mac has its pbcopy
+    and pbpaste there too, so with clip none they are links to all the others:
+    else the run found this Mac's own, and wrote over its clipboard."""
+    if clip != "none" or not any(os.path.exists("/usr/bin/" + t) for t in ("pbcopy", "pbpaste")):
+        return "/usr/bin:/bin"
+    tools = os.path.join(work, "system-tools")
+    os.makedirs(tools)
+    for folder in ("/usr/bin", "/bin"):
+        for name in os.listdir(folder):
+            link = os.path.join(tools, name)
+            if name not in ("pbcopy", "pbpaste") and not os.path.lexists(link):
+                os.symlink(os.path.join(folder, name), link)
+    return tools
+
+
 def mac_run(tmp, parts, body, clip="good", signal_to=None, compat=None):
     """Runs the harness; clip: good, none, hang or other. signal_to: None,
     'group-int' (Ctrl+C) or 'group-term' (a stop of the whole run, as a
@@ -192,7 +208,7 @@ def mac_run(tmp, parts, body, clip="good", signal_to=None, compat=None):
         f.write(head + lib + STEPS_SH + summary + traps + body + end)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VP_", "BASH_COMPAT"))}
     # Only the stand-ins and the system's own tools: no pbcopy of this machine's.
-    env.update(PATH=dirs["bin"] + os.pathsep + "/usr/bin:/bin", HOME=work + "/", LC_ALL="C", WORK=work)
+    env.update(PATH=dirs["bin"] + os.pathsep + system_path(work, clip), HOME=work + "/", LC_ALL="C", WORK=work)
     if compat:
         env["BASH_COMPAT"] = compat
     t0 = time.time()

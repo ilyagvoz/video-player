@@ -27,8 +27,10 @@ build does (cmake/FileTypes.cmake in script mode), then checks:
     - each document type is a Viewer, and each media type is "Alternate"
       (never the default by itself);
     - a folder dropped on the Dock icon is accepted (opens as a playlist):
-      one document type for plain folders (public.folder) alone, at rank
-      "None", so the app is never a folder's default app;
+      one document type for plain folders (public.folder) and those of a
+      Blu-ray disc or camcorder card (public.avchd-collection, a package to
+      macOS) alone, at rank "None", so the app is never a folder's default
+      app;
     - each type the file declares is video or audio and is listed.
   Both, and the Open dialog
     - the installers register exactly the types the Open dialog offers and
@@ -369,9 +371,9 @@ def check_macos(plist_text, exts):
     # Folders: accepted on the Dock icon, never opened by default.
     folder_kinds = {"public.folder", "public.directory", "com.apple.package"}
     folders = [d for d in all_docs if set(d.get("LSItemContentTypes", [])) & folder_kinds]
-    check(len(folders) == 1 and folders[0].get("LSItemContentTypes") == ["public.folder"]
+    check(len(folders) == 1 and folders[0].get("LSItemContentTypes") == ["public.folder", "public.avchd-collection"]
           and not folders[0].get("CFBundleTypeExtensions"),
-          "macOS: one document type for plain folders alone (a folder dropped on the Dock icon opens)")
+          "macOS: one document type for plain folders and a disc's or card's alone (a folder dropped on the Dock icon opens)")
     check(all(d.get("LSHandlerRank") == "None" for d in folders),
           'macOS: folders are at rank "None" (never the default app for a folder)')
 
