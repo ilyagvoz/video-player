@@ -1167,10 +1167,14 @@ private slots:
             window.openFiles({kData + QStringLiteral("/clip_160x90.mp4")});
             MpvPlayer *player = window.player();
             QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->position() > 0.2, 10000);
-            // The controls over the video, drawn in its own window.
-            QTRY_VERIFY_WITH_TIMEOUT(video->hasOverlay(), 10000);
+            // The controls over the video, drawn in its own window; where
+            // that window takes the mouse itself (a Mac, forwardsInput()),
+            // they are never laid over it: with them the picture is drawn
+            // in the player's window.
+            const bool laidOver = !video->forwardsInput();
+            QTRY_VERIFY_WITH_TIMEOUT(video->hasOverlay() == laidOver, 10000);
             QSignalSpy drawn(video, &MpvVideoWidget::frameSwapped);
-            QTRY_VERIFY_WITH_TIMEOUT(drawn.count() >= 2 && video->hasOverlay(), 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(drawn.count() >= 2 && video->hasOverlay() == laidOver, 10000);
         }
         QStringList synced;
         double syncedMs = 0;

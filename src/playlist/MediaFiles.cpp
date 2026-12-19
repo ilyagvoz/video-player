@@ -1229,6 +1229,19 @@ bool isHidden(const QFileInfo &entry)
     return check ? check(entry) : entry.isHidden();
 }
 
+/// True for a folder that macOS shows as one thing, an app or an app's
+/// library (iMovie, Final Cut): what is in it isn't the user's to play.
+/// (No other system has such folders.) A Blu-ray disc's or a camcorder
+/// card's folders are the user's films, though macOS counts them as one
+/// thing too (its type public.avchd-collection): BDMV with its index file in
+/// it, and the folder around it if that is called AVCHD or ends in .avchd.
+bool isAppsPackage(const QFileInfo &folder)
+{
+    const QLatin1String disc("BDMV");
+    return folder.isBundle() && folder.fileName().compare(disc, Qt::CaseInsensitive) != 0
+           && !QFileInfo(folder.absoluteFilePath() + QLatin1Char('/') + disc).isDir();
+}
+
 /// One folder to read: its path and how far below the opened folder it is.
 struct Folder
 {
@@ -1498,7 +1511,7 @@ struct Scan
                 return true;
             const QFileInfo dir(folder);
             const QString parent = dir.absolutePath();
-            if (parent == folder || dir.fileName().startsWith(QLatin1Char('.')) || isHidden(dir) || dir.isBundle())
+            if (parent == folder || dir.fileName().startsWith(QLatin1Char('.')) || isHidden(dir) || isAppsPackage(dir))
                 return false;   // the top of the drive, or a folder that no folder scan enters
             folder = parent;
         }
@@ -1964,7 +1977,7 @@ struct Scan
             } else if (entry.isDir() && !isHidden(entry)
                        // An iMovie or Final Cut library is a folder full of
                        // render files, not the user's.
-                       && !entry.isBundle()) {
+                       && !isAppsPackage(entry)) {
                 dirs.emplace_back(name, entry.absoluteFilePath());
             }
         }
