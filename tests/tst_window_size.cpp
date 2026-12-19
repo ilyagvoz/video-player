@@ -67,6 +67,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <utility>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -2827,35 +2828,54 @@ private slots:
         STEP(fitAndCheckNoBars(video));
     }
 
-    // The person resizes the window just as mpv has said the next video's
-    // size, with the window fitted to it already, before its first picture.
-    // The player then still asked mpv whether the picture is a song's
-    // cover, and the automatic Fit, done with the answer, undid the resize.
-    void resizeAsTheVideosSizeComesStays()
+    // The person resizes or maximises the window just as mpv has said the
+    // next video's size, with the window fitted to it already (here by the
+    // video before, of the same size). The player then still asked mpv
+    // whether the picture is a song's cover, and the automatic Fit, done
+    // with the answer, undid it.
+    void changeAsTheVideosSizeComesStays_data()
     {
+        QTest::addColumn<bool>("maximise");
+        QTest::newRow("resized") << false;
+        QTest::newRow("maximised") << true;
+    }
+    void changeAsTheVideosSizeComesStays()
+    {
+        QFETCH(bool, maximise);
         turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
         FitSpy fitted(m_window->sizer());
-        const QSize video(3840, 2160);
+        const QString file = QStringLiteral("color_640x360.mkv");
+        const QSize video(640, 360);
+        STEP(playAlone(file, video));
+        STEP(checkFittedAutomatically(fitted, 1, video));
+        MpvPlayer *player = m_window->player();
+        bool changed = false;
+        bool answered = false;
+        QSize mine;
         // Connected after the sizer: called once it has asked, before the
-        // answer.
-        int fitsBefore = -1;
-        QRect mine;
-        connect(m_window->player(), &MpvPlayer::videoSizeSettled, m_window.get(), [&] {
-            if (fitsBefore >= 0)
+        // answer. Asked again here, so answered after the sizer's.
+        connect(player, &MpvPlayer::videoSizeSettled, m_window.get(), [&] {
+            if (std::exchange(changed, true))
                 return;
-            fitsBefore = fitted.count();
-            mine = QRect(m_window->pos() + QPoint(60, 80), QSize(700, 450).boundedTo(m_window->size()));
-            m_window->setGeometry(mine);
+            if (maximise)
+                m_window->showMaximized();
+            else
+                m_window->resize(m_window->size() * 3 / 4);
+            mine = m_window->size();
+            player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), m_window.get(),
+                                    [&](const QVariant &) { answered = true; });
         });
-        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), video));
-        QVERIFY(fitsBefore >= 0);
-        if (fitsBefore == 0)
-            VP_SKIP("the size read ahead came after mpv's own, so the window wasn't fitted yet: nothing to test");
-        QTest::qWait(500);
-        QCOMPARE(fitted.count(), fitsBefore);
-        QCOMPARE(m_window->size(), mine.size());
+        STEP(playAlone(file, video));
+        QTRY_VERIFY_WITH_TIMEOUT(answered, 10000);
+        QVERIFY(changed);
+        QTest::qWait(300);
+        QCOMPARE(fitted.count(), 1);
+        if (maximise)
+            QTRY_VERIFY(m_window->isMaximized());
+        else
+            QCOMPARE(m_window->size(), mine);
     }
 
     // Restarts: off at a first start, a video keeps the window's size, and

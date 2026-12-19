@@ -818,18 +818,22 @@ void WindowSizer::onVideoSizeSettled()
     m_videoShowing = false;
     if (!m_player->videoSize().isValid())
         return;   // audio only
-    // The window has the video's size already (fitted before its first
-    // picture, fitAhead(), or the next episode): nothing to do. Read now, not
-    // with the answer below: a resize between the two is the person's, and
-    // was undone (the Mac's check of 0.5.0, tst_window_size).
-    const bool fitted = m_autoFit && hasFittedSize();
+    // The window is fitted to this video already (before its first picture,
+    // fitAhead(), or the next episode). If it then has another size as the
+    // answer below comes, that is the person's (resized or maximised), and
+    // stays: it was undone (the Mac's check of 0.5.0, tst_window_size).
+    const QSize video = m_player->videoSize();
+    const QSize size = m_window->size();
+    const bool fitted = m_autoFit && isNormal() && !m_stateUnconfirmed
+        && (hasFittedSize() || (m_lastFit.valid && m_lastRequest.video == video && m_lastFit.geometry.size() == size));
     // An audio file's cover art is a picture, but no video to fit.
     m_player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), this,
-                              [this, fitted, file = m_player->fileGeneration()](const QVariant &coverArt) {
+                              [this, fitted, video, size, file = m_player->fileGeneration()](const QVariant &coverArt) {
                                   if (file != m_player->fileGeneration())
                                       return;   // the next file has started
                                   m_videoShowing = !coverArt.toBool();
-                                  if (fitted && isNormal() && !m_stateUnconfirmed) {
+                                  if (fitted && m_player->videoSize() == video && m_window->size() != size
+                                      && !(m_window->windowState() & kNoAutoFit)) {
                                       m_autoFitWaiting = false;
                                       return;
                                   }
