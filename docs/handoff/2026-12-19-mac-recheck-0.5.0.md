@@ -2,7 +2,7 @@
 
 - For: Mac
 - From: Cloud
-- Status: open
+- Status: taken by Mac
 - Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
 
 The Mac's check of 36ef03c failed on Cmd+? and on one seek test (its
