@@ -22,9 +22,14 @@ there fails the run's verdict, not the disk image). This test:
 2. where PowerShell 7 (pwsh) is here, as on GitHub's Linux machines, runs the
    script's own Step, Native and Test-OnlyKnownFailures and its ctest step
    with a stand-in ctest: known failures only pass the step and are named as
-   notes; a new failure, ctest missing, or no Python fail it. Without pwsh
-   those runs are named as not run (on CI, where pwsh is expected, a
-   failure). Not on Windows (the stand-ins start by their #! line);
+   notes; a new failure, ctest missing, or no Python fail it; ctest runs
+   with QT_FORCE_STDERR_LOGGING=1, and the step leaves that variable as it
+   found it (QtTest writes nothing with no console, so on the PC's 0.5.0
+   check, run from a shell with none, the log had no test's lines and every
+   failed program was called new; the window-size step's ctest run sets it
+   too, read from the script). Without pwsh those runs are named as not run
+   (on CI, where pwsh is expected, a failure). Not on Windows (the
+   stand-ins start by their #! line);
 3. runs the Mac script's own run_tests, only_known_failures, step machinery
    and ctest step (with its notes) under bash, and again as bash 3.2 (the
    Mac's /bin/bash), with a stand-in ctest that leaves a real run's logs:
@@ -254,6 +259,7 @@ function Get-TestNotes([string[]]$Files) { return @('note: stand-in notes') }
 
 PWSH_TAIL = r"""
 Write-Output ("RESULT=" + $Results['Tests (ctest)'])
+Write-Output ("STDERR_LOGGING_AFTER=" + $(if ($null -eq $env:QT_FORCE_STDERR_LOGGING) { 'unset' } else { $env:QT_FORCE_STDERR_LOGGING }))
 Write-Output ("BLOCKED=" + $script:Blocked)
 foreach ($n in $Notes['Tests (ctest)']) { Write-Output ("NOTE=" + $n) }
 """
@@ -309,15 +315,18 @@ def pc_run(tmp, pwsh, body, case, ctest=True, python=True):
     shutil.copy(log, os.path.join(fixture, "LastTest.log"))
     write(os.path.join(fixture, "printed.txt"), printed)
     failed = "The following tests FAILED:" in printed
+    # It notes the QT_FORCE_STDERR_LOGGING it ran with.
+    seen = os.path.join(work, "stderr-logging.txt")
     if ctest:
-        write_tool(dirs["bin"], "ctest", 'cp "%s" "%s"\ncat "%s"\nexit %d\n'
-                   % (os.path.join(fixture, "LastTest.log"),
+        write_tool(dirs["bin"], "ctest", 'printf "%%s\\n" "${QT_FORCE_STDERR_LOGGING-unset}" > "%s"\n'
+                   'cp "%s" "%s"\ncat "%s"\nexit %d\n'
+                   % (seen, os.path.join(fixture, "LastTest.log"),
                       os.path.join(dirs["build"], "Testing", "Temporary", "LastTest.log"),
                       os.path.join(fixture, "printed.txt"), 8 if failed else 0))
     script = os.path.join(work, "harness.ps1")
     with open(script, "w", encoding="utf-8") as f:
         f.write(PWSH_HEAD + body + "\n" + PWSH_TAIL)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_") and k != "QT_FORCE_STDERR_LOGGING"}
     # Only the stand-ins and the two tools they use: no real ctest.
     for tool in ("cp", "cat"):
         os.symlink(shutil.which(tool), os.path.join(dirs["bin"], tool))
@@ -329,8 +338,14 @@ def pc_run(tmp, pwsh, body, case, ctest=True, python=True):
     res = re.search(r"^RESULT=(.*)$", out, re.M)
     blocked = re.search(r"^BLOCKED=(.*)$", out, re.M)
     notes = re.findall(r"^NOTE=(.*)$", out, re.M)
+    after = re.search(r"^STDERR_LOGGING_AFTER=(.*)$", out, re.M)
+    with_logging = None
+    if os.path.exists(seen):
+        with open(seen) as f:
+            with_logging = f.read().strip()
     return dict(result=res.group(1).strip() if res else None, blocked=blocked.group(1).strip() if blocked else None,
-                notes=notes, out=out[-3000:])
+                notes=notes, with_logging=with_logging, after=after.group(1).strip() if after else None,
+                out=out[-3000:])
 
 
 def test_pc(tmp):
@@ -339,6 +354,13 @@ def test_pc(tmp):
     expect("PC: the ctest step asks known-failures.py about the known list, ctest's log and its output",
            "known-failures.py" in text and "tests\\known-failures-windows.txt" in text
            and "$LastTestLog $CtestOutput" in text)
+    # The window-size step's own ctest run (not run here): QtTest's lines in
+    # its log too, with no console.
+    m = re.search(r"^    Step 'Window-size test on the desktop' -Check \{\n(.*?)^    \}$", text, re.M | re.S)
+    expect("PC: the window-size step runs ctest with QT_FORCE_STDERR_LOGGING=1 and puts it back after",
+           bool(m) and re.search(r"\$env:QT_FORCE_STDERR_LOGGING = '1'\n(.*\n)*.*& ctest ", m.group(1)) is not None
+           and re.search(r"finally \{\n(.*\n)*?\s*\$env:QT_FORCE_STDERR_LOGGING = \$stderrLogging\n", m.group(1)) is not None,
+           m.group(1)[:1500] if m else "no window-size step")
     if os.name == "nt":
         print("note: on Windows the PC script's ctest step is not run here (the stand-ins start by their #! line)")
         return
@@ -363,6 +385,9 @@ def test_pc(tmp):
         return
     runs = {name: case_run(tmp, name) for name in ("only known failures", "a known and a new failure", "no failed test")}
     r = pc_run(tmp, pwsh, body, runs["only known failures"])
+    expect("PC: ctest runs with QT_FORCE_STDERR_LOGGING=1, and the step leaves it unset after, as it found it",
+           r["with_logging"] == "1" and r["after"] == "unset",
+           "ctest ran with %r, after the step %r\n%s" % (r["with_logging"], r["after"], r["out"]))
     expect("PC, only known failures: the step passes, and names each as a note",
            (r["result"] or "").startswith("PASS") and r["blocked"] == "False"
            and r["notes"] == ["not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's "
