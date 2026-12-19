@@ -215,6 +215,13 @@ jobs:
       # byte (inputs.json next to them, which the script writes from what it
       # really opened: generate_clips.py --check-inputs, in the next step);
       # if not, they are made anew. A run started with "cold" takes none.
+      # inputs.json also holds the version line of the FFmpeg that made
+      # them, which the key doesn't name (the package list names FFmpeg, not
+      # its version, and a lost snapshot can bring another one onto the same
+      # image): so the check runs on clips found by the exact key too, and
+      # clips made by another FFmpeg are made anew. Clips made anew in place
+      # of an exact match aren't saved, as that key is taken; such a run
+      # costs what a run that makes its clips costs, until the key changes.
       # Like every cache here, it is written only by this workflow's own
       # runs, and a pull request's runs can't write main's.
       - name: Restore the clips
@@ -247,12 +254,14 @@ jobs:
           CLIPS_EARLIER: ${{ steps.clips.outputs.cache-matched-key }}
         run: |
           gen=""
-          if [ "$CLIPS_CACHED" = true ]; then
-            echo "Clips: as made by an earlier run with the same inputs (the step above)" > generate.log
-            echo "clips=cached" >> "$GITHUB_OUTPUT"
-          elif [ -n "$CLIPS_EARLIER" ] && python3 tests/formats/generate_clips.py clips --check-inputs > generate.log 2>&1; then
-            echo "Clips: as made by an earlier run with the same scripts ($CLIPS_EARLIER), from files that are all the same now" >> generate.log
-            echo "clips=checked" >> "$GITHUB_OUTPUT"
+          if [ -n "$CLIPS_EARLIER" ] && python3 tests/formats/generate_clips.py clips --check-inputs > generate.log 2>&1; then
+            if [ "$CLIPS_CACHED" = true ]; then
+              echo "Clips: as made by an earlier run with the same inputs (the step above), by the same FFmpeg" >> generate.log
+              echo "clips=cached" >> "$GITHUB_OUTPUT"
+            else
+              echo "Clips: as made by an earlier run with the same scripts ($CLIPS_EARLIER), from files that are all the same now, by the same FFmpeg" >> generate.log
+              echo "clips=checked" >> "$GITHUB_OUTPUT"
+            fi
           else
             if [ -n "$CLIPS_EARLIER" ]; then
               echo "== earlier clips not taken"; cat generate.log
@@ -427,7 +436,7 @@ jobs:
       # files come last, as the snapshot saved early makes them rarely
       # needed.
       - name: Save the clips
-        if: always() && steps.make.outcome == 'success' && steps.make.outputs.clips == 'made' && !inputs.cold
+        if: always() && steps.make.outcome == 'success' && steps.make.outputs.clips == 'made' && steps.clips.outputs.cache-hit != 'true' && !inputs.cold
         uses: actions/cache/save@v4
         with:
           path: clips

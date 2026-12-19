@@ -57,12 +57,13 @@ stuck: it is killed, named on stderr, and tried once more. A clip still not
 made is skipped as above, with that reason. After --max-stuck (default 3)
 stuck calls the script makes no more clips and fails.
 
-    python3 tests/formats/generate_clips.py OUT_DIR --check-inputs
+    python3 tests/formats/generate_clips.py OUT_DIR --check-inputs [--ffmpeg PATH]
 
 makes no clips: it exits 0 only if the clips in OUT_DIR were made from
-files of the repository that are all the same now, byte for byte
-(OUT_DIR/inputs.json, written with the manifest: see InputWatch). The
-format check takes an earlier run's clips only then.
+files of the repository that are all the same now, byte for byte, and by
+an FFmpeg that gives the same version line as this one (OUT_DIR/inputs.json,
+written with the manifest: see InputWatch). The format check takes an
+earlier run's clips only then.
 
     python3 tests/formats/generate_clips.py --check-encoders [--ffmpeg PATH]
 
@@ -99,6 +100,13 @@ from concurrent.futures import ThreadPoolExecutor
 # but only if every file of the repository that making those clips read is
 # still the same, byte for byte: inputs.json, next to the clips, lists each
 # one with its SHA-256, and --check-inputs compares them with the checkout.
+# It also holds the first line of `ffmpeg -version` of the FFmpeg that made
+# them (on Ubuntu that names the package's own version, "8.0-1ubuntu1"), and
+# the check fails if the FFmpeg it is given now says otherwise: the package
+# list names FFmpeg but not its version, and the same runner image can get a
+# newer or older one if its installed packages' snapshot is lost. (sox and
+# mpcenc, which make a few offered clips, are still named only by the image
+# and the package list.)
 #
 # The list is not kept by hand. Run as a script, this one watches every
 # file Python opens to read (Python's audit hooks: the "open" event, which
@@ -217,12 +225,25 @@ def folder_names(path):
     return sorted(os.listdir(path))
 
 
-def write_inputs(out_dir):
-    """inputs.json in out_dir: each file of the repository read while making
-    the clips (path from the repository's top: SHA-256), and each folder
-    listed (path: its names). Nothing is written without the watch, or if it
-    broke (this module imported rather than run, an error in the watch):
-    --check-inputs then fails, as it must."""
+def ffmpeg_version(ffmpeg):
+    """The first line of `ffmpeg -version` ("ffmpeg version 8.0-1ubuntu1
+    Copyright ..."), or None if it doesn't run or says nothing."""
+    try:
+        p = subprocess.run([ffmpeg, "-hide_banner", "-version"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = p.stdout.splitlines()
+    return lines[0].strip() if p.returncode == 0 and lines and lines[0].strip() else None
+
+
+def write_inputs(out_dir, ffmpeg):
+    """inputs.json in out_dir: the version line of the FFmpeg that made the
+    clips (`ffmpeg`, as ffmpeg_version gave it), each file of the repository
+    read while making them (path from the repository's top: SHA-256), and
+    each folder listed (path: its names). Nothing is written without the
+    watch, or if it broke (this module imported rather than run, an error in
+    the watch): --check-inputs then fails, as it must."""
     WATCH.on = False
     if not WATCH.installed or WATCH.broken:
         print("note: no inputs.json: what the clips were made from was not watched in full")
@@ -232,15 +253,17 @@ def write_inputs(out_dir):
         files = {p for p in WATCH.files | {os.path.realpath(__file__)} if not p.startswith(own)}
         folders = {p for p in WATCH.folders if not (p + os.sep).startswith(own)}
     rel = lambda p: os.path.relpath(p, REPO).replace(os.sep, "/")   # noqa: E731
-    record = {"files": {rel(p): file_sha256(p) if os.path.isfile(p) else None for p in sorted(files)},
+    record = {"ffmpeg": ffmpeg,
+              "files": {rel(p): file_sha256(p) if os.path.isfile(p) else None for p in sorted(files)},
               "folders": {rel(p): folder_names(p) if os.path.isdir(p) else None for p in sorted(folders)}}
     with open(os.path.join(out_dir, INPUTS_FILE), "w", encoding="utf-8") as f:
         json.dump(record, f, indent=1)
 
 
-def check_inputs(out_dir):
-    """0 if out_dir/inputs.json lists what the clips were made from and every
-    file and folder in it is as it was then (else 1, saying what differs)."""
+def check_inputs(out_dir, ffmpeg):
+    """0 if out_dir/inputs.json lists what the clips were made from, every
+    file and folder in it is as it was then, and `ffmpeg` gives the version
+    line of the FFmpeg that made them (else 1, saying what differs)."""
     try:
         with open(os.path.join(out_dir, INPUTS_FILE), encoding="utf-8") as f:
             record = json.load(f)
@@ -249,6 +272,9 @@ def check_inputs(out_dir):
         print(f"clips in {out_dir}: no list of what they were made from ({type(e).__name__}: {e})")
         return 1
     differ = []
+    made_by, now_by = record.get("ffmpeg"), ffmpeg_version(ffmpeg)
+    if not made_by or now_by != made_by:
+        differ.append(f"FFmpeg: made by {made_by or '(not recorded)'!r}, now {now_by or '(does not run)'!r}")
     for name, sha in files.items():
         p = os.path.join(REPO, *name.split("/"))
         now = file_sha256(p) if os.path.isfile(p) else None
@@ -263,7 +289,7 @@ def check_inputs(out_dir):
               f"repository; {len(differ)} differ now: " + ("; ".join(differ[:10]) or "(no files listed)"))
         return 1
     print(f"clips in {out_dir}: the {len(files)} files and {len(folders)} folders of the repository "
-          "they were made from are the same now")
+          f"they were made from are the same now, and so is FFmpeg ({now_by})")
     return 0
 
 
@@ -2256,7 +2282,7 @@ def main():
     if args.check_inputs:
         if not args.out_dir:
             ap.error("--check-inputs needs OUT_DIR")
-        return check_inputs(args.out_dir)
+        return check_inputs(args.out_dir, args.ffmpeg)
     offered = []
     if args.offered or args.check_offered:
         mod = offered_module()
@@ -2277,8 +2303,9 @@ def main():
     log_path = os.path.join(args.out_dir, "generate.log")
     with open(log_path, "w", encoding="utf-8") as log:
         run = Runner(log, args.call_limit, args.max_stuck)
-        ver = run([args.ffmpeg, "-hide_banner", "-version"], "ffmpeg -version").stdout.splitlines()
-        print(ver[0] if ver else "ffmpeg: version unknown")
+        version = ffmpeg_version(args.ffmpeg)
+        log.write(f"$ {args.ffmpeg} -hide_banner -version\n{version}\n")
+        print(version or "ffmpeg: version unknown")
         made = [None] * len(todo)
 
         def one(i):
@@ -2306,7 +2333,7 @@ def main():
 
     with open(os.path.join(args.out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump({"clips": clips, "controls": controls, "skipped": skipped}, f, indent=2)
-    write_inputs(args.out_dir)
+    write_inputs(args.out_dir, version)
     nv = sum(1 for c in clips if c["kind"] == "video")
     print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), "
           f"{len(controls)} controls, {len(skipped)} skipped")
