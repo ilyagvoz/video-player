@@ -7,6 +7,7 @@
 #include "player/ContainerCrop.h"
 #include "player/VrView.h"
 
+#include <QBuffer>
 #include <QTest>
 
 #include <cmath>
@@ -70,9 +71,55 @@ QByteArray vexu(const char *kind, const char *how, quint32 hfov = 0)
     return box("vexu", body);
 }
 
+/// Apple's "vexu" with no projection: rectilinear, as iPhone spatial
+/// video has it (both eyes).
+QByteArray vexuWithoutProjection()
+{
+    return box("vexu", box("eyes", fullBox("stri", QByteArray(1, '\3'))));
+}
+
 QByteArray avcC()
 {
     return box("avcC", QByteArray(8, '\1'));
+}
+
+/// An MP4 with one video track of `w`x`h`, its sample entry holding
+/// `entryBoxes` and its track box `trackBoxes` too.
+QByteArray mp4(int w, int h, const QByteArray &entryBoxes, const QByteArray &trackBoxes = {})
+{
+    QByteArray fields(78, '\0');
+    fields[7] = 1;   // data reference index
+    fields[24] = char(w >> 8);
+    fields[25] = char(w);
+    fields[26] = char(h >> 8);
+    fields[27] = char(h);
+    const QByteArray stsd = box("stsd", be32(0) + be32(1) + box("avc1", fields + entryBoxes));
+    const QByteArray hdlr = box("hdlr", be32(0) + be32(0) + QByteArray("vide", 4) + QByteArray(12, '\0'));
+    const QByteArray mdia = box("mdia", hdlr + box("minf", box("stbl", stsd)));
+    const QByteArray trak = box("trak", box("tkhd", QByteArray(84, '\0')) + mdia + trackBoxes);
+    return box("ftyp", QByteArray("isom\0\0\0\0isom", 12)) + box("moov", box("mvhd", QByteArray(100, '\0')) + trak);
+}
+
+containercrop::Header mp4Header(QByteArray bytes)
+{
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::ReadOnly);
+    return containercrop::readMp4Header(buffer);
+}
+
+/// Google's first form of spherical video: its XML, equirectangular,
+/// with `extra` elements.
+QByteArray sphericalXml(const QString &extra = QString())
+{
+    return QStringLiteral("<?xml version=\"1.0\"?><rdf:SphericalVideo "
+                          "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" "
+                          "xmlns:GSpherical=\"http://ns.google.com/videos/1.0/spherical/\">"
+                          "<GSpherical:Spherical>true</GSpherical:Spherical>"
+                          "<GSpherical:Stitched>true</GSpherical:Stitched>"
+                          "<GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType>%1"
+                          "</rdf:SphericalVideo>")
+        .arg(extra)
+        .toUtf8();
 }
 
 const Layout kVr180Sbs{Projection::HalfEquirect, Stereo::SideBySide, 0};
@@ -200,6 +247,8 @@ private slots:
         QTest::newRow("Apple immersive lens: marked, not shown flat") << avcC() + vexu("prim", "side") << true
                                                                       << false << Layout{};
         QTest::newRow("Apple spatial video: flat") << avcC() + vexu("rect", "") << false << true << Layout{};
+        QTest::newRow("Apple, no projection: flat") << avcC() + vexuWithoutProjection() << false << true
+                                                    << Layout{};
         QTest::newRow("cut short") << avcC() + sv3d(equi(0, 0, 0, 0)).left(30) << false << false << Layout{};
     }
 
@@ -218,17 +267,7 @@ private slots:
     // Google's first form: XML in a "uuid" box of the track.
     void fromSphericalXml()
     {
-        const auto xml = [](const QString &extra) {
-            return QStringLiteral("<?xml version=\"1.0\"?><rdf:SphericalVideo "
-                                  "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" "
-                                  "xmlns:GSpherical=\"http://ns.google.com/videos/1.0/spherical/\">"
-                                  "<GSpherical:Spherical>true</GSpherical:Spherical>"
-                                  "<GSpherical:Stitched>true</GSpherical:Stitched>"
-                                  "<GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType>%1"
-                                  "</rdf:SphericalVideo>")
-                .arg(extra)
-                .toUtf8();
-        };
+        const auto xml = [](const QString &extra) { return sphericalXml(extra); };
         Metadata meta = vrview::fromSphericalXml(xml(QString()));
         QVERIFY(meta.marked);
         QVERIFY(meta.layout == k360Mono);
@@ -283,6 +322,26 @@ private slots:
         meta.flat = true;
         QVERIFY(!vrview::decide(meta, named, QSize(4096, 2048)).isVr());
         QVERIFY(vrview::decide(Metadata(), named, QSize(4096, 2048)) == k360Mono);
+    }
+
+    // An MP4 whose sample entry says the picture is flat stays flat,
+    // whatever its name and shape say, with or without Google's first form
+    // (XML in the track) to look for; that XML still makes one VR.
+    void flatInAnMp4()
+    {
+        const QString named = QStringLiteral("/v/trip_180_LR.mp4");
+        const QSize frame(5760, 2880);
+        const containercrop::Header plain = mp4Header(mp4(frame.width(), frame.height(), avcC()));
+        QCOMPARE(plain.frame, frame);
+        QVERIFY(vrview::decide(plain.vr, named, frame) == kVr180Sbs);   // by its name
+        for (const QByteArray &apple : {vexu("rect", ""), vexuWithoutProjection()}) {
+            const containercrop::Header header = mp4Header(mp4(frame.width(), frame.height(), avcC() + apple));
+            QVERIFY2(header.vr.flat && !header.vr.marked, qPrintable(header.vr.what));
+            QVERIFY(!vrview::decide(header.vr, named, frame).isVr());
+        }
+        const QByteArray google = box("uuid", vrview::sphericalUuid() + sphericalXml());
+        const containercrop::Header xml = mp4Header(mp4(frame.width(), frame.height(), avcC(), google));
+        QVERIFY2(xml.vr.marked && xml.vr.layout == k360Mono, qPrintable(xml.vr.what));
     }
 
     // The sample clips, read as the player reads them as they open: by

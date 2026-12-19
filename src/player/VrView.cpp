@@ -301,17 +301,19 @@ Metadata fromSampleEntryBoxes(const QByteArray &boxes)
     // Apple's (visionOS): "vexu" holds the projection ("proj", "prji": its
     // kind) and how the views are packed ("pack", "pkin"); "hfov" the
     // field of view, in thousandths of a degree. A rectilinear projection
-    // (iPhone spatial video, or none stated) is a flat film, its second
-    // view in a layer of its own that FFmpeg leaves aside.
+    // ("rect", or no "proj" at all: Apple's default) is a flat film, as
+    // iPhone spatial video is, its second view in a layer of its own that
+    // FFmpeg leaves aside.
     if (const std::optional<Box> vexu = child(boxes, "vexu")) {
         QByteArray kind;
-        if (const std::optional<Box> proj = child(vexu->body, "proj")) {
+        const std::optional<Box> proj = child(vexu->body, "proj");
+        if (proj) {
             if (const std::optional<Box> prji = child(proj->body, "prji"); prji && prji->body.size() >= 8)
                 kind = prji->body.mid(4, 4);
         }
-        if (kind == "rect") {
+        if (kind == "rect" || !proj) {
             meta.flat = true;
-            meta.what = QStringLiteral("vexu rect");
+            meta.what = proj ? QStringLiteral("vexu rect") : QStringLiteral("vexu, no proj (rectilinear)");
         }
         if (kind != "equi" && kind != "hequ" && kind != "fish" && kind != "prim")
             return meta;

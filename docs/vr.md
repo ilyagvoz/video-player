@@ -38,8 +38,9 @@ The player looks, in order, at:
    VR180 side by side squeezed into 3840 x 2160), within 6 % without one,
    which then decides the eyes' layout from the shape.
 3. **A container that says the picture is flat** (Matroska's rectangular
-   projection, Apple's `rect`, as on iPhone spatial video) wins over the
-   name.
+   projection; Apple's `vexu` with a `rect` projection or none, which
+   Apple's specification makes rectilinear, as on iPhone spatial video)
+   wins over the name.
 
 A file that is none of these plays as stored. V shows it flat anyway, by
 its name's tags if it has some, else by its shape: 2:1 as VR180 side by

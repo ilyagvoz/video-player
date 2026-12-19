@@ -502,8 +502,14 @@ Crop mp4(Reader &file, Header *header = nullptr)
         if (entrySize < 8 || entrySize > quint64(stsd.size() - 8))
             return {};
         const Crop crop = cropOfSampleEntry(stsd.mid(8, int(entrySize)), header);   // the first video track's
-        if (header && !header->vr.marked)
-            header->vr = sphericalXmlOf(file, *trak, budget);
+        // Google's first form, where the sample entry says nothing of a
+        // sphere; one that says the picture is flat (Apple's) is kept unless
+        // the XML says it is VR.
+        if (header && !header->vr.marked) {
+            const vrview::Metadata xml = sphericalXmlOf(file, *trak, budget);
+            if (xml.marked)
+                header->vr = xml;
+        }
         return crop;
     }
     return {};
