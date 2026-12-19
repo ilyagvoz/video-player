@@ -398,12 +398,15 @@ constexpr double kOggFlacOffset = 2.0;
 // packets of one or more 20 ms frames: 1 s as FFmpeg writes them, about 1
 // to 2 s as speexenc writes ordinary speech, 5.1 s at its lowest bitrates
 // and with VBR over quiet stretches, 10.2 s with two frames to a packet
-// there. Skips landed up to a page early (9.8 s), and where the page held
-// more than a few seconds the clock landed early too; 2 s and 6 s fell
-// short (tst_player oggSpeexSkipLandsWhereTheClockSays). Not beside a
-// moving picture (useOggPageOffset()). Decoding 11 s more of Speex added
-// about 20 ms to an exact seek.
-constexpr double kOggSpeexOffset = 11.0;
+// there, and 14.5 to 15.2 s with three or more, the longest it writes (its
+// pages end at about 4 KB; only digital silence with VAD and DTX makes
+// longer ones, and an early start there is silent). Skips landed up to a
+// page early (9.8 s), and where the page held more than a few seconds the
+// clock landed early too; 2 s and 6 s fell short, and 11 s with 15 s
+// pages (tst_player oggSpeexSkipLandsWhereTheClockSays). Not beside a
+// moving picture (useOggPageOffset()). Decoding 16 s more of Speex added
+// 20 to 40 ms to an exact seek.
+constexpr double kOggSpeexOffset = 16.0;
 
 // kKeyframeLookWaitMs, or a test's (mpvtesthooks::setKeyframeLookWaitLimit()).
 int keyframeLookWaitMs()
