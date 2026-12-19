@@ -6,6 +6,7 @@
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
+#include "player/SoundChoice.h"
 #include "player/WindowsPaths.h"
 
 #include <QDir>
@@ -972,6 +973,88 @@ private slots:
         QCOMPARE(hwdecmemory::record(s, Outcome::HardwareFailed, QStringLiteral("a/b"),
                                      hwdecmemory::fileId(QStringLiteral("/y.mkv")), QStringLiteral("0.1.0"), now),
                  hwdecmemory::Result::Nothing);
+    }
+
+    // A sound track mpv has no decoder for gives way to one it has
+    // (src/player/SoundChoice.h), chosen in mpv's own order; every other
+    // file is left as mpv chooses.
+    void soundChoicePassesOverTracksWithNoDecoder()
+    {
+        using soundchoice::playableInstead;
+        const QSet<QString> decoders{QStringLiteral("aac"), QStringLiteral("opus"), QStringLiteral("h264")};
+        const auto sound = [](int id, const QString &codec, bool isDefault = false) {
+            QVariantMap t{{QStringLiteral("type"), QStringLiteral("audio")}, {QStringLiteral("id"), id},
+                          {QStringLiteral("default"), isDefault}};
+            if (!codec.isNull())
+                t.insert(QStringLiteral("codec"), codec);
+            return t;
+        };
+        const QVariantMap video{{QStringLiteral("type"), QStringLiteral("video")}, {QStringLiteral("id"), 1},
+                                {QStringLiteral("codec"), QStringLiteral("h264")}};
+
+        // An iPhone's: APAC first and default (a codec FFmpeg 8.0 can't
+        // name, or that newer FFmpeg names and can't decode), stereo after.
+        QCOMPARE(playableInstead({video, sound(1, QString(), true), sound(2, QStringLiteral("aac"))}, decoders), 2);
+        QCOMPARE(playableInstead({video, sound(1, QStringLiteral(""), true), sound(2, QStringLiteral("aac"))}, decoders), 2);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac"), true), sound(2, QStringLiteral("aac"))}, decoders), 2);
+        // Neither default: the lowest id would be chosen, so the next.
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac")), sound(2, QStringLiteral("aac"))}, decoders), 2);
+        // Among those that can be decoded, mpv's choice: the default one,
+        // then one not marked dependent, then the lowest id.
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac"), true), sound(2, QStringLiteral("aac")),
+                                  sound(3, QStringLiteral("opus"), true)}, decoders), 3);
+        QVariantMap dependent = sound(2, QStringLiteral("aac"));
+        dependent.insert(QStringLiteral("dependent"), true);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac")), dependent, sound(3, QStringLiteral("opus"))},
+                                 decoders), 3);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac")), sound(3, QStringLiteral("opus")),
+                                  sound(2, QStringLiteral("aac"))}, decoders), 2);
+        // A song from a file of its own comes first, as in mpv.
+        QVariantMap external = sound(3, QStringLiteral("apple_apac"));
+        external.insert(QStringLiteral("external"), true);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("aac"), true), external, sound(2, QStringLiteral("opus"))},
+                                 decoders), 1);
+
+        // Left to mpv: the track it would choose can be decoded (Apple's
+        // own layout, stereo enabled first), or none can, or there is no
+        // sound, or the decoders aren't known, or tracks belong to programs.
+        QCOMPARE(playableInstead({video, sound(1, QStringLiteral("aac"), true), sound(2, QStringLiteral("apple_apac"))},
+                                 decoders), 0);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac")), sound(2, QStringLiteral("aac"), true)}, decoders), 0);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac"), true), sound(2, QString())}, decoders), 0);
+        QCOMPARE(playableInstead({video}, decoders), 0);
+        QCOMPARE(playableInstead({}, decoders), 0);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac"), true), sound(2, QStringLiteral("aac"))}, {}), 0);
+        QVariantMap inProgram = sound(2, QStringLiteral("aac"));
+        inProgram.insert(QStringLiteral("program-id"), 1);
+        QCOMPARE(playableInstead({sound(1, QStringLiteral("apple_apac"), true), inProgram}, decoders), 0);
+
+        // mpv's decoder list, as it gives it.
+        const QVariantList list{QVariantMap{{QStringLiteral("codec"), QStringLiteral("aac")},
+                                            {QStringLiteral("driver"), QStringLiteral("aac_fixed")}},
+                                QVariantMap{{QStringLiteral("codec"), QStringLiteral("aac")},
+                                            {QStringLiteral("driver"), QStringLiteral("aac")}},
+                                QVariantMap{{QStringLiteral("codec"), QStringLiteral("opus")}}};
+        QCOMPARE(soundchoice::decoderCodecs(list), (QSet<QString>{QStringLiteral("aac"), QStringLiteral("opus")}));
+
+        // Once mpv has chosen: no sound played, and none could be decoded.
+        const auto selected = [](QVariantMap t) {
+            t.insert(QStringLiteral("selected"), true);
+            return t;
+        };
+        using soundchoice::noSoundDecodable;
+        QVERIFY(noSoundDecodable({video, sound(1, QString(), true)}, decoders));
+        QVERIFY(noSoundDecodable({video, sound(1, QStringLiteral("apple_apac")), sound(2, QString())}, decoders));
+        QVERIFY(!noSoundDecodable({video, selected(sound(1, QStringLiteral("aac")))}, decoders));
+        // Its sound could be decoded but didn't play (the device failed).
+        QVERIFY(!noSoundDecodable({video, sound(1, QStringLiteral("aac"))}, decoders));
+        QVERIFY(!noSoundDecodable({video, sound(1, QStringLiteral("apple_apac")), sound(2, QStringLiteral("aac"))},
+                                  decoders));
+        QVERIFY(!noSoundDecodable({video}, decoders));
+        QVERIFY(!noSoundDecodable({video, sound(1, QString())}, {}));
+        QVERIFY(soundchoice::soundUnplayed({video, sound(1, QStringLiteral("aac"))}));
+        QVERIFY(!soundchoice::soundUnplayed({video, selected(sound(1, QStringLiteral("aac")))}));
+        QVERIFY(!soundchoice::soundUnplayed({video}));
     }
 
     // The options reach libmpv (Render mode needs no window until a file

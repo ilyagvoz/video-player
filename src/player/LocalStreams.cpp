@@ -10,6 +10,7 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
+#include "player/SoundChoice.h"
 #include "player/StartupTrace.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
@@ -988,12 +989,13 @@ void OnLoad::abandonAllBut(const QString &path)
 namespace {
 
 // mpv's track list, as maps of what each track's entry says: its type, id,
-// channels, and whether mpv marks it dependent.
-QVariantList trackList(mpv_handle *client)
+// codec, channels, and whether mpv marks it dependent. Or another list of
+// mpv's of that shape (its "decoder-list").
+QVariantList trackList(mpv_handle *client, const char *name = "track-list")
 {
     QVariantList tracks;
     mpv_node node{};
-    if (mpv_get_property(client, "track-list", MPV_FORMAT_NODE, &node) < 0)
+    if (mpv_get_property(client, name, MPV_FORMAT_NODE, &node) < 0)
         return tracks;
     if (node.format == MPV_FORMAT_NODE_ARRAY) {
         for (int i = 0; i < node.u.list->num; ++i) {
@@ -1020,7 +1022,7 @@ QVariantList trackList(mpv_handle *client)
 
 } // namespace
 
-void OnLoad::joinSplitSound()
+bool OnLoad::joinSplitSound()
 {
     // A local file (as the player handed it to mpv; mpv may read it through
     // one of the streams) whose sound mpv shows split among tracks it marks
@@ -1028,14 +1030,14 @@ void OnLoad::joinSplitSound()
     // with no look at the disk.
     char *name = mpv_get_property_string(m_client, "path");
     if (!name)
-        return;
+        return false;
     const QString path = QString::fromUtf8(name);
     mpv_free(name);
     if (path.contains(QLatin1String("://")) || !iamfmix::mayHoldIamf(path))
-        return;
+        return false;
     const QVariantList tracks = trackList(m_client);
     if (!iamfmix::hasSplitSound(tracks))
-        return;
+        return false;
     startuptrace::mark("IAMF layout look starts");
     const Route route = lookOf(path, [](const QString &p, const std::function<bool()> &) {
         Route r;
@@ -1047,8 +1049,32 @@ void OnLoad::joinSplitSound()
     // made only from tracks mpv has, as a graph that names one it lacks
     // would stop the file playing.
     const QString graph = iamfmix::graphFor(route.iamf, tracks);
-    if (!graph.isEmpty())
-        mpv_set_property_string(m_client, "file-local-options/lavfi-complex", graph.toUtf8().constData());
+    if (graph.isEmpty())
+        return false;
+    mpv_set_property_string(m_client, "file-local-options/lavfi-complex", graph.toUtf8().constData());
+    return true;
+}
+
+void OnLoad::chooseDecodableSound()
+{
+    // Only where mpv is to choose the sound itself, no track asked for.
+    // (Called where joinSplitSound() joined nothing: no graph chooses.)
+    char *aid = mpv_get_property_string(m_client, "aid");
+    const bool chooses = aid && std::strcmp(aid, "auto") == 0;
+    mpv_free(aid);
+    if (!chooses)
+        return;
+    // The engine's decoders don't change while it runs: read once.
+    if (!m_decodersRead) {
+        m_decoders = soundchoice::decoderCodecs(trackList(m_client, "decoder-list"));
+        m_decodersRead = true;
+    }
+    const qint64 id = soundchoice::playableInstead(trackList(m_client), m_decoders);
+    if (id <= 0)
+        return;
+    qInfo("mpv: no decoder for the sound track it would choose: sound track %lld plays instead", qlonglong(id));
+    // For this file only: mpv sets it back to "auto" when the file ends.
+    mpv_set_property_string(m_client, "file-local-options/aid", QByteArray::number(id).constData());
 }
 
 void OnLoad::run()
@@ -1172,8 +1198,8 @@ void OnLoad::run()
         }
         if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnPreloadedHook) {
             const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
-            if (!stopping())
-                joinSplitSound();
+            if (!stopping() && !joinSplitSound())
+                chooseDecodableSound();
             mpv_hook_continue(m_client, id);
         }
         if (stopping())

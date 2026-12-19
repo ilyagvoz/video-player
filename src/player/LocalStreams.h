@@ -4,6 +4,7 @@
 #include "player/IamfMix.h"
 
 #include <QByteArray>
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -541,7 +542,8 @@ bool sameFileName(const QString &a, const QString &b, bool windows);
 /// it chooses its tracks (its "on_preloaded" hook), joins the tracks of
 /// IAMF surround sound that mpv shows split, so that all its channels
 /// play (IamfMix.h): read from the file's descriptors, with the same
-/// wait. Delete it before the mpv core
+/// wait; or, where mpv would choose a sound track it has no decoder for,
+/// has it play one it can decode (SoundChoice.h). Delete it before the mpv core
 /// (mpv_terminate_destroy), after stopping playback: a check that still
 /// waits (a stalled drive) is then left behind, not waited for, and mpv,
 /// stopped, doesn't open the file.
@@ -571,12 +573,18 @@ private:
     // `look`(path) the same way.
     Route lookOf(const QString &path, const std::function<Route(const QString &, const std::function<bool()> &)> &look);
     // At mpv's "on_preloaded": the join of the file's IAMF sub-streams, if
-    // it has them.
-    void joinSplitSound();
+    // it has them; true if they were joined.
+    bool joinSplitSound();
+    // Then, if not: a sound track mpv can decode, where it would choose
+    // one it can't (SoundChoice.h).
+    void chooseDecodableSound();
 
     mpv_handle *m_client = nullptr;
     std::shared_ptr<Shared> m_shared;
     bool m_ok = false;
+    // The codecs of mpv's decoders (chooseDecodableSound()), read once.
+    QSet<QString> m_decoders;
+    bool m_decodersRead = false;
     std::thread m_thread;
 };
 

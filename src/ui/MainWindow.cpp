@@ -504,6 +504,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::audioDeviceFailed, this, [this] {
         m_controls->showMessage(tr("No sound: the audio device could not be opened"));
     });
+    connect(m_player, &MpvPlayer::soundUndecodable, this, [this](const QString &path) {
+        const QString name = QFileInfo(path).fileName();
+        const QString shown = name.isEmpty() ? path : name;
+        m_controls->showMessage(tr("No sound: this player can't decode the sound of %1").arg(shown),
+                                ControlBar::kMessageMs, shown);
+    });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
     connect(m_player, &MpvPlayer::positionChanged, this, &MainWindow::onPlayedSince);

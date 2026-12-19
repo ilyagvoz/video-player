@@ -2169,6 +2169,123 @@ private slots:
         QVERIFY(!player.videoSize().isValid());
     }
 
+    // Newer iPhones' spatial sound (src/player/SoundChoice.h): Apple's APAC
+    // track first and marked default, which no FFmpeg decodes, then the same
+    // sound in stereo AAC (tests/data/make_spatial_sound.py). The stereo
+    // track plays, beside a picture and alone (a Voice Memos recording,
+    // which otherwise did not play at all), and nothing says the sound
+    // can't be decoded. mpv by itself chose the APAC track: 0.41 and older
+    // then had no sound (0.42 tries the next track once a decoder fails).
+    void soundTrackWithNoDecoderGivesWayToOneWithOne_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("picture");
+        QTest::newRow("video") << QStringLiteral("sound_spatial_first.mov") << true;
+        QTest::newRow("sound alone") << QStringLiteral("sound_spatial_first.m4a") << false;
+    }
+
+    void soundTrackWithNoDecoderGivesWayToOneWithOne()
+    {
+        QFETCH(QString, name);
+        QFETCH(bool, picture);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
+        const QString path = media(name.toUtf8().constData());
+        player.load(path);
+        QVERIFY2(loaded.wait(kTimeoutMs), qPrintable(QStringLiteral("%1 didn't load: %2").arg(name,
+                 failed.isEmpty() ? QString() : failed.first().at(1).toString())));
+        const QVariantMap sound = player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        QCOMPARE(sound.value(QStringLiteral("codec")).toString(), QStringLiteral("aac"));
+        QCOMPARE(sound.value(QStringLiteral("audio-channels")).toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
+                                     QStringLiteral("channel-count")).toInt() == 2, kTimeoutMs);
+        if (picture)
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(failed.isEmpty());
+        QVERIFY(undecodable.isEmpty());
+    }
+
+    // The track chosen in place of the APAC one is this file's choice only
+    // (file-local-options/aid): the next file, with a single sound track,
+    // has its sound, and a file with two decodable tracks after it plays
+    // its default first track, as mpv chooses, not the track number chosen
+    // for the APAC file.
+    void soundTrackChosenInsteadLastsForItsFileOnly()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        const auto sound = [&player] {
+            return player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        };
+        const auto channels = [&player] {
+            return player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
+                QStringLiteral("channel-count")).toInt();
+        };
+        const auto play = [&](const char *name) {
+            loaded.clear();
+            ended.clear();
+            player.load(media(name));
+            return loaded.wait(kTimeoutMs);
+        };
+
+        QVERIFY(play("sound_spatial_first.mov"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+
+        // One mono AAC track, id 1.
+        QVERIFY(play("clip_160x90.mp4"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
+        QCOMPARE(sound().value(QStringLiteral("codec")).toString(), QStringLiteral("aac"));
+        QTRY_COMPARE_WITH_TIMEOUT(channels(), 1, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+        // Track 1 (4 channels, default) and track 2 (stereo), both AAC.
+        QVERIFY(play("sound_two_tracks.mov"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(channels(), 4, kTimeoutMs);
+        QVERIFY(failed.isEmpty());
+    }
+
+    // The same picture with the APAC track alone: no sound can be had, so
+    // the picture plays to its end with none, and the player says that its
+    // sound can't be decoded (the window shows it), not that it played.
+    void videoWhoseSoundHasNoDecoderPlaysAndSaysSo()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
+        const QString path = media("sound_spatial_only.mov");
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(undecodable.count(), 1, kTimeoutMs);
+        QCOMPARE(undecodable.first().first().toString(), path);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(failed.isEmpty());
+
+        // A file whose sound plays says nothing of the kind.
+        undecodable.clear();
+        ended.clear();
+        player.load(media("clip_160x90.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QVERIFY(undecodable.isEmpty());
+    }
+
     // A karaoke disc's track as rippers save it ("MP3+G"): its CD+G
     // pictures (.cdg, no sound) and its song beside them, one name. The
     // pictures play with the song as their sound (LocalStreams.h,
