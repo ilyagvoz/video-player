@@ -5196,6 +5196,56 @@ private slots:
                  QStringList({"Trip.m2ts", "3D/Concert.ssif", "3D/Trip.mkv", "3D/More/Trip.ssif"}));
     }
 
+    // macOS counts a disc's or a camcorder card's folder with its index
+    // file in it as one thing, as it does an app: the films in it are listed
+    // all the same, from the card, from any folder on the way, and with a
+    // clip or a CUE sheet picked too. An app's own films stay out on a Mac,
+    // also those of one that holds a BDMV (elsewhere an app is a folder as
+    // any other).
+    void discAndCardFoldersAreReadThoughAMacTakesThemForOneThing()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString root = tmp.path();
+        for (const char *name : {"Card/PRIVATE/AVCHD/BDMV/INDEX.BDM", "Card/PRIVATE/AVCHD/BDMV/MOVIEOBJ.BDM",
+                                 "Card/PRIVATE/AVCHD/BDMV/STREAM/00000.MTS", "Card/PRIVATE/AVCHD/BDMV/STREAM/00001.MTS",
+                                 "Imports/Trip.avchd/BDMV/INDEX.BDM", "Imports/Trip.avchd/BDMV/STREAM/00002.MTS",
+                                 "Imports/disc/bdmv/index.bdmv", "Imports/disc/bdmv/STREAM/00003.m2ts",
+                                 "Imports/Tool.app/Contents/Info.plist", "Imports/Tool.app/Contents/Resources/intro.mp4",
+                                 "Imports/Tool.app/BDMV/INDEX.BDM", "Imports/Tool.app/BDMV/STREAM/00004.MTS"})
+            touch(root, QLatin1String(name));
+        const QStringList card{"Card/PRIVATE/AVCHD/BDMV/STREAM/00000.MTS", "Card/PRIVATE/AVCHD/BDMV/STREAM/00001.MTS"};
+#ifdef Q_OS_MACOS
+        // What this test is about, as this macOS sees it.
+        QVERIFY(QFileInfo(root + "/Card/PRIVATE/AVCHD").isBundle());
+        QVERIFY(QFileInfo(root + "/Card/PRIVATE/AVCHD/BDMV").isBundle());
+        QVERIFY(QFileInfo(root + "/Imports/Trip.avchd").isBundle());
+        QVERIFY(QFileInfo(root + "/Imports/Tool.app").isBundle());
+#endif
+        for (const char *from : {"/Card", "/Card/PRIVATE", "/Card/PRIVATE/AVCHD", "/Card/PRIVATE/AVCHD/BDMV"})
+            QCOMPARE(relative(root, media::expandPaths({root + QLatin1String(from)})), card);
+        QStringList imports{"Imports/disc/bdmv/STREAM/00003.m2ts"};
+#ifndef Q_OS_MACOS
+        imports << "Imports/Tool.app/BDMV/STREAM/00004.MTS" << "Imports/Tool.app/Contents/Resources/intro.mp4";
+#endif
+        imports << "Imports/Trip.avchd/BDMV/STREAM/00002.MTS";
+        QStringList listed = relative(root, media::expandPaths({root + "/Imports"}));
+        listed.sort();
+        imports.sort();
+        QCOMPARE(listed, imports);
+        // A clip picked with its card plays once, where it was picked.
+        QCOMPARE(relative(root, media::expandPaths({root + "/" + card.at(1), root + "/Card"})),
+                 QStringList({card.at(1), card.at(0)}));
+        // A CUE sheet of the card's clips, picked with the card: the card
+        // gives them, once each (Scan::folderGivesFrom()).
+        QFile cue(root + "/clips.cue");
+        QVERIFY(cue.open(QIODevice::WriteOnly));
+        for (const QString &clip : card)
+            cue.write("FILE \"" + clip.toUtf8() + "\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+        cue.close();
+        QCOMPARE(relative(root, media::expandPaths({root + "/clips.cue", root + "/Card"})), card);
+    }
+
     // A camera card: hundreds of raw photos and their edit files beside a
     // couple of clips. Their extensions say what they are: none is read
     // (even one holding a video's first bytes would stay out), and nothing
