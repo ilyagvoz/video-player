@@ -180,6 +180,9 @@ jobs:
       # and left 45 s of room, its second 79 s; the next, on a new runner
       # image, had only the compiler cache and left 89 s), and v8 for the
       # smaller window and eighteen lanes (the step that plays the clips).
+      # The clips alone went to v9 on 19 December 2026: from then on they
+      # carry inputs.json, the list of what they were made from (see the
+      # next step), and older ones have none.
       # Since then a run started by hand with "cold" ticked starts with both
       # empty too, with no change to the names: the keys then name that run
       # alone, no older cache is taken in their place, and neither is saved.
@@ -192,21 +195,35 @@ jobs:
           restore-keys: ${{ inputs.cold && 'no-older-cache-on-a-cold-run' || 'ccache-formats-u2604-release-v8-' }}
 
       # The clips as an earlier run made them. They are made only from what
-      # the key names: the two scripts that make them, the ready-made
-      # samples and test media they copy or cut, the list of file types the
-      # app offers (MediaFiles.cpp: each needs a sample, or making them
-      # fails), and the runner image with its package list (FFmpeg, sox,
-      # mpcenc). The same inputs make the same clips, so a change to any of
-      # them makes them anew; play_clips.py and the app don't count. Making
-      # them took tens of seconds of CPU (about 45 s for 235 clips on 4
-      # cores, Ubuntu 24.04) while the app built beside it on the same cores
-      # (the step below: 18-57 s on 15 December 2026).
+      # the key names: the runner image with its package list (FFmpeg, sox,
+      # mpcenc), the two scripts that make them, and the files those
+      # scripts read (the ready-made samples and test media they copy or
+      # cut, the list of file types the app offers in MediaFiles.cpp: each
+      # needs a sample, or making them fails); play_clips.py and the app
+      # don't count. Making them takes 35 s on 4 cores alone (Ubuntu 26.04
+      # Docker, 579 clips, 19 December 2026) and 40-60 s on GitHub beside
+      # the app's build (the step below), most of a slow run's start.
+      #
+      # The last part of the key is the content of every file the scripts
+      # could read (all of tests/data and tests/formats/samples, and
+      # MediaFiles.cpp), but they read only a few: in half of main's runs
+      # before 19 December 2026 the clips were made anew only because a file
+      # that another test uses was added to tests/data. So when that last
+      # part differs, the clips of an earlier run with the same scripts and
+      # runner image are taken (restore-keys), and used only if every file
+      # of the repository that making them read is still the same, byte for
+      # byte (inputs.json next to them, which the script writes from what it
+      # really opened: generate_clips.py --check-inputs, in the next step);
+      # if not, they are made anew. A run started with "cold" takes none.
+      # Like every cache here, it is written only by this workflow's own
+      # runs, and a pull request's runs can't write main's.
       - name: Restore the clips
         id: clips
         uses: actions/cache/restore@v4
         with:
           path: clips
-          key: format-clips-v8-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py', 'tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
+          key: format-clips-v9-${{ steps.image.outputs.id }}-${{ hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py') }}-${{ hashFiles('tests/formats/samples/**', 'tests/data/**', 'src/playlist/MediaFiles.cpp') }}${{ inputs.cold && format('-cold-{0}', github.run_id) || '' }}
+          restore-keys: ${{ inputs.cold && 'no-older-clips-on-a-cold-run' || format('format-clips-v9-{0}-{1}-', steps.image.outputs.id, hashFiles('tests/formats/generate_clips.py', 'tests/formats/offered_clips.py')) }}
 
       # FFmpeg makes the clips while the app builds (mostly compiler-cache
       # hits), as many at a time as there are cores (about 10 s for all),
@@ -227,11 +244,21 @@ jobs:
         id: make
         env:
           CLIPS_CACHED: ${{ steps.clips.outputs.cache-hit }}
+          CLIPS_EARLIER: ${{ steps.clips.outputs.cache-matched-key }}
         run: |
           gen=""
           if [ "$CLIPS_CACHED" = true ]; then
             echo "Clips: as made by an earlier run with the same inputs (the step above)" > generate.log
+            echo "clips=cached" >> "$GITHUB_OUTPUT"
+          elif [ -n "$CLIPS_EARLIER" ] && python3 tests/formats/generate_clips.py clips --check-inputs > generate.log 2>&1; then
+            echo "Clips: as made by an earlier run with the same scripts ($CLIPS_EARLIER), from files that are all the same now" >> generate.log
+            echo "clips=checked" >> "$GITHUB_OUTPUT"
           else
+            if [ -n "$CLIPS_EARLIER" ]; then
+              echo "== earlier clips not taken"; cat generate.log
+            fi
+            rm -rf clips
+            echo "clips=made" >> "$GITHUB_OUTPUT"
             python3 tests/formats/generate_clips.py clips --offered --jobs "$(nproc)" > generate.log 2>&1 &
             gen=$!
           fi
@@ -356,10 +383,14 @@ jobs:
       # landed. Game and phone sound stored as changes from one sample to
       # the next played wrong to its end after a skip (MediaLength.cpp,
       # soundFromStart()); a skip in it now decodes it again from the start.
-      # A clip lasts about 2 s of real time and 0.16 s of CPU; 16 at a
-      # time, they took 26 s on 4 cores (Ubuntu 26.04 Docker, 18 December
-      # 2026), after the lanes and before the same stop as theirs: a clip
-      # that can't end by then isn't started, and fails.
+      # A clip lasts about 2 s of real time and 0.2 s of CPU, so the step
+      # waits more than it works: 16 at a time, the 209 clips of 19 December
+      # 2026 took 27.8 s on 4 cores (Ubuntu 26.04 Docker) and 26-29 s on
+      # GitHub. 48 at a time they took 12.7 s on 4 cores and 22.8 s held to
+      # 2 (16 at a time: 27.8), every clip passing each time, with the same
+      # CPU in all (41-42 CPU-s); 96 at a time gained nothing more (12.0 s).
+      # After the lanes, and before the same stop as theirs: a clip that
+      # can't end by then isn't started, and fails.
       - name: Skip in every sound clip, and hear the sound after it
         if: always() && steps.make.outcome == 'success'
         env:
@@ -368,7 +399,7 @@ jobs:
           stop_at=$((VP_JOB_START + 280))
           rc=0
           python3 tests/formats/skip_sound.py --app build/bin/VideoPlayer --clips clips --audio-only \
-            --jobs 16 --stop-at "$stop_at" --out results/skip-sound.json --logs results/skip-sound-logs || rc=$?
+            --jobs 48 --stop-at "$stop_at" --out results/skip-sound.json --logs results/skip-sound-logs || rc=$?
           now=$(date +%s)
           echo "The skips ended $((now - VP_JOB_START)) s after the job began: room $((stop_at - now)) s before the stop."
           exit "$rc"
@@ -396,7 +427,7 @@ jobs:
       # files come last, as the snapshot saved early makes them rarely
       # needed.
       - name: Save the clips
-        if: always() && steps.make.outcome == 'success' && steps.clips.outputs.cache-hit != 'true' && !inputs.cold
+        if: always() && steps.make.outcome == 'success' && steps.make.outputs.clips == 'made' && !inputs.cold
         uses: actions/cache/save@v4
         with:
           path: clips

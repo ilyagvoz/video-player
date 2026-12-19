@@ -57,6 +57,13 @@ stuck: it is killed, named on stderr, and tried once more. A clip still not
 made is skipped as above, with that reason. After --max-stuck (default 3)
 stuck calls the script makes no more clips and fails.
 
+    python3 tests/formats/generate_clips.py OUT_DIR --check-inputs
+
+makes no clips: it exits 0 only if the clips in OUT_DIR were made from
+files of the repository that are all the same now, byte for byte
+(OUT_DIR/inputs.json, written with the manifest: see InputWatch). The
+format check takes an earlier run's clips only then.
+
     python3 tests/formats/generate_clips.py --check-encoders [--ffmpeg PATH]
 
 makes no clips: it checks that this FFmpeg has every encoder the clips ask
@@ -67,6 +74,7 @@ encoder).
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import math
@@ -80,6 +88,184 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+# ---- What the clips were made from ------------------------------------------
+# The format check keeps the clips of one run for the next (actions/cache in
+# .github/workflows/formats.yml). Its key names the runner image with its
+# package list (FFmpeg, sox, mpcenc), these two scripts, and the content of
+# tests/data, tests/formats/samples and MediaFiles.cpp. A run whose key
+# differs only in that content (a file another test uses was added or
+# changed) may still take the clips of an earlier run with the same scripts,
+# but only if every file of the repository that making those clips read is
+# still the same, byte for byte: inputs.json, next to the clips, lists each
+# one with its SHA-256, and --check-inputs compares them with the checkout.
+#
+# The list is not kept by hand. Run as a script, this one watches every
+# file Python opens to read (Python's audit hooks: the "open" event, which
+# also covers the modules it loads, such as offered_clips.py and
+# tests/data/make_spatial_sound.py), every folder it lists, and every
+# argument of a program it starts that names a file, from the start of the
+# script to the end of making the clips. Whatever of those lies in the
+# repository, but not in the clips' own folder, is listed (a folder by the
+# names in it). A module's byte code read from __pycache__ counts as its
+# .py file, and the import system's own look through a folder for modules
+# doesn't count as listing it.
+REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+INPUTS_FILE = "inputs.json"
+
+
+class InputWatch:
+    """Every file and folder of the repository this process reads: an
+    audit hook (sys.addaudithook), installed when the script starts."""
+
+    def __init__(self):
+        self.installed = False
+        self.broken = False
+        self.on = True
+        self.files = set()
+        self.folders = set()
+        self.lock = threading.Lock()
+
+    def _in_repo(self, path):
+        try:
+            p = os.path.realpath(os.fsdecode(os.fspath(path)))
+        except (TypeError, ValueError, OSError):
+            return None
+        if not p.startswith(REPO + os.sep):
+            return None
+        parts = p[len(REPO) + 1:].split(os.sep)
+        if parts[0] == ".git":
+            return None
+        if "__pycache__" in parts:
+            # A module's byte code, read in place of its source: the source.
+            if len(parts) < 2 or parts[-2] != "__pycache__" or not parts[-1].endswith(".pyc"):
+                return None
+            p = os.path.join(os.path.dirname(os.path.dirname(p)), parts[-1].split(".")[0] + ".py")
+        return p
+
+    @staticmethod
+    def _by_import():
+        """True when Python's import system lists the folder: it looks
+        through each folder of sys.path (the script's own, tests/formats,
+        first) for a module, and again whenever that folder changed, as when
+        it writes the __pycache__ of offered_clips.py. Which modules are found
+        there is what the files listed say; the folder's names are not an
+        input."""
+        f = sys._getframe(2)
+        while f is not None:
+            if f.f_code.co_filename.startswith("<frozen importlib"):
+                return True
+            f = f.f_back
+        return False
+
+    def __call__(self, event, args):
+        # An error here would fail whatever raised the event (an open, a
+        # program's start): instead the watch counts as broken, and no list
+        # is written, so these clips are never taken by a later run.
+        if not self.on:
+            return
+        try:
+            self._see(event, args)
+        except Exception:  # noqa: BLE001
+            self.broken = True
+
+    def _see(self, event, args):
+        if event == "open":
+            path, mode, flags = args
+            if path is None or isinstance(path, int):
+                return
+            if isinstance(mode, str):
+                if "r" not in mode and "+" not in mode:
+                    return                      # written only
+            elif isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR) == os.O_WRONLY:
+                return
+            p = self._in_repo(path)
+            if p:
+                with self.lock:
+                    self.files.add(p)
+        elif event in ("os.listdir", "os.scandir"):
+            if self._by_import():
+                return
+            p = self._in_repo(args[0] if args and args[0] is not None else ".")
+            if p:
+                with self.lock:
+                    self.folders.add(p)
+        elif event == "subprocess.Popen":
+            for a in args[1] if isinstance(args[1], (list, tuple)) else [args[1]]:
+                if isinstance(a, (str, bytes)) and os.path.exists(a):
+                    p = self._in_repo(a)
+                    if p:
+                        with self.lock:
+                            (self.folders if os.path.isdir(p) else self.files).add(p)
+
+
+WATCH = InputWatch()
+if __name__ == "__main__":
+    sys.addaudithook(WATCH)
+    WATCH.installed = True
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def folder_names(path):
+    return sorted(os.listdir(path))
+
+
+def write_inputs(out_dir):
+    """inputs.json in out_dir: each file of the repository read while making
+    the clips (path from the repository's top: SHA-256), and each folder
+    listed (path: its names). Nothing is written without the watch, or if it
+    broke (this module imported rather than run, an error in the watch):
+    --check-inputs then fails, as it must."""
+    WATCH.on = False
+    if not WATCH.installed or WATCH.broken:
+        print("note: no inputs.json: what the clips were made from was not watched in full")
+        return
+    own = os.path.realpath(out_dir) + os.sep
+    with WATCH.lock:
+        files = {p for p in WATCH.files | {os.path.realpath(__file__)} if not p.startswith(own)}
+        folders = {p for p in WATCH.folders if not (p + os.sep).startswith(own)}
+    rel = lambda p: os.path.relpath(p, REPO).replace(os.sep, "/")   # noqa: E731
+    record = {"files": {rel(p): file_sha256(p) if os.path.isfile(p) else None for p in sorted(files)},
+              "folders": {rel(p): folder_names(p) if os.path.isdir(p) else None for p in sorted(folders)}}
+    with open(os.path.join(out_dir, INPUTS_FILE), "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=1)
+
+
+def check_inputs(out_dir):
+    """0 if out_dir/inputs.json lists what the clips were made from and every
+    file and folder in it is as it was then (else 1, saying what differs)."""
+    try:
+        with open(os.path.join(out_dir, INPUTS_FILE), encoding="utf-8") as f:
+            record = json.load(f)
+        files, folders = record["files"], record["folders"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"clips in {out_dir}: no list of what they were made from ({type(e).__name__}: {e})")
+        return 1
+    differ = []
+    for name, sha in files.items():
+        p = os.path.join(REPO, *name.split("/"))
+        now = file_sha256(p) if os.path.isfile(p) else None
+        if now != sha:
+            differ.append(f"{name}: {'changed' if now and sha else 'gone' if sha else 'new'}")
+    for name, names in folders.items():
+        p = os.path.join(REPO, *name.split("/"))
+        if (folder_names(p) if os.path.isdir(p) else None) != names:
+            differ.append(f"{name}/: its files changed")
+    if not files or differ:
+        print(f"clips in {out_dir}: made from {len(files)} files and {len(folders)} folders of the "
+              f"repository; {len(differ)} differ now: " + ("; ".join(differ[:10]) or "(no files listed)"))
+        return 1
+    print(f"clips in {out_dir}: the {len(files)} files and {len(folders)} folders of the repository "
+          "they were made from are the same now")
+    return 0
+
 
 # Moving, colourful pattern: never black, so a black frame means a fault.
 # (testsrc2 rounds odd sizes down; scale afterwards for an odd-sized clip.)
@@ -2056,6 +2242,9 @@ def main():
     ap.add_argument("--check-offered", action="store_true",
                     help="make no clips: check that every type the app offers has a sample")
     ap.add_argument("--jobs", type=int, default=1, help="clips made at a time (default 1)")
+    ap.add_argument("--check-inputs", action="store_true",
+                    help="make no clips: exit 0 only if the clips in OUT_DIR were made from files of "
+                         "the repository that are all the same now (OUT_DIR/inputs.json)")
     args = ap.parse_args()
     # On Windows, output to a pipe is in the ANSI code page, and one letter
     # outside it (say, of a user name in a path) would stop this script.
@@ -2064,6 +2253,10 @@ def main():
     sys.stdout.reconfigure(errors="replace", line_buffering=True)
     if args.check_encoders:
         return check_encoders(args.ffmpeg)
+    if args.check_inputs:
+        if not args.out_dir:
+            ap.error("--check-inputs needs OUT_DIR")
+        return check_inputs(args.out_dir)
     offered = []
     if args.offered or args.check_offered:
         mod = offered_module()
@@ -2113,6 +2306,7 @@ def main():
 
     with open(os.path.join(args.out_dir, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump({"clips": clips, "controls": controls, "skipped": skipped}, f, indent=2)
+    write_inputs(args.out_dir)
     nv = sum(1 for c in clips if c["kind"] == "video")
     print(f"{len(clips)} clips ({nv} video, {len(clips) - nv} audio-only), "
           f"{len(controls)} controls, {len(skipped)} skipped")

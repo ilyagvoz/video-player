@@ -33,6 +33,7 @@ says so in a "SKIP: " line, which the PC's summary shows as not tested.
 Usage: generate_clips_test.py     (exit 0 when every case holds)
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -154,6 +155,101 @@ def run_tool(work, mode, *extra):
     time.sleep(0.3)   # let killed processes be reaped
     left = [pid for pid in started if alive(pid)]
     return rc, log, took, manifest, started, left
+
+
+def check_inputs(work):
+    """inputs.json and --check-inputs (the format check takes an earlier
+    run's clips only if what they were made from is the same now), in a copy
+    of the scripts and their files laid out as in the repository: a sample
+    a clip was made from is listed with its SHA-256, and changing it makes
+    the check fail, naming it; files nothing read (a README, a new file in
+    tests/data, a sample of a clip not made) and the clips' own folder are
+    not listed, and changing them changes nothing."""
+    repo = os.path.join(work, "repo")
+    fmt = os.path.join(repo, "tests", "formats")
+    data = os.path.join(repo, "tests", "data")
+    os.makedirs(data)
+    shutil.copytree(os.path.join(HERE, "samples"), os.path.join(fmt, "samples"))
+    for name in ("generate_clips.py", "offered_clips.py"):
+        shutil.copy(os.path.join(HERE, name), fmt)
+    for name in ("make_spatial_sound.py", "make_tune_mod.py"):
+        shutil.copy(os.path.join(HERE, "..", "data", name), data)
+    os.makedirs(os.path.join(repo, "src", "playlist"))
+    shutil.copy(os.path.join(HERE, "..", "..", "src", "playlist", "MediaFiles.cpp"), os.path.join(repo, "src", "playlist"))
+    with open(os.path.join(data, "README.md"), "w") as f:
+        f.write("test files\n")
+    tool = os.path.join(fmt, "generate_clips.py")
+    out = os.path.join(repo, "clips")       # in the repository, as on CI
+    env = dict(os.environ, MODE="plain", PIDS=os.path.join(work, "pids-plain"),
+               MARK=os.path.join(work, "mark-plain"), PY=sys.executable)
+    # Without -I, as the format check runs it: the script's folder is then
+    # first on Python's import path, and Python lists it again once the
+    # script writes offered_clips.py's __pycache__ there. That is not a
+    # folder the clips are made from (it would fail every later check).
+    p = subprocess.run([sys.executable, tool, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
+                        "--min-clips", "1", "--offered", "--only", "mp4_vvc_aac,mp4_h264_aac,audio_mod_tracker"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, timeout=120)
+    expect("inputs: the clips are made (stand-in FFmpeg)", p.returncode == 0, p.stdout)
+
+    def check():
+        c = subprocess.run([sys.executable, "-I", tool, out, "--check-inputs"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, timeout=60)
+        return c.returncode, c.stdout
+
+    try:
+        with open(os.path.join(out, "inputs.json")) as f:
+            record = json.load(f)
+    except (OSError, ValueError) as e:
+        record = {"files": {}, "error": str(e)}
+    files = record.get("files", {})
+    with open(os.path.join(fmt, "samples", "mp4_vvc_aac.mp4"), "rb") as f:
+        vvc_sha = hashlib.sha256(f.read()).hexdigest()
+    expect("inputs: the sample a clip was made from is listed with its SHA-256, and so is the script",
+           files.get("tests/formats/samples/mp4_vvc_aac.mp4") == vvc_sha
+           and "tests/formats/generate_clips.py" in files, json.dumps(record, indent=1))
+    expect("inputs: the offered types' list and their samples' script are listed (--offered)",
+           "src/playlist/MediaFiles.cpp" in files and "tests/formats/offered_clips.py" in files,
+           json.dumps(record, indent=1))
+    expect("inputs: the modules loaded from tests/data are listed (one when the script starts, one for a clip)",
+           "tests/data/make_spatial_sound.py" in files and "tests/data/make_tune_mod.py" in files,
+           json.dumps(record, indent=1))
+    expect("inputs: nothing else is listed: no sample of a clip not made, no README, nothing of the clips' folder",
+           "tests/formats/samples/mkv_vvc_opus.mkv" not in files and "tests/data/README.md" not in files
+           and not any(n.startswith("clips/") for n in files) and not record.get("folders"),
+           json.dumps(record, indent=1))
+    rc, log = check()
+    expect("inputs: as made, the check passes", rc == 0, log)
+
+    with open(os.path.join(data, "README.md"), "a") as f:
+        f.write("more\n")
+    with open(os.path.join(data, "steps_99s.spx"), "wb") as f:
+        f.write(b"a test file the clips don't use")
+    with open(os.path.join(fmt, "samples", "mkv_vvc_opus.mkv"), "ab") as f:
+        f.write(b"x")
+    rc, log = check()
+    expect("inputs: a changed README, a new file in tests/data, a changed sample no clip used: still passes",
+           rc == 0, log)
+
+    vvc = os.path.join(fmt, "samples", "mp4_vvc_aac.mp4")
+    with open(vvc, "rb") as f:
+        keep = f.read()
+    with open(vvc, "ab") as f:
+        f.write(b"x")
+    rc, log = check()
+    expect("inputs: a changed sample that a clip was made from fails the check, naming it",
+           rc == 1 and "tests/formats/samples/mp4_vvc_aac.mp4: changed" in log, log)
+    with open(vvc, "wb") as f:
+        f.write(keep)
+    os.remove(os.path.join(data, "make_tune_mod.py"))
+    rc, log = check()
+    expect("inputs: a module the clips were made with, gone, fails the check",
+           rc == 1 and "tests/data/make_tune_mod.py: gone" in log, log)
+    shutil.copy(os.path.join(HERE, "..", "data", "make_tune_mod.py"), data)
+    rc, log = check()
+    expect("inputs: put back as it was, the check passes again", rc == 0, log)
+    os.remove(os.path.join(out, "inputs.json"))
+    rc, log = check()
+    expect("inputs: clips with no inputs.json fail the check", rc == 1, log)
 
 
 def main():
@@ -291,6 +387,8 @@ def main():
         expect("a written QOA clip with the decoder: measured, so a click still fails it",
                rc == 1 and "off_qoa" in {s["name"] for s in man.get("skipped", [])},
                "exit %s\n%s" % (rc, log))
+
+        check_inputs(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if FAILURES:

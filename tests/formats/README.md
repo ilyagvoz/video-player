@@ -26,6 +26,14 @@ same scripts run on the owner's own computers (see "Run it yourself").
    (`--max-stuck`) it stops and fails, so a hung FFmpeg costs about
    105 s at most (3 × 30 s, plus 5 s each when something it started holds
    its output open), never the job's whole time.
+   CI keeps the clips for its next runs (actions/cache). Next to the
+   manifest, `inputs.json` lists every file of the repository that making
+   them read, with its SHA-256: the script records what it really opened
+   (Python's audit hooks), so the list is never kept by hand. A run whose
+   files differ from the cached clips' key only where no clip reads (say, a
+   new test file in `tests/data`) takes those clips once
+   `generate_clips.py clips --check-inputs` finds every listed file the
+   same; else it makes them anew (`.github/workflows/formats.yml`).
 2. **Play them in the real app.** `play_clips.py` starts the built
    `VideoPlayer` once per file, as a user would open a file, with
    `--exit-on-end` (the app quits at the end, exit code 1 if it couldn't
@@ -574,11 +582,11 @@ to 26 dB off or shifted off centre, though the skip landed where it should;
 the app now decodes such sound again from the start for each skip
 (`soundFromStart()` in `src/player/MediaLength.cpp`). Without that, the
 check fails those eight; right ones are within 0.32 dB and 0.0032, and the
-smallest fault, LP dictation's, was 1.5 dB (18 December 2026). CI runs it after the lanes, 16 clips at a time (about 26 s):
+smallest fault, LP dictation's, was 1.5 dB (18 December 2026). CI runs it after the lanes, 48 clips at a time (about 13 s on 4 cores; 16 at a time took 26-29 s, as the clips mostly wait on real time):
 
 ```sh
 QT_QPA_PLATFORM=offscreen python3 tests/formats/skip_sound.py --app build/bin/VideoPlayer \
-    --clips /tmp/clips --audio-only --jobs 16
+    --clips /tmp/clips --audio-only --jobs 48
 #   --only off_tun,off_mca: just those; --skip-at 4 --skip-by 5: a longer skip
 #   in longer copies of the clips
 ```
