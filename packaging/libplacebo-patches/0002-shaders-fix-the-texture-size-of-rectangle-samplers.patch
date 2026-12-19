@@ -1,0 +1,116 @@
+Subject: [PATCH 2/3] shaders: fix the texture size of rectangle samplers
+
+Rectangle samplers take texel coordinates, so their size in those units
+is 1.0, as sh_bind() already assumes for pt, not their size in texels.
+
+Without this, every scaler but plain bilinear asks textureSize(tex, 0) of
+a sampler2DRect, which has no such function (the GLSL specification's is
+textureSize(sampler2DRect), without a level). On macOS, where mpv's
+VideoToolbox interop hands each plane of a decoded frame over as a
+GL_TEXTURE_RECTANGLE, the chroma plane's scaling pass then fails to
+compile ("No matching function for call to textureSize(sampler2DRect,
+int)"): libplacebo logs "Failed dispatching scaler.. disabling" and draws
+every later frame with bilinear scaling only (PL_RENDER_ERR_SAMPLING),
+and a 4:2:2 frame, whose chroma is scaled in the main pass, isn't drawn
+at all.
+
+Source: libplacebo's own commit 997068c607dde56d00648dee60f311468fb293f5
+by Kacper Michajłow (on master since 12 December 2026; in no release
+yet), which
+says it fixes https://github.com/mpv-player/mpv/issues/18903. Adapted to
+v7.387.0: there the bicubic and the distortion samplers still have their
+own copy of the bicubic code in src/shaders/sampling.c (upstream moved it
+into sh_bicubic() in src/shaders.c later), so the one-line change upstream
+makes in sh_bicubic() is made in both places here. The other changes are
+upstream's, unchanged. Checked by tests/libplacebo-patches/check.sh in
+Video Player's source code.
+---
+diff --git a/src/shaders/custom_mpv.c b/src/shaders/custom_mpv.c
+index fde6dcd..52351fb 100644
+--- a/src/shaders/custom_mpv.c
++++ b/src/shaders/custom_mpv.c
+@@ -1153,7 +1153,7 @@ static bool bind_pass_tex(pl_shader sh, pl_str name,
+     GLSLH("#define %.*s_raw "$" \n", PL_STR_FMT(name), id);
+     GLSLH("#define %.*s_pos "$" \n", PL_STR_FMT(name), pos);
+     GLSLH("#define %.*s_map "$"_map \n", PL_STR_FMT(name), pos);
+-    GLSLH("#define %.*s_size vec2(textureSize("$", 0)) \n", PL_STR_FMT(name), id);
++    GLSLH("#define %.*s_size "$" \n", PL_STR_FMT(name), sh_tex_size(sh, id));
+     GLSLH("#define %.*s_pt "$" \n", PL_STR_FMT(name), pt);
+ 
+     float off[2] = { ptex->rect.x0, ptex->rect.y0 };
+diff --git a/src/shaders/sampling.c b/src/shaders/sampling.c
+index d761c56..37e6038 100644
+--- a/src/shaders/sampling.c
++++ b/src/shaders/sampling.c
+@@ -336,7 +336,7 @@ bool pl_shader_sample_bicubic(pl_shader sh, const struct pl_sample_src *src)
+     vec4 color;                                     \
+     {                                               \
+     vec2 pos = $pos;                                \
+-    vec2 size = vec2(textureSize($tex, 0));         \
++    vec2 size = ${texSize: tex};                    \
+     vec2 frac  = fract(pos * size + vec2(0.5));     \
+     vec2 frac2 = frac * frac;                       \
+     vec2 inv   = vec2(1.0) - frac;                  \
+@@ -380,7 +380,7 @@ bool pl_shader_sample_hermite(pl_shader sh, const struct pl_sample_src *src)
+     vec4 color;                                          \
+     {                                                    \
+     vec2 pos  = $pos;                                    \
+-    vec2 size = vec2(textureSize($tex, 0));              \
++    vec2 size = ${texSize: tex};                         \
+     vec2 frac = fract(pos * size + vec2(0.5));           \
+     pos += $pt * (smoothstep(0.0, 1.0, frac) - frac);    \
+     color = ${float:scale} * textureLod($tex, pos, 0.0); \
+@@ -406,7 +406,7 @@ bool pl_shader_sample_gaussian(pl_shader sh, const struct pl_sample_src *src)
+     vec4 color;                                     \
+     {                                               \
+     vec2 pos  = $pos;                               \
+-    vec2 size = vec2(textureSize($tex, 0));         \
++    vec2 size = ${texSize: tex};                    \
+     vec2 off  = -fract(pos * size + vec2(0.5));     \
+     vec2 off2 = -2.0 * off * off;                   \
+     /* compute gaussian weights */                  \
+@@ -447,7 +447,7 @@ bool pl_shader_sample_oversample(pl_shader sh, const struct pl_sample_src *src,
+     vec4 color;                                          \
+     {                                                    \
+     vec2 pos = $pos;                                     \
+-    vec2 size = vec2(textureSize($tex, 0));              \
++    vec2 size = ${texSize: tex};                         \
+     /* Round the position to the nearest pixel */        \
+     vec2 fcoord = fract(pos * size - vec2(0.5));         \
+     float rx = ${dynamic float:rx};                      \
+@@ -635,7 +635,7 @@ bool pl_shader_sample_polar(pl_shader sh, const struct pl_sample_src *src,
+          "vec4 color = vec4(0.0);                       \n"
+          "{                                             \n"
+          "vec2 pos = "$", pt = "$";                     \n"
+-         "vec2 size = vec2(textureSize("$", 0));        \n"
++         "vec2 size = "$";                              \n"
+          "vec2 fcoord = fract(pos * size - vec2(0.5));  \n"
+          "vec2 base = pos - pt * fcoord;                \n"
+          "vec2 center = base + pt * vec2(0.5);          \n"
+@@ -643,7 +643,7 @@ bool pl_shader_sample_polar(pl_shader sh, const struct pl_sample_src *src,
+          "float w, d, wsum = 0.0;                       \n"
+          "int idx;                                      \n"
+          "vec4 c;                                       \n",
+-         pos, pt, src_tex);
++         pos, pt, sh_tex_size(sh, src_tex));
+ 
+     bool use_ar = cfg.antiring > 0;
+     if (use_ar) {
+@@ -1066,7 +1066,7 @@ bool pl_shader_sample_ortho2(pl_shader sh, const struct pl_sample_src *src,
+     vec4 color = vec4(0.0, 0.0, 0.0, 1.0);                                      \
+     {                                                                           \
+     vec2 pos = $pos, pt = $pt;                                                  \
+-    vec2 size = vec2(textureSize($src_tex, 0));                                 \
++    vec2 size = ${texSize: src_tex};                                            \
+     vec2 dir = vec2(${const float:dir[pass][0]}, ${const float: dir[pass][1]}); \
+     pt *= dir;                                                                  \
+     vec2 fcoord2 = fract(pos * size - vec2(0.5));                               \
+@@ -1188,7 +1188,7 @@ void pl_shader_distort(pl_shader sh, pl_tex src_tex, int out_w, int out_h,
+     vec2 pos = $tf * $pos + $tf_c;                          \
+     vec2 pt = $pt;                                          \
+     @if (params->bicubic) {                                 \
+-        vec2 size = vec2(textureSize($tex, 0));             \
++        vec2 size = ${texSize: tex};                        \
+         vec2 frac  = fract(pos * size + vec2(0.5));         \
+         vec2 frac2 = frac * frac;                           \
+         vec2 inv   = vec2(1.0) - frac;                      \
