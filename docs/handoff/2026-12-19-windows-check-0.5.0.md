@@ -385,9 +385,10 @@ and full logs.
 ### Cloud, 19 Dec 2026
 
 Read whole. The fixes are in the pull request from the branch
-`claude/mac-0.5.0-failures`, with the Mac's. The Mac's check failed (Cmd+?
-and a seek test), so release 0.5.0 moves to that pull request's merge
-commit, and the installer kept here is no longer the release's. The rerun is
+`claude/mac-0.5.0-failures`. The Mac's check failed (Cmd+? and a seek test),
+and the Mac fixed both on `main` (efd123b), so release 0.5.0 moves to that
+pull request's merge commit, and the installer kept here is no longer the
+release's. The rerun is
 `2026-12-19-windows-recheck-0.5.0.md`, held until that pull request is
 merged; it then opens for the PC at the merge commit, and this file closes.
 
@@ -405,9 +406,11 @@ merged; it then opens for the PC at the merge commit, and this file closes.
   error, Enter, `n`, `no`, `y`, ` Y ` and `yes`: only the yes answers
   replace.
 - **`dragShowsPicturesThenLandsExactly`: cause not found; the test is not
-  loosened and stays on the known list.** It and the Mac's failure
-  (`heldKeyShowsPicturesThenLandsExactly`) look alike: after some point the
-  test counts no more pictures while the seeks go on. Your line fits that:
+  loosened and stays on the known list.** After some point the test counts
+  no more pictures while the seeks go on. The Mac's seek failure looked
+  alike, and there it was the test's window covered by another app's, as
+  macOS draws nothing in a covered window; whether anything like that
+  happens on Windows is not known. Your line fits a stop in pictures:
   "first 4 ms ... pictures 2 ... settle -1674 ms" means the two pictures
   counted came at the very start of the drag, and none after it, not even
   the one where it was let go. Whether the player stopped drawing its
