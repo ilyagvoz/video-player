@@ -218,10 +218,15 @@ def main():
                "Screen refresh: 60 Hz (the main screen)." in run_main.report, run_main.report)
 
         # The system's rate is asked in a process of its own: one that
-        # crashes leaves it not known, and the run goes on.
+        # crashes leaves it not known, and the run goes on. The stand-in is
+        # killed after it has printed a rate, so only how it ended can say
+        # so. Not os.abort(): macOS reports that as a crash, with a "Python
+        # quit unexpectedly" box on screen at every run. Windows has no
+        # SIGKILL; os.kill ends the process there with SIGTERM's number.
         crash = os.path.join(work, "crash.py")
         with open(crash, "w") as f:
-            f.write("import os\nos.abort()\n")
+            f.write("import os, signal\nprint('60.0', flush=True)\n"
+                    "os.kill(os.getpid(), getattr(signal, 'SIGKILL', signal.SIGTERM))\n")
         real_file = md.__file__
         md.__file__ = crash
         try:
