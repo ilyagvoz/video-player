@@ -710,7 +710,7 @@ private slots:
         QVERIFY(!mackey::pressCommandQuestionMark());
         QTRY_VERIFY(list() && list()->isVisible());
 #else
-        QSKIP("macOS only: elsewhere no system key is in the way (tst_window presses the list's key)");
+        VP_SKIP("macOS only: elsewhere no system key is in the way (tst_window presses the list's key)");
 #endif
     }
 

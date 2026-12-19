@@ -121,6 +121,9 @@ public:
                 m_lastMpvFrameAt = m_clock.elapsed();
             }
         });
+#ifdef Q_OS_MACOS
+        m_video->window()->windowHandle()->installEventFilter(this);
+#endif
         m_clock.start();
     }
 
@@ -136,6 +139,11 @@ public:
     }
     const QList<Picture> &pictures() const { return m_pictures; }
     int restarts() const { return m_restarts; }
+    /// The window was out of sight at some moment (macOS only). macOS draws
+    /// nothing in a window that others cover whole: the player lands its
+    /// seek all the same, and shows the picture as soon as the window can be
+    /// seen, but until then no new picture is there to record.
+    bool wasCovered() const { return m_covered; }
     /// A file with no picture: a seek counts at its playback-restart.
     void setSoundOnly(bool soundOnly) { m_soundOnly = soundOnly; }
 
@@ -173,6 +181,20 @@ public:
         return m_pictures.isEmpty() ? Picture{-1, 0.0} : m_pictures.last();
     }
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        // Qt sends this when macOS says the window can't be seen any more,
+        // too (elsewhere it is no sign of that, and the tests have a screen
+        // of their own).
+        if (event->type() == QEvent::Expose && !m_covered && !static_cast<QWindow *>(watched)->isExposed()) {
+            m_covered = true;
+            qWarning("Another window covered the test's: a picture missing or late from here on may only have been "
+                     "out of sight. Leave the Mac alone while this test runs.");
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
 private:
     /// The picture after the latest playback-restart is on screen since `at`.
     void record(qint64 at)
@@ -196,6 +218,7 @@ private:
     MpvVideoWidget *m_video;
     QElapsedTimer m_clock;
     QList<Picture> m_pictures;
+    bool m_covered = false;
     bool m_restarted = false;          // waits for the next frame drawn for mpv
     qint64 m_restartAt = -1;
     double m_restartPos = 0.0;
@@ -423,6 +446,12 @@ private:
         // Shorter on Linux CI, at the same width (ShortWindow.h).
         shortwindow::resize(m_window.get(), {960, 600});
         keysactive::prepare(m_window.get());
+#ifdef Q_OS_MACOS
+        // In front of the other apps' windows: a Mac draws nothing in a
+        // window they cover, and these tests look at what is drawn
+        // (PictureWatch::wasCovered()).
+        m_window->setWindowFlag(Qt::WindowStaysOnTopHint);
+#endif
         m_window->show();
         if (!QTest::qWaitForWindowExposed(m_window.get()))
             return false;
@@ -1006,6 +1035,10 @@ private slots:
         QVERIFY2(pacing.faults().isEmpty(),
                  qPrintable(QStringLiteral("the player went back to its event loop with a seek it could send held back, after: ")
                             + pacing.faults().join(QStringLiteral("; "))));
+        // The Mac's check of 0.5.0 failed here, 10.7 s short, with the
+        // window covered as the key went up: the player had landed, unseen.
+        if (m_watch->wasCovered())
+            VP_SKIP("another window covered the test's, so what it showed can't be told");
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
         QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
         QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");
