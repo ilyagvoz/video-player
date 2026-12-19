@@ -435,7 +435,7 @@ build_mpv() {
     # names its version from git. Its build folder is outside the tree.
     cp -r "$SRC/angle/include/EGL" "$SRC/angle/include/KHR" "$PREFIX/include/"
     # One self-contained DLL: the C++ runtime (harfbuzz, libplacebo,
-    # libopenmpt) and winpthreads linked in statically, as in shinchiro's
+    # libopenmpt) linked in statically, as in shinchiro's
     # libmpv-2.dll. mpv checks that mingw's d3d11sdklayers.h defines
     # DXGI_DEBUG_D3D11 only when its Direct3D 11 output is built (left out,
     # see ANGLE above), but its D3D11 decoding code includes the header too:

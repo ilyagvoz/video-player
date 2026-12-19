@@ -81,8 +81,9 @@
   Which libmpv (the playback engine) to build with: shinchiro, the
   ready-made package pinned in scripts\ci\get-libmpv-windows.ps1 (the
   default), or own, Video Player's own build with its FFmpeg fixes
-  (packaging\windows\LIBMPV.md). Until the own engine is published as a
-  download, own needs -EngineArchive and -EngineSha256.
+  (packaging\windows\LIBMPV.md), downloaded from the engine-r3 release
+  that scripts\ci\get-libmpv-windows.ps1 pins. -EngineArchive and
+  -EngineSha256 take a copy of another build instead.
 
 .PARAMETER EngineArchive
   With -Engine own: the package on this PC (libmpv-windows-x64-....7z), from

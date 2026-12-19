@@ -95,14 +95,16 @@ owner's 5-minute limit for a workflow run.
 
 ## Using it
 
-Opt-in, until a build of it is published as a download. The default stays
-shinchiro's.
+Opt-in: the default stays shinchiro's. The r3 package is published as the
+`engine-r3` pre-release of this repository, with its full source beside it,
+and pinned in `get-libmpv-windows.ps1`, so `-Engine own` (and `--engine own`)
+needs nothing more.
 
 - PC build: `build-windows.ps1 -Engine own -EngineArchive <package>.7z -EngineSha256 <its SHA-256>`
   (or `get-libmpv-windows.ps1 -Engine own -Archive ... -Sha256 ...`).
 - Wine check: `scripts/wine/build-and-test.sh --engine own --engine-archive <package>.7z --engine-sha256 <its SHA-256>`.
 
-Once a package is published (a release download), its file name, address
-and SHA-256 go in `get-libmpv-windows.ps1`: `$OwnAsset`, `$OwnUrl` and
-`$OwnSha256`, all three together. Then `-Engine own` (and `--engine own`)
-needs nothing more. Making it the default is a later, separate change.
+For a newer build, publish it as a release download with its source, then
+put its file name, address and SHA-256 in `get-libmpv-windows.ps1`:
+`$OwnAsset`, `$OwnUrl` and `$OwnSha256`, all three together. Making it the
+default is a later, separate change.

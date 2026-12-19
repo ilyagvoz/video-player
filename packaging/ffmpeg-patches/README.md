@@ -12,7 +12,7 @@ libmpv is a ready-made package (shinchiro's `mpv-dev`,
 here doesn't reach it. Video Player's own Windows libmpv,
 `packaging/windows/build-libmpv.sh` (built on Linux, the same FFmpeg and the
 same `apply.sh`; [LIBMPV.md](../windows/LIBMPV.md)), has them: opt-in
-(`-Engine own`) until a build of it is published. Linux uses the
+(`-Engine own`), published as the `engine-r3` pre-release. Linux uses the
 distribution's FFmpeg.
 
 | Patch | Fixes | Source |

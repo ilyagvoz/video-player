@@ -27,7 +27,7 @@ The Mac's FFmpeg carries Video Player's own fixes, applied by
 `build-libmpv.sh` ([packaging/ffmpeg-patches](packaging/ffmpeg-patches/README.md):
 what each fixes, and how to check them after an FFmpeg bump). The default
 Windows package is ready-made, so they don't reach it; Video Player's own
-Windows engine (opt-in until it is published as a download) has them.
+Windows engine (opt-in, published as the `engine-r3` pre-release) has them.
 Linux uses the system's FFmpeg.
 
 The Windows package is pinned to one build and checked by its SHA-256, so

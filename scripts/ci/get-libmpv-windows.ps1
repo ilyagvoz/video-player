@@ -20,9 +20,9 @@
   package, built from source by packaging/windows/build-libmpv.sh with
   Video Player's fixes to FFmpeg (packaging/ffmpeg-patches; today: skips in
   Dahua .dav camera exports), pinned the same way by $OwnAsset, $OwnUrl and
-  $OwnSha256 below. Until that package is published those lines are empty,
-  and -Engine own needs -Archive: a copy of the package on this computer,
-  still checked against -Sha256. The default stays the shinchiro package.
+  $OwnSha256 below: the package published as the engine-r3 pre-release of
+  this repository. -Archive and -Sha256 take a copy of another build on this
+  computer instead. The default stays the shinchiro package.
   VP_LIBMPV_ENGINE, VP_LIBMPV_ARCHIVE and MPV_DEV_SHA256 set the same from
   the environment (packaging/windows/LIBMPV.md).
 
@@ -62,12 +62,12 @@ $PinnedAsset  = 'mpv-dev-x86_64-20261204-git-97f1d50712.7z'
 $PinnedSha256 = 'eab23d8f7ccdc68e09c12372338a23fee8e279e6f74ddccc5b449cf2919ad201'
 
 # Video Player's own engine (-Engine own), built by
-# packaging/windows/build-libmpv.sh. Empty until a build of it is published
-# as a download: then its file name, its address and the SHA-256 that the
-# build prints (<file>.7z.sha256) go here, all three together.
-$OwnAsset  = ''
-$OwnUrl    = ''
-$OwnSha256 = ''
+# packaging/windows/build-libmpv.sh, published as a release download: its
+# file name, its address and the SHA-256 that the build prints
+# (<file>.7z.sha256), all three changed together.
+$OwnAsset  = 'libmpv-windows-x64-mpv-97f1d50712-ffmpeg-8.0-patches-cb1d9ac8cf46-r3.7z'
+$OwnUrl    = 'https://github.com/ilyagvoz/video-player/releases/download/engine-r3/libmpv-windows-x64-mpv-97f1d50712-ffmpeg-8.0-patches-cb1d9ac8cf46-r3.7z'
+$OwnSha256 = '28d96f222a43beb0382af861ca51126ba65f405afad539e1c38e5b2bbc77ee51'
 
 if (-not $Engine) { $Engine = 'shinchiro' }
 if ($Engine -notin @('shinchiro', 'own')) { throw "-Engine must be shinchiro or own, not '$Engine'." }
