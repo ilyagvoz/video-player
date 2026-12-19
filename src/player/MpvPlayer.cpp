@@ -373,6 +373,30 @@ constexpr int kKeyframeLookWaitMs = 3000;
 // pictures, 10.4 s at 24 a second) with kKeyframeGapMargin.
 constexpr double kUnknownGapOffset = 12.0;
 
+// Speex in Ogg (.spx, and .ogg or .oga holding Speex): FFmpeg's Ogg reader
+// (6.1 to 9.1, and the master of December 2026 in the Windows engine) times
+// only the packet that ends a page (a page's first packet only at the very
+// start of the file), and counts the others on from where it was asked to
+// start. Every packet it has read goes into FFmpeg's list of places (its
+// generic index) with its page's position, so all but one entry per page
+// pair the page's start with a later time. A skip into what has been read
+// (back, or forward into what mpv read ahead) starts at the page and
+// counts from such a time: the sound played from up to a page earlier than
+// the place asked for, while the clock showed that place and stepped back
+// at the next page ("Invalid audio PTS"); where the page held more than a
+// few seconds the clock landed early too. A page holds up to 255 packets
+// of one or more 20 ms frames: 1 s as FFmpeg writes them, about 1 to 2 s
+// as speexenc writes ordinary speech, 5.1 s at its lowest bitrates and with
+// VBR over quiet stretches, 10.2 s with two frames to a packet there.
+// Exact seeks in such a file start this much earlier (mpv's
+// hr-seek-demuxer-offset): mpv decodes the mis-timed page and drops it as
+// before the target, and lands by the next page's own time (tst_player
+// oggSpeexSkipLandsWhereTheClockSays). Ogg Vorbis and Opus time a page's
+// first packet themselves: they need none, nor Speex beside a moving
+// picture (useOggPageOffset()). Decoding 11 s more of Speex added about
+// 20 ms to an exact seek.
+constexpr double kOggSpeexOffset = 11.0;
+
 // kKeyframeLookWaitMs, or a test's (mpvtesthooks::setKeyframeLookWaitLimit()).
 int keyframeLookWaitMs()
 {
@@ -2646,6 +2670,7 @@ void MpvPlayer::applyFileFormat(const QString &format)
     }
     updateSeeking();
     countFramesIfNeeded(format);
+    useOggPageOffset();
     // HEVC in MPEG-TS: its keyframes are looked for. Any other file's
     // place in the queue for that look (FILE_LOADED) ends here, and an
     // exact seek waiting for it goes.
@@ -3224,6 +3249,20 @@ void MpvPlayer::endKeyframeWait(bool answered)
     m_waitedSeekGoes = false;
     if (!m_seeking)
         emit positionChanged(position());   // not made (the file can't be seeked in)
+}
+
+void MpvPlayer::useOggPageOffset()
+{
+    // Once both are known, the file's format (applyFileFormat()) and its
+    // tracks (the track list), whichever comes last. Not with a moving
+    // picture: FFmpeg then finds the place by the picture's own times,
+    // and the sound lands right (Theora with Speex, 60 s).
+    if (m_fileFormat != QLatin1String("ogg") || m_soundCodec != QLatin1String("speex")
+        || m_videoTrack.value_or(VideoTrack::None) == VideoTrack::Moving || m_demuxerOffset >= kOggSpeexOffset)
+        return;
+    m_demuxerOffset = kOggSpeexOffset;
+    mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    qCDebug(lcSeek, "[%05lld] Speex in Ogg: exact seeks start %.0f s earlier", seekLogClock(), m_demuxerOffset);
 }
 
 void MpvPlayer::useUnknownGapOffset()
@@ -5127,6 +5166,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                            && track.value(QStringLiteral("selected")).toBool()
                            && track.value(QStringLiteral("codec")).toString() == QLatin1String("hevc");
                 });
+                m_soundCodec.clear();
+                for (const QVariant &t : tracks) {
+                    const QVariantMap track = t.toMap();
+                    if (track.value(QStringLiteral("type")).toString() == QLatin1String("audio")
+                        && track.value(QStringLiteral("selected")).toBool())
+                        m_soundCodec = track.value(QStringLiteral("codec")).toString();
+                }
+                useOggPageOffset();
             }
             updateSeeking();
             if (m_videoTrack)
@@ -5269,6 +5316,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_audioOnlyCodec.clear();
         m_videoTrack.reset();
         m_hevcVideo = false;
+        m_soundCodec.clear();
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;

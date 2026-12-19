@@ -304,6 +304,11 @@ ffmpeg -i tone.mp3 -i cover_sq.png -map 0 -map 1 -c copy -id3v2_version 3 \
        -disposition:v attached_pic tone_cover.mp3
 ffmpeg -i tone.m4a -i cover_43.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.m4a
 ffmpeg -i tone.flac -i cover_big.jpg -map 0 -map 1 -c copy -disposition:v attached_pic tone_cover.flac
+# Speex in Ogg, 24 s, 8 kHz, speexenc 1.2.1 (Ubuntu 24.04) at its lowest
+# bitrate with two frames to a packet: 10.2 s pages (tst_player
+# oggSpeexSkipLandsWhereTheClockSays)
+ffmpeg -f lavfi -i "aevalsrc='0.3*sin(2*PI*(400+200*mod(floor(t),8))*t)':s=8000:d=24" -c:a pcm_s16le steps_24s.wav
+speexenc -n --quality 0 --nframes 2 steps_24s.wav steps_24s.spx
 
 # Raw MPEG-2 video, 1 s (tst_player and tst_seek join 30 copies into a
 # 30 s film), and raw MPEG-4 Part 2, 10 s: both say no length, and mpv's is
@@ -509,6 +514,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
+| steps_24s.spx | Speex in Ogg, 8 kHz, 24 s, speexenc's lowest bitrate with two frames to a packet: 10.2 s pages (7 KB). Skipped into after mpv has read it all, the sound runs from the target to the end and no further (tst_player oggSpeexSkipLandsWhereTheClockSays) |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
 | dv_1frame.dif | Raw DV, as a camcorder's tape is captured: one NTSC frame (720x480, 120,000 bytes), a flat colour. tst_playlist: a real DV clip under the .dif name that DIF spreadsheets share. `ffmpeg -f lavfi -i "color=c=0x3060a0:size=720x480:rate=30000/1001" -frames:v 1 -c:v dvvideo -pix_fmt yuv411p -an -f dv dv_1frame.dif` |

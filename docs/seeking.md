@@ -404,6 +404,29 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   place played and 50 MB behind it; a skip further away than that goes
   to FFmpeg's search, as before. A file whose header names an index
   (RealProducer's) is opened as any other.
+- **Speex in Ogg** (.spx, and .ogg or .oga holding Speex): FFmpeg's Ogg
+  reader (6.1 to 9.1, and the master of December 2026 in the Windows
+  engine) times only the packet that ends a page, and counts the others on
+  from where it was asked to start. Every packet it has read goes into
+  FFmpeg's list of places with its page's position, so all but one entry
+  per page pair the page's start with a later time. A skip into what has
+  been read (back, or forward into what mpv read ahead) starts at the page
+  and counts from such a time: the sound played from up to a page earlier
+  than the place asked for while the clock showed that place, then stepped
+  back at the next page. A page holds up to 255 packets of 20 ms or more:
+  1 s as FFmpeg writes them (skips up to 0.95 s early), 1 to 2 s as
+  speexenc writes ordinary speech, 5.1 s at its lowest bitrates and with
+  VBR over quiet stretches, 10.2 s there with two frames to a packet (up to
+  9.8 s early; the clock itself landed seconds early too). In such a file
+  exact seeks start 11 s earlier (`hr-seek-demuxer-offset`,
+  `kOggSpeexOffset`): mpv decodes the mis-timed page, drops it as before
+  the target, and lands by the next page's own time, about 20 ms more per
+  skip. Ogg Vorbis and Opus time a page's first packet themselves and are
+  left as they were, and so is Speex beside a moving picture (Theora):
+  FFmpeg then finds the place by the picture's times, and the sound lands
+  right. Measured from the sound on the Linux engine (FFmpeg
+  6.1 and 8.0) and the Windows engine (`tst_player
+  oggSpeexSkipLandsWhereTheClockSays`).
 - **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
   FFmpeg guesses from its first frames' bitrate: an hour-long file that is
   quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
