@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
 
 The PC's check of 36ef03c passed (its handoff, with the PC's reply, is in
