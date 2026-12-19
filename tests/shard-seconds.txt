@@ -205,6 +205,7 @@ tst_player oggFlacSkipLandsWhereTheClockSays 0.19
 tst_player chainedOggPlaysEverySong 0.18
 tst_player motionJpegEstimateAsksAcrossAStretchWithNoPictures 0.18
 tst_player lateSizeReplyForTheLastFileIsDropped 0.17
+tst_player oggSpeexSkipLandsWhereTheClockSays 0.16
 tst_player aLongDictationShowsItsWholeLengthAtOnce 0.12
 tst_player motionJpegNameAloneChangesNothing 0.12
 tst_player lengthCountOfAFileCutShorter 0.12

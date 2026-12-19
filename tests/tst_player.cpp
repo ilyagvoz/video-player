@@ -3077,6 +3077,73 @@ private slots:
         QVERIFY(player.isPaused());
     }
 
+    // Speex in Ogg (.spx; MpvPlayer.cpp, kOggSpeexOffset): FFmpeg's list
+    // of places in such a file pairs the start of each page it has read
+    // with the times of the page's later packets too, so a skip into what
+    // it has read started at a page and counted on from a later time. The
+    // sound then played from up to a page before the place asked for. Here
+    // the pages are 10.2 s, as speexenc writes them at its lowest bitrate
+    // with two frames to a packet: a skip to 17 s played from 10.2 s, one
+    // to 21.5 s from 20.4 s; with a head start of 2 or 6 s the skip to
+    // 21.5 s landed at 13.3 and 17.3 s, clock and all.
+    // mpv reads the whole song ahead first, as it reads a stretch ahead
+    // while playing; then each skip, its sound written to a file (mpv's
+    // ao=pcm), as fast as mpv decodes: from the target to the end, all of
+    // it and no more. (The lowest bitrate is noise shaped like speech, so
+    // its length is the measure, not its tones.)
+    void oggSpeexSkipLandsWhereTheClockSays()
+    {
+        const QString song = media("steps_24s.spx");
+        for (const double target : {17.0, 21.5}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString out = dir.filePath(QStringLiteral("heard.raw"));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            // gapless-audio=no, as in imaAdpcmSkipLandsWhereTheClockSays().
+            for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                              {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                              {"audio-channels", "mono"}, {"audio-samplerate", "8000"},
+                                              {"gapless-audio", "no"}, {"demuxer-readahead-secs", "60"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.setHoldAtEnd(true);
+            player.pause();
+            player.load(song);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 24.0) < 0.05 && !restarted.isEmpty(),
+                                      qPrintable(QString::number(player.duration())), kTimeoutMs);
+            const double length = player.duration();
+            // The whole song read before the skip.
+            QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
+                                         .toMap()
+                                         .value(QStringLiteral("eof"))
+                                         .toBool(),
+                                     kTimeoutMs);
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - target) < 0.05,
+                     qPrintable(QStringLiteral("skipped to %1 s, the clock reads %2 s").arg(target).arg(player.position())));
+            player.setHoldAtEnd(false);
+            player.play();
+            QVERIFY(ended.wait(kTimeoutMs));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+            // From the target to the end: sound from before the target
+            // makes it longer.
+            const auto seconds = [&] { return QFileInfo(out).size() / 2 / 8000.0; };
+            const double left = length - target;
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - left) < 0.1,
+                                      qPrintable(QStringLiteral("skipped to %1 s, heard %2 s, not %3")
+                                                     .arg(target).arg(seconds()).arg(left)),
+                                      3000);
+        }
+    }
+
     // An IMA ADPCM WAV (dictaphones) whose header says 16000 bytes a second
     // where its blocks make 4055, as FFmpeg writes them: FFmpeg's reader
     // seeks by that figure, so a skip to 1 s of 6 read from 3.9 s while the

@@ -392,6 +392,19 @@ constexpr double kUnknownGapOffset = 12.0;
 // takes about a millisecond.
 constexpr double kOggFlacOffset = 2.0;
 
+// Speex in Ogg (.spx, and .ogg or .oga holding Speex): the same as FLAC
+// above (FFmpeg's Speex code times a page's first packet only at the very
+// start of the file), but its pages are longer. A page holds up to 255
+// packets of one or more 20 ms frames: 1 s as FFmpeg writes them, about 1
+// to 2 s as speexenc writes ordinary speech, 5.1 s at its lowest bitrates
+// and with VBR over quiet stretches, 10.2 s with two frames to a packet
+// there. Skips landed up to a page early (9.8 s), and where the page held
+// more than a few seconds the clock landed early too; 2 s and 6 s fell
+// short (tst_player oggSpeexSkipLandsWhereTheClockSays). Not beside a
+// moving picture (useOggPageOffset()). Decoding 11 s more of Speex added
+// about 20 ms to an exact seek.
+constexpr double kOggSpeexOffset = 11.0;
+
 // kKeyframeLookWaitMs, or a test's (mpvtesthooks::setKeyframeLookWaitLimit()).
 int keyframeLookWaitMs()
 {
@@ -2665,7 +2678,7 @@ void MpvPlayer::applyFileFormat(const QString &format)
     }
     updateSeeking();
     countFramesIfNeeded(format);
-    useOggFlacOffset();
+    useOggPageOffset();
     // HEVC in MPEG-TS: its keyframes are looked for. Any other file's
     // place in the queue for that look (FILE_LOADED) ends here, and an
     // exact seek waiting for it goes.
@@ -3279,15 +3292,26 @@ void MpvPlayer::endKeyframeWait(bool answered)
         emit positionChanged(position());   // not made (the file can't be seeked in)
 }
 
-void MpvPlayer::useOggFlacOffset()
+void MpvPlayer::useOggPageOffset()
 {
     // Once both are known, the file's format (applyFileFormat()) and its
-    // sound's codec (the track list), whichever comes last: kOggFlacOffset.
-    if (m_fileFormat != QLatin1String("ogg") || !m_flacSound || m_demuxerOffset >= kOggFlacOffset)
+    // tracks (the track list), whichever comes last. FLAC in Ogg:
+    // kOggFlacOffset. Speex in Ogg: kOggSpeexOffset, but not beside a
+    // moving picture: FFmpeg then finds the place by the picture's own
+    // times, and the sound lands right (Theora with Speex, 60 s).
+    if (m_fileFormat != QLatin1String("ogg"))
         return;
-    m_demuxerOffset = kOggFlacOffset;
+    double offset = 0;
+    if (m_soundCodec == QLatin1String("flac"))
+        offset = kOggFlacOffset;
+    else if (m_soundCodec == QLatin1String("speex") && m_videoTrack.value_or(VideoTrack::None) != VideoTrack::Moving)
+        offset = kOggSpeexOffset;
+    if (offset == 0 || m_demuxerOffset >= offset)
+        return;
+    m_demuxerOffset = offset;
     mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
-    qCDebug(lcSeek, "[%05lld] FLAC in Ogg: exact seeks start %.0f s earlier", seekLogClock(), m_demuxerOffset);
+    qCDebug(lcSeek, "[%05lld] %s in Ogg: exact seeks start %.0f s earlier", seekLogClock(),
+            qPrintable(m_soundCodec), m_demuxerOffset);
 }
 
 void MpvPlayer::useUnknownGapOffset()
@@ -5191,13 +5215,14 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                            && track.value(QStringLiteral("selected")).toBool()
                            && track.value(QStringLiteral("codec")).toString() == QLatin1String("hevc");
                 });
-                m_flacSound = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
+                m_soundCodec.clear();
+                for (const QVariant &t : tracks) {
                     const QVariantMap track = t.toMap();
-                    return track.value(QStringLiteral("type")).toString() == QLatin1String("audio")
-                           && track.value(QStringLiteral("selected")).toBool()
-                           && track.value(QStringLiteral("codec")).toString() == QLatin1String("flac");
-                });
-                useOggFlacOffset();
+                    if (track.value(QStringLiteral("type")).toString() == QLatin1String("audio")
+                        && track.value(QStringLiteral("selected")).toBool())
+                        m_soundCodec = track.value(QStringLiteral("codec")).toString();
+                }
+                useOggPageOffset();
             }
             updateSeeking();
             if (m_videoTrack)
@@ -5340,7 +5365,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_audioOnlyCodec.clear();
         m_videoTrack.reset();
         m_hevcVideo = false;
-        m_flacSound = false;
+        m_soundCodec.clear();
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;

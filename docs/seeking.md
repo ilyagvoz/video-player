@@ -422,6 +422,19 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   place played and 50 MB behind it; a skip further away than that goes
   to FFmpeg's search, as before. A file whose header names an index
   (RealProducer's) is opened as any other.
+- **Speex in Ogg** (.spx, and .ogg or .oga holding Speex): the same fault
+  as FLAC in Ogg (above; FFmpeg's Speex code times a page's first packet
+  only at the very start of the file), with longer pages. A page holds up
+  to 255 packets of 20 ms or more: 1 s as FFmpeg writes them (skips up to
+  0.95 s early), 1 to 2 s as speexenc writes ordinary speech, 5.1 s at its
+  lowest bitrates and with VBR over quiet stretches, 10.2 s there with two
+  frames to a packet (up to 9.8 s early; the clock itself landed seconds
+  early too). In such a file exact seeks start 11 s earlier
+  (`kOggSpeexOffset`; 2 s and 6 s fell short), about 20 ms more per skip.
+  Speex beside a moving picture (Theora) is left as it was: FFmpeg then
+  finds the place by the picture's times, and the sound lands right.
+  Measured from the sound on the Linux engine (FFmpeg 6.1 and 8.0) and the
+  Windows engine (`tst_player oggSpeexSkipLandsWhereTheClockSays`).
 - **VBR MP3 without a Xing or VBRI header** doesn't say how long it is, and
   FFmpeg guesses from its first frames' bitrate: an hour-long file that is
   quiet first and loud later was shown as 1 h 52 min, so a click at 75 %
