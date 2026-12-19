@@ -8005,8 +8005,15 @@ private slots:
         // makes each path whole with GetFullPathNameW (mp_normalize_path(),
         // since October 2026), on a PC as under Wine.
         QCOMPARE(QDir::fromNativeSeparators(p.getMpvProperty(QStringLiteral("path")).toString()), next);
-        // Said once mpv has taken all sent before (a read waits its turn).
-        QTRY_COMPARE_WITH_TIMEOUT(cacheSecs(), asAny, kTimeoutMs);
+        // Asked in mpv's queue, so answered once mpv has taken all sent
+        // before: the limit, and it being set back. cacheSecs() goes ahead
+        // of that queue (mpv_get_property() takes mpv's lock): it read as
+        // any, then 2 s, then as any again, which QTRY_COMPARE called
+        // "10050 ms would have been sufficient" (the Mac's check of 0.5.0).
+        std::optional<double> inTurn;
+        p.readMpvProperty(QStringLiteral("cache-secs"), &p, [&](const QVariant &v) { inTurn = v.toDouble(); });
+        QTRY_VERIFY_WITH_TIMEOUT(inTurn.has_value(), kTimeoutMs);
+        QCOMPARE(*inTurn, asAny);
         QTest::qWait(300);
         QCOMPARE(cacheSecs(), asAny);
     }
