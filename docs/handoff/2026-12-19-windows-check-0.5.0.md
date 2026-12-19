@@ -1,8 +1,8 @@
 # Build and check release 0.5.0 on the Windows PC
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 36ef03c06ef6b60b6b2b7094248ed993757b5821
 
 19 Dec 2026: the pull request that adds this file (#608) is merged as the
@@ -183,3 +183,201 @@ the window checks A, B, D and E, each PASS, FAIL or NOT CHECKED, with what
 you saw; "Hands-on settings: their own, or the owner's (why)"; "Folder put
 back: yes, on <branch or commit>" or git's words. No video titles, private
 paths or secrets: this repository is public. -->
+
+### Windows, 19 Dec 2026
+
+**Result: PASS on `36ef03c`, on the second full run.** The first run stopped
+at ctest, before the installer, because of a fault in the build script (fault
+1 below), not in the player. 0.5.0 is now installed over the owner's 0.4.0,
+and window checks A, B, D and E pass.
+
+PC: Windows 11 Home 10.0.26300, 28 logical processors, display scaling 125 %
+(read from the registry, 120 dpi), one very wide screen.
+
+#### Two faults in `build-windows.ps1`, for Cloud
+
+1. **With no console window, the ctest step can't tell known failures from
+   new ones.** QtTest prints nothing when its program has no console (Claude
+   Code's shell has none), so every Qt test's output in `LastTest.log` was
+   empty, passed tests too. `known-failures.py` then called all three failed
+   programs new:
+   `new: tst_player (ended early)`, `new: tst_hdr_colour (ended early)`,
+   `new: tst_vanished_files (ended early)`.
+   Shown with `tst_sizing.exe` into a pipe: 0 lines as it is, 216 lines with
+   `QT_FORCE_STDERR_LOGGING=1`. I set that variable in the calling shell,
+   changed no code, and ran the same script again: it passed. Suggested fix:
+   set it in the script for the ctest step.
+2. **No answer to "Replace your installed Video Player?" counts as yes.**
+   With no stdin, `Read-Host` returns an empty result, not an empty string.
+   `-notmatch` on that gives nothing, so the script goes on to replace the
+   installed copy. Reproduced in Windows PowerShell 5.1 with those lines
+   alone: no stdin gives REPLACE; `-NonInteractive` gives KEEP; with
+   `"$answer"` as a string, no stdin gives KEEP. Suggested fix: compare
+   `"$answer"`.
+
+#### What was done differently from the steps
+
+- Built in a temporary worktree inside the clone, not in the clone itself
+  (Qt and libmpv copied from the clone's `deps\`). The clone stayed on its
+  branch throughout.
+- Claude Code's auto mode refused the first command, which answered the
+  replace question with `y`. The owner then approved it in chat. Two runs
+  started without that answer were stopped by me before the installer: one
+  because of fault 2, one to start again with the approval.
+- The two full runs were
+  `'y' | powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats`,
+  the second with `QT_FORCE_STDERR_LOGGING=1`. Step 4 ran between them.
+
+#### Step 2, first full run: FAIL (16 min)
+
+```
+Tests (ctest)                                               FAIL
+    why: ctest failed (exit code 8)
+    why: 2/43 Test #1: tst_player .......................***Failed 544.32 sec
+    why: The following tests FAILED: tst_player (Failed); tst_hdr_colour (Failed); tst_vanished_files (Failed)
+```
+
+Every step after it was NOT RUN. The failed functions' output is not in the
+log (fault 1), so which functions failed in that run is not known.
+
+#### Step 2, second full run: PASS
+
+```
+Video Player local build: PASS
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 36ef03c Handoffs: the PC and the Mac check 0.5.0 from one commit; the known-failures test needs no make (#608)
+Version: 0.5.0
+Date: 2026-12-19 23:36
+
+Check the tools                                             PASS (0 s)
+Set up the C++ compiler (MSVC x64)                          PASS (1 s)
+Python tools (aqtinstall, CMake, Ninja)                     PASS (0 s)
+Qt 6.10.1 (win64_msvc2022_64)                               PASS (0 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)  PASS (0 s)
+Configure (CMake)                                           PASS (2 s)
+Build                                                       PASS (1 s)
+Tests (ctest)                                               PASS (953 s)
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (14 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+    note: tst_player: seekAsAFileOpensLandsThere failed, a known failure on this PC (not counted)
+    note: tst_seek: dragShowsPicturesThenLandsExactly failed, a known failure on this PC (not counted)
+    note: tst_hdr_colour: naturalColour failed, a known failure on this PC (not counted)
+    note: tst_hdr_colour: naturalColourFromFileToFile failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: goneFolderIsSkippedInOneStep failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: stalledDriveDoesntHoldTheWindow failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: driveGoesWhileAFilePlays failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: listEditedWhileCheckWaits failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: oldAnswerIsLeftOut failed, a known failure on this PC (not counted)
+Install into stage\ (Qt, libmpv, MSVC runtime)              PASS (1 s)
+Make the installer (Inno Setup)                             PASS (33 s)
+Smoke test (install over your copy, play 3 files, keep it)  PASS (17 s)
+Window-size test on the desktop                             PASS (129 s)
+4K decoding: decoder and processor use                      SKIPPED (FFmpeg not installed: winget install --id Gyan.FFmpeg --exact --source winget --disable-interactivity)
+Format test (~100 clips)                                    SKIPPED (-SkipFormats)
+Install this build for you                                  PASS (the smoke test installed it over your copy, in ~\AppData\Local\Programs\Video Player\)
+Total time: 19 min
+Full log: ~\video-player\work\handoff-050\dist\local-build-log.txt
+```
+
+The known failures' lines in that run (`tst_vanished_files`: all 12 rows
+failed on the test's own `QDir().rename(...)`, in the five functions named
+above):
+
+```
+FAIL!  : TestPlayer::seekAsAFileOpensLandsThere() 'firstPicture && seekRuns' returned FALSE. ()   tst_player.cpp(6041)
+FAIL!  : TestSeek::dragShowsPicturesThenLandsExactly() 'r.distinct >= 3' returned FALSE. (the picture must follow the handle)   tst_seek.cpp(1207)
+FAIL!  : TestHdrColour::naturalColour(HLG, as phones film) 'm.chromaShare >= 0.85' returned FALSE. (mean colour difference 6.0, colourfulness 85 %)
+FAIL!  : TestHdrColour::naturalColour(Dolby Vision 8.4 (HLG base)) 'm.chromaShare >= 0.85' returned FALSE. (mean colour difference 6.0, colourfulness 85 %)
+FAIL!  : TestHdrColour::naturalColour(HDR10 that lost its colour tags) 'm.chromaShare >= 0.85' returned FALSE. (mean colour difference 5.8, colourfulness 85 %)
+FAIL!  : TestHdrColour::naturalColourFromFileToFile() 'm.chromaShare >= 0.85' returned FALSE. (mean colour difference 6.0, colourfulness 85 %)
+```
+
+Not tested, besides the "not tested:" lines above: 4K decoding (no FFmpeg on
+this PC) and the format test (`-SkipFormats`).
+
+#### Step 3
+
+Installer kept: yes, in `~\VideoPlayer-0.5.0\`,
+`VideoPlayer-0.5.0-windows-x64-setup.exe`, 63,211,611 bytes, SHA-256
+`C362322FAC7015354141EEE72256F47A1E43538F638AA80F1039D43EF9E943D5`.
+
+#### Step 4: PASS in both runs
+
+| Function | Run 1 | Run 2 |
+|---|---|---|
+| `aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill` | PASS | PASS |
+| `aDownloadThatComesWholeAsItWaitsAtItsEdgeSaysItHasAllCome` | PASS | PASS |
+| `matroskaDownloadInPiecesSecondsApartSkipsNothing` | PASS | PASS |
+| `rawVideoCountedAgainAtAPace` | PASS | PASS |
+
+- Run 1: `the first count took 3304 ms` (`counted in 3289 ms: counted again in 13107 ms`)
+- Run 2: `the first count took 3145 ms` (`counted in 3129 ms: counted again in 12455 ms`)
+
+The lite tests beside them passed in both runs.
+
+#### Step 5: failed, a known failure
+
+```
+seek_longgop.mp4             | drag bar           | first 4 ms | worst -1 ms | settle -1674 ms | pictures 2 (2 new) | max gap 1674 ms | landed -1.60 s off | timeouts 0/93 | bar off 0.00 s
+FAIL!  : TestSeek::dragShowsPicturesThenLandsExactly() 'r.distinct >= 3' returned FALSE. (the picture must follow the handle)
+```
+
+The list says it passed 6 of 6 alone on `c91aa2b`. This time it failed alone
+too, and in the second full run, so it may be more than "comes and goes".
+Not looked into further.
+
+#### Step 6: window checks, with computer use on `stage\VideoPlayer.exe`
+
+The player goes on to the next sample in `tests\data` by itself, so the
+checks ran on `screen_recording_gop10s.ts` and `seek_gop10s.ts`, not on
+`seek_longgop.mp4`.
+
+- **A. Fit on a maximised window: PASS.** In the first screenshot, 0.5 s
+  after the click on Fit, the window had its fitted size with no black bars,
+  and "Window fitted to the video" with Undo showed. Right arrow: 0:04 to
+  0:09.
+- **B. Full screen, then Fit: PASS.** F11 filled the screen. Fit left full
+  screen: no black bars, the title bar on the screen.
+- **D. Keyboard Shortcuts list: PASS.** F1 opened it. After a click on the
+  player's title bar the player was active; F1 made the same list active
+  again. Enter closed it, with the video still in its window.
+- **E. Click on a background player's picture: PASS.** With an empty Notepad
+  window in front, one click on the picture brought the player to the front,
+  still playing. A second click paused it, at 0:04.
+
+The player was closed with its close button, and no `VideoPlayer` process was
+left.
+
+Hands-on settings: their own
+(`dist\hands-on-settings\VideoPlayer\Video Player.ini`, written 23:42:52,
+after the start at 23:38:05).
+
+#### Step 7
+
+Folder put back: yes, on `claude/local-installers` at `4198efa`; it was never
+switched. The temporary worktree is removed after this push, with its build
+and full logs.
