@@ -4627,6 +4627,62 @@ def wrap_kux(out, tmp):
         f.seek(KUX_FLV_AT)
         f.write(flv)
 
+
+# ---- Apple's QuickTime audio (18 December 2026) ---------------------------------
+# Voice Memos' .qta (iOS 26 on): a QuickTime file ("qt  ") with a stereo
+# AAC track, the one that plays, and a spatial one, Apple's APAC, that
+# neither FFmpeg nor any other engine here decodes (and two timed-metadata
+# tracks, which FFmpeg can't write and players pass over). FFmpeg writes the
+# two audio tracks, the second as AAC; here that one's sample entry is
+# renamed APAC, as Apple's, and its AAC description ("esds") made a "free"
+# box, so nothing can decode it: the app must play the AAC track alone.
+
+
+def _boxes(data, start, end):
+    """Each box in data[start:end]: (its type, where it starts, where its body starts, where it ends)."""
+    at = start
+    while at + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", data, at)
+        body = at + 8
+        if size == 1:
+            size = struct.unpack_from(">Q", data, body)[0]
+            body += 8
+        assert size >= 8 and at + size <= end, "a box runs past its parent"
+        yield kind, at, body, at + size
+        at += size
+
+
+def _sample_entries(mov, start, end, path=(b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd")):
+    """Each sample entry of each track: its type, where it starts, where its body starts, where it ends."""
+    for kind, _, body, stop in _boxes(mov, start, end):
+        if kind != path[0]:
+            continue
+        if len(path) == 1:
+            # stsd: its version and flags, a count, then the entries
+            yield from _boxes(mov, body + 8, stop)
+        else:
+            yield from _sample_entries(mov, body, stop, path[1:])
+
+
+def wrap_qta(out, tmp):
+    """{tmp}: FFmpeg's QuickTime file, two AAC tracks; {out}: the .qta, its
+    second track's sample entry made APAC."""
+    with open(tmp, "rb") as f:
+        mov = bytearray(f.read())
+    sound = [e for e in _sample_entries(mov, 0, len(mov)) if e[0] == b"mp4a"]
+    assert len(sound) == 2, "FFmpeg wrote no two AAC tracks"
+    _, at, body, end = sound[1]
+    mov[at + 4:at + 8] = b"apac"
+    # QuickTime keeps the AAC description in a "wave" box inside the entry,
+    # after a sound description whose length depends on its version: the
+    # entry is a few dozen bytes of numbers, so the name is found by search
+    esds = mov.find(b"esds", body, end)
+    assert esds > 0, "the second track has no AAC description"
+    mov[esds:esds + 4] = b"free"
+    with open(out, "wb") as f:
+        f.write(mov)
+
+
 # ---- karaoke discs' pictures (18 December 2026) ---------------------------------
 # CD+Graphics (.cdg: karaoke discs' pictures, as rippers save them beside
 # the song, "MP3+G"; the app plays them with that song as their sound, and
@@ -5154,6 +5210,30 @@ def offered(g):
         dict(name="off_cdg", file="off_cdg.cdg", container="CD+Graphics (.cdg: karaoke discs' pictures)",
              vc="CD+G, 16 colours, 300 packets a second (written byte by byte)", ac="(none)", size=(300, 216),
              data=lambda: cdg_file(1.0)),
+        # Added 18 December 2026, the twenty-third group: MPEG-1, 3GPP, MP4
+        # and MPEG-TS under the names other players and systems give them:
+        # QuickTime Player's and Windows Media Player's (.m1s, .mpm: MPEG),
+        # Android's (.mpv1: MPEG-1 video, as its .mpv2 is MPEG-2's; .mp1v: a
+        # program stream), Apple's (.sdv: its public.3gpp type), GOM
+        # Player's and PotPlayer's (.lmp4: MP4), K-Lite's and Media Player
+        # Classic's (.tps: MPEG-TS)
+        dict(name="off_m1s", file="off_m1s.m1s", container="MPEG-1 system stream, named .m1s", vc="MPEG-1",
+             ac="MPEG Layer II", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "mpeg1video", "-q:v", "6"] + MP2 + ["-f", "mpeg"]),
+        dict(name="off_mpm", file="off_mpm.mpm", container="MPEG-1 system stream, named .mpm", vc="MPEG-1",
+             ac="MPEG Layer II", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "mpeg1video", "-q:v", "6"] + MP2 + ["-f", "mpeg"]),
+        dict(name="off_mpv1", file="off_mpv1.mpv1", container="raw MPEG-1 video, named .mpv1", vc="MPEG-1",
+             ac="(none)", size=(320, 180), args=v() + ["-c:v", "mpeg1video", "-q:v", "4", "-an", "-f", "mpeg1video"]),
+        dict(name="off_mp1v", file="off_mp1v.mp1v", container="MPEG-1 system stream, named .mp1v", vc="MPEG-1",
+             ac="MPEG Layer II", size=(320, 180),
+             args=v() + a(44100) + ["-c:v", "mpeg1video", "-q:v", "6"] + MP2 + ["-f", "mpeg"]),
+        dict(name="off_sdv", file="off_sdv.sdv", container="3GPP, named .sdv", vc="H.263", ac="AAC mono",
+             size=QCIF, args=v(*QCIF, rate=15) + a(22050, "mono") + H263 + ["-f", "3gp"]),
+        dict(name="off_lmp4", file="off_lmp4.lmp4", container="MP4, named .lmp4", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "mp4"]),
+        dict(name="off_tps", file="off_tps.tps", container="MPEG-TS, named .tps", vc="H.264", ac="AAC",
+             size=(320, 180), args=v() + a() + X264 + AAC + ["-f", "mpegts"]),
     ]
     audio = [
         dict(name="off_3ga", file="off_3ga.3ga", container="Samsung voice recorder .3ga (3GP)", ac="AAC mono",
@@ -5689,6 +5769,22 @@ def offered(g):
         dict(name="off_paf", file="off_paf.paf", container="Ensoniq PARIS, big-endian (.paf)",
              ac="PCM 16-bit big-endian, 44.1 kHz stereo",
              steps=[["ffmpeg"] + sound(44100) + ["-c:a", "pcm_s16be", "-f", "s16be", "{tmp}"], wrap_paf_be]),
+        # Added 18 December 2026, the twenty-third group: Apple's QuickTime
+        # audio (.qta: what Voice Memos saves since iOS 26, a stereo AAC
+        # track beside a spatial one, APAC, that neither engine decodes:
+        # the AAC track plays), and AIFF and MP3 under QuickTime's and
+        # iTunes' names for them (.cdda: an audio CD's track, copied off
+        # the disc on a Mac; .swa: MPEG Layer-3)
+        dict(name="off_qta", file="off_qta.qta", container="QuickTime audio (.qta: Apple Voice Memos)",
+             ac="AAC stereo, beside a 4-channel track marked APAC (as Voice Memos writes it)",
+             steps=[["ffmpeg"] + sound(48000) + sound(48000, "4.0")
+                    + ["-map", "0:a", "-map", "1:a"] + AAC + ["-disposition:a:1", "0", "-f", "mov", "{tmp}"],
+                    wrap_qta]),
+        dict(name="off_cdda", file="off_cdda.cdda", container="AIFF, named .cdda (an audio CD's track on a Mac)",
+             ac="PCM 16-bit big-endian, 44.1 kHz stereo",
+             args=sound(44100) + ["-c:a", "pcm_s16be", "-f", "aiff"]),
+        dict(name="off_swa", file="off_swa.swa", container="MP3, named .swa", ac="MP3",
+             args=sound(44100) + ["-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"]),
     ]
     for c in audio:
         c.setdefault("dur", g.SOUND_SECONDS)

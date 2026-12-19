@@ -1771,6 +1771,100 @@ frame); BFI films (.bfi: times broken by a seek); Amiga CDXL under its
 other name (.xl: FFmpeg's reader refuses every seek); IFF ANIM, DFA,
 id's CIN, VMD, Bethesda VID and Delphine's CIN (no seek or no length).
 
+Added for the twenty-third group (18 December 2026): 10 more types offered
+(Open dialog, folder reading, "Open with" on Windows and Mac), each with a
+sample here, all names other players and systems give formats the app
+already played. QuickTime Player's and Windows Media Player's (.m1s, .mpm:
+"MPEG video/audio stream") and Android's (`android.mime.types`: .mpv1 and
+.mp1v, with its .mpv2 and .mp2v) names for MPEG-1: the .mpv1 sample is
+MPEG-1 video alone, as the .mpv2 one is MPEG-2's, the others system
+streams; Apple's name for 3GPP (.sdv, in its public.3gpp type), GOM
+Player's and PotPlayer's for MP4 (.lmp4), K-Lite's and Media Player
+Classic's for MPEG-TS (.tps); and three sound names of Apple's: Voice
+Memos' QuickTime audio (.qta, iOS 26 on), and QuickTime's and iTunes'
+names for AIFF (.cdda, an audio CD's track) and MP3 (.swa). A .qta from
+Voice Memos holds a stereo AAC track and a spatial track in Apple's APAC
+that neither engine decodes (and two timed-metadata tracks): the app
+plays the AAC track. FFmpeg can write neither APAC nor those metadata
+tracks, so the sample is FFmpeg's QuickTime file with a stereo AAC track
+and a 4-channel one whose sample entry is then renamed APAC and its AAC
+description made a "free" box (`wrap_qta()`): FFmpeg 8.0.1 then shows the
+second track as "apac", 4.0, with no decoder, as it shows a real one. In
+Ubuntu 26.04 (FFmpeg 8.0.1, mpv 0.41), each new sample plays to its end
+in the app; with the app's sound off (`aid=no`) all 9 with sound fail (the
+.mpv1 one has none), and with its picture off (`vid=no`) all 7 videos; each
+cut to half its length fails. 30 s copies of each played at their own
+speed in the app, the Right and Left keys moving 5 s forward and back
+(4.88 to 4.99 s, -5.0 to -5.11 s) and the file playing on to its end; the
+sound recorded from the app (PulseAudio) has the same level in the second
+after each key as in the second before it, within 0.35 dB, and no DC
+offset (at most 0.0001). The Windows build's pinned libmpv under Wine
+played each sample with its sound and picture, and the 30 s copies there
+with Right and Left landing 5 s on and back (.tps as .ts does: the first
+look lands on the next key frame, 20 s, and the app's second seek brings
+it to 12 s, as asked); each second of the videos' sound there, the
+skips' included, at the same level (within 0.11 dB) with no DC offset,
+and the sound samples, started 13.5 s in, at the level they have when
+played from the start (within 0.04 dB), with no DC offset.
+
+| Video | |
+|---|---|
+| MPEG-1 system stream named .m1s (MPEG Layer II) | MPEG-1 system stream named .mpm (MPEG Layer II) |
+| raw MPEG-1 video named .mpv1 | MPEG-1 system stream named .mp1v (MPEG Layer II) |
+| 3GPP named .sdv (H.263, AAC mono) | MP4 named .lmp4 (H.264, AAC) |
+| MPEG-TS named .tps (H.264, AAC) | |
+
+| Audio-only | |
+|---|---|
+| QuickTime audio .qta (AAC, beside an APAC track) | AIFF named .cdda |
+| MP3 named .swa | |
+
+Eight of the names are other programs' too: Mach3's and Mach4's CNC
+macros are .m1s (text); Max Payne's mod packages (tens of megabytes,
+starting "RAS") and a Motorola browser's documents are .mpm; LibreOffice's
+gallery views (OLE2 files) are .sdv; Clarion's TopSpeed databases (up to
+gigabytes, "tOpS" at byte 14), Topcon GNSS receivers' logs, TexturePacker's
+projects and Tinn-R's scripts are .tps; a disc tool (UltraISO) registers
+.cdda, and may save a CD track there as raw CD audio with no header; a
+driver installer (DriverPack) registers .lmp4; a "qtar" archive (tar) is
+.qta; and ACDSee, Scrapbook Factory and a GPS guidance program (SATLOC
+FreeTrac) register .swa. Most .m1s files, two in five .sdv files, one in
+ten .qta files and one in seven .swa files that filext.com has seen are of
+no format it knows, and some of those .sdv files run to hundreds of
+megabytes. A folder lists an .m1s or .mpm only where an MPEG pack header
+with MPEG-1's or MPEG-2's marker bits, or MPEG video's sequence header (00
+00 01 B3), starts it, an .sdv, .lmp4 or .qta only where "ftyp" stands at
+byte 4 with a brand that isn't a photo's, a .tps only where three MPEG-TS
+packets' sync bytes stand 188 or 192 bytes apart, a .cdda only where
+"FORM" and "AIFF" or "AIFC" start it, and an .swa only where an ID3v2 tag
+or two MP3 frames alike, one where the other ends, start it, or Director's
+Shockwave Audio head (00 00 01 40 00 00 00 03) with such frames after it
+(`media::headProvesMedia()`), all eight at any size, as those programs'
+files can pass 16 MB (`lookedInsideAtAnySize()`). Picked by hand, such a
+file is still tried. Shockwave Audio, MP3 behind Director's head, plays
+as MP3: FFmpeg finds the frames after the head. Only the first 1468 bytes
+are read, so a Shockwave Audio file whose head runs past about 1460 bytes
+is left out of a folder; opened by hand, it plays. `tst_playlist`
+(`twentyThirdGroupIsListedAndProvedByItsHead`) writes each of those
+programs' files, small and 25 to 40 MB, and `app_others_files_folder`,
+whose folder now holds a Mach3 macro as .m1s, a web page and Max Payne
+mods (one of 25 MB) as .mpm, LibreOffice's settings and a gallery view as
+.sdv, an R script, a TopSpeed database, a 40 MB TopSpeed database, a
+receiver's log and a TexturePacker project as .tps, raw CD audio (one of
+40 MB) as .cdda, tar archives (one of 20 MB) as .qta, and Director's head
+with no MP3 after it and other programs' binary files (one of 20 MB) as
+.swa, test it: without each name's guard or its reading at any size, one
+of them fails.
+
+Tried and left out: Magic Lantern's raw video (.mlv, from Canon cameras).
+FFmpeg reads its 14-bit raw pictures and seeks in them, but with sound
+its reader gives the sound's times as frame counts, and after a start
+5 s in mpv wrote no sound at all. Also not taken: .vc1 (no encoder for a
+sample), .m4s (an MP4 segment, not a file to play alone), .glv (a
+camera's low-resolution copy, as .lrv), and .ts4, .kmv, .blv, .amc and
+.dpg (no player's list found that offers them, or their format not
+known for sure).
+
 The playlists and CUE sheets the dialog also takes (.m3u .m3u8 .pls
 .cue) are files that name media, not media: `tst_playlist` reads them; this
 check plays one CUE sheet (an album ripped to one FLAC), not the playlists.

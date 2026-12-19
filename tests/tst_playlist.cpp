@@ -3287,6 +3287,316 @@ private slots:
         }
     }
 
+    // The twenty-third group (18 December 2026): MPEG-1, 3GPP, MP4 and
+    // MPEG-TS under QuickTime Player's and Windows Media Player's (.m1s,
+    // .mpm), Android's (.mpv1, .mp1v), Apple's (.sdv), GOM Player's and
+    // PotPlayer's (.lmp4) and K-Lite's (.tps) names; Apple's Voice Memos
+    // (.qta), AIFF as QuickTime and iTunes name an audio CD's track (.cdda)
+    // and MP3 as QuickTime names it (.swa). Mach3's CNC macros are .m1s
+    // too, Max Payne's mod packages .mpm, LibreOffice's gallery views .sdv,
+    // Clarion's TopSpeed databases, Topcon receivers' logs and
+    // TexturePacker's projects .tps, a "qtar" archive .qta, ACDSee's and
+    // Scrapbook Factory's albums .swa, and a disc tool and a driver
+    // installer register .cdda and .lmp4: a folder lists those only where
+    // the media's first bytes start them (a pack header or a sequence
+    // header, "ftyp" with a film's brand, three TS packets, "FORM" and
+    // "AIFF", an ID3 tag or MP3 frames, Shockwave Audio's head with MP3
+    // frames after it), at any size, as a mod package, a database or raw CD
+    // audio passes 16 MB; picked by hand, each is still tried.
+    void twentyThirdGroupIsListedAndProvedByItsHead()
+    {
+        for (const char *name : {"clip.m1s", "Clip.M1S", "clip.mpm", "clip.mpv1", "clip.mp1v", "clip.sdv",
+                                 "clip.lmp4", "clip.tps", "CLIP.TPS"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(media::hasVideoExtension(name), name);
+        }
+        for (const char *name : {"New Recording.qta", "Track 01.cdda", "song.swa", "SONG.SWA"}) {
+            QVERIFY2(media::hasMediaExtension(name), name);
+            QVERIFY2(!media::hasVideoExtension(name), name);
+        }
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        const auto writeBig = [&](const char *name, const QByteArray &head) {
+            QFile f(dir.filePath(QLatin1String(name)));
+            return f.open(QIODevice::WriteOnly) && f.write(head) == head.size() && f.resize(40 * 1024 * 1024);
+        };
+        // MPEG-1's and MPEG-2's pack headers, MPEG video's sequence header,
+        // 3GPP's and MP4's first boxes, MPEG-TS's packets (188 bytes, and
+        // 192 with a time stamp before each), AIFF's and AIFF-C's heads.
+        const QByteArray pack1("\x00\x00\x01\xba\x21\x00\x01\x00\x01\x80\x00\x01", 12);
+        const QByteArray pack2("\x00\x00\x01\xba\x44\x00\x04\x00\x04\x01\x01\x89\xc3\xf8", 14);
+        const QByteArray sequence("\x00\x00\x01\xb3\x14\x00\xb4\x13", 8);
+        const QByteArray gpp("\0\0\0\x18" "ftyp3gp5\0\0\x02\0" "3gp5isom", 24);
+        const QByteArray mp4("\0\0\0\x18" "ftypisom\0\0\x02\0" "isomiso2", 24);
+        QByteArray ts(400, '\xff'), m2ts(420, '\xff');
+        for (const int i : {0, 188, 376})
+            ts[i] = '\x47';
+        for (const int i : {4, 196, 388})
+            m2ts[i] = '\x47';
+        const QByteArray aiff("FORM\0\0\x10\x2e" "AIFFCOMM", 16);
+        const QByteArray aifc("FORM\0\0\x10\x2e" "AIFCFVER", 16);
+        QVERIFY(write("Talk.mpm", pack1 + QByteArray(2048, '\x11')));
+        QVERIFY(write("Old.mpm", pack2 + QByteArray(2048, '\x11')));
+        QVERIFY(write("Intro.mpm", sequence + QByteArray(2048, '\x11')));
+        QVERIFY(write("Phone.sdv", gpp + QByteArray(2048, '\x11')));
+        QVERIFY(write("Holiday.lmp4", mp4 + QByteArray(2048, '\x11')));
+        QVERIFY(write("Concert.tps", ts + QByteArray(2048, '\x11')));
+        QVERIFY(write("Camera.tps", m2ts + QByteArray(2048, '\x11')));
+        QVERIFY(write("Track 01.cdda", aiff + QByteArray(2048, '\x11')));
+        QVERIFY(write("Track 02.cdda", aifc + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Lecture.mpm", pack1 + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Party.sdv", gpp + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Film.lmp4", mp4 + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Match.tps", ts + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Album.cdda", aiff + QByteArray(2048, '\x11')));
+        // Names no other program is known to use: listed at their name.
+        QVERIFY(write("clip.m1s", pack1 + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mpv1", sequence + QByteArray(2048, '\x11')));
+        QVERIFY(write("clip.mp1v", pack1 + QByteArray(2048, '\x11')));
+        // Apple's QuickTime audio as Voice Memos starts it; MP3 as frames
+        // (MPEG-1 layer III, 128 kb/s, 44.1 kHz: 417 bytes each), after an
+        // ID3v2 tag, and after Director's Shockwave Audio head.
+        const QByteArray qta("\0\0\0\x14" "ftypqt  \0\0\0\0" "qt  ", 20);
+        const QByteArray frames = (QByteArray("\xff\xfb\x90\x64", 4) + QByteArray(413, '\x11')).repeated(4);
+        const QByteArray id3 = QByteArray("ID3\x04\0\0\0\0\x02\x00", 10) + QByteArray(256, '\0');
+        const QByteArray shockwave = QByteArray("\x00\x00\x01\x40\x00\x00\x00\x03\x00\x00" "MACRZ", 15)
+                                     + QByteArray(320 - 15, '\0');
+        QVERIFY(write("New Recording.qta", qta + QByteArray(2048, '\x11')));
+        QVERIFY(writeBig("Long recording.qta", qta + QByteArray(2048, '\x11')));
+        QVERIFY(write("song.swa", frames));
+        QVERIFY(write("Tagged.swa", id3 + frames));
+        QVERIFY(write("Loop.swa", shockwave + frames));
+        QVERIFY(writeBig("Podcast.swa", id3 + frames));
+        // Other programs' files under the shared names, as their formats
+        // start: a Mach3 macro (.m1s, text), a Max Payne mod package (.mpm,
+        // "RAS"), a web page (.mpm), a LibreOffice gallery view (.sdv, OLE2)
+        // and its settings as XML, a TopSpeed database (.tps, "tOpS" at 14),
+        // a Topcon receiver's log, a TexturePacker project (XML) and an R
+        // script (.tps), boxes as QuickTime's files start before "ftyp",
+        // which no MP4 under .lmp4 does, an HEIF photo's "ftyp" (.sdv), raw
+        // CD audio with no header (.cdda), a pack header with no MPEG
+        // marker bits and cut heads; the mod package, the gallery view, the
+        // database, the log, the boxes and the CD audio past 16 MB too.
+        const QByteArray macro("' M6 tool change\r\nSub Main()\r\n  DoSpinStop()\r\n  Code \"G00 Z1.0\"\r\nEnd Sub\r\nMain\r\n");
+        const QByteArray mod = QByteArray("RAS\0", 4) + QByteArray("\x5a\x01\x00\x00", 4) + QByteArray(600, '\x33');
+        const QByteArray page("<html>\r\n<head><title>Start</title></head>\r\n<body>Welcome</body>\r\n</html>\r\n");
+        const QByteArray ole = QByteArray("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8) + QByteArray(16, '\0')
+                               + QByteArray("\x3e\0\x03\0\xfe\xff\x09\0", 8) + QByteArray(600, '\0');
+        const QByteArray settings("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                  "<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\">\n</oor:items>\n");
+        const QByteArray database = QByteArray(4, '\0') + QByteArray("\x00\x02", 2) + QByteArray(8, '\0')
+                                    + QByteArray("tOpS\0\0", 6) + QByteArray(600, '\x47');
+        const QByteArray receiverLog = QByteArray("JP055RLOGF JPS 0612 ") + QByteArray(600, '\x47');
+        const QByteArray project("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<data version=\"1.0\">\n"
+                                 "<struct type=\"Settings\">\n</struct>\n</data>\n");
+        const QByteArray script("# Tinn-R\nlibrary(stats)\nx <- rnorm(100)\nsummary(x)\n");
+        const QByteArray moovFirst = QByteArray("\0\0\x01\0" "moov\0\0\0\x6c" "mvhd", 16) + QByteArray(600, '\0');
+        const QByteArray photo("\0\0\0\x18" "ftypheic\0\0\0\0" "mif1heic", 24);
+        const QByteArray rawAudio = QByteArray("\x00\x10\x00\x10\xf0\xef\xf0\xef", 8).repeated(600);
+        const QByteArray badPack("\x00\x00\x01\xba\x00\x00\x01\x00\x01\x80\x00\x01", 12);
+        // Bytes as random as an album's or a GPS program's binary file.
+        QByteArray noise(4096, '\0');
+        quint32 seed = 1402;
+        for (char &c : noise) {
+            seed = seed * 1664525u + 1013904223u;
+            c = char(seed >> 24);
+        }
+        noise[0] = '\x52';
+        // A "qtar" archive (tar: a file's name, then "ustar" at 257).
+        const QByteArray tar = QByteArray("Recording.m4a").leftJustified(100, '\0') + QByteArray("0000644\0", 8)
+                               + QByteArray(148, '\0') + QByteArray("ustar\x00" "00", 8) + QByteArray(255, '\0')
+                               + noise.left(1024);
+        QVERIFY(write("M6Start.m1s", macro));
+        // Four in five .m1s files filext.com has seen are of no format it
+        // knows: read at any size too.
+        QVERIFY(writeBig("Unknown.m1s", macro));
+        QVERIFY(write("Small mod.mpm", mod));
+        QVERIFY(writeBig("Mod.mpm", mod));
+        QVERIFY(write("Start.mpm", page));
+        QVERIFY(write("Gallery.sdv", ole));
+        QVERIFY(writeBig("Big gallery.sdv", ole));
+        // Two in five .sdv files filext.com has seen start 19 00, 5 to 620 MB,
+        // of a program it doesn't name: no 3GPP film.
+        QVERIFY(writeBig("Unknown.sdv", QByteArray("\x19\x00\x00\x00", 4) + QByteArray(600, '\x10')));
+        QVERIFY(write("Customers.tps", database));
+        QVERIFY(writeBig("Orders.tps", database));
+        QVERIFY(write("log0612a.tps", receiverLog));
+        QVERIFY(writeBig("log0613a.tps", receiverLog));
+        QVERIFY(write("sprites.tps", project));
+        QVERIFY(writeBig("Big unknown.lmp4", moovFirst));
+        QVERIFY(write("Bad pack.mpm", badPack + QByteArray(2048, '\x11')));
+        QVERIFY(write("Setup.sdv", settings));
+        QVERIFY(write("Photo.sdv", photo + QByteArray(2048, '\x11')));
+        QVERIFY(write("analysis.tps", script));
+        QVERIFY(write("Unknown.lmp4", moovFirst));
+        QVERIFY(write("Track 03.cdda", rawAudio));
+        QVERIFY(writeBig("Raw track.cdda", rawAudio));
+        QVERIFY(write("Cut.tps", ts.left(376)));
+        QVERIFY(write("Cut.cdda", aiff.left(11)));
+        QVERIFY(write("album.swa", noise));
+        QVERIFY(writeBig("Big album.swa", noise));
+        QVERIFY(write("Silent loop.swa", shockwave + noise));
+        QVERIFY(write("One frame.swa", frames.left(417) + QByteArray(2048, '\x11')));
+        QVERIFY(write("Backup.qta", tar));
+        QVERIFY(writeBig("Big backup.qta", tar));
+        const QStringList media = {"Album.cdda", "Camera.tps", "Concert.tps", "Film.lmp4", "Holiday.lmp4",
+                                   "Intro.mpm", "Lecture.mpm", "Long recording.qta", "Loop.swa", "Match.tps",
+                                   "New Recording.qta", "Old.mpm", "Party.sdv", "Phone.sdv", "Podcast.swa",
+                                   "Tagged.swa", "Talk.mpm", "Track 01.cdda", "Track 02.cdda",
+                                   "clip.m1s", "clip.mp1v", "clip.mpv1", "song.swa"};
+        QStringList expanded = relative(dir.path(), media::expandPaths({dir.path()}));
+        expanded.sort();
+        QCOMPARE(expanded, media);
+        QStringList scanned;
+        media::scanPaths({dir.path()}, [&](const QStringList &files) { scanned += files; }, [] { return true; });
+        scanned = relative(dir.path(), scanned);
+        scanned.sort();
+        QCOMPARE(scanned, media);
+
+        // Picked by hand, each is still tried.
+        for (const char *name : {"M6Start.m1s", "Unknown.m1s", "Small mod.mpm", "Mod.mpm", "Start.mpm", "Bad pack.mpm",
+                                 "Gallery.sdv", "Big gallery.sdv", "Unknown.sdv", "Setup.sdv", "Photo.sdv", "Customers.tps",
+                                 "Orders.tps", "log0612a.tps", "log0613a.tps", "sprites.tps", "analysis.tps",
+                                 "Unknown.lmp4", "Big unknown.lmp4", "Track 03.cdda", "Raw track.cdda",
+                                 "Cut.tps", "Cut.cdda", "album.swa", "Big album.swa", "Silent loop.swa",
+                                 "One frame.swa", "Backup.qta", "Big backup.qta"}) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QCOMPARE(media::expandPaths({path}), QStringList{path});
+        }
+
+        // The names, and the heads: each byte of each mark pinned.
+        for (const char *name : {"m1s", "mpm", "sdv", "lmp4", "tps", "cdda", "qta", "swa"}) {
+            QVERIFY2(media::isProvedByItsHead(QLatin1String(name)), name);
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), {}), name);
+        }
+        for (const char *name : {"mpv1", "mp1v"})
+            QVERIFY2(!media::isProvedByItsHead(QLatin1String(name)), name);
+
+        for (const QByteArray &head : {pack1, pack2, sequence}) {
+            QVERIFY(media::headProvesMedia(QStringLiteral("mpm"), head));
+            QVERIFY(media::headProvesMedia(QStringLiteral("m1s"), head));
+        }
+        for (const QByteArray &stranger : {macro, badPack, pack1.left(4), sequence.left(3), ts, mp4})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("m1s"), stranger));
+        // The sequence header alone proves .m1s and .mpm only, not .ps or .sfd.
+        QVERIFY(!media::headProvesMedia(QStringLiteral("ps"), sequence));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("sfd"), sequence));
+        for (const QByteArray &stranger : {mod, page, badPack, pack1.left(4), sequence.left(3), ts, mp4})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("mpm"), stranger));
+        for (const char *name : {"m1s", "mpm"}) {
+            for (int i = 0; i < 4; ++i) {
+                for (const QByteArray &mark : {pack1, sequence}) {
+                    QByteArray changed = mark;
+                    changed[i] = char(changed[i] ^ 0x01);
+                    QVERIFY2(!media::headProvesMedia(QLatin1String(name), changed), qPrintable(QString::number(i)));
+                }
+            }
+            // Another start code where a sequence header's is: a picture's, a
+            // group's, a system header's.
+            for (const char code : {'\x00', '\xb8', '\xbb', '\xb2'}) {
+                QByteArray changed = sequence;
+                changed[3] = code;
+                QVERIFY2(!media::headProvesMedia(QLatin1String(name), changed), qPrintable(QString::number(uchar(code))));
+            }
+        }
+
+        for (const char *name : {"sdv", "lmp4"}) {
+            QVERIFY2(media::headProvesMedia(QLatin1String(name), gpp), name);
+            QVERIFY2(media::headProvesMedia(QLatin1String(name), mp4), name);
+            QVERIFY2(media::headProvesMedia(QLatin1String(name), mp4.left(12)), name);
+            QVERIFY2(!media::headProvesMedia(QLatin1String(name), mp4.left(11)), name);
+            for (const QByteArray &stranger : {ole, settings, photo, moovFirst, ts, aiff, QByteArray(QByteArray(1, '\0') + mp4)})
+                QVERIFY2(!media::headProvesMedia(QLatin1String(name), stranger), name);
+            for (int i = 4; i < 8; ++i) {
+                QByteArray changed = mp4;
+                changed[i] = char(changed[i] ^ 0x01);
+                QVERIFY2(!media::headProvesMedia(QLatin1String(name), changed), qPrintable(QString::number(i)));
+            }
+        }
+
+        QVERIFY(media::headProvesMedia(QStringLiteral("tps"), ts));
+        QVERIFY(media::headProvesMedia(QStringLiteral("tps"), ts.left(377)));
+        QVERIFY(media::headProvesMedia(QStringLiteral("tps"), m2ts));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("tps"), ts.left(376)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("tps"), m2ts.left(388)));
+        for (const QByteArray &stranger : {database, receiverLog, project, script, pack1, mp4, QByteArray(QByteArray(1, '\0') + ts)})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("tps"), stranger));
+        for (const int i : {0, 188, 376}) {
+            QByteArray changed = ts;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("tps"), changed), qPrintable(QString::number(i)));
+        }
+        for (const int i : {4, 196, 388}) {
+            QByteArray changed = m2ts;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("tps"), changed), qPrintable(QString::number(i)));
+        }
+
+        QVERIFY(media::headProvesMedia(QStringLiteral("cdda"), aiff));
+        QVERIFY(media::headProvesMedia(QStringLiteral("cdda"), aifc));
+        QVERIFY(media::headProvesMedia(QStringLiteral("cdda"), aiff.left(12)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("cdda"), aiff.left(11)));
+        const QByteArray wav("RIFF\x24\x10\0\0WAVEfmt ", 16);
+        for (const QByteArray &stranger : {rawAudio, wav, QByteArray(QByteArray(1, '\0') + aiff)})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("cdda"), stranger));
+        for (const int i : {0, 1, 2, 3, 8, 9, 10, 11}) {
+            QByteArray changed = aiff;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("cdda"), changed), qPrintable(QString::number(i)));
+        }
+
+        QVERIFY(media::headProvesMedia(QStringLiteral("qta"), qta));
+        QVERIFY(media::headProvesMedia(QStringLiteral("qta"), qta.left(12)));
+        QVERIFY(!media::headProvesMedia(QStringLiteral("qta"), qta.left(11)));
+        for (const QByteArray &stranger : {tar, noise, photo, moovFirst, frames, QByteArray(QByteArray(1, '\0') + qta)})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("qta"), stranger));
+        for (int i = 4; i < 8; ++i) {
+            QByteArray changed = qta;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("qta"), changed), qPrintable(QString::number(i)));
+        }
+
+        // .swa: MP3 frames from the start (two at least, alike), an ID3v2
+        // tag of version 2 to 4, or Director's head with frames after it,
+        // wherever they start.
+        QVERIFY(media::headProvesMedia(QStringLiteral("swa"), frames));
+        QVERIFY(media::headProvesMedia(QStringLiteral("swa"), id3));
+        QVERIFY(media::headProvesMedia(QStringLiteral("swa"), QByteArray(shockwave + frames)));
+        QVERIFY(media::headProvesMedia(QStringLiteral("swa"), QByteArray(shockwave.left(100) + frames)));
+        QVERIFY(media::headProvesMedia(QStringLiteral("swa"), QByteArray(shockwave + frames).left(media::kProvedNameSniffBytes)));
+        for (const QByteArray &stranger : {noise, shockwave, QByteArray(shockwave + noise), QByteArray(frames.left(417) + noise),
+                                           QByteArray(shockwave + frames.left(417) + noise), tar, qta, aiff, page,
+                                           QByteArray(QByteArray(1, '\0') + frames),
+                                           QByteArray(QByteArray(1, '\0') + shockwave + frames)})
+            QVERIFY(!media::headProvesMedia(QStringLiteral("swa"), stranger));
+        for (const char version : {'\x01', '\x05'}) {
+            QByteArray changed = id3;
+            changed[3] = version;
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("swa"), changed), qPrintable(QString::number(version)));
+        }
+        for (int i = 0; i < 3; ++i) {
+            QByteArray changed = id3;
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("swa"), changed), qPrintable(QString::number(i)));
+        }
+        for (int i = 0; i < 8; ++i) {
+            QByteArray changed = QByteArray(shockwave + frames);
+            changed[i] = char(changed[i] ^ 0x01);
+            QVERIFY2(!media::headProvesMedia(QStringLiteral("swa"), changed), qPrintable(QString::number(i)));
+        }
+        // The second frame where the first ends, alike: one byte off, or
+        // another sample rate, and it is no MP3.
+        QVERIFY(!media::headProvesMedia(QStringLiteral("swa"), QByteArray(frames.left(417) + QByteArray(1, '\0') + frames.mid(417))));
+        QByteArray otherRate = frames;
+        otherRate[417 + 2] = '\x94';
+        QVERIFY(!media::headProvesMedia(QStringLiteral("swa"), otherRate));
+    }
+
     // Raw G.722 (.722) has no header: it is told by the low band codes
     // its encoders never write (0 to 3, a byte's low six bits), at most one
     // byte in 256, in its head and 31 more stretches of 1468 bytes evenly

@@ -361,7 +361,7 @@ bool isProvedByItsHead(const QString &suffix)
                                         "iff", "svx", "wve", "smf", "mac", "cba", "etx", "fmt", "ftm", "fst", "lsf",
                                         "ps", "wmp", "fxm", "rmd", "nsa", "fla", "sfd", "anx", "smv", "str", "ulw",
                                         "amb", "mjp", "xmd", "dvd", "mv", "movie", "imx", "pcm", "nsp", "adp",
-                                        "paf"};
+                                        "paf", "m1s", "mpm", "sdv", "lmp4", "tps", "cdda", "qta", "swa"};
     for (const char *name : names) {
         if (suffix == QLatin1String(name))
             return true;
@@ -617,9 +617,17 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
     // Sega's Sofdec films under MPC-BE's name for them (.sfd) the same:
     // MPEG-1 system streams. FontForge's fonts start "SplineFontDB:". And
     // DVD-flavoured program streams under FFmpeg's name for them (.dvd).
-    if (suffix == QLatin1String("ps") || suffix == QLatin1String("sfd") || suffix == QLatin1String("dvd"))
-        return at(head, 0, "\x00\x00\x01\xba", 4) && head.size() > 4
-               && ((uchar(head[4]) & 0xc0) == 0x40 || (uchar(head[4]) & 0xf0) == 0x20);
+    // QuickTime Player's and Windows Media Player's names for MPEG (.m1s,
+    // .mpm) the same, or MPEG video alone: its sequence header's start
+    // code, 00 00 01 B3, as FFmpeg's mpegvideodec.c looks for it. Mach3's
+    // CNC macros (.m1s) are text; Max Payne's mod packages (.mpm) start
+    // "RAS".
+    if (suffix == QLatin1String("ps") || suffix == QLatin1String("sfd") || suffix == QLatin1String("dvd")
+        || suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm"))
+        return (at(head, 0, "\x00\x00\x01\xba", 4) && head.size() > 4
+                && ((uchar(head[4]) & 0xc0) == 0x40 || (uchar(head[4]) & 0xf0) == 0x20))
+               || ((suffix == QLatin1String("m1s") || suffix == QLatin1String("mpm"))
+                   && at(head, 0, "\x00\x00\x01\xb3", 4));
     // RealMedia under mpv's other name for it (.rmd): ".RMF" or ".RMP"
     // and two zeros, or RealAudio 1.0's ".ra" FD, as FFmpeg's rmdec.c
     // probes them. R Markdown's notebooks are text, most starting "---".
@@ -718,6 +726,48 @@ bool headProvesMedia(const QString &suffix, const QByteArray &head)
                && (byte(head, 12) | byte(head, 13) | byte(head, 14) | byte(head, 15)) != 0
                && (byte(head, 20) | byte(head, 21) | byte(head, 22) | byte(head, 23)) != 0;
     }
+    // 3GPP under Apple's name for it (.sdv) and MP4 under GOM Player's and
+    // PotPlayer's (.lmp4): ISO base media, its first box "ftyp" with a
+    // brand that isn't a photo's (isIsoMedia(), which also takes the boxes
+    // QuickTime files from before "ftyp" start with; no 3GPP or MP4 file
+    // does). LibreOffice's gallery views under .sdv are OLE2 files.
+    if (suffix == QLatin1String("sdv") || suffix == QLatin1String("lmp4"))
+        return at(head, 4, "ftyp") && isIsoMedia(head);
+    // MPEG-TS under K-Lite's and Media Player Classic's name (.tps): three
+    // packets' sync bytes, 188 or 192 bytes apart (isTransportStream()), as
+    // for a TV recording's .ts. Clarion's TopSpeed databases ("tOpS" at
+    // byte 14), Topcon receivers' logs, TexturePacker's projects and
+    // Tinn-R's scripts under the name hold no such packets.
+    if (suffix == QLatin1String("tps"))
+        return isTransportStream(head);
+    // Apple's QuickTime audio (.qta): Voice Memos' recordings start with
+    // "ftyp" and the brand "qt  " (isIsoMedia()). A "qtar" archive is tar.
+    if (suffix == QLatin1String("qta"))
+        return at(head, 4, "ftyp") && isIsoMedia(head);
+    // MP3 under QuickTime's name for Shockwave Audio (.swa): an ID3v2 tag,
+    // or MPEG audio frames from the start (isFramedAudio()), or Director's
+    // own head, 00 00 01 40 00 00 00 03, with MPEG audio frames after it
+    // (searched for: where its head ends isn't documented). ACDSee's,
+    // Scrapbook Factory's and a GPS guidance program's files under the
+    // name are neither; Director's head with no frames after it is no
+    // sound either engine can play.
+    if (suffix == QLatin1String("swa")) {
+        if ((at(head, 0, "ID3") && head.size() >= 10 && byte(head, 3) >= 2 && byte(head, 3) <= 4)
+            || isFramedAudio(head, mpegAudioFrame))
+            return true;
+        if (!at(head, 0, "\x00\x00\x01\x40\x00\x00\x00\x03", 8))
+            return false;
+        for (qsizetype i = 8; i + 4 <= head.size(); ++i) {
+            if (byte(head, i) == 0xff && isFramedAudio(head.mid(i), mpegAudioFrame))
+                return true;
+        }
+        return false;
+    }
+    // AIFF under QuickTime's and iTunes' name for an audio CD's tracks
+    // (.cdda): "FORM", then "AIFF" or "AIFC" at byte 8, as FFmpeg's
+    // aiffdec.c probes it.
+    if (suffix == QLatin1String("cdda"))
+        return at(head, 0, "FORM") && (at(head, 8, "AIFF") || at(head, 8, "AIFC"));
     // Lego Mindstorms' RSO (FFmpeg's rso.c): 01 00, 8-bit PCM (01 01, its
     // ADPCM, FFmpeg refuses). Nintendo's game modules start with zeros.
     return at(head, 0, "\x01\x00", 2) && head.size() >= 8;
