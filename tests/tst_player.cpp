@@ -2947,6 +2947,23 @@ private slots:
         else
             player.seekTo(seconds, true);
         const auto shortOfTheEnd = [&] { return seconds - player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
+        const auto offTheLast = [&] { return pictureDifference(shownPicture(player.handle()), last.front()); };
+        // The last picture, with no seek running, first. A try that shows
+        // no picture is followed by mpv's own seek, and the player looks
+        // 50 ms after that and seeks again from further back
+        // (MpvPlayer::checkOwnSeek()): no seek runs in between, 50-60 ms
+        // here and longer on a busy computer. The film with no sound, as it
+        // opens, takes four tries (from 0, 2, 4 and 8 s back), about 0.35 s
+        // here: on CI the look for "no seek" below fell in the pause after
+        // the third, and found the picture from before the jump, which the
+        // fourth try then replaced (2 runs of 69, 18 December 2026; here
+        // every run with the player's look made every 150 ms).
+        QTest::qWaitFor([&] {
+            if (player.isSeeking())
+                return false;
+            const double off = offTheLast();
+            return off >= 0 && off < 2.0;
+        }, kTimeoutMs);
         // Landed, and no seek for 0.4 s after: mpv may take the seek back
         // on its own right after it said it landed, its time reading the
         // target meanwhile (MpvPlayer::checkOwnSeek()), and the player then
@@ -2965,7 +2982,7 @@ private slots:
         QVERIFY(!mpvtesthooks::landingReadAsTargetLeft());   // the race was made
         // And the picture is the last one: the time reads the end also
         // when no picture came, and the one from before the jump stays.
-        const double off = pictureDifference(shownPicture(player.handle()), last.front());
+        const double off = offTheLast();
         QVERIFY2(off >= 0 && off < 2.0,
                  qPrintable(QStringLiteral("the picture shown is %1 from the last one").arg(off)));
 
