@@ -831,8 +831,13 @@ void WindowSizer::onVideoSizeSettled()
     // stays: it was undone (the Mac's check of 0.5.0, tst_window_size).
     const QSize video = m_player->videoSize();
     const QSize size = m_window->size();
-    const bool fitted = m_autoFit && isNormal() && !m_stateUnconfirmed
-        && (hasFittedSize() || (m_lastFit.valid && m_lastRequest.video == video && m_lastFit.geometry.size() == size));
+    const bool settled = m_autoFit && isNormal() && !m_stateUnconfirmed;
+    const bool fittedNow = settled && hasFittedSize();
+    // Or the last Fit gave it this size for this video, and the screen's
+    // free area has changed since (a Mac's Dock shown or hidden).
+    const bool byLastFit = settled && !fittedNow && m_lastFit.valid && m_lastRequest.video == video
+        && m_lastFit.geometry.size() == size;
+    const bool fitted = fittedNow || byLastFit;
     // So too if fitAhead() fitted it to this file before mpv had said this
     // size, whatever its header said: a change since is the person's, made
     // while the picture was still to come (a film slow to start).
@@ -841,16 +846,27 @@ void WindowSizer::onVideoSizeSettled()
     // An audio file's cover art is a picture, but no video to fit.
     const quint64 file = m_player->fileGeneration();
     m_player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), this,
-                              [this, fitted, ahead, video, size, file](const QVariant &coverArt) {
+                              [this, fitted, byLastFit, ahead, video, size, file](const QVariant &coverArt) {
                                   if (file != m_player->fileGeneration())
                                       return;   // the next file has started
                                   m_videoShowing = !coverArt.toBool();
                                   const QSize now = m_window->size();
+                                  const bool changed = fitted && (!isNormal() || now != size);
                                   if (m_player->videoSize() == video
-                                      && ((fitted && (!isNormal() || now != size))
-                                          || (ahead.isValid() && (!isNormal() || now != ahead)))
+                                      && (changed || (ahead.isValid() && (!isNormal() || now != ahead)))
                                       && !(m_window->windowState() & kNoAutoFit)) {
                                       m_autoFitWaiting = false;
+                                      // So a log shows when this fired, and on which grounds.
+                                      const QString how = isNormal()
+                                          ? QStringLiteral("resized to %1x%2").arg(now.width()).arg(now.height())
+                                          : QStringLiteral("maximised");
+                                      qInfo("Fit: the window, fitted to this %dx%d video %s, was %s since; keeping "
+                                            "that, not fitted automatically",
+                                            video.width(), video.height(),
+                                            !changed       ? "before its first picture"
+                                            : byLastFit    ? "by the last Fit, to a free area of the screen that has changed"
+                                                           : "already",
+                                            qPrintable(how));
                                       return;
                                   }
                                   fitAutomatically();
@@ -1293,8 +1309,17 @@ void WindowSizer::onTrimReady()
     m_fitSourceHeight = m_player->videoSourceHeight();
     if (!m_fitAfterTrim)
         return;   // a Fit still waiting for the window state fits this
-    m_fitAfterTrim = false;
-    if (m_geometryAtLook.isValid() && isNormal() && !m_stateUnconfirmed && m_window->geometry() != m_geometryAtLook) {
+    // The person maximised the window (or made it full screen, or
+    // minimised it) while the look ran: that state is theirs, as it is for
+    // the automatic Fit (onVideoSizeSettled()). The Fit is dropped, and
+    // says so: applyFit() left it without a word.
+    if (m_window->windowState() & kNotNormal) {
+        cancelFit(m_window->isFullScreen()  ? "the window was made full screen while looking for bars in the picture"
+                  : m_window->isMinimized() ? "the window was minimised while looking for bars in the picture"
+                                            : "the window was maximised while looking for bars in the picture");
+        return;
+    }
+    if (m_geometryAtLook.isValid() && !m_stateUnconfirmed && m_window->geometry() != m_geometryAtLook) {
         // The person resized or moved the window while the look ran (up to
         // a few seconds on a slow drive): their size and place win, as they
         // do after any Fit (m_verifyTimer). A size the window system puts
@@ -1302,14 +1327,12 @@ void WindowSizer::onTrimReady()
         // then, is not theirs.
         const bool resized = m_window->size() != m_geometryAtLook.size();
         if (resized ? !isSizeFromBeforeFit() : !m_fitAfterTrimState) {
-            qInfo("Fit: dropped, the window was %s while looking for bars in the picture; keeping what the person "
-                  "gave it",
-                  resized ? "resized" : "moved");
-            emit fitDropped(QStringLiteral("the window was %1 while looking for bars in the picture")
-                                .arg(QLatin1String(resized ? "resized" : "moved")));
+            cancelFit(resized ? "the window was resized while looking for bars in the picture"
+                              : "the window was moved while looking for bars in the picture");
             return;
         }
     }
+    m_fitAfterTrim = false;
     applyFit(m_fitAfterTrimState);
 }
 

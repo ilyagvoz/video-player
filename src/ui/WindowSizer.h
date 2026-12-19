@@ -162,8 +162,8 @@ public:
     /// looks for black bars burnt into its picture (PictureTrim::prepare()),
     /// while the window leaves full screen or maximised, and the window is
     /// fitted once that is done, to the picture less its bars, unless the
-    /// window is resized or moved meanwhile: then it keeps that size and
-    /// place.
+    /// window is resized, moved or maximised meanwhile (or made full screen,
+    /// or minimised): then it keeps that size, place and state.
     void fit();
     /// True from a Fit by the button (fit()) until the window leaves the
     /// size and place that Fit gave it (a resize or move by the person, a
@@ -284,8 +284,8 @@ signals:
     /// A Fit that was asked for (the button, or the automatic Fit) was
     /// dropped before it resized the window, for `why` (also in the log as
     /// "Fit: dropped, ..."): the video changed, another file was opened, or
-    /// the person resized or moved the window while it looked for bars. It
-    /// will not come. Tests that wait for a Fit hook it, to fail there and
+    /// the person resized, moved or maximised the window (or made it full
+    /// screen, or minimised it) while it looked for bars. It will not come. Tests that wait for a Fit hook it, to fail there and
     /// then rather than wait out their time.
     void fitDropped(const QString &why);
     /// A Fit by the button was applied, and can be undone (canUndoFit()).

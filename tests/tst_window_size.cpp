@@ -2745,6 +2745,82 @@ private slots:
         QCOMPARE(sizing::loadPlacement(QSettings()).geometry.size(), mine);
     }
 
+    // The same, then Fit pressed again: the press dropped in the look is
+    // over, so the new Fit's way back (Undo) is the window as the person
+    // has it now, their size, or maximised; it went back to the window
+    // from before the dropped press. Maximised in the look, the Fit is
+    // dropped and says so, as for a resize: it was lost without a word
+    // (the review of the Mac's window fixes, 19 December 2026). With no
+    // window manager the window keeps its size, but reads as maximised,
+    // which is what the player goes by.
+    void aFitDroppedInItsLookIsOver_data()
+    {
+        QTest::addColumn<bool>("maximise");
+        QTest::newRow("resized") << false;
+        QTest::newRow("maximised") << true;
+    }
+    void aFitDroppedInItsLookIsOver()
+    {
+        QFETCH(bool, maximise);
+#ifdef Q_OS_LINUX
+        QVERIFY2(slowdrive::available(), "the stand-in for a slow network drive doesn't work in this build");
+#else
+        if (!slowdrive::available())
+            VP_SKIP("the stand-in for a slow network drive is for Linux");
+#endif
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.path() + QStringLiteral("/Film.mp4");
+        QVERIFY(QFile::copy(data("bars_letterbox.mp4"), film));
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        m_window->openFiles({film});
+        STEP(waitForPicture(QStringLiteral("Film.mp4"), {640, 360}));
+        QTest::qWait(200);
+        WindowSizer *sizer = m_window->sizer();
+
+        FitSpy fitted(sizer);
+        {
+            slowdrive::Scope drive;
+            slowdrive::hold(share.path(), 8000);   // the look's own opening of the file waits
+            m_window->fitWindowToVideo();
+            QVERIFY(sizer->fitWaitsForTrim());
+            QVERIFY(slowdrive::waitUntilHeld());
+            if (maximise) {
+                m_window->showMaximized();
+                QTRY_VERIFY_WITH_TIMEOUT(!sizer->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
+            } else {
+                const QSize mine = sizing::alignedSize(QSize(700, 450), m_window->baseSize(),
+                                                       m_window->devicePixelRatioF(), sizeStep());
+                m_window->resize(mine);
+                QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
+            }
+            slowdrive::letGo();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->fitWaitsForTrim(), PictureTrim::kLookWaitMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->trim()->isPreparing(), PictureTrim::kCropWaitMs + 1000);
+        QTRY_COMPARE(fitted.drops().size(), 1);
+        const QString dropped = QStringLiteral("the window was %1 while looking for bars in the picture")
+                                    .arg(QLatin1String(maximise ? "maximised" : "resized"));
+        QCOMPARE(fitted.drops().constFirst(), dropped);
+        QCOMPARE(fitted.count(), 0);
+        QCOMPARE(m_window->isMaximized(), maximise);
+        const QRect theirs = m_window->normalGeometry();
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+
+        fitted.forgetDrops();
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->stateChangePending(), WindowSizer::kStateChangeTimeoutMs + 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QVERIFY(!m_window->isMaximized());
+        QTRY_VERIFY(sizer->canUndoFit());
+        m_window->undoFit();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->isMaximized(), maximise, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->normalGeometry(), theirs, 5000);
+    }
+
     // ---------------------------------------------------------------------
     // The automatic Fit as the app starts: off, so a new video keeps the
     // window's size, until the person turns it on in the menu, which is
@@ -2871,6 +2947,7 @@ private slots:
             player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), m_window.get(),
                                     [&](const QVariant &) { answered = true; });
         });
+        const LogLines log;
         STEP(playAlone(file, video));
         QTRY_VERIFY_WITH_TIMEOUT(answered, 10000);
         QVERIFY(changed);
@@ -2880,6 +2957,14 @@ private slots:
             QTRY_VERIFY(m_window->isMaximized());
         else
             QCOMPARE(m_window->size(), mine);
+        // The log says that the change was kept, and why (the review of the
+        // Mac's window fixes: a rerun couldn't show when this happened).
+        const QString kept = maximise ? QStringLiteral("maximised")
+                                      : QStringLiteral("resized to %1x%2").arg(mine.width()).arg(mine.height());
+        QCOMPARE(log.matching(QRegularExpression(QStringLiteral("^Fit: the window, fitted to this 640x360 video "
+                                                                "already, was %1 since; keeping that")
+                                                     .arg(kept))).size(),
+                 1);
     }
 
     // The same a moment earlier: the window fitted to the next video before
@@ -2945,6 +3030,7 @@ private slots:
             headerRead = false;
         }
         QSize mine;
+        const LogLines log;
         {
             holdmpv::BeforeNextFile held(*player);
             m_window->openFiles({alone(file)});
@@ -2982,6 +3068,11 @@ private slots:
             QCOMPARE(m_window->size(), mine);
         else
             STEP(checkFittedAutomatically(fitted, 1, video));
+        // The log says when the change was kept, and only then.
+        const QStringList kept =
+            log.matching(QRegularExpression(QStringLiteral("^Fit: the window, fitted to this 846x360 video .*, was "
+                                                           "(resized to \\d+x\\d+|maximised) since; keeping that")));
+        QCOMPARE(kept.size(), change.isEmpty() ? 0 : 1);
     }
 
     // Restarts: off at a first start, a video keeps the window's size, and
