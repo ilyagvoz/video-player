@@ -189,6 +189,13 @@ def check_inputs(work):
     out = os.path.join(repo, "clips")       # in the repository, as on CI
     env = dict(os.environ, MODE="plain", PIDS=os.path.join(work, "pids-plain"),
                MARK=os.path.join(work, "mark-plain"), PY=sys.executable)
+    # The second run below needs the byte code written next to the modules,
+    # as a plain Python writes it. A shell that tells Python to write none
+    # (PYTHONDONTWRITEBYTECODE), or to write it elsewhere
+    # (PYTHONPYCACHEPREFIX), failed that check, not the script: the Mac's
+    # 0.5.0 run, whose own shell sets the first.
+    for name in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"):
+        env.pop(name, None)
     # Without -I, as the format check runs it: the script's folder is then
     # first on Python's import path, and Python lists it again once the
     # script writes offered_clips.py's __pycache__ there. That is not a
