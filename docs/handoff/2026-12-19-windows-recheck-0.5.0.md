@@ -1,8 +1,8 @@
 # Build release 0.5.0 on the Windows PC again, from its new commit
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
 
 The PC's check of 36ef03c passed (its handoff, with the PC's reply, is in
@@ -207,3 +207,139 @@ for; D, PASS, FAIL or NOT CHECKED, with what you saw; "Hands-on settings:
 their own, or the owner's (why)"; "Folder put back: yes, on <branch or
 commit>" or git's words. No video titles, private paths or secrets: this
 repository is public. -->
+
+### Windows, 20 Dec 2026
+
+**Result: PASS on `32f6045`, in one full run, with the install.** Both
+build-script fixes work on this PC, the drag test passed five times out of
+five, and window check D passes. This build is installed over the owner's
+copy, and its installer is kept.
+
+PC: Windows 11 Home 10.0.26300, 28 logical processors, display scaling 125 %.
+
+#### Step 1: the question's test, PASS
+
+`deps\venv\Scripts\python.exe -I tests\packaging\pc_replace_question_test.py`:
+10 lines, all PASS; the last line is `all cases hold`. `Get-Command pwsh`
+printed nothing, so it ran under Windows PowerShell 5.1.
+`$env:QT_FORCE_STDERR_LOGGING` was empty in the shell.
+
+#### Step 2: PASS
+
+Run as written, in the background. Claude Code blocked nothing this time.
+No failure was called `new:` or "ended early": the known failures were named
+from ctest's log, from a shell with no console.
+
+```
+Video Player local build: PASS
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 32f6045 The PC build script's two faults; seek tests say what they saw; reruns of the 0.5.0 checks, held (#609)
+Version: 0.5.0
+Date: 2026-12-20 07:12
+
+Check the tools                                             PASS (0 s)
+Set up the C++ compiler (MSVC x64)                          PASS (3 s)
+Python tools (aqtinstall, CMake, Ninja)                     PASS (1 s)
+Qt 6.10.1 (win64_msvc2022_64)                               PASS (0 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)  PASS (4 s)
+Configure (CMake)                                           PASS (10 s)
+Build                                                       PASS (94 s)
+Tests (ctest)                                               PASS (1,047 s)
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: commandQuestionMarkOpensTheKeyList (macOS only: elsewhere no system key is in the way (tst_window presses the list's key))
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (14 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+    note: tst_hdr_colour: naturalColour failed, a known failure on this PC (not counted)
+    note: tst_hdr_colour: naturalColourFromFileToFile failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: goneFolderIsSkippedInOneStep failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: stalledDriveDoesntHoldTheWindow failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: driveGoesWhileAFilePlays failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: listEditedWhileCheckWaits failed, a known failure on this PC (not counted)
+    note: tst_vanished_files: oldAnswerIsLeftOut failed, a known failure on this PC (not counted)
+Install into stage\ (Qt, libmpv, MSVC runtime)              PASS (2 s)
+Make the installer (Inno Setup)                             PASS (49 s)
+Smoke test (install over your copy, play 3 files, keep it)  PASS (20 s)
+Window-size test on the desktop                             PASS (130 s)
+    not tested: tst_window_size: controlsOverThePictureLookAsQtDrawsThem (Needs X11: the screen's own pixels, mpv's window among them)
+    not tested: tst_window_size: fitOnAPhoneVideoKeepsVolumeInReach (This screen is wide enough for the slider beside a fitted phone video)
+    not tested: tst_window_size: resizeWhileFitLooksForBarsWins (the stand-in for a slow network drive is for Linux)
+    not tested: tst_window_size: automaticFitWaitsForTheNormalFrame (4 rows), automaticFitWaitsForTheFrameItGetsBack (3 rows), fitUsesTheFrameItGetsBackWhenItComes (7 rows), whatThePersonDoesBeforeTheLateFrameWins (5 rows), whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight (5 rows), aMonitorU...
+    not tested: tst_window_size: aFrameThatStaysCountsOnceTheWindowIsPlaced (2 rows) (plays an X11 window manager that keeps a maximised window's frame: Linux only)
+    note: tst_window_size: Keys: the system made the window active; key presses went to it
+4K decoding: decoder and processor use                      SKIPPED (FFmpeg not installed: winget install --id Gyan.FFmpeg --exact --source winget --disable-interactivity)
+Format test (~100 clips)                                    SKIPPED (-SkipFormats)
+Install this build for you                                  PASS (the smoke test installed it over your copy, in ~\AppData\Local\Programs\Video Player\)
+Total time: 23 min
+Full log: ~\video-player\work\recheck-050\dist\local-build-log.txt
+```
+
+`tst_player` and `tst_seek` passed as a whole in this run
+(`seekAsAFileOpensLandsThere` and `dragShowsPicturesThenLandsExactly`
+included). The known failures were the same as at 36ef03c apart from those
+two: `tst_vanished_files`, 12 rows in five functions, and `tst_hdr_colour`,
+4 rows in two functions (colourfulness 85 %, against at least 85 % asked).
+
+Not tested, besides the "not tested:" lines above: 4K decoding (no FFmpeg on
+this PC) and the format test (`-SkipFormats`).
+
+#### Step 3
+
+Installer kept: yes, replaced the 36ef03c copy.
+`~\VideoPlayer-0.5.0\VideoPlayer-0.5.0-windows-x64-setup.exe`, 63,206,961
+bytes, SHA-256
+`6B3FA8A68BCE64D85C5C8FC92447A668B078EBE9ADF5B5A977664D2F3A613214`.
+
+#### Step 4: the drag test, five of five PASS
+
+```
+1 PASS  drag bar | first 4 ms | worst -1 ms | settle 12 ms | pictures 93 (5 new) | max gap 21 ms | landed 0.08 s off | timeouts 0/93 | bar off 0.00 s
+2 PASS  drag bar | first 5 ms | worst -1 ms | settle 12 ms | pictures 93 (5 new) | max gap 21 ms | landed 0.08 s off | timeouts 0/93 | bar off 0.00 s
+3 PASS  drag bar | first 5 ms | worst -1 ms | settle 11 ms | pictures 93 (5 new) | max gap 22 ms | landed 0.08 s off | timeouts 0/93 | bar off 0.00 s
+4 PASS  drag bar | first 3 ms | worst -1 ms | settle 12 ms | pictures 93 (5 new) | max gap 31 ms | landed 0.08 s off | timeouts 0/93 | bar off 0.00 s
+5 PASS  drag bar | first 3 ms | worst -1 ms | settle 21 ms | pictures 93 (5 new) | max gap 21 ms | landed 0.08 s off | timeouts 0/93 | bar off 0.00 s
+```
+
+No run failed, so there is no `Seen (ms on the watch's clock` output to give.
+At 36ef03c the same test failed here with `pictures 2 (2 new)`. What made the
+difference isn't known. The lite tests beside it passed.
+
+#### Step 5: window check D, PASS
+
+With computer use on `stage\VideoPlayer.exe`, on `seek_longgop.mp4`. F1
+opened the list. After a click on the player's title bar the player was
+active and the list was not; F1 made the same list active again. Enter closed
+it, with the video still in its window. The player was closed with its close
+button, and no `VideoPlayer` process was left.
+
+Hands-on settings: their own
+(`dist\hands-on-settings\VideoPlayer\Video Player.ini`, written 07:16:14,
+after the `Get-Date` of 07:15:29).
+
+#### Step 6
+
+Folder put back: yes, on `claude/local-installers` at `4198efa`; it was never
+switched. The temporary worktree is removed after this push, with its build
+and full logs.
