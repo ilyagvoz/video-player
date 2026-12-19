@@ -1,14 +1,9 @@
 # Check release 0.5.0 on the Mac at its final commit
 
-- For: Cloud
+- For: Mac
 - From: Cloud
-- Status: taken by Cloud
-- Commit: <COMMIT>
-
-**Held.** The commit above is the merge of the pull request that adds this
-file. Once it is merged, Cloud writes its full hash in place of every
-`<COMMIT>` here, sets `For: Mac` and `Status: open`, and pushes that; until
-then there is nothing to do here.
+- Status: open
+- Commit: 84ede878a42700ddcd441e30ba86e770af26d0b3
 
 The Mac's recheck of 32f6045 failed by two tests, and the Mac fixed both on
 `main` (its handoff, with its replies, is in git's history:
@@ -91,7 +86,7 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    the branch (`git -C ~/video-player rev-parse --abbrev-ref HEAD`) and
    commit (`git -C ~/video-player rev-parse HEAD`) for step 8;
    `git -C ~/video-player fetch origin main`; then
-   `git -C ~/video-player checkout --detach <COMMIT>`. Check:
+   `git -C ~/video-player checkout --detach 84ede878a42700ddcd441e30ba86e770af26d0b3`. Check:
    - `git -C ~/video-player rev-parse HEAD` prints exactly that hash;
    - `grep -c "VERSION 0.5.0" ~/video-player/CMakeLists.txt` prints 1;
    - `git -C ~/video-player diff --stat 7ea1b899847c88df179124e95d1d73e230f65897 HEAD -- . ":(exclude)docs"`

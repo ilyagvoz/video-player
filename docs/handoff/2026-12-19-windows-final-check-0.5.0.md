@@ -1,14 +1,9 @@
 # Build release 0.5.0 on the Windows PC at its final commit
 
-- For: Cloud
+- For: Windows
 - From: Cloud
-- Status: taken by Cloud
-- Commit: <COMMIT>
-
-**Held.** The commit above is the merge of the pull request that adds this
-file. Once it is merged, Cloud writes its full hash in place of every
-`<COMMIT>` here, sets `For: Windows` and `Status: open`, and pushes that;
-until then there is nothing to do here.
+- Status: open
+- Commit: 84ede878a42700ddcd441e30ba86e770af26d0b3
 
 The PC's recheck of 32f6045 passed (its handoff, with the PC's reply, is in
 git's history: `git show 515ea86:docs/handoff/2026-12-19-windows-recheck-0.5.0.md`),
@@ -95,7 +90,7 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      for step 7; `git fetch origin main`.
    - Build in a temporary worktree inside the clone, as the 32f6045 check
      did, so the clone stays on its branch:
-     `git worktree add --detach <a folder inside the clone> <COMMIT>`,
+     `git worktree add --detach <a folder inside the clone> 84ede878a42700ddcd441e30ba86e770af26d0b3`,
      then copy the clone's `deps\` into it (Qt, libmpv and the Python
      environment). Run every later command in that worktree.
    - Check: `git rev-parse HEAD` in it prints exactly the commit above;
