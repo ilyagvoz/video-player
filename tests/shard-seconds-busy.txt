@@ -9,7 +9,8 @@
 # runner, 14 December 2026), against 1.0-1.1 times their time alone for
 # most others. By their time alone two of them shared one share, and on CI
 # the two shares that held them took 47-50 s, against 28-31 s for the
-# other four (cf36d50, 7fef87b), near Qt's 60 s stop for the whole process.
+# other four (cf36d50, 7fef87b), near Qt's stop for the whole process (60 s
+# then, 120 s since 18 December 2026: VP_QTEST_FUNCTION_TIMEOUT).
 # aKeyframeDragAfterAReadingWaitStaysWithThePicture reads an hour-long one
 # to 58:20: alone 1.1 s, beside the others on 3 cores 5.4 s (15 December
 # 2026). By its time alone, the share that held it took 44-45 s on CI in

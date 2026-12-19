@@ -110,13 +110,6 @@ LAND_SLACK = 0.75
 # (sound_ends), or that are chained from parts.
 STEADY_NOT = ("MIDI (the app's synthesizer", "tracker music", "G.729", "AMR wideband", "LC3", "DSS SP", "binaural",
               "wave synth", "IAMF", "chained", "1.5 s + 1.5 s", "ambisonics")
-# Musepack SV8 clips of 3 s: FFmpeg's reader (mpc8) seeks past the end of
-# such a short file, and any skip ends it (mpv: "stream level seek from
-# 15705 to 553133" in a file of 15705 bytes; mpv 0.41 with FFmpeg 8.0.1).
-# Its 20 s copies skip right, and a song is longer: a fault of its own,
-# not this check's question.
-SHORT_SKIP_ENDS = ("Musepack SV8",)
-SHORT = 10.0
 # What the app's log says of a file it can't skip through
 # (MpvPlayer::updateSeeking()).
 REFUSED = "can't be seeked in: the seek bar and keys leave it playing"
@@ -143,8 +136,6 @@ def steady(clip):
     if float(clip.get("duration") or 0) < SKIP_AT + SKIP_BY + MEASURE_FROM + MEASURE_FOR + 0.2:
         return False
     text = (clip.get("audio_codec") or "") + " " + (clip.get("container") or "")
-    if float(clip.get("duration") or 0) < SHORT and any(word in text for word in SHORT_SKIP_ENDS):
-        return False
     return not any(word in text for word in STEADY_NOT)
 
 

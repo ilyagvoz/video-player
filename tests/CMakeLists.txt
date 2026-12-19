@@ -154,7 +154,7 @@ function(vp_add_test name)
     # on CI beside the other tests, mostly real-time waits for playback)
     # runs as several processes, as the long window tests do below. Five
     # at least: Qt 6.4.2's watchdog caps each process at
-    # QTEST_FUNCTION_TIMEOUT (60 s) in all, not per function (see the
+    # QTEST_FUNCTION_TIMEOUT (then 60 s) in all, not per function (see the
     # window tests below). In three, CI's shares took 52-64 s on 14
     # December 2026 and one was stopped at 60 s; four would be 46-50 s
     # beside a full run here. In five they took 37-40 s there (27-29 s
@@ -1411,10 +1411,10 @@ endforeach()
 # started 50-86 s into CI's tests (behind every longer test, 16 slots
 # taken): the two shares with the long-radio functions, which read a long
 # file with all the CPU they get, then ran in the busiest stretch and took
-# 47-50 s (cf36d50, 7fef87b), near Qt's 60 s stop for the whole process.
-# Started first, with those functions in shares of their own
-# (tests/shard-seconds-busy.txt), on 3 cores here (a slow GitHub runner)
-# they took 25-37 s, and the whole run 2-3 s less.
+# 47-50 s (cf36d50, 7fef87b), near Qt's stop for the whole process (60 s
+# then, 120 s since 18 December 2026). Started first, with those functions
+# in shares of their own (tests/shard-seconds-busy.txt), on 3 cores here (a
+# slow GitHub runner) they took 25-37 s, and the whole run 2-3 s less.
 foreach(test IN LISTS vp_tests_to_order)
     if(test MATCHES "^tst_player_[0-9]+of[0-9]+$")
         set_tests_properties(${test} PROPERTIES COST 90)
@@ -1500,9 +1500,9 @@ if(VP_TEST_OWN_DISPLAY)
     # start at once with the nine longest busy tests (the late-frame share
     # below, tst_window's five shares and tst_window_size's three; in 16
     # places, three of tst_window's shares or three of tst_player's would
-    # wait, and in CI's busiest stretch those near Qt's 60 s stop for a
-    # whole share could pass it), while no more than 16 busy tests ever run
-    # at once, as before.
+    # wait, and in CI's busiest stretch those near Qt's stop for a whole
+    # share, then 60 s, could pass it), while no more than 16 busy tests
+    # ever run at once, as before.
     set(vp_player_shares "")
     foreach(test IN LISTS vp_light_tests_here)
         if(test MATCHES "^tst_player(_[0-9]+of[0-9]+)?$")

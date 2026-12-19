@@ -206,8 +206,10 @@ while [[ $# -gt 0 ]]; do
 done
 exit 0
 '''
-# shasum -a 256 [-b|-t|--] FILE...: the SHA-256 lines that shasum prints.
-# Any other call is named on stderr, so a case that it breaks says why.
+# shasum -a 256 [-b|-t|--] FILE...: the SHA-256 lines that shasum prints,
+# by this test's own Python (GUARD_PYTHON), so it needs no sha256sum: a
+# stock Mac has none before macOS 15. Any other call is named on stderr, so
+# a case that it breaks says why.
 SHASUM = r'''
 algo="" files=()
 while [[ $# -gt 0 ]]; do
@@ -224,7 +226,12 @@ done
 if [[ $algo != 256 || ${#files[@]} -eq 0 ]]; then
     echo "shasum stand-in: expected shasum -a 256 FILE" >&2; exit 2
 fi
-sha256sum -- "${files[@]}"
+exec "$GUARD_PYTHON" -I -c '
+import hashlib, sys
+for p in sys.argv[1:]:
+    with open(p, "rb") as f:
+        print(hashlib.sha256(f.read()).hexdigest() + "  " + p)
+' "${files[@]}"
 '''
 TAR = r'''
 echo "tar $*" >> "$GUARD_LOG"; exit 1   # the build itself is not part of the test
@@ -294,7 +301,7 @@ def clip_ffmpeg(tmp, env_extra, cached=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "VP_"))}
     log = os.path.join(work, "calls.log")
     env.update(PATH=bin_dir + os.pathsep + env.get("PATH", "/usr/bin:/bin"), GUARD_LOG=log,
-               FAKE_PREFIX="/fakeprefix", PIN=RIGHT_SHA)
+               GUARD_PYTHON=sys.executable, FAKE_PREFIX="/fakeprefix", PIN=RIGHT_SHA)
     env.update(env_extra)
     r = subprocess.run([BASH, "-c", driver, "driver", deps, lib, os.path.join(work, "generate_clips.py")],
                        cwd=work, env=env, capture_output=True, text=True, timeout=30)
@@ -382,9 +389,6 @@ def test_checksum_first(tmp):
 def main():
     if not os.path.exists(BASH):
         print("SKIP: no bash")
-        return 0
-    if not shutil.which("sha256sum"):
-        print("SKIP: no sha256sum (the shasum stand-in uses it)")
         return 0
     tmp = tempfile.mkdtemp(prefix="build-macos-guards-")
     try:
