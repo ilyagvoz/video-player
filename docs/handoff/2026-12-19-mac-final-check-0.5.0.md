@@ -120,9 +120,10 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      watch's clock` to the end of the seek log under it.
    - **libplacebo's fix (#611)**, each command's output:
      - `grep -h "libplacebo patch:" ~/video-player/dist/local-build-log.txt`:
-       good is three lines, `0001-…`, `0002-…` and `0003-…` (they show only
-       in the run that builds libplacebo again; if this handoff was opened
-       again after such a run, none is fine when the stamp below is right);
+       good is three lines, `0001-…`, `0002-…` and `0003-…`, or none at all
+       if the stamp below already ends in `-patches-6f41996dd963` (the lines
+       show only in the run that builds libplacebo again, and a build of
+       this Mac's at d97ddb6 or later already did);
      - `cat ~/video-player/deps/macos/arm64/.stamps/libplacebo`: good is a
        line that ends in `-patches-6f41996dd963`;
      - `grep -cF "mpv error: [libmpv_render/libplacebo]" ~/video-player/build/Testing/Temporary/LastTest.log ~/video-player/deps/.local-build/window-size-output.txt`:
@@ -169,11 +170,13 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      and write what it printed. Both an `Attempting next decoding method
      after failure of h264-videotoolbox` line and a `sent again` line mean
      that Apple's decoder failed at the cut and the fix sent the skip again;
-     neither means the decoder didn't fail that time (that row then proves
-     nothing, but it isn't a failure). For a run with a failure, every line
+     an `Attempting …` line with no `sent again` line means the decoder
+     failed when no skip was running, so there was nothing to send again;
+     neither means the decoder didn't fail that time. In those two cases
+     that row proves nothing about the fix, but a pass is still a pass. For a run with a failure, every line
      of its file from the failed row's first line to its `FAIL!` and `Loc:`
      lines.
-   - `grep -lF "mpv error: [libmpv_render/libplacebo]" ~/video-player/dist/final-4k-1.txt ~/video-player/dist/final-whole-film-1.txt ~/video-player/dist/final-whole-film-2.txt ~/video-player/dist/final-whole-film-3.txt`:
+   - `grep -lF "mpv error: [libmpv_render/libplacebo]" ~/video-player/dist/final-4k-1.txt ~/video-player/dist/final-4k-2.txt ~/video-player/dist/final-4k-3.txt ~/video-player/dist/final-4k-4.txt ~/video-player/dist/final-4k-5.txt ~/video-player/dist/final-4k-6.txt ~/video-player/dist/final-4k-7.txt ~/video-player/dist/final-4k-8.txt ~/video-player/dist/final-4k-9.txt ~/video-player/dist/final-4k-10.txt ~/video-player/dist/final-whole-film-1.txt ~/video-player/dist/final-whole-film-2.txt ~/video-player/dist/final-whole-film-3.txt`:
      good is no output.
 6. **Keep the disk image, in place of the earlier one**, only if the
    script's run passed as a whole: the summary's first line says PASS (any
@@ -241,8 +244,8 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    `git -C ~/video-player worktree remove /tmp/vp-handoff`.
 
 A good result: the summary's first line says PASS (with any known failure
-only as a `note:` line); the three `libplacebo patch:` lines, the stamp, and
-no libplacebo error anywhere; `tst_seek` passed; the 4K row passed 10 of 10
+only as a `note:` line); the three `libplacebo patch:` lines (or none, with
+the stamp already right), the stamp, and no libplacebo error anywhere; `tst_seek` passed; the 4K row passed 10 of 10
 alone; `wholeFilmThatWarnsIsNotCutShortAfterNext` gave `8 passed, 0 failed,
 6 skipped` three times; the disk image of this commit is kept in place of the
 earlier one; and A, B, D and E pass.

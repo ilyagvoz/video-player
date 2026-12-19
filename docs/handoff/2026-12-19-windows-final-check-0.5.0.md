@@ -48,8 +48,11 @@ the whole run passed, try two things in the window, and write the result
 under Replies. About 35 minutes.
 
 Start when you find this handoff open: no go is needed ("On the owner's
-computers" in `CLAUDE.md`). If someone is using the PC, say once that
-windows will open during the tests, then go on.
+computers" in `CLAUDE.md`). Before the build starts, say once in this chat,
+whether or not someone seems to be using the PC: "Windows will open during
+the tests. Please don't open Video Player until this run ends: the build
+installs over your copy, and the installer closes a Video Player that is
+running." Then go on, without waiting for an answer.
 
 ### Rules for this handoff
 
@@ -71,8 +74,9 @@ On top of `CLAUDE.md` and `README.md` in this folder:
   closes a player that runs from the owner's copy when it installs over it,
   and the build script doesn't look first: so look once more right before
   you start step 2, and again right after it ends, and write both answers.
-  If a player was running after step 2, or the owner may have opened one
-  during it, say so plainly in the reply.
+  If a player was running after step 2, say so plainly. Either way, write in
+  the reply that a player opened during the build may have been closed by
+  the install, as this check can't see one that came and went.
 - Windows PowerShell 5.1: one command per call, with real paths. If Claude
   Code blocks a command, don't run it another way: say what it said (step 2
   says what to do then).
@@ -144,9 +148,11 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      a test's own lines only when it failed, so only if `tst_player` says
      `Failed`, also
      `Select-String -Path build\ctest-output.txt -Pattern "aSeekMpvRunsAsItLeavesHardwareDecodingIsMadeAgain|nextFileReadsAheadAsAnyAfterADownloadsLimit"`
-     (good: every row `PASS`);
+     (good: every `PASS`, `FAIL!` or `SKIP` line of these functions says
+     `PASS`; their `QINFO` lines may show too);
    - `Select-String -Path build\window-size-output.txt -Pattern "changeAsTheVideosSizeComesStays|changeBeforeTheFirstPictureStays|automaticFitGivesABarFreeWindow|Totals:"`
-     (good: every row `PASS` or `SKIP`, and `0 failed`).
+     (good: every `PASS`, `FAIL!` or `SKIP` line says `PASS` or `SKIP`, and
+     `Totals:` says `0 failed`; `QINFO` lines of the Fit may show too).
    - **The drag test's printout, only if the summary has the line**
      `note: tst_seek: dragShowsPicturesThenLandsExactly failed, a known failure on this PC (not counted)`:
      it failed in this run, and its printout is what is needed to find why
@@ -154,8 +160,11 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      find `dragShowsPicturesThenLandsExactly` in `build\ctest-output.txt`
      and copy into the reply every line from `Seen (ms on the watch's clock`
      to the end of the seek log under it, and the function's `FAIL!` and
-     `Loc:` lines. The same for `seekAsAFileOpensLandsThere` if its note line
-     is there.
+     `Loc:` lines.
+   - **Only if the summary has the line**
+     `note: tst_player: seekAsAFileOpensLandsThere failed, a known failure on this PC (not counted)`:
+     copy that function's whole output from `build\ctest-output.txt`, from
+     its start to its `FAIL!` and `Loc:` lines (it prints no `Seen` block).
 4. **The window-size area tests**, which the reviews of these changes asked
    for. They show windows with the project's own sample clips: leave the
    mouse and keyboard alone while they run.
