@@ -1,12 +1,9 @@
 # Check release 0.5.0 on the Mac again, at its new commit
 
-- For: Cloud
+- For: Mac
 - From: Cloud
-- Status: taken by Cloud
+- Status: open
 - Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
-
-**Held.** Cloud takes one last look at this file, then sets `For: Mac` and
-`Status: open` and pushes that; until then there is nothing to do here.
 
 The Mac's check of 36ef03c failed on Cmd+? and on one seek test (its
 handoff, with the Mac's replies, is in git's history:
@@ -78,7 +75,7 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    the branch (`git -C ~/video-player rev-parse --abbrev-ref HEAD`) and
    commit (`git -C ~/video-player rev-parse HEAD`) for step 7;
    `git -C ~/video-player fetch origin main`; then
-   `git -C ~/video-player checkout --detach <COMMIT>`. Check:
+   `git -C ~/video-player checkout --detach 32f6045bb02f23ecdbb485669adc85c2f0f437f8`. Check:
    `git -C ~/video-player rev-parse HEAD` prints exactly that hash, and
    `grep -c "VERSION 0.5.0" ~/video-player/CMakeLists.txt` prints 1.
 3. **Build and check**, in the background, from your shell as it is:
@@ -125,7 +122,9 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    Otherwise leave the earlier copy where it is and write
    `Disk image kept: no (<why>); the 36ef03c copy is still there`.
 6. **Window checks, done by you with computer use** (real clicks and keys),
-   with the disk image's app and a settings folder of its own:
+   with the disk image's app and a settings folder of its own, only if this
+   session has it (otherwise A, B, D and E are NOT CHECKED, "no computer use
+   here"):
    - `pgrep -x VideoPlayer` (if a player is running, see the rules).
    - `hdiutil attach -nobrowse ~/video-player/dist/VideoPlayer-0.5.0-macos.dmg`,
      then, `<home>` being the home folder's full path:

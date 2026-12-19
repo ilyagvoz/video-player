@@ -1,12 +1,9 @@
 # Build release 0.5.0 on the Windows PC again, from its new commit
 
-- For: Cloud
+- For: Windows
 - From: Cloud
-- Status: taken by Cloud
+- Status: open
 - Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
-
-**Held.** Cloud takes one last look at this file, then sets `For: Windows`
-and `Status: open` and pushes that; until then there is nothing to do here.
 
 The PC's check of 36ef03c passed (its handoff, with the PC's reply, is in
 git's history: `git show 32f6045:docs/handoff/2026-12-19-windows-check-0.5.0.md`),
@@ -88,6 +85,9 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      question under Windows PowerShell 5.1 with stand-in answers, and
      installs nothing):
      `deps\venv\Scripts\python.exe -I tests\packaging\pc_replace_question_test.py`
+     If the clone's `deps\` has no `venv` (the build makes it), run the same
+     test with any Python 3 instead, `py -3 -I tests\packaging\pc_replace_question_test.py`
+     (it needs only Python's own library), and write which one ran.
      Good: every line says PASS and the last says `all cases hold`. Also
      run `Get-Command pwsh -ErrorAction SilentlyContinue` and write whether
      it printed anything (if it did, the test ran under PowerShell 7, not
@@ -97,6 +97,9 @@ On top of `CLAUDE.md` and `README.md` in this folder:
 2. **Build and check**, installing over the owner's copy as the 36ef03c
    check did (`-Install` is the script's own yes to its question):
    `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats -Install`
+   It takes about 19 minutes, longer than a command in the foreground may
+   run, so run it in the background and follow it by reading its output.
+   Don't stop it, start it twice, or run other commands meanwhile.
    Good: the summary's first line says PASS; the ctest step says PASS with
    each known failure named on a `note: ... a known failure on this PC (not
    counted)` line (not as `new:` or "ended early"); and the installer step,
