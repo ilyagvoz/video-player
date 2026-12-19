@@ -424,6 +424,14 @@ private:
     bool m_autoFit = false;
     int m_sidePanel = 0;             // setSidePanel()
     bool m_autoFitWaiting = false;   // for the end of full screen or minimised
+    // fitAhead() fitted the window to the next file before its first
+    // picture, or found it fitted already: that file's
+    // MpvPlayer::loadSerial(), and the fitted size. Another size or state
+    // the person gives the window after it stays once the picture comes
+    // (onVideoSizeSettled()). Not one the window got when it was placed
+    // anew on the screens meanwhile (keepOnScreen()): that is the system's.
+    quint64 m_aheadLoad = 0;
+    QSize m_aheadSize;
     bool m_videoShowing = false;     // the picture settled last is a video, not cover art
     bool m_fitPending = false;
     bool m_fitWhenSettled = false;   // Fit pressed while the next file starts

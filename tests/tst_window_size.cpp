@@ -15,6 +15,7 @@
 // skipping the pixel checks.
 
 #include "FitWait.h"
+#include "HoldMpv.h"
 #include "KeysActive.h"
 #include "OwnSettings.h"
 #include "SignalWait.h"
@@ -23,6 +24,7 @@
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "player/PictureTrim.h"
+#include "player/VideoProbe.h"
 #include "playlist/Playlist.h"
 #include "sizing/BlackBars.h"
 #include "sizing/WindowMemory.h"
@@ -2878,6 +2880,108 @@ private slots:
             QTRY_VERIFY(m_window->isMaximized());
         else
             QCOMPARE(m_window->size(), mine);
+    }
+
+    // The same a moment earlier: the window fitted to the next video before
+    // its first picture, from the file's header (WindowSizer::fitAhead():
+    // Matroska on every system, QuickTime too on a Mac), then resized or
+    // maximised by the person while mpv is still to show that picture (a
+    // film slow to start, from a network drive). Their change stays once
+    // the picture comes: the automatic Fit undid it. So too where the window
+    // had the fitted size already (the same video before), and nothing was
+    // fitted ahead. Left alone, the window keeps that Fit, made once; if the
+    // header said another size than mpv shows, it is fitted again, to the
+    // picture. mpv is held before it starts the file, so the Fit ahead and
+    // the person's change come first every time.
+    void changeBeforeTheFirstPictureStays_data()
+    {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<QSize>("header");         // what the header says, if not the file's own (846x360)
+        QTest::addColumn<bool>("fittedAlready");   // by the same video, played first
+        QTest::newRow("left alone") << QString() << QSize() << false;
+        QTest::newRow("resized") << QStringLiteral("resize") << QSize() << false;
+        QTest::newRow("maximised") << QStringLiteral("maximise") << QSize() << false;
+        QTest::newRow("left alone, the header wrong") << QString() << QSize(640, 480) << false;
+        QTest::newRow("resized, fitted already") << QStringLiteral("resize") << QSize() << true;
+    }
+    void changeBeforeTheFirstPictureStays()
+    {
+        QFETCH(QString, change);
+        QFETCH(QSize, header);
+        QFETCH(bool, fittedAlready);
+        const QString file = QStringLiteral("color_640x360_aspect235.mkv");   // shown 846x360
+        const QSize video(846, 360);
+        // Else the file's own header, read on a thread of its own. Here at
+        // once: where nothing is to be fitted ahead, the header's answer is
+        // known to have come.
+        bool headerRead = false;
+        if (header.isValid() || fittedAlready) {
+            videoprobe::setForTest([said = header.isValid() ? header : video, &headerRead](const QString &) {
+                headerRead = true;
+                return said;
+            });
+        }
+        const auto ownHeader = qScopeGuard([] { videoprobe::setForTest(nullptr); });
+        turnAutoFitOnAsThePersonDid();
+        STEP(openWindow(true));
+        STEP(setUserGeometry());
+        if (change == QLatin1String("maximise") && !hasWindowManager())
+            VP_SKIP("no window manager here: nothing maximises a window");
+        MpvPlayer *player = m_window->player();
+        FitSpy fitted(m_window->sizer());
+        // Asked after the sizer's own question at the picture (is it a
+        // song's cover?), so answered after it: the automatic Fit has
+        // acted by then.
+        bool answered = false;
+        connect(player, &MpvPlayer::videoSizeSettled, m_window.get(), [&] {
+            player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), m_window.get(),
+                                    [&](const QVariant &) { answered = true; });
+        });
+        if (fittedAlready) {
+            STEP(playAlone(file, video));
+            QTRY_VERIFY_WITH_TIMEOUT(answered, 10000);
+            STEP(checkFittedAutomatically(fitted, 1, video));
+            answered = false;
+            headerRead = false;
+        }
+        QSize mine;
+        {
+            holdmpv::BeforeNextFile held(*player);
+            m_window->openFiles({alone(file)});
+            if (fittedAlready) {
+                QTRY_VERIFY_WITH_TIMEOUT(headerRead && held.reached(), 10000);
+                QCoreApplication::processEvents();   // the header's answer, queued to the window
+                QCOMPARE(fitted.count(), 1);         // of that size already: nothing fitted ahead
+            } else {
+                VP_TRY_FITS(fitted, 1, 10000);   // fitted ahead, from the header
+            }
+            QVERIFY(held.reached());
+            QVERIFY(!player->isVideoSizeSettled());
+            if (change == QLatin1String("maximise")) {
+                m_window->showMaximized();
+                QTRY_VERIFY(m_window->isMaximized());
+                QTRY_VERIFY_WITH_TIMEOUT(!m_window->sizer()->stateChangePending(),
+                                         WindowSizer::kStateChangeTimeoutMs + 2000);
+            } else if (change == QLatin1String("resize")) {
+                mine = sizing::steppedMinimum(m_window->size() * 3 / 4, m_window->devicePixelRatioF(), sizeStep());
+                m_window->resize(mine);
+                QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
+            }
+        }   // mpv goes on, and shows the picture
+        if (header.isValid()) {
+            STEP(checkFittedAutomatically(fitted, 2, video));
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(answered, 10000);
+        QCOMPARE(player->videoSize(), video);
+        QTest::qWait(300);
+        QCOMPARE(fitted.count(), 1);
+        if (change == QLatin1String("maximise"))
+            QTRY_VERIFY(m_window->isMaximized());
+        else if (change == QLatin1String("resize"))
+            QCOMPARE(m_window->size(), mine);
+        else
+            STEP(checkFittedAutomatically(fitted, 1, video));
     }
 
     // Restarts: off at a first start, a video keeps the window's size, and
