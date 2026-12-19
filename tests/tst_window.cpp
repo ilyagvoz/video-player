@@ -10,6 +10,9 @@
 #include "FakeMediaControls.h"
 #include "HoldMpv.h"
 #include "LoadsSince.h"
+#ifdef Q_OS_MACOS
+#include "MacKeys.h"
+#endif
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "ShortWindow.h"
@@ -3918,21 +3921,42 @@ private slots:
                 QTest::qWaitFor([&] { return stackedInFront(list, m_window.get(), &seen).value_or(true); }, 3000);
             return inFront ? QString() : seen;
         };
-        // F1 (Cmd+? on a Mac): on Linux pressed as the keyboard does too.
+        // F1 (Cmd+? on a Mac): on Linux and on a Mac pressed as the
+        // keyboard does too. On a Mac that is through AppKit's menu bar and
+        // its own keys: Cmd+? is macOS's "Show Help menu" key as well, which
+        // opened the Help search, not the list, in the Mac's 0.5.0 check.
         const auto pressF1 = [this] {
             QString where;
-            if (QKeySequence(QKeySequence::HelpContents) != QKeySequence(Qt::Key_F1)
-                || !pressAsTheKeyboardDoes(Qt::Key_F1, &where))
-                QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
+#ifdef Q_OS_MACOS
+            if (mackeys::pressHelpKey(&where)) {
+                qInfo("Cmd+? went to %s", qPrintable(where));
+                return;
+            }
+#else
+            if (QKeySequence(QKeySequence::HelpContents) == QKeySequence(Qt::Key_F1)
+                && pressAsTheKeyboardDoes(Qt::Key_F1, &where))
+                return;
+#endif
+            QTest::keySequence(m_window.get(), QKeySequence(QKeySequence::HelpContents));
         };
         const auto lists = [this] { return m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")); };
+        // The list, once F1 is pressed; else why not.
+        const auto listOpened = [&] {
+            static_cast<void>(QTest::qWaitFor([&] { return lists().size() == 1; }, 5000));
+#ifdef Q_OS_MACOS
+            if (mackeys::menuOpened())
+                return QStringLiteral("Cmd+? opened a menu of the menu bar (macOS's Help search)");
+#endif
+            return lists().size() == 1 ? QString() : QStringLiteral("%1 lists open").arg(lists().size());
+        };
 
         QString notOn = playerInFront();
         QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the player has no keyboard to start with: ") + notOn));
 
         // F1: the list is the active window, with the keyboard on Close.
         pressF1();
-        QTRY_COMPARE(lists().size(), 1);
+        notOn = listOpened();
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("F1 opened no list: ") + notOn));
         QPointer<QDialog> list = lists().first();
         QVERIFY(QTest::qWaitForWindowExposed(list));
         auto *buttons = list->findChild<QDialogButtonBox *>();
@@ -3961,7 +3985,8 @@ private slots:
         notOn = playerInFront();
         QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
         pressF1();
-        QTRY_COMPARE(lists().size(), 1);
+        notOn = listOpened();
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("F1 opened no list: ") + notOn));
         list = lists().first();
         notOn = waitForKeyboardOn(list);
         QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));
@@ -3994,7 +4019,8 @@ private slots:
         notOn = playerInFront();
         QVERIFY2(notOn.isEmpty(), qPrintable(notOn));
         pressF1();
-        QTRY_COMPARE(lists().size(), 1);
+        notOn = listOpened();
+        QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("F1 opened no list: ") + notOn));
         list = lists().first();
         notOn = waitForKeyboardOn(list);
         QVERIFY2(notOn.isEmpty(), qPrintable(QStringLiteral("the list didn't take the keyboard: ") + notOn));

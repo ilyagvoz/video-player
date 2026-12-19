@@ -14,6 +14,7 @@
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
+#include "ui/HelpKey.h"
 #include "ui/MediaKeys.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
@@ -759,6 +760,8 @@ void MainWindow::createActions()
     m_actKeys = make(tr("&Keyboard Shortcuts"), &MainWindow::showKeyboardShortcuts,
                      {QKeySequence::HelpContents});
     m_actKeys->setMenuRole(QAction::NoRole);
+    // On a Mac, before macOS's Help search can take Cmd+?.
+    helpkey::keepForAction(this, m_actKeys);
 
     // The Mac's own window commands (Apple's menu conventions): Close Window
     // (Cmd+W) in the File menu, as a window's close button does, and
