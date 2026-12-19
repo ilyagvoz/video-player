@@ -314,6 +314,10 @@ ffmpeg -f lavfi -i "aevalsrc='0.1*sin(2*PI*(400+200*floor(t))*t)':s=8000:d=8" \
 # oggSpeexSkipLandsWhereTheClockSays)
 ffmpeg -f lavfi -i "aevalsrc='0.3*sin(2*PI*(400+200*mod(floor(t),8))*t)':s=8000:d=24" -c:a pcm_s16le steps_24s.wav
 speexenc -n --quality 0 --nframes 2 steps_24s.wav steps_24s.spx
+# The same tones for 32 s, with five frames to a packet: 15.2 s pages,
+# the longest speexenc writes (they end at about 4 KB)
+ffmpeg -f lavfi -i "aevalsrc='0.3*sin(2*PI*(400+200*mod(floor(t),8))*t)':s=8000:d=32" -c:a pcm_s16le steps_32s.wav
+speexenc -n --quality 0 --nframes 5 steps_32s.wav steps_32s.spx
 
 # Raw MPEG-2 video, 1 s (tst_player and tst_seek join 30 copies into a
 # 30 s film), and raw MPEG-4 Part 2, 10 s: both say no length, and mpv's is
@@ -530,6 +534,7 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | tone_cover.flac | FLAC with a 500x500 JPEG cover |
 | steps_8s.oga | FLAC in Ogg, 8 kHz mono, 8 s, a different tone each second, in 1 s pages (66 KB): skipped into after mpv has read it all, each second's tone is where the clock says (tst_player oggFlacSkipLandsWhereTheClockSays) |
 | steps_24s.spx | Speex in Ogg, 8 kHz, 24 s, speexenc's lowest bitrate with two frames to a packet: 10.2 s pages (7 KB). Skipped into after mpv has read it all, the sound runs from the target to the end and no further (tst_player oggSpeexSkipLandsWhereTheClockSays) |
+| steps_32s.spx | Speex in Ogg as steps_24s.spx, 32 s, with five frames to a packet: 15.2 s pages, the longest speexenc writes (9 KB). With an 11 s head start a skip to 28 s landed at 26.2 s, clock and all (tst_player oggSpeexSkipLandsWhereTheClockSays) |
 | tune.mid | MIDI music, 1 bar of piano, bass and drums (2 s of notes; the app plays 3 s with its release tail). Written by `python3 make_tune_mid.py tune.mid` |
 | tune.mod | Tracker music (ProTracker module): four notes of a sine instrument, 1.92 s. Plays through libopenmpt, so it proves the Mac's self-built libmpv has it. Written by `python3 make_tune_mod.py tune.mod` |
 | dv_1frame.dif | Raw DV, as a camcorder's tape is captured: one NTSC frame (720x480, 120,000 bytes), a flat colour. tst_playlist: a real DV clip under the .dif name that DIF spreadsheets share. `ffmpeg -f lavfi -i "color=c=0x3060a0:size=720x480:rate=30000/1001" -frames:v 1 -c:v dvvideo -pix_fmt yuv411p -an -f dv dv_1frame.dif` |

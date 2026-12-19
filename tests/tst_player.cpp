@@ -2957,18 +2957,22 @@ private slots:
         // here: on CI the look for "no seek" below fell in the pause after
         // the third, and found the picture from before the jump, which the
         // fourth try then replaced (2 runs of 69, 18 December 2026; here
-        // every run with the player's look made every 150 ms).
-        QTest::qWaitFor([&] {
+        // every run with the player's look made every 150 ms). Its result
+        // is left to the checks below: if the last picture never comes,
+        // they fail with what is shown instead.
+        (void)QTest::qWaitFor([&] {
             if (player.isSeeking())
                 return false;
             const double off = offTheLast();
             return off >= 0 && off < 2.0;
         }, kTimeoutMs);
-        // Landed, and no seek for 0.4 s after: mpv may take the seek back
-        // on its own right after it said it landed, its time reading the
+        // Landed, and no seek 0.4 s later: mpv may take the seek back on
+        // its own right after it said it landed, its time reading the
         // target meanwhile (MpvPlayer::checkOwnSeek()), and the player then
-        // seeks again from further back, within 0.1 s here. (Not a wait
-        // for the place: the target read then passes for a moment.)
+        // seeks again from further back, within 0.1 s here. (A look once
+        // after each wait, not a watch over it: the wait above already
+        // outlasts the player's tries. Not a wait for the place: the
+        // target read then passes for a moment.)
         QElapsedTimer settling;
         settling.start();
         do {
@@ -3081,20 +3085,35 @@ private slots:
     // of places in such a file pairs the start of each page it has read
     // with the times of the page's later packets too, so a skip into what
     // it has read started at a page and counted on from a later time. The
-    // sound then played from up to a page before the place asked for. Here
-    // the pages are 10.2 s, as speexenc writes them at its lowest bitrate
-    // with two frames to a packet: a skip to 17 s played from 10.2 s, one
-    // to 21.5 s from 20.4 s; with a head start of 2 or 6 s the skip to
-    // 21.5 s landed at 13.3 and 17.3 s, clock and all.
+    // sound then played from up to a page before the place asked for.
+    // Pages as speexenc writes them at its lowest bitrate: 10.2 s with two
+    // frames to a packet, where a skip to 17 s played from 10.2 s and one
+    // to 21.5 s from 20.4 s, and with a head start of 2 or 6 s the skip to
+    // 21.5 s landed at 13.3 and 17.3 s, clock and all; and 15.2 s with five
+    // frames to a packet, the longest it writes (its pages end at about
+    // 4 KB), where with a head start of 11 s the skip to 28 s started in
+    // the second page, mis-timed, and landed at 26.2 s, clock and all.
     // mpv reads the whole song ahead first, as it reads a stretch ahead
     // while playing; then each skip, its sound written to a file (mpv's
     // ao=pcm), as fast as mpv decodes: from the target to the end, all of
     // it and no more. (The lowest bitrate is noise shaped like speech, so
     // its length is the measure, not its tones.)
+    void oggSpeexSkipLandsWhereTheClockSays_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<double>("seconds");
+        QTest::addColumn<QList<double>>("targets");
+        QTest::newRow("10.2 s pages") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{17.0, 21.5};
+        QTest::newRow("15.2 s pages") << QStringLiteral("steps_32s.spx") << 32.0 << QList<double>{28.0};
+    }
+
     void oggSpeexSkipLandsWhereTheClockSays()
     {
-        const QString song = media("steps_24s.spx");
-        for (const double target : {17.0, 21.5}) {
+        QFETCH(QString, file);
+        QFETCH(double, seconds);
+        QFETCH(QList<double>, targets);
+        const QString song = media(file.toUtf8().constData());
+        for (const double target : targets) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
             const QString out = dir.filePath(QStringLiteral("heard.raw"));
@@ -3115,7 +3134,7 @@ private slots:
             player.pause();
             player.load(song);
             QVERIFY(loaded.wait(kTimeoutMs));
-            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 24.0) < 0.05 && !restarted.isEmpty(),
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - seconds) < 0.05 && !restarted.isEmpty(),
                                       qPrintable(QString::number(player.duration())), kTimeoutMs);
             const double length = player.duration();
             // The whole song read before the skip.

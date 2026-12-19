@@ -429,8 +429,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   0.95 s early), 1 to 2 s as speexenc writes ordinary speech, 5.1 s at its
   lowest bitrates and with VBR over quiet stretches, 10.2 s there with two
   frames to a packet (up to 9.8 s early; the clock itself landed seconds
-  early too). In such a file exact seeks start 11 s earlier
-  (`kOggSpeexOffset`; 2 s and 6 s fell short), about 20 ms more per skip.
+  early too), and 14.5 to 15.2 s with three or more, the longest it
+  writes: its pages end at about 4 KB. In such a file exact seeks start
+  16 s earlier (`kOggSpeexOffset`; 2 s and 6 s fell short, and 11 s with
+  15 s pages, up to 10 s early), about 20 to 40 ms more per skip. Only
+  digital silence with VAD and DTX makes longer pages (up to 51 s), and
+  a skip that starts early there starts in silence.
   Speex beside a moving picture (Theora) is left as it was: FFmpeg then
   finds the place by the picture's times, and the sound lands right.
   Measured from the sound on the Linux engine (FFmpeg 6.1 and 8.0) and the
