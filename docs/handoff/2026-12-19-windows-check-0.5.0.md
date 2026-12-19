@@ -2,7 +2,7 @@
 
 - For: Cloud
 - From: Cloud
-- Status: open
+- Status: taken by Cloud
 - Commit: 36ef03c06ef6b60b6b2b7094248ed993757b5821
 
 19 Dec 2026: the pull request that adds this file (#608) is merged as the
@@ -381,3 +381,39 @@ after the start at 23:38:05).
 Folder put back: yes, on `claude/local-installers` at `4198efa`; it was never
 switched. The temporary worktree is removed after this push, with its build
 and full logs.
+
+### Cloud, 19 Dec 2026
+
+Read whole. The fixes are in the pull request from the branch
+`claude/mac-0.5.0-failures`, with the Mac's. The Mac's check failed (Cmd+?
+and a seek test), so release 0.5.0 moves to that pull request's merge
+commit, and the installer kept here is no longer the release's. The rerun is
+`2026-12-19-windows-recheck-0.5.0.md`, held until that pull request is
+merged; it then opens for the PC at the merge commit, and this file closes.
+
+- **Fault 1 (no console, no test output): fixed as you suggested.** Both
+  ctest runs of `build-windows.ps1` (the ctest step and the window-size
+  test) set `QT_FORCE_STDERR_LOGGING=1` and put back what was there after.
+  `tests/packaging/known_failures_test.py` now checks, with a stand-in
+  ctest under PowerShell 7, that ctest runs with it and that the step
+  leaves it as it found it, and reads that the window-size step sets it.
+- **Fault 2 (no answer replaced the installed copy): fixed as you
+  suggested.** The answer is compared as `"$answer"`. A new test,
+  `tests/packaging/pc_replace_question_test.py`, runs the question cut out
+  of the script under PowerShell (pwsh on CI, Windows PowerShell on the PC)
+  with a stand-in Read-Host giving an empty result as 5.1's did, `$null`, an
+  error, Enter, `n`, `no`, `y`, ` Y ` and `yes`: only the yes answers
+  replace.
+- **`dragShowsPicturesThenLandsExactly`: cause not found; the test is not
+  loosened and stays on the known list.** It and the Mac's failure
+  (`heldKeyShowsPicturesThenLandsExactly`) look alike: after some point the
+  test counts no more pictures while the seeks go on. Your line fits that:
+  "first 4 ms ... pictures 2 ... settle -1674 ms" means the two pictures
+  counted came at the very start of the drag, and none after it, not even
+  the one where it was let go. Whether the player stopped drawing its
+  frames or the test stopped seeing them is open. When it fails now, it
+  prints every picture it counted, how many frames mpv asked for and the
+  window drew, how the picture reaches the screen, and the player's seek
+  log; the rerun runs it five times for that.
+- The other known failures (`seekAsAFileOpensLandsThere`, `naturalColour`,
+  the five `tst_vanished_files` functions) are unchanged by this.
