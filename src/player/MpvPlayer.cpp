@@ -3544,7 +3544,7 @@ void MpvPlayer::afterGrowthLook(qint64 bytes)
         if (!m_atEnd)
             holdAtDownloadEdge(true);
         if (m_waitingAtEdge)
-            sayWaitingForDownload(true);
+            sayWaitingForDownload(true, m_cutShortStated < 0 && m_soundCutStated < 0);   // whole: readToTheEnd()
     }
     // Waiting at the end of what had come (onDownloadEdge()), for a file
     // that has stopped growing, or never was seen to (one cut short for
@@ -3610,8 +3610,11 @@ void MpvPlayer::sayWaitingForDownload(bool waiting, bool atEnd)
 {
     if (waiting)
         m_waitingSaidAt = position();
-    m_waitingForEnd = waiting && atEnd;
-    if (std::exchange(m_saidWaiting, waiting) != waiting)
+    // Told whenever it changes, its form too (waiting for more, or making
+    // sure it ended: readToTheEnd()): else the window kept saying the first.
+    const bool waitingChanged = std::exchange(m_saidWaiting, waiting) != waiting;
+    const bool formChanged = std::exchange(m_waitingForEnd, waiting && atEnd) != (waiting && atEnd);
+    if (waitingChanged || (waiting && formChanged))
         emit waitingForDownloadChanged(waiting, m_waitingForEnd);
 }
 
@@ -3622,6 +3625,20 @@ void MpvPlayer::readToTheEnd()
     // ahead now, it does so while playback goes on, not stopped short of
     // that end, still (as mpv found it, playing what it had read).
     setMpvProperty(QStringLiteral("file-local-options/demuxer-readahead-secs"), kCacheWaitReadAheadSeconds);
+    // Saying it waits for more already (at the end of what had come,
+    // onDownloadEdge(), or for mpv's cache, onPausedForCache()): no more
+    // is to come, and what it waits for now is mpv reading on to the end
+    // and taking that end as the end: said so. Before, waiting at the edge
+    // as it came whole, it read on from there and stood still again less
+    // than kPlaysOnFromEdgeSeconds on, until mpv's reader had waited its
+    // 2 s at the end (an AVI's 4 s), still saying "Waiting for more of ...
+    // to download": where the rest was as short a part of playback as the
+    // pictures mpv's decoder holds back, one for each of its threads (the
+    // computer's processors and one more, at most 16: 1.6 s of a film at
+    // 10 pictures a second on the owner's PC; tst_player
+    // aDownloadThatComesWholeAsItWaitsAtItsEdgeSaysItHasAllCome).
+    if (m_saidWaiting)
+        sayWaitingForDownload(true, true);
     // Standing still already, short of that end (mpv's cache met it before
     // this look found the file whole): said now (onPausedForCache()).
     if (m_pausedForCache)

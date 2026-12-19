@@ -3051,8 +3051,15 @@ void MainWindow::onWaitingForDownload(bool waiting, bool atEnd)
         return;
     }
     const QString name = QFileInfo(m_player->currentFile()).fileName();
-    m_waitingMessage = atEnd ? tr("Making sure %1 has finished downloading").arg(name)
-                             : tr("Waiting for more of %1 to download").arg(name);
+    const QString text = atEnd ? tr("Making sure %1 has finished downloading").arg(name)
+                               : tr("Waiting for more of %1 to download").arg(name);
+    // From one to the other (a download that came whole as it waited for
+    // more: MpvPlayer::readToTheEnd()): the first goes. Shown over it, it
+    // was kept under the second, whose time a long timer can count as
+    // shorter than the first's time left (Qt rounds a timer of 20 s or more
+    // to whole seconds), and came back once the second had gone.
+    if (text != m_waitingMessage)
+        m_controls->endMessage(std::exchange(m_waitingMessage, text));
     m_controls->showMessage(m_waitingMessage, kWaitingForDownloadMessageMs, name);
 }
 

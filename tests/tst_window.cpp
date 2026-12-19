@@ -4259,10 +4259,22 @@ private slots:
         // Short of the end of a download that has just come whole, mpv
         // makes sure it has ended (MpvPlayer::isWaitingForDownloadEnd():
         // tst_player aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill).
+        const QString makingSure = QStringLiteral("Making sure clip_30s.mp4 has finished downloading");
         emit player->waitingForDownloadChanged(true, true);
-        QCOMPARE(m_window->controls()->message(),
-                 QStringLiteral("Making sure clip_30s.mp4 has finished downloading"));
+        QCOMPARE(m_window->controls()->message(), makingSure);
         emit player->waitingForDownloadChanged(false);
+        QCOMPARE(m_window->controls()->message(), QString());
+        // Waiting for more, as the download comes whole: the word turns to
+        // that (MpvPlayer::readToTheEnd(): tst_player
+        // aDownloadThatComesWholeAsItWaitsAtItsEdgeSaysItHasAllCome), and
+        // the first doesn't come back after it.
+        emit player->waitingForDownloadChanged(true);
+        QCOMPARE(m_window->controls()->message(), waiting);
+        emit player->waitingForDownloadChanged(true, true);
+        QCOMPARE(m_window->controls()->message(), makingSure);
+        emit player->waitingForDownloadChanged(false);
+        QCOMPARE(m_window->controls()->message(), QString());
+        QTest::qWait(300);
         QCOMPARE(m_window->controls()->message(), QString());
     }
 
