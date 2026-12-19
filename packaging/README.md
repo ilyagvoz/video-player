@@ -187,7 +187,10 @@ A Windows installer made later from the same tag joins it with
 `gh release upload v0.4.0 dist/VideoPlayer-0.4.0-windows-x64-setup.exe`.
 The next release raises the version first (`project(VERSION)`; the
 installers, the app's About box, the Mac's Info.plist and the build
-scripts all read it from there), and adds its notes.
+scripts all read it from there), and adds its notes. Until then, the
+notes for changes since the last release gather in
+`docs/release-notes/next.md`, which becomes `<version>.md` when the version
+is raised.
 
 ## Licences and third-party notices
 
