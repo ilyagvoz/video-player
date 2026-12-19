@@ -8596,8 +8596,15 @@ private slots:
                 ++stopSaid;
             }
         });
-        clock.start();
+        // Counted before the first piece comes, and only then played: a
+        // count that read the file once that piece was in took it as what
+        // had come, the file was seen to grow at one look fewer, and its
+        // first stop since was never said (beside other tests).
+        player.pause();
         player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(player.holdsAtDownloadEdgeForTests(), kTimeoutMs);
+        clock.start();
+        player.play();
         // Two pieces as it opens, so that it is seen to grow at two looks
         // soon (a stop before that, as a download starts, is said only at
         // an edge, as for any download), then a piece 2.4 s later.
