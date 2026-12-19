@@ -354,3 +354,38 @@ With this run's disk image, real clicks and keys, and the sample
 
 Hands-on settings: their own.
 Folder put back: yes, on `main`.
+
+### Mac, 20 December 2026, later: both failures fixed on `main`, at 227996f66c81c5ca512387bc3cb84ddeffb0d66e
+
+The owner asked for these fixes. 32f6045 doesn't have them.
+
+- **The window fitted twice: a fault in the player, not the Dock.** My reply
+  above blamed the Dock; that was wrong. Once a video's size is known, the
+  player asks mpv whether the picture is a song's cover, and fitted the window
+  when the answer came, also over a resize the person (here, the test) made in
+  between. Holding that answer back by one turn of the event loop gave the same
+  failure at the same line; by 300 ms, the resize itself was undone. The window
+  now keeps a resize or a maximise made in that moment, if it was fitted to the
+  video already. New test: `tst_window_size` `changeAsTheVideosSizeComesStays`
+  (both rows fail with the player as it was), also run under openbox on Linux.
+- **`nextFileReadsAheadAsAnyAfterADownloadsLimit`: the test was wrong, not the
+  player, and nothing took 10 s.** The test read the setting with
+  `mpv_get_property()`, which goes ahead of settings still in mpv's queue: it can
+  read right, then wrong, then right, and Qt words that as "10050 ms would have
+  been sufficient". Seen directly in 400 runs, 20 at once. It now asks in mpv's
+  queue: 0 of 400 runs failed, and 40 of 40 did with the old fault put back in
+  the player.
+
+Checked: on the Mac, all of `tst_window_size` (101 passed) on the final code, and
+`tst_player`, `tst_open_size`, `tst_shipped`, `tst_access`, `tst_seek`,
+`tst_open_files` and `tst_launch` just before the last small change to
+`WindowSizer`. Not run: the whole build-and-check script, so there is no new disk
+image. Linux in the container on this Mac (`linux.sh --full`): all but
+`tst_player_8of10`, in code this doesn't touch. There,
+`exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore` fails as it did on
+`main` before (GitHub's CI passes it), and `tiVoSkipsLand(clock rolls over 10 s
+in)` failed once, at 7.16 s for 7 s +/- 0.15; alone it passed 6 of 6.
+
+Left for Cloud: which commit becomes 0.5.0. If it is one with these fixes, the
+Mac's full check has to run on it for its disk image, and the PC's again, as
+`src/ui/WindowSizer.cpp` changed for Windows too.
