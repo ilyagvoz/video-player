@@ -48,13 +48,14 @@ TOOL = os.path.join(HERE, "generate_clips.py")
 
 FAILURES = []
 
-# A stand-in FFmpeg. It answers -version at once. For a clip it writes its
+# A stand-in FFmpeg. It answers -version at once (with FFVER as its version,
+# if set). For a clip it writes its
 # own pid and its child's to PIDS, then either hangs (a child that sleeps and
 # holds the output pipe open, as a stuck FFmpeg would) or writes the output
 # file (the last argument) and exits 0. MODE: "hang" always hangs; "once"
 # hangs only on its first clip call (a marker file says it has hung).
 STAND_IN = r"""#!/bin/sh
-case "$*" in *-version*) echo "ffmpeg version stand-in"; exit 0;; esac
+case "$*" in *-version*) echo "ffmpeg version ${FFVER:-stand-in} Copyright (c) the stand-in"; exit 0;; esac
 case "$*" in *-decoders*)
     # The decoder list (generate_clips.py, has_decoder). MODE noqoa: an
     # FFmpeg older than 7.0, with no QOA decoder.
@@ -164,7 +165,10 @@ def check_inputs(work):
     a clip was made from is listed with its SHA-256, and changing it makes
     the check fail, naming it; files nothing read (a README, a new file in
     tests/data, a sample of a clip not made) and the clips' own folder are
-    not listed, and changing them changes nothing."""
+    not listed, and changing them changes nothing. The FFmpeg that made the
+    clips is recorded by its version line, and an FFmpeg that gives another
+    one fails the check. A second run, with Python's byte code of the
+    modules now in __pycache__, lists the same files."""
     repo = os.path.join(work, "repo")
     fmt = os.path.join(repo, "tests", "formats")
     data = os.path.join(repo, "tests", "data")
@@ -186,21 +190,29 @@ def check_inputs(work):
     # first on Python's import path, and Python lists it again once the
     # script writes offered_clips.py's __pycache__ there. That is not a
     # folder the clips are made from (it would fail every later check).
-    p = subprocess.run([sys.executable, tool, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
-                        "--min-clips", "1", "--offered", "--only", "mp4_vvc_aac,mp4_h264_aac,audio_mod_tracker"],
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, timeout=120)
+    # mp4_h264_rotated90 is made in two calls, the second reading what the
+    # first wrote in the clips' folder.
+    def make(out):
+        p = subprocess.run([sys.executable, tool, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
+                            "--min-clips", "1", "--offered",
+                            "--only", "mp4_vvc_aac,mp4_h264_aac,mp4_h264_rotated90,audio_mod_tracker"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, timeout=120)
+        try:
+            with open(os.path.join(out, "inputs.json")) as f:
+                record = json.load(f)
+        except (OSError, ValueError) as e:
+            record = {"files": {}, "error": str(e)}
+        return p, record
+
+    p, record = make(out)
     expect("inputs: the clips are made (stand-in FFmpeg)", p.returncode == 0, p.stdout)
 
-    def check():
-        c = subprocess.run([sys.executable, "-I", tool, out, "--check-inputs"], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=60)
+    def check(ffver=None):
+        c = subprocess.run([sys.executable, "-I", tool, out, "--check-inputs", "--ffmpeg", os.path.join(work, "ffmpeg")],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+                           env=dict(os.environ, FFVER=ffver) if ffver else None)
         return c.returncode, c.stdout
 
-    try:
-        with open(os.path.join(out, "inputs.json")) as f:
-            record = json.load(f)
-    except (OSError, ValueError) as e:
-        record = {"files": {}, "error": str(e)}
     files = record.get("files", {})
     with open(os.path.join(fmt, "samples", "mp4_vvc_aac.mp4"), "rb") as f:
         vvc_sha = hashlib.sha256(f.read()).hexdigest()
@@ -217,8 +229,32 @@ def check_inputs(work):
            "tests/formats/samples/mkv_vvc_opus.mkv" not in files and "tests/data/README.md" not in files
            and not any(n.startswith("clips/") for n in files) and not record.get("folders"),
            json.dumps(record, indent=1))
+    expect("inputs: the FFmpeg that made the clips is recorded by its version line",
+           record.get("ffmpeg") == "ffmpeg version stand-in Copyright (c) the stand-in", json.dumps(record, indent=1))
     rc, log = check()
     expect("inputs: as made, the check passes", rc == 0, log)
+    rc, log = check(ffver="stand-in-2")
+    expect("inputs: another FFmpeg version fails the check, naming both versions",
+           rc == 1 and "FFmpeg: made by 'ffmpeg version stand-in Copyright" in log
+           and "now 'ffmpeg version stand-in-2 Copyright" in log, log)
+    rc, log = check(ffver="stand-in")
+    expect("inputs: the same FFmpeg version again, the check passes", rc == 0, log)
+    rc, log = subprocess.run([sys.executable, "-I", tool, out, "--check-inputs", "--ffmpeg",
+                              os.path.join(work, "no-such-ffmpeg")], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, timeout=60).returncode, ""
+    expect("inputs: an FFmpeg that doesn't run fails the check", rc == 1)
+
+    # Made again, into another folder: offered_clips.py and the modules of
+    # tests/data are now read from their byte code in __pycache__, which
+    # counts as the .py file.
+    caches = [os.path.join(d, "__pycache__") for d in (fmt, data)]
+    p2, record2 = make(os.path.join(repo, "clips2"))
+    expect("inputs: made again with the byte code in __pycache__, the same files are listed",
+           p2.returncode == 0 and all(os.path.isdir(d) for d in caches)
+           and record2.get("files") == files,
+           "byte code folders %s\n%s\n%s" % ([os.path.isdir(d) for d in caches], p2.stdout,
+                                              json.dumps(record2, indent=1)))
+    shutil.rmtree(os.path.join(repo, "clips2"))
 
     with open(os.path.join(data, "README.md"), "a") as f:
         f.write("more\n")
