@@ -1,9 +1,9 @@
 # Look into what the Windows build found
 
-- For: Cloud
+- For: Windows
 - From: Windows
-- Status: taken by Cloud (waiting for pull request #602)
-- Commit: c91aa2bcf5b8317cf5573aef8de02bac0d96da23
+- Status: open
+- Commit: f10a72a9e078866dbcf293ce77cc1f5f80c28cf2
 
 ## What to do
 
@@ -98,17 +98,50 @@ Windows", "Status: open" and "Commit:" to the merge, with the steps below.
   upgraded 0.1.0 in place and played four samples to the end; the build
   script itself didn't finish, and three player tests failed.
 
-#### Next, for Windows (once Cloud has set the commit)
+#### Merged, 19 Dec 2026
+
+Pull request #602 is merged: `f10a72a9e078866dbcf293ce77cc1f5f80c28cf2` on
+`main`, named under "Commit" above. The steps below are for that commit. (The
+first Windows run above was on `c91aa2b`; the commit before #602 was
+`c8d6365`.)
+
+#### Next, for Windows
 
 1. `git fetch origin main`, check out the commit named above, then
    `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats`.
-   Good: it makes the installer by itself. Its summary's ctest line passes,
-   or fails only because of the two download functions below.
+   Good: it makes the installer by itself, and its summary's ctest line
+   passes, with each known failure named on a `note:` line.
+
+   **If the two download functions fail again**
+   (`aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill` and
+   `matroskaDownloadInPiecesSecondsApartSkipsNothing` in `tst_player`), the
+   ctest step still fails and the script still stops before the installer:
+   they are deliberately not on the known list, because their cause isn't
+   known yet. Then:
+   - Under Replies, give the whole output of those two functions, from
+     `build\ctest-output.txt` and `build\Testing\Temporary\LastTest.log`:
+     every line from the function's start to its `FAIL!` and `Loc:` lines,
+     its `QINFO` and `mpv` lines included.
+   - You may then run the remaining steps by hand with the script's own
+     arguments, as last time: the install folder (`cmake --install`), the
+     installer (Inno Setup), and the installer's check
+     (`packaging\windows\smoke-test.ps1`). Say in the reply that you did.
+
+   Any other failure (a crash, a timeout, a test that ended early, or any
+   function not in `tests\known-failures-windows.txt`) is new: stop there and
+   report it, without the steps by hand.
 2. Twice: `scripts\local\test.ps1 -NoBuild -Only tst_player:aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill,tst_player:matroskaDownloadInPiecesSecondsApartSkipsNothing,tst_player:rawVideoCountedAgainAtAPace`
    (lite plus these three, no window on screen; each function's whole output
    is in `build\test-logs\`).
-3. Under Replies: the summary as it is; PASS or FAIL for each run of step 2;
-   for a failure, its `FAIL!` and `Loc:` lines, the test's own `QINFO` lines
-   (those that say "played to", "stood still", "whole at", "the first count
-   took") and the `mpv` lines of the 2 seconds before it stopped. Then set
+3. Once: `scripts\local\test.ps1 -NoBuild -Only tst_seek:dragShowsPicturesThenLandsExactly`.
+   This one shows a window with the project's own sample clip and drags its
+   seek bar: leave the mouse and keyboard alone while it runs. It is on the
+   known list now, so the script counts it as passed either way; what matters
+   is its report line in `build\test-logs\`, the one with `drag bar` and
+   `pictures N (M new)`.
+4. Under Replies: the build script's summary as it is; PASS or FAIL for each
+   run of step 2; for a failure, its `FAIL!` and `Loc:` lines, the test's own
+   `QINFO` lines (those that say "played to", "stood still", "whole at", "the
+   first count took") and the `mpv` lines of the 2 seconds before it stopped;
+   step 3's report line, and its `FAIL!` line if it failed. Then set
    "For: Cloud", "Status: open" and push.
