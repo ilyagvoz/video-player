@@ -49,13 +49,13 @@ TOOL = os.path.join(HERE, "generate_clips.py")
 FAILURES = []
 
 # A stand-in FFmpeg. It answers -version at once (with FFVER as its version,
-# if set). For a clip it writes its
+# if set, and FFEXIT as its exit code). For a clip it writes its
 # own pid and its child's to PIDS, then either hangs (a child that sleeps and
 # holds the output pipe open, as a stuck FFmpeg would) or writes the output
 # file (the last argument) and exits 0. MODE: "hang" always hangs; "once"
 # hangs only on its first clip call (a marker file says it has hung).
 STAND_IN = r"""#!/bin/sh
-case "$*" in *-version*) echo "ffmpeg version ${FFVER:-stand-in} Copyright (c) the stand-in"; exit 0;; esac
+case "$*" in *-version*) echo "ffmpeg version ${FFVER:-stand-in} Copyright (c) the stand-in"; exit "${FFEXIT:-0}";; esac
 case "$*" in *-decoders*)
     # The decoder list (generate_clips.py, has_decoder). MODE noqoa: an
     # FFmpeg older than 7.0, with no QOA decoder.
@@ -167,7 +167,10 @@ def check_inputs(work):
     tests/data, a sample of a clip not made) and the clips' own folder are
     not listed, and changing them changes nothing. The FFmpeg that made the
     clips is recorded by its version line, and an FFmpeg that gives another
-    one fails the check. A second run, with Python's byte code of the
+    one, or the same one with an exit code other than 0, fails the check;
+    --ffmpeg-version prints exactly the recorded line (the format check's
+    cache key), and nothing, with exit code 1, for an FFmpeg that fails or
+    doesn't run. A second run, with Python's byte code of the
     modules now in __pycache__, lists the same files."""
     repo = os.path.join(work, "repo")
     fmt = os.path.join(repo, "tests", "formats")
@@ -207,11 +210,18 @@ def check_inputs(work):
     p, record = make(out)
     expect("inputs: the clips are made (stand-in FFmpeg)", p.returncode == 0, p.stdout)
 
-    def check(ffver=None):
+    def check(ffver=None, ffexit=None):
         c = subprocess.run([sys.executable, "-I", tool, out, "--check-inputs", "--ffmpeg", os.path.join(work, "ffmpeg")],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
-                           env=dict(os.environ, FFVER=ffver) if ffver else None)
+                           env=dict(os.environ, **({"FFVER": ffver} if ffver else {}),
+                                    **({"FFEXIT": ffexit} if ffexit else {})))
         return c.returncode, c.stdout
+
+    def version(ffmpeg="ffmpeg", ffexit=None):
+        c = subprocess.run([sys.executable, "-I", tool, "--ffmpeg-version", "--ffmpeg", os.path.join(work, ffmpeg)],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+                           env=dict(os.environ, **({"FFEXIT": ffexit} if ffexit else {})))
+        return c.returncode, c.stdout, c.stderr
 
     files = record.get("files", {})
     with open(os.path.join(fmt, "samples", "mp4_vvc_aac.mp4"), "rb") as f:
@@ -243,6 +253,18 @@ def check_inputs(work):
                               os.path.join(work, "no-such-ffmpeg")], stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, timeout=60).returncode, ""
     expect("inputs: an FFmpeg that doesn't run fails the check", rc == 1)
+    rc, log = check(ffexit="1")
+    expect("inputs: the same version line from an FFmpeg that exits with an error fails the check",
+           rc == 1 and "now '(does not run)'" in log, log)
+    rc, said, err = version()
+    expect("version: --ffmpeg-version prints exactly the line inputs.json records, exit code 0",
+           rc == 0 and said == record.get("ffmpeg", "?") + "\n", "exit %s\n%r\n%s" % (rc, said, err))
+    rc, said, err = version(ffexit="1")
+    expect("version: an FFmpeg that prints its version line but exits with an error gives none (exit code 1)",
+           rc == 1 and said == "", "exit %s\n%r\n%s" % (rc, said, err))
+    rc, said, err = version(ffmpeg="no-such-ffmpeg")
+    expect("version: an FFmpeg that doesn't run gives none (exit code 1)",
+           rc == 1 and said == "", "exit %s\n%r\n%s" % (rc, said, err))
 
     # Made again, into another folder: offered_clips.py and the modules of
     # tests/data are now read from their byte code in __pycache__, which

@@ -65,6 +65,14 @@ an FFmpeg that gives the same version line as this one (OUT_DIR/inputs.json,
 written with the manifest: see InputWatch). The format check takes an
 earlier run's clips only then.
 
+    python3 tests/formats/generate_clips.py --ffmpeg-version [--ffmpeg PATH]
+
+makes no clips: it prints the version line that inputs.json records for this
+FFmpeg (the first line of `ffmpeg -version`), and exits 1 with nothing on
+stdout if FFmpeg doesn't run, exits with an error or says nothing. The format
+check puts this line in the clips' cache key, so clips made by another FFmpeg
+are never found by their exact key.
+
     python3 tests/formats/generate_clips.py --check-encoders [--ffmpeg PATH]
 
 makes no clips: it checks that this FFmpeg has every encoder the clips ask
@@ -2271,6 +2279,9 @@ def main():
     ap.add_argument("--check-inputs", action="store_true",
                     help="make no clips: exit 0 only if the clips in OUT_DIR were made from files of "
                          "the repository that are all the same now (OUT_DIR/inputs.json)")
+    ap.add_argument("--ffmpeg-version", action="store_true",
+                    help="make no clips: print --ffmpeg's version line as inputs.json records it "
+                         "(exit 1 if FFmpeg doesn't run)")
     args = ap.parse_args()
     # On Windows, output to a pipe is in the ANSI code page, and one letter
     # outside it (say, of a user name in a path) would stop this script.
@@ -2279,6 +2290,14 @@ def main():
     sys.stdout.reconfigure(errors="replace", line_buffering=True)
     if args.check_encoders:
         return check_encoders(args.ffmpeg)
+    if args.ffmpeg_version:
+        version = ffmpeg_version(args.ffmpeg)
+        if not version:
+            print(f"{args.ffmpeg}: no version line (it doesn't run, exits with an error or says nothing)",
+                  file=sys.stderr)
+            return 1
+        print(version)
+        return 0
     if args.check_inputs:
         if not args.out_dir:
             ap.error("--check-inputs needs OUT_DIR")

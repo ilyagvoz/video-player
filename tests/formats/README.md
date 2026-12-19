@@ -30,12 +30,15 @@ same scripts run on the owner's own computers (see "Run it yourself").
    manifest, `inputs.json` lists every file of the repository that making
    them read, with its SHA-256: the script records what it really opened
    (Python's audit hooks), so the list is never kept by hand. It also holds
-   the first line of `ffmpeg -version` of the FFmpeg that made them. A run
-   takes cached clips, whether found by their exact key or one whose files
-   differ only where no clip reads (say, a new test file in `tests/data`),
-   only once `generate_clips.py clips --check-inputs` finds every listed
-   file the same and FFmpeg giving the same version line; else it makes
-   them anew (`.github/workflows/formats.yml`).
+   the first line of `ffmpeg -version` of the FFmpeg that made them, and the
+   clips' cache key names that line too (`generate_clips.py
+   --ffmpeg-version`), so after a change of FFmpeg the clips are made anew
+   once and kept under the new key. A run takes cached clips, whether found
+   by their exact key or one whose files differ only where no clip reads
+   (say, a new test file in `tests/data`), only once `generate_clips.py
+   clips --check-inputs` finds every listed file the same and FFmpeg giving
+   the same version line; else it makes them anew
+   (`.github/workflows/formats.yml`).
 2. **Play them in the real app.** `play_clips.py` starts the built
    `VideoPlayer` once per file, as a user would open a file, with
    `--exit-on-end` (the app quits at the end, exit code 1 if it couldn't
