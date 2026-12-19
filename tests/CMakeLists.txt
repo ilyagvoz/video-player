@@ -217,10 +217,18 @@ function(vp_add_test name)
         add_test(NAME ${name} COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:${name}>)
         set_tests_properties(${name} PROPERTIES ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT}" TIMEOUT 300)
     else()
+        # tst_player in one process (a Mac, a PC: no shares there) took
+        # 539 s on the owner's PC (19 December 2026): 900 s for it. A
+        # function that hangs is still stopped by Qt, at
+        # VP_QTEST_FUNCTION_TIMEOUT.
+        set(timeout 300)
+        if(name STREQUAL "tst_player")
+            set(timeout 900)
+        endif()
         add_test(NAME ${name} COMMAND ${name})
         set_tests_properties(${name} PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QTEST_FUNCTION_TIMEOUT=${VP_QTEST_FUNCTION_TIMEOUT}"
-            TIMEOUT 300)
+            TIMEOUT ${timeout})
     endif()
     vp_copy_mpv_runtime(${name})
     vp_copy_soundfont(${name})
@@ -385,6 +393,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME local_build_not_tested
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/not_tested_summary_test.py")
     set_tests_properties(local_build_not_tested PROPERTIES TIMEOUT 60)
+    # The PC build's ctest step passes when its only failures are those of
+    # tests/known-failures-windows.txt (plain main has them on the owner's PC
+    # too), so that the installer is still made; any other failure stops it:
+    # scripts/local/known-failures.py on a real ctest's logs, and the PC
+    # script's own step under PowerShell 7 (on CI; skipped elsewhere without
+    # it). About 4 s.
+    add_test(NAME local_build_known_failures
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/known_failures_test.py")
+    set_tests_properties(local_build_known_failures PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     # The local build's summary ends on the clipboard and in a file beside
     # the log, also when the run stops early (Ctrl+C, a stop, an error): the
     # Mac script's own code under bash (also as bash 3.2) with stand-ins for

@@ -27,3 +27,6 @@ tst_window addToPlaylistWindowAddsAfterWhatIsThere
 tst_window cancellingTheFileWindowsChangesNothing
 # Comes and goes.
 tst_player seekAsAFileOpensLandsThere
+# Comes and goes: failed twice in a run of c91aa2b (19 December 2026,
+# r.distinct >= 3), then passed 6 of 6 alone.
+tst_seek dragShowsPicturesThenLandsExactly

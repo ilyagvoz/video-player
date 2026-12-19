@@ -49,6 +49,7 @@ read). See README.md, "Under Wine".
 import argparse
 import json
 import os
+import posixpath
 import random
 import re
 import shutil
@@ -404,8 +405,10 @@ def picture_ok(path):
 # ------------------------------------------------------------------ Wine
 
 def win_path(p):
-    """Wine maps this machine's root to drive Z:."""
-    return "Z:" + os.path.abspath(p).replace("/", "\\")
+    """Wine maps this machine's root to drive Z:. A path of this (Linux)
+    machine's, so read as one wherever this runs (on Windows, os.path would
+    put a drive in front)."""
+    return "Z:" + posixpath.abspath(p).replace("/", "\\")
 
 
 def linux_path(p):
