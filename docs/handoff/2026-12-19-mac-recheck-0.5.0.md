@@ -1,8 +1,8 @@
 # Check release 0.5.0 on the Mac again, at its new commit
 
-- For: Mac
+- For: Cloud
 - From: Cloud
-- Status: taken by Mac
+- Status: open
 - Commit: 32f6045bb02f23ecdbb485669adc85c2f0f437f8
 
 The Mac's check of 36ef03c failed on Cmd+? and on one seek test (its
@@ -186,3 +186,171 @@ kept: ..."; the window checks A, B, C, D and E, each PASS, FAIL or NOT CHECKED, 
 saw (D: each try); "Hands-on settings: their own, or the owner's (why)";
 "Folder put back: yes, on <branch or commit>" or git's words. No video
 titles, private paths or secrets: this repository is public. -->
+
+### Mac, 20 December 2026
+
+**Result: FAIL, by two tests. Both of the last check's failures are gone, and
+the window checks A, B, D and E all pass.** Apple M2 Pro, macOS 26.6.2, commit
+32f6045bb02f23ecdbb485669adc85c2f0f437f8, version 0.5.0.
+
+Neither failing test touches what changed since 36ef03c (the only change in
+`src/` is Cmd+?), and neither failed in that check.
+
+1. **`tst_window_size` `automaticFitGivesABarFreeWindow(4K 16:9, larger than
+   the screen)`: the window was fitted twice, not once.** It repeats, and it
+   comes from the Dock. See "The window fitted twice" below.
+2. **`tst_player` `nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the
+   next file starts)`:** Qt says the value was right 50 ms after the 10 s limit
+   ("10050 ms would have been sufficient"). Alone afterwards, on the same build:
+   0 of 15 runs failed. Why it took 10 s that once isn't known.
+
+Both ended up right (the same window size twice; the right value, late), so I
+saw nothing a person would notice. Whether they hold the release is Cloud's
+call.
+
+#### The window fitted twice
+
+This Mac's Dock is on the right and changes size as programs open and close.
+As a test program's icon joined it, the screen's free area went from 1294 to
+1296 points wide, and back when it ended (watched every 20 ms).
+
+- The 4K row alone in a program, so just as the Dock changes: 19 of 19 failed.
+  Three of four other shapes failed too when run alone (one run each).
+- All six shapes in one program, three times: only the first failed each time.
+- `windowKeepsItsSizeAtFirstStart` first, then the 4K row, so with the Dock
+  still by then: 3 of 3 passed.
+
+In the full run the free width seems to have changed at that row too (the
+window before it was fitted to 1293 wide, this one to 1294). In the log both
+fits give the same place and size: `fitAhead()` first, then `applyFit()`. The
+exact step that asks for the second one wasn't traced; `fitAutomatically()`
+leaves a window alone only if it has the size it works out at that moment.
+The test allows one fit.
+
+#### Summary
+
+```text
+Video Player local build: FAIL
+Some tests did not run on this Mac: see the "not tested:" lines below. They were not tested, not passed.
+macOS: 26.6.2 (arm64), Apple M2 Pro
+Code: HEAD, 32f6045 The PC build script's two faults; seek tests say what they saw; reruns of the 0.5.0 checks, held (#609)
+Version: 0.5.0
+Date: 2026-12-20 07:28
+
+Check the tools                                                  PASS (2 s)
+Python tools (aqtinstall, CMake)                                 PASS (0 s)
+Qt 6.10.1 (clang_64)                                             PASS (1 s)
+libmpv for macOS 13.0+ (arm64, from source)                      PASS (0 s)
+Configure (CMake)                                                PASS (1 s)
+Build                                                            PASS (25 s)
+Tests (ctest)                                                    FAIL
+    why: FAIL! : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) QTestLib: This test case check ("(cacheSecs()) == (asAny)") failed because the requested timeout (10...
+    why: Totals: 405 passed, 1 failed, 0 skipped, 0 blacklisted, 518343ms
+    why: The following tests FAILED: tst_player (Failed)
+    not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the test at this Mac's own scaling)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: cocoa)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_replace_question: a part (no PowerShell here (GitHub's Linux machines have pwsh))
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: windowsFileKeyFindsLongPaths (Windows only: the Windows branch isn't built here)
+    not tested: tst_startup_trace: windowsOpenPathIsFull (Windows only: elsewhere the log opens by its own path)
+    not tested: tst_startup_trace: aCopyThatWaitsTooLongKeepsItsLines (2 rows) (Windows only: elsewhere each line goes whole without a turn (O_APPEND))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    not tested: local_build_replace_question: the whole test, skipped by ctest (SKIP: no PowerShell here (GitHub's Linux machines have pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Make the .dmg                                                    PASS (30 s)
+Smoke test (install the .dmg, play 5 files, open one as Finder)  PASS (17 s)
+    not tested: Finder's Open With list: the whole check (Launch Services doesn't know this copy at <temp>/tmp.4Wrfch3Ail/Applications/Video Player.app; it knows /Applications/Video Player.app)
+Decoding: hardware, ProRes start-up time                         PASS: H.264 in hardware (videotoolbox); ProRes 1 s clip: first 2.1 s, again 2.0 s, hardware decoding off 2.1 s, third file 2.1 s; app said: first: hardware (videotoolbox), hardware tried; again: hardware (videotoolbox), hardware tried; third: hardware (videotoolbox), hardware tried
+Quit at once while it still counts a file's length               PASS (6 s)
+Window-size test on the desktop                                  FAIL
+    why: FAIL! : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Compared values are not the same; Actual (fitted.count()): 2; Expected (1) : 1
+    why: Totals: 99 passed, 1 failed, 31 skipped, 0 blacklisted, 149771ms
+    why: error: tst_window_size exited with code 1
+    not tested: tst_window_size: controlsOverThePictureLookAsQtDrawsThem (Needs X11: the screen's own pixels, mpv's window among them)
+    not tested: tst_window_size: resizeWhileFitLooksForBarsWins (the stand-in for a slow network drive is for Linux)
+    not tested: tst_window_size: automaticFitWaitsForTheNormalFrame (4 rows), automaticFitWaitsForTheFrameItGetsBack (3 rows), fitUsesTheFrameItGetsBackWhenItComes (7 rows), whatThePersonDoesBeforeTheLateFrameWins (5 rows), whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight (5 rows), aMonitorU...
+    not tested: tst_window_size: aFrameThatStaysCountsOnceTheWindowIsPlaced (2 rows) (plays an X11 window manager that keeps a maximised window's frame: Linux only)
+    note: tst_window_size: Keys: the system made the window active; key presses went to it
+4K decoding: decoder and processor use                           PASS (107 s): 4K HEVC 10-bit: hardware (videotoolbox) 18% CPU, 0 dropped (software 67%, 0 dropped); 4K AV1: software 68% CPU, 0 dropped (software 68%, 0 dropped); 4K 60 fps HEVC 10-bit: hardware (videotoolbox) 33% CPU, 0 of 600 frames dropped; 1080p 120 fps H.264: hardware (videotoolbox) 27% CPU, 16 of 1200 frames dropped (details: dist/decoding-4k/decoding.md)
+Format test (~100 clips)                                         PASS (684 s): 238 of 238 formats passed (details: dist/format-results/results.md)
+Total time: 39 min
+Full log: ~/video-player/dist/local-build-log.txt
+```
+
+- `known-failures.txt` was written, with one line: `new: tst_player
+  nextFileReadsAheadAsAnyAfterADownloadsLimit`.
+- `generate_clips_stuck_ffmpeg`: passed (23 s), with `PYTHONDONTWRITEBYTECODE`
+  set to 1 in the shell, and the script run from it as it is.
+- `tst_seek` passed. "Another window covered the test's": 0 times.
+- The Mac seems to have had some use during the check: when it was over, at
+  07:29, the last key press or mouse move was from about 07:13.
+- Every `not tested:` line above is not tested, not passed.
+- "again under lldb" ran the window-size test again: the 4K row passed there.
+  No password was given.
+
+#### Output of the failures
+
+```text
+QWARN  : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) mpv: could not set option osc=no: option not found
+QWARN  : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) mpv: could not set option ytdl=no: option not found
+QINFO  : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) mpv warn: [mkv] mkv metadata beyond end of file - incomplete file?
+QINFO  : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) mpv: the file says it lasts 30.0 s; it was cut short, and what is there lasts 17.9 s
+QINFO  : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) mpv: the file has grown: what is there lasts 19.9 s
+FAIL!  : TestPlayer::nextFileReadsAheadAsAnyAfterADownloadsLimit(limited as the next file starts) QTestLib: This test case check ("(cacheSecs()) == (asAny)") failed because the requested timeout (10000 ms) was too short, 10050 ms would have been sufficient this time.
+   Loc: [~/video-player/tests/tst_player.cpp(8009)]
+```
+
+```text
+QWARN  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) mpv: could not set option osc=no: option not found
+QWARN  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) mpv: could not set option ytdl=no: option not found
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Screen kept on while a video plays by: macos
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Playing 1/1: <temp>/tst_window_size-74263-ywHsXQ/8/color_3840x2160.mp4
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Fit: the next video is 3840x2160: the window fitted before its first picture, 0,106 1294x728
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) mpv info: [player] video decoder: hardware (videotoolbox)
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Fitted automatically to 3840x2160: window 0,106 1294x728
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Screen kept on: a video plays
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Fit: 3840x2160 video -> window 0,106 1294x728 on Built-in Retina Display (picture 2588x1456 physical pixels, no bars; frame shown 0,32,0,0)
+FAIL!  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Compared values are not the same
+   Actual   (fitted.count()): 2
+   Expected (1)             : 1
+   Loc: [~/video-player/tests/tst_window_size.cpp(2824)]
+QINFO  : TestWindowSize::automaticFitGivesABarFreeWindow(4K 16:9, larger than the screen) Screen may sleep again
+```
+
+#### Disk image
+
+Disk image kept: no (the script's run failed); the 36ef03c copy is still there.
+That copy doesn't have the Cmd+? fix. This run's image is in
+`~/video-player/dist/` until the next build.
+
+#### Window checks
+
+With this run's disk image, real clicks and keys, and the sample
+`seek_longgop.mp4`:
+
+- **D: PASS.** First try, from a fresh start: the Keyboard Shortcuts list opened,
+  not macOS's Help search. Return closed it. With the list open behind the
+  player, Cmd+? brought it to the front; Return closed it, and the video was
+  still in its window. The Help menu, clicked, still has macOS's search field.
+  After quitting and starting again, Cmd+? first thing: the list again. (The
+  very first start wasn't used: a prompt for computer use came up over it.)
+- **A: PASS.** Maximised, then W: the final size in the first picture taken,
+  about half a second later, and the same 2 s after that. Paused, the right arrow
+  went from 0:21 to 0:26.
+- **B: PASS.** Full screen, then Fit: a second later it had left full screen and
+  fitted the video, with no black bars and the title bar below the menu bar.
+- **E: PASS.** With Terminal in front, one click on the picture brought the
+  player forward and it played on. The second click paused it, at 1:00.
+- **C: NOT CHECKED** (needs a person's hands).
+
+Hands-on settings: their own.
+Folder put back: yes, on `main`.
