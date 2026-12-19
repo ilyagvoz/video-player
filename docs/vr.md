@@ -33,10 +33,14 @@ The player looks, in order, at:
    tags such as `_180_LR`, `_360_TB`, `_MKX200`, `vr180`, `fisheye190`.
    Only tags that end the name count for the common ones (`180`, `360`,
    `fisheye`, `eac`): "trip_360.mp4" is VR, "The.360.Show.2160p.mkv" is
-   not. A projection tag is needed: `_LR` alone is a flat 3D film. And the
-   frame's shape must fit the tags: within a third with a stereo tag (a
-   VR180 side by side squeezed into 3840 x 2160), within 6 % without one,
-   which then decides the eyes' layout from the shape.
+   not. `fisheye` alone names any lens's picture (an action camera's, a
+   dashcam's, a doorbell's), so it counts only with a tag for two eyes
+   (`_LR`, `_TB`): "GoPro_fisheye.mp4" plays as stored. A projection tag
+   is needed: `_LR` alone is a flat 3D film. And the frame's shape must
+   fit the tags: within a third with a stereo tag (a VR180 side by side
+   squeezed into 3840 x 2160), within 6 % without one, which then decides
+   the eyes' layout from the shape (Canon's dual fisheye frames, 8192 x
+   4320, have eyes 0.95:1: side by side; a 16:9 frame fits no layout).
 3. **A container that says the picture is flat** (Matroska's rectangular
    projection; Apple's `vexu` with a `rect` projection or none, which
    Apple's specification makes rectilinear, as on iPhone spatial video)
@@ -65,7 +69,8 @@ v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:h_fov=100.000:
 
 - **One eye:** the left (or the top), whatever the file holds.
 - **100 degrees across, 16:9:** about what a headset shows at once, on a
-  screen's shape. The height's angle keeps the pixels square.
+  screen's shape. The height's angle keeps the pixels square; the height
+  is rounded down, never taller than 16:9 (see Looking around).
 - **The file's own sharpness:** as many pixels per degree in the middle of
   the view as the file has there (a VR180 eye 4096 pixels across has 22.8
   a degree), so mpv scales the view to the window as it scales any video.
@@ -100,11 +105,19 @@ read ahead of the first picture (`VideoProbe.cpp`) is the view's too.
 
 J and L turn the view left and right, I and K up and down, 30 degrees a
 press (v360's `yaw` and `pitch`; the horizon stays level). A whole sphere
-turns round and round, up to straight up and down; VR180 and a lens's
-picture stop where their edge would come into view (40 degrees to each
-side, 56 up and down, for VR180). The message says where it looks
-("Looking 30° right, 30° up"). V off and on again, and the next file, look
-straight ahead.
+turns round and round, up to straight up and down. VR180 and a lens's
+picture turn as far as all of the view stays in the picture, its corners
+included: past the edge, v360 stretches the edge's pixels into streaks (a
+VR180) or shows the lens's corner (a fisheye), which would look like a
+flaw in the video. For VR180 that is 40 degrees to each side looking
+level, 56 up and down looking straight ahead, and less together: turned
+30 degrees right, 21 up; tilted 30 up, 24 right; at 40 right, not up or
+down at all. A press that would pass the edge turns as far as it goes,
+to a thousandth of a degree (`vrview::turned()`, which checks each edge
+of the view as the arc of a great circle it is). The message says where
+it looks ("Looking 30° right, 21° up"), and "the picture goes no further"
+when a press can't turn at all. V off and on again, and the next file,
+look straight ahead.
 
 Why keys that turn a step: judging a VR video's content means seeing all
 of it, and a 100-degree view shows little more than half of a
@@ -145,8 +158,6 @@ grey level of 255 on average (tests below).
 - Fisheye files are read as FFmpeg reads a fisheye (equidistant, the
   circle filling its half of the frame). A lens whose circle is smaller or
   off-centre shows a little magnified or shifted.
-- Turned both to a side and up or down on a VR180 or a lens's picture, a
-  corner of the view can show black, past the picture's edge.
 - The direction of the view isn't kept: each file, and each time V turns
   the view on, starts straight ahead.
 - The playlist's rows and the window's title don't say a file is VR; the
@@ -162,9 +173,12 @@ grey level of 255 on average (tests below).
 - `tst_vr_view` (lite): reading each kind of metadata, from made-up boxes
   and the clips; the name rules, with films that only look like VR; the
   view's size; its filter, read back from mpv's list; how far each kind
-  turns.
-- `tst_player` (`vrVideoShowsItsFlatView`, `flatVrViewTurns`, and the
-  others named `*Vr*` or `*VrView*`): headless libmpv shows each clip's
+  turns, and that every view the keys reach in eight presses (some
+  hundreds, many at an edge) keeps all of its edge in the picture, while
+  each press cut short stopped at the edge.
+- `tst_player` (`vrVideoShowsItsFlatView`, `flatVrViewTurnsOffAndOnAgain`,
+  `flatVrViewTurns`, `flatVrViewOfAFileThatIsNotMarked`,
+  `untaggedHdrColoursComeBeforeTheFlatVrView`): headless libmpv shows each clip's
   view and it matches the scene as an ordinary camera sees it, turned or
   not (a view turned the wrong way is off by over 80 levels); V off shows
   the stored frame and puts a container's crop back; the turned view

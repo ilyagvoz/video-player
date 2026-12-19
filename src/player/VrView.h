@@ -120,7 +120,9 @@ constexpr int kMaxWidth = 3840;
 /// The flat view's size for a stored `frame` (after a container's crop) in
 /// `layout`: as many pixels per degree in its middle as the file has there,
 /// so the view keeps all its sharpness (mpv then scales it to the window as
-/// any video). Invalid if `layout` isn't VR or the frame is empty.
+/// any video), and never taller than kShapeW:kShapeH (turned() keeps a view
+/// of that shape in the picture). Invalid if `layout` isn't VR or the frame
+/// is empty.
 QSize flatSize(const Layout &layout, const QSize &frame);
 
 /// Where the flat view looks: degrees to the right of straight ahead (to
@@ -140,9 +142,10 @@ constexpr double kTurnDegrees = 30.0;
 
 /// `look` turned `right` and `up` degrees, as far as the picture in
 /// `layout` goes: round and round a whole sphere (and up to straight up or
-/// down); on a half sphere or a lens's picture, until its edge comes into
-/// view at the side, top or bottom. The same `look` if it can turn no
-/// further that way.
+/// down); on a half sphere or a lens's picture, as far as all of the view
+/// stays in it, its corners and edges included (past the edge FFmpeg
+/// stretches the edge's pixels), to a thousandth of a degree. The same
+/// `look` if it can turn no further that way.
 Look turned(const Layout &layout, const Look &look, double right, double up);
 
 /// The label of the flat view's entry in mpv's filter list.

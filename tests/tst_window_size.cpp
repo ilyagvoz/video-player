@@ -1434,15 +1434,17 @@ private slots:
         QTest::keyClick(m_window.get(), Qt::Key_L);
         QVERIFY((player->vrLook() == vrview::Look{30, 0}));
         QCOMPARE(m_window->controls()->message(), QStringLiteral("Looking 30\u00b0 right"));
+        // Up as far as the view's corners stay in the picture, and then
+        // no further right.
         QTest::keyClick(m_window.get(), Qt::Key_I);
-        QTest::keyClick(m_window.get(), Qt::Key_L);
-        QVERIFY((player->vrLook() == vrview::Look{40, 30}));
+        QVERIFY((player->vrLook() == vrview::Look{30, 21.307}));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Looking 30\u00b0 right, 21\u00b0 up"));
         QTest::keyClick(m_window.get(), Qt::Key_L);
         QCOMPARE(m_window->controls()->message(),
-                 QStringLiteral("Looking 40\u00b0 right, 30\u00b0 up: the picture goes no further"));
+                 QStringLiteral("Looking 30\u00b0 right, 21\u00b0 up: the picture goes no further"));
         QTest::keyClick(m_window.get(), Qt::Key_J);
         QTest::keyClick(m_window.get(), Qt::Key_K);
-        QVERIFY((player->vrLook() == vrview::Look{10, 0}));
+        QVERIFY((player->vrLook() == vrview::Look{0, -8.693}));
         QTest::qWait(300);   // mpv draws the turned view
         QCOMPARE(player->videoSize(), QSize(388, 218));
         QCOMPARE(m_window->geometry(), fittedView);

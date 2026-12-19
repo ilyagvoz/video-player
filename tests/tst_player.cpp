@@ -2149,19 +2149,26 @@ private slots:
         QVERIFY((player.vrLook() == vrview::Look{30, 0}));
         QVERIFY(shows({30, 0}));
         QVERIFY(matchVrScene(shownPicture(player.handle()), vrview::Look{-30, 0}).difference > 30);
-        QVERIFY(player.turnVrView(0, 30));
-        QVERIFY(shows({30, 30}));
-        // A VR180's view goes as far as its edge: 40 degrees right.
+        // A VR180's view goes as far as its edge: 40 degrees right, where
+        // its right side is on the edge, and it can't tilt: its corners
+        // would go past.
         QVERIFY(player.turnVrView(30, 0));
-        QVERIFY((player.vrLook() == vrview::Look{40, 30}));
+        QVERIFY((player.vrLook() == vrview::Look{40, 0}));
         QVERIFY(!player.turnVrView(30, 0));
-        QVERIFY(shows({40, 30}));
+        QVERIFY(!player.turnVrView(0, 30));
+        QVERIFY(!player.turnVrView(0, -30));
+        QVERIFY((player.vrLook() == vrview::Look{40, 0}));
+        QVERIFY(shows({40, 0}));
         // Three turns at once: the last one's view.
         QVERIFY(player.turnVrView(-30, 0));
         QVERIFY(player.turnVrView(-30, 0));
-        QVERIFY(player.turnVrView(0, -30));
-        QVERIFY((player.vrLook() == vrview::Look{-20, 0}));
-        QVERIFY(shows({-20, 0}));
+        QVERIFY(player.turnVrView(0, 30));
+        QVERIFY((player.vrLook() == vrview::Look{-20, 30}));
+        QVERIFY(shows({-20, 30}));
+        // Up as far as its corners stay in the picture.
+        QVERIFY(player.turnVrView(0, 30));
+        QVERIFY((player.vrLook() == vrview::Look{-20, 35.045}));
+        QVERIFY(shows({-20, 35.045}));
         QCOMPARE(player.videoSize(), QSize(388, 218));
         QCOMPARE(sized.count(), 0);
         // Off and on again: straight ahead.

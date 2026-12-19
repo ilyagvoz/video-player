@@ -8,6 +8,7 @@
 #include "player/VrView.h"
 
 #include <QBuffer>
+#include <QRegularExpression>
 #include <QTest>
 
 #include <cmath>
@@ -139,7 +140,8 @@ private slots:
 
     // A name's tags make a file VR only where the frame's shape fits them:
     // a projection tag is needed, a bare number only among the tags that
-    // end the name, and without a stereo tag the shape must fit closely.
+    // end the name, "fisheye" alone only with a tag for two eyes, and
+    // without a stereo tag the shape must fit closely.
     void fromFileName_data()
     {
         QTest::addColumn<QString>("name");
@@ -160,6 +162,15 @@ private slots:
                                     << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
         QTest::newRow("RF52 (Canon dual fisheye)") << "canon_RF52.mp4" << QSize(8192, 4096)
                                                     << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        // Canon's own frames: eyes 0.95:1, within the close fit.
+        QTest::newRow("RF52 at 8192x4320") << "canon_RF52.mp4" << QSize(8192, 4320)
+                                           << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("RF52 at 4096x2160") << "canon_RF52.mp4" << QSize(4096, 2160)
+                                           << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("fisheye with a tag for two eyes") << "clip_fisheye_LR.mp4" << QSize(3840, 1920)
+                                                         << Layout{Projection::Fisheye, Stereo::SideBySide, 180};
+        QTest::newRow("MKX200 squeezed into 16:9, with its stereo tag")
+            << "lens_MKX200_SBS.mp4" << QSize(3840, 2160) << Layout{Projection::Fisheye, Stereo::SideBySide, 200};
         QTest::newRow("EAC") << "yt_360_EAC.mp4" << QSize(3072, 2048) << Layout{};   // two projections named
         QTest::newRow("EAC alone") << "yt_EAC.mp4" << QSize(3072, 2048)
                                    << Layout{Projection::EquiAngularCubemap, Stereo::Mono, 0};
@@ -174,6 +185,13 @@ private slots:
         QTest::newRow("a number inside a word") << "VID_20231225_180512.mp4" << QSize(4096, 2048) << Layout{};
         QTest::newRow("stereo tag the shape doesn't fit") << "trip_180_TB.mp4" << QSize(5760, 2880) << Layout{};
         QTest::newRow("two projections") << "trip_180_360.mp4" << QSize(4096, 2048) << Layout{};
+        // "fisheye" alone: an action camera's, a dashcam's, a doorbell's.
+        QTest::newRow("fisheye alone, 16:9") << "GoPro_fisheye.mp4" << QSize(1920, 1080) << Layout{};
+        QTest::newRow("fisheye alone, square") << "front_door_fisheye.mp4" << QSize(1536, 1536) << Layout{};
+        QTest::newRow("fisheye, mono tag") << "front_door_fisheye_mono.mp4" << QSize(1536, 1536) << Layout{};
+        // A lens's tag without a stereo tag: 16:9 fits no stereo closely.
+        QTest::newRow("f180 on a 16:9 film") << "f180.mp4" << QSize(1920, 1080) << Layout{};
+        QTest::newRow("MKX200 alone, 16:9") << "lens_MKX200.mp4" << QSize(3840, 2160) << Layout{};
         QTest::newRow("no frame") << "trip_180_LR.mp4" << QSize() << Layout{};
     }
 
@@ -394,9 +412,10 @@ private slots:
         // 4096 per eye over 180 degrees: 1303.8 a radian; 2 tan 50 of them.
         // An eye squeezed across keeps the detail it has down.
         QTest::newRow("8K VR180") << kVr180Sbs << QSize(8192, 4096) << QSize(3108, 1748);
-        QTest::newRow("5.7K VR180") << kVr180Sbs << QSize(5760, 2880) << QSize(2186, 1230);
-        QTest::newRow("VR180 squeezed into 4K") << kVr180Sbs << QSize(3840, 2160) << QSize(1638, 922);
-        QTest::newRow("4K 360 mono") << k360Mono << QSize(3840, 1920) << QSize(1456, 820);
+        // The height rounded down: never taller than 16:9.
+        QTest::newRow("5.7K VR180") << kVr180Sbs << QSize(5760, 2880) << QSize(2186, 1228);
+        QTest::newRow("VR180 squeezed into 4K") << kVr180Sbs << QSize(3840, 2160) << QSize(1638, 920);
+        QTest::newRow("4K 360 mono") << k360Mono << QSize(3840, 1920) << QSize(1456, 818);
         QTest::newRow("12K VR180: at most 3840") << kVr180Sbs << QSize(16384, 8192) << QSize(3840, 2160);
         QTest::newRow("fisheye 200") << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(8192, 4096)
                                      << QSize(2796, 1572);
@@ -450,15 +469,23 @@ private slots:
         QTest::addColumn<double>("right");
         QTest::addColumn<double>("up");
         QTest::addColumn<Look>("to");
-        const double halfDown = 33.836374;   // atan(tan 50 x 9/16)
+        // Where the view's top or bottom edge meets the picture's: 90 (a
+        // half sphere's edge) less the view's half height, atan(tan 50 x
+        // 9/16) = 33.836 degrees, to the thousandth inside.
         QTest::newRow("VR180 right") << kVr180Sbs << Look{} << 30.0 << 0.0 << Look{30, 0};
         QTest::newRow("VR180 right to its edge") << kVr180Sbs << Look{30, 0} << 30.0 << 0.0 << Look{40, 0};
         QTest::newRow("VR180 at its edge") << kVr180Sbs << Look{40, 0} << 30.0 << 0.0 << Look{40, 0};
         QTest::newRow("VR180 left") << kVr180Sbs << Look{} << -30.0 << 0.0 << Look{-30, 0};
         QTest::newRow("VR180 up") << kVr180Sbs << Look{} << 0.0 << 30.0 << Look{0, 30};
-        QTest::newRow("VR180 up to the top") << kVr180Tb << Look{10, 30} << 0.0 << 30.0 << Look{10, 90 - halfDown};
-        QTest::newRow("VR180 down to the bottom") << kVr180Sbs << Look{0, -50} << 0.0 << -30.0
-                                                  << Look{0, -(90 - halfDown)};
+        QTest::newRow("VR180 up to the top") << kVr180Tb << Look{0, 30} << 0.0 << 30.0 << Look{0, 56.163};
+        QTest::newRow("VR180 down to the bottom") << kVr180Sbs << Look{0, -50} << 0.0 << -30.0 << Look{0, -56.163};
+        // Turned and tilted: as far as the view's corners stay in.
+        QTest::newRow("VR180 at its side edge: not up") << kVr180Sbs << Look{40, 0} << 0.0 << 30.0 << Look{40, 0};
+        QTest::newRow("VR180 turned right, then up") << kVr180Sbs << Look{30, 0} << 0.0 << 30.0 << Look{30, 21.307};
+        QTest::newRow("VR180 turned left, then down") << kVr180Sbs << Look{-30, 0} << 0.0 << -30.0
+                                                      << Look{-30, -21.307};
+        QTest::newRow("VR180 tilted up, then right") << kVr180Sbs << Look{0, 30} << 30.0 << 0.0 << Look{24.009, 30};
+        QTest::newRow("VR180 high up, then right") << kVr180Sbs << Look{0, 56.163} << 30.0 << 0.0 << Look{0, 56.163};
         QTest::newRow("360 right") << k360Mono << Look{150, 0} << 30.0 << 0.0 << Look{180, 0};
         QTest::newRow("360 right, round past the back") << k360Mono << Look{180, 0} << 30.0 << 0.0 << Look{-150, 0};
         QTest::newRow("360 left, round past the back") << k360Tb << Look{-150, 0} << -30.0 << 0.0 << Look{180, 0};
@@ -468,10 +495,13 @@ private slots:
                                      << -31.0 << 0.0 << Look{150, 0};
         const Layout lens200{Projection::Fisheye, Stereo::SideBySide, 200};
         QTest::newRow("fisheye 200 right") << lens200 << Look{30, 0} << 30.0 << 0.0 << Look{50, 0};
-        QTest::newRow("fisheye 200 up") << lens200 << Look{0, 60} << 0.0 << 30.0 << Look{0, 100 - halfDown};
+        QTest::newRow("fisheye 200 up") << lens200 << Look{0, 60} << 0.0 << 30.0 << Look{0, 66.163};
+        QTest::newRow("fisheye 200 turned right, then up") << lens200 << Look{40, 0} << 0.0 << 30.0
+                                                           << Look{40, 25.388};
+        // A lens narrower than the view's corners: as it is.
         const Layout lens100{Projection::Fisheye, Stereo::Mono, 100};
-        QTest::newRow("fisheye 100: all in view across") << lens100 << Look{} << 30.0 << 0.0 << Look{};
-        QTest::newRow("fisheye 100 up") << lens100 << Look{} << 0.0 << 30.0 << Look{0, 50 - halfDown};
+        QTest::newRow("fisheye 100 across") << lens100 << Look{} << 30.0 << 0.0 << Look{};
+        QTest::newRow("fisheye 100 up") << lens100 << Look{} << 0.0 << 30.0 << Look{};
         QTest::newRow("not VR") << Layout{} << Look{} << 30.0 << 30.0 << Look{};
     }
 
@@ -488,6 +518,104 @@ private slots:
         // Never -0, which v360 would be told.
         QVERIFY(!std::signbit(got.yaw) || got.yaw != 0);
         QVERIFY(!std::signbit(got.pitch) || got.pitch != 0);
+    }
+
+    // The views the keys reach from straight ahead, on a half sphere and
+    // on lenses of each width: all of each view's edge is in the picture
+    // as the filter draws it (at most 90 degrees from straight ahead on a
+    // half sphere, half the lens's angle on a lens; past that FFmpeg
+    // stretches the picture's edge pixels), and each key that went less
+    // than a full turn stopped at the edge: a tenth of a degree more would
+    // pass it. Eight presses: turns cut short at an edge start new ways
+    // round, with no end of them (thousands in a dozen presses); each is
+    // turned()'s, from a view in the picture.
+    void turnsStayInThePicture_data()
+    {
+        QTest::addColumn<Layout>("layout");
+        QTest::addColumn<QSize>("frame");
+        QTest::newRow("VR180") << kVr180Sbs << QSize(3840, 1920);
+        QTest::newRow("VR180 top-bottom") << kVr180Tb << QSize(2880, 5760);
+        QTest::newRow("fisheye 180, Canon's frame") << Layout{Projection::Fisheye, Stereo::SideBySide, 180}
+                                                    << QSize(8192, 4320);
+        QTest::newRow("fisheye 190") << Layout{Projection::Fisheye, Stereo::SideBySide, 190} << QSize(8192, 4096);
+        QTest::newRow("fisheye 200") << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(4096, 2048);
+        QTest::newRow("fisheye 220") << Layout{Projection::Fisheye, Stereo::TopBottom, 220} << QSize(2880, 5760);
+    }
+
+    void turnsStayInThePicture()
+    {
+        QFETCH(Layout, layout);
+        QFETCH(QSize, frame);
+        const double edge = layout.projection == Projection::HalfEquirect ? 90 : layout.fov / 2;
+        const auto tangent = [](double degrees) { return std::tan(degrees / 2 * M_PI / 180); };
+        // The view as the filter draws it, and the 16:9 one turned() keeps
+        // in the picture (the drawn one is never taller: flatSize()).
+        static const QRegularExpression kFov(QStringLiteral(":h_fov=([0-9.]+):v_fov=([0-9.]+):"));
+        const QRegularExpressionMatch fov = kFov.match(graphFor(layout, frame));
+        QVERIFY(fov.hasMatch());
+        const double across = tangent(fov.captured(1).toDouble()), drawnDown = tangent(fov.captured(2).toDouble());
+        const double down = across * 9 / 16;
+        QVERIFY(drawnDown <= down);
+        // How far from straight ahead in the picture the edge of a view
+        // `down` high reaches, looking `look`, in degrees: 256 points a
+        // side, corners included, tilted up then turned right (v360's
+        // pitch, then yaw about the up axis).
+        const auto reach = [&](const Look &look, double down) {
+            const double yaw = look.yaw * M_PI / 180, pitch = look.pitch * M_PI / 180;
+            const double sinYaw = std::sin(yaw), cosYaw = std::cos(yaw);
+            const double sinPitch = std::sin(pitch), cosPitch = std::cos(pitch);
+            constexpr int kSteps = 256;
+            double leastAhead = 1;
+            for (int i = 0; i < 4 * kSteps; ++i) {
+                const double t = double(i % kSteps) / kSteps * 2 - 1;
+                const int side = i / kSteps;   // bottom, right, top, left
+                const double x = side == 0 ? t * across : side == 1 ? across : side == 2 ? -t * across : -across;
+                const double y = side == 0 ? -down : side == 1 ? t * down : side == 2 ? down : -t * down;
+                const double tilted = -y * sinPitch + cosPitch;
+                leastAhead = std::min(leastAhead, (-x * sinYaw + tilted * cosYaw) / std::sqrt(x * x + y * y + 1));
+            }
+            return std::acos(std::clamp(leastAhead, -1.0, 1.0)) * 180 / M_PI;
+        };
+        const Look keys[] = {{kTurnDegrees, 0}, {-kTurnDegrees, 0}, {0, kTurnDegrees}, {0, -kTurnDegrees}};
+        QList<Look> reached{Look{}}, last{Look{}};
+        int cutShort = 0;
+        for (int press = 0; press < 8; ++press) {
+            QList<Look> next;
+            for (const Look &from : last) {
+                for (const Look &key : keys) {
+                    const Look to = turned(layout, from, key.yaw, key.pitch);
+                    const double went = std::abs(to.yaw - from.yaw) + std::abs(to.pitch - from.pitch);
+                    if (went < kTurnDegrees - 1e-9) {
+                        ++cutShort;
+                        const Look further{to.yaw + key.yaw / kTurnDegrees * 0.1, to.pitch + key.pitch / kTurnDegrees * 0.1};
+                        QVERIFY2(reach(further, down) > edge,
+                                 qPrintable(QStringLiteral("from %1, stopped at %2 short of the edge")
+                                                .arg(describe(from), describe(to))));
+                    }
+                    if (!reached.contains(to)) {
+                        reached << to;
+                        next << to;
+                    }
+                }
+            }
+            last = next;
+        }
+        for (const Look &look : reached) {
+            const double drawn = reach(look, drawnDown);
+            QVERIFY2(drawn <= edge + 1e-5, qPrintable(QStringLiteral("looking %1 (%2, %3): %4 degrees from straight ahead")
+                                                          .arg(describe(look))
+                                                          .arg(look.yaw)
+                                                          .arg(look.pitch)
+                                                          .arg(drawn)));
+        }
+        // Many views, many of them at an edge; as far as the edge across,
+        // and up and down, as each goes alone.
+        QVERIFY2(reached.size() > 100 && cutShort > 100, qPrintable(QString::number(reached.size())));
+        QVERIFY(reached.contains(Look{edge - 50, 0}));
+        QVERIFY(reached.contains(Look{-(edge - 50), 0}));
+        const double top = std::floor((edge - std::atan(down) * 180 / M_PI) * 1000) / 1000;
+        QVERIFY(reached.contains(Look{0, top}));
+        QVERIFY(reached.contains(Look{0, -top}));
     }
 
     // Where the view looks is in v360's options, read back from mpv's

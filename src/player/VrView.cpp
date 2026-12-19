@@ -142,6 +142,7 @@ constexpr double kCloseFit = 0.058;   // ln 1.06
 struct NameTags {
     std::optional<Layout> projection;   // projection (and fisheye fov) only
     bool conflict = false;              // two projections named
+    bool needsTwoEyes = false;          // named by a word for any lens's picture
     std::optional<Stereo> stereo;
     bool stereoConflict = false;
 };
@@ -152,7 +153,9 @@ struct NameTags {
 // ("vr180", "mkx200", "fisheye190") counts anywhere in the name; a bare
 // number or a common word ("180", "360", "fisheye", "eac") only among the
 // tags that end it, as DeoVR asks for them: "The.360.Show.2160p" is a film
-// whose title has a number, "trip_360" a VR video.
+// whose title has a number, "trip_360" a VR video. "fisheye" alone names
+// any lens's picture (an action camera's, a dashcam's, a doorbell's): it
+// makes a file VR only with a tag for two eyes ("_LR", "_TB").
 NameTags tagsOf(const QString &path)
 {
     struct ProjectionTag {
@@ -160,6 +163,7 @@ NameTags tagsOf(const QString &path)
         Projection projection;
         double fov;
         bool anywhere;   // a word only VR films use
+        bool needsTwoEyes = false;
     };
     static const ProjectionTag kProjections[] = {
         {"180", Projection::HalfEquirect, 0, false},
@@ -170,7 +174,7 @@ NameTags tagsOf(const QString &path)
         {"360x180", Projection::Equirect, 0, true},
         {"f180", Projection::Fisheye, 180, true},
         {"180f", Projection::Fisheye, 180, true},
-        {"fisheye", Projection::Fisheye, 180, false},
+        {"fisheye", Projection::Fisheye, 180, false, true},
         {"fisheye180", Projection::Fisheye, 180, true},
         {"fisheye190", Projection::Fisheye, 190, true},
         {"rf52", Projection::Fisheye, 190, true},
@@ -222,6 +226,7 @@ NameTags tagsOf(const QString &path)
             if (tags.projection && *tags.projection != found)
                 tags.conflict = true;
             tags.projection = found;
+            tags.needsTwoEyes = t->needsTwoEyes;
         }
         if (const StereoTag *t = stereoTag(words.at(i))) {
             if (tags.stereo && *tags.stereo != t->stereo)
@@ -442,18 +447,16 @@ Layout fromFileName(const QString &path, const QSize &frame)
     if (!tags.projection || tags.conflict || frame.width() <= 0 || frame.height() <= 0)
         return {};
     Layout layout = *tags.projection;
-    if (tags.stereo && !tags.stereoConflict) {
+    const bool stereoTag = tags.stereo && !tags.stereoConflict;
+    if (tags.needsTwoEyes && (!stereoTag || *tags.stereo == Stereo::Mono))
+        return {};
+    if (stereoTag) {
         layout.stereo = *tags.stereo;
         return shapeMiss(layout, frame) <= kLooseFit ? layout : Layout();
     }
-    // A fisheye tag without a stereo tag: two lenses side by side, as the
-    // players read it (and as Canon's dual fisheye films), if its shape
-    // fits that.
-    if (layout.projection == Projection::Fisheye) {
-        layout.stereo = Stereo::SideBySide;
-        if (shapeMiss(layout, frame) <= kLooseFit)
-            return layout;
-    }
+    // The stereo the shape fits, closely: a lens's tag alone on a frame of
+    // two lenses side by side (2:1, or Canon's dual fisheye at 8192x4320,
+    // eyes 0.95:1) is side by side; a 16:9 frame (eyes 0.89:1) fits none.
     double miss = 0;
     layout.stereo = bestStereo(layout, frame, &miss);
     return miss <= kCloseFit ? layout : Layout();
@@ -524,21 +527,96 @@ QSize flatSize(const Layout &layout, const QSize &frame)
     }
     // A view kAcrossDegrees wide is 2 tan(half of it) radians' tangents
     // across, its height in the screen's shape: whole even numbers, as
-    // the colour is stored at half size.
+    // the colour is stored at half size; the height rounded down, so the
+    // view is never taller than the one turned() keeps in the picture.
     double across = 2 * density * std::tan(kAcrossDegrees / 2 * M_PI / 180.0);
     across = std::min(across, double(kMaxWidth));
     const int width = std::max(2, 2 * int(std::lround(across / 2)));
-    const int height = std::max(2, 2 * int(std::lround(double(width) * kShapeH / kShapeW / 2)));
+    const int height = std::max(2, width * kShapeH / (2 * kShapeW) * 2);   // rounded down
     return QSize(width, height);
 }
 
 namespace {
 
-// The view's half height in degrees: the tangent per pixel the same as
-// across, in the screen's shape.
-double halfDown()
+constexpr double kRadian = M_PI / 180.0;
+
+struct Direction {
+    double x, y, z;   // right, up, ahead
+};
+
+double dot(const Direction &a, const Direction &b)
 {
-    return std::atan(std::tan(kAcrossDegrees / 2 * M_PI / 180.0) * kShapeH / kShapeW) * 180.0 / M_PI;
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+Direction cross(const Direction &a, const Direction &b)
+{
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+Direction unit(const Direction &d)
+{
+    const double length = std::sqrt(dot(d, d));
+    return {d.x / length, d.y / length, d.z / length};
+}
+
+// The angle between two unit directions, in radians.
+double between(const Direction &a, const Direction &b)
+{
+    return std::acos(std::clamp(dot(a, b), -1.0, 1.0));
+}
+
+// The direction in the picture of the point (x, y) of the view (on its
+// plane at 1 ahead), the view looking `look`: tilted up, then turned
+// right about the up axis, as v360 turns it (so the horizon stays level).
+Direction inPicture(const Look &look, double x, double y)
+{
+    const Direction d = unit({x, y, 1});
+    const double yaw = look.yaw * kRadian, pitch = look.pitch * kRadian;
+    const double up = d.y * std::cos(pitch) + d.z * std::sin(pitch);
+    const double ahead = -d.y * std::sin(pitch) + d.z * std::cos(pitch);
+    return {d.x * std::cos(yaw) + ahead * std::sin(yaw), up, -d.x * std::sin(yaw) + ahead * std::cos(yaw)};
+}
+
+// How near to `b` the edge of the view from `p` to `q` comes, in radians:
+// a straight line in the view is an arc of a great circle in the picture.
+double nearestOnEdge(const Direction &b, const Direction &p, const Direction &q)
+{
+    const Direction n = unit(cross(p, q));
+    const double off = dot(b, n);
+    const Direction foot{b.x - off * n.x, b.y - off * n.y, b.z - off * n.z};
+    const double length = std::sqrt(dot(foot, foot));
+    if (length > 1e-12) {
+        // The nearest point of the whole circle, if it is between p and q.
+        const Direction c{foot.x / length, foot.y / length, foot.z / length};
+        if (dot(cross(p, c), n) >= 0 && dot(cross(c, q), n) >= 0)
+            return between(b, c);
+    }
+    return std::min(between(b, p), between(b, q));
+}
+
+// How far from straight ahead in the picture the view looking `look`
+// reaches, in degrees: 180 less how near its edge comes to straight
+// behind. (Were straight behind inside the view, its edge would come
+// within half the view's height of it: past any picture's edge this is
+// asked of, too.)
+double reach(const Look &look)
+{
+    const double across = std::tan(kAcrossDegrees / 2 * kRadian);
+    const double down = across * kShapeH / kShapeW;
+    const Direction corners[] = {inPicture(look, -across, -down), inPicture(look, across, -down),
+                                 inPicture(look, across, down), inPicture(look, -across, down)};
+    const Direction behind{0, 0, -1};
+    double nearest = M_PI;
+    for (int i = 0; i < 4; ++i)
+        nearest = std::min(nearest, nearestOnEdge(behind, corners[i], corners[(i + 1) % 4]));
+    return 180.0 - nearest / kRadian;
+}
+
+// `v` to a thousandth, as number() writes it in the filter.
+double thousandths(double v)
+{
+    return std::round(v * 1000.0) / 1000.0;
 }
 
 // `graph` (graphFor()'s) with v360's direction `look`: none written for
@@ -563,16 +641,16 @@ Look turned(const Layout &layout, const Look &look, double right, double up)
 {
     if (!layout.isVr())
         return look;
-    // How far the picture goes from straight ahead, each way, in degrees:
-    // across and up and down; a whole sphere all round.
-    double side = 0, top = 0;
+    // How far the picture goes from straight ahead, in degrees; a whole
+    // sphere all round.
+    double edge = 0;
     bool round = false;
     switch (layout.projection) {
     case Projection::Equirect:
     case Projection::Cubemap:
     case Projection::EquiAngularCubemap: round = true; break;
-    case Projection::HalfEquirect: side = top = 90; break;
-    case Projection::Fisheye: side = top = layout.fov / 2; break;
+    case Projection::HalfEquirect: edge = 90; break;
+    case Projection::Fisheye: edge = layout.fov / 2; break;
     case Projection::None: break;
     }
     Look to = look;
@@ -584,11 +662,31 @@ Look turned(const Layout &layout, const Look &look, double right, double up)
         // Straight up is as far as up goes.
         to.pitch = std::clamp(look.pitch + up, -90.0, 90.0);
     } else {
-        // The view's middle stops where its edge meets the picture's.
-        const double sideways = std::max(0.0, side - kAcrossDegrees / 2);
-        const double upDown = std::max(0.0, top - halfDown());
-        to.yaw = std::clamp(look.yaw + right, -sideways, sideways);
-        to.pitch = std::clamp(look.pitch + up, -upDown, upDown);
+        // As far along the way asked as all of the view stays in the
+        // picture (within a millionth of a degree, for a view that just
+        // touches its edge), in thousandths of a degree: the furthest that
+        // does, sought by halves.
+        const auto fits = [&](const Look &l) { return reach(l) <= edge + 1e-6; };
+        const qint64 steps = qint64(std::ceil(std::max(std::abs(right), std::abs(up)) * 1000.0));
+        if (steps == 0)
+            return look;
+        const auto at = [&](qint64 k) {
+            return Look{thousandths(look.yaw + right * double(k) / double(steps)),
+                        thousandths(look.pitch + up * double(k) / double(steps))};
+        };
+        to = at(steps);
+        if (!fits(to)) {
+            // Not even the view as it is (a lens narrower than the view):
+            // it stays.
+            if (!fits(look))
+                return look;
+            qint64 in = 0, out = steps;
+            while (out - in > 1) {
+                const qint64 middle = (in + out) / 2;
+                (fits(at(middle)) ? in : out) = middle;
+            }
+            to = in == 0 ? look : at(in);
+        }
     }
     // Not -0, which v360 would be told as such.
     to.yaw += 0.0;
@@ -616,9 +714,13 @@ QString graphFor(const Layout &layout, const QSize &frame, const Look &look)
                            : layout.stereo == Stereo::TopBottom ? QStringLiteral("tb")
                                                                 : QStringLiteral("2d");
     // The height's angle for the view's shape: the same tangent per pixel
-    // as across.
+    // as across; to the thousandth below, so the view is never taller than
+    // the one turned() keeps in the picture.
     const double across = kAcrossDegrees;
-    const double down = 2 * std::atan(std::tan(across / 2 * M_PI / 180.0) * size.height() / size.width()) * 180.0 / M_PI;
+    const double down =
+        std::floor(2 * std::atan(std::tan(across / 2 * M_PI / 180.0) * size.height() / size.width()) * 180.0 / M_PI
+                   * 1000.0)
+        / 1000.0;
     // setsar: square pixels, whatever the file's were (the view is drawn
     // square).
     return withLook(QStringLiteral("v360=input=%1:output=flat:in_stereo=%2:out_stereo=2d:h_fov=%3:v_fov=%4:"
