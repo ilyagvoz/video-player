@@ -50,7 +50,11 @@ jobs:
       - name: Start the job's clock
         run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
+      # Checking out takes 1-6 s (238 runs of these workflows, December 2026).
+      # On 19 December 2026 one fetch hung, silent, until the job's 5-minute
+      # cap; this limit fails such a hang after 1 minute instead.
       - uses: actions/checkout@v5
+        timeout-minutes: 1
 
       - name: Build FFmpeg with and without the patches, skip through a .dav export
         run: bash tests/ffmpeg-patches/check.sh "$RUNNER_TEMP/ffmpeg-patches"
