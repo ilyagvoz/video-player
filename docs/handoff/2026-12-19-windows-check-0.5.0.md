@@ -114,9 +114,14 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    its `FAIL!` line if it failed.
 6. **Window checks, done by you with computer use**, only if this session
    has it (otherwise write each as NOT CHECKED, "no computer use here"). Use
-   the build's own copy, with a settings folder of its own:
-   `$env:VP_SETTINGS_DIR = "$PWD\dist\hands-on-settings"`, then
-   `Start-Process -FilePath stage\VideoPlayer.exe -ArgumentList "$PWD\tests\data\seek_longgop.mp4"`.
+   the build's own copy, with a settings folder of its own. Claude Code
+   doesn't keep a variable set in one call for the next, so set it and start
+   the player in the same call, as this one line (the one exception to "one
+   command per call"):
+   `$env:VP_SETTINGS_DIR = "$PWD\dist\hands-on-settings"; Start-Process -FilePath stage\VideoPlayer.exe -ArgumentList "$PWD\tests\data\seek_longgop.mp4"`
+   If no player window is there once that call has ended, don't start it
+   another way: write A, B, D and E as NOT CHECKED ("the player ended with
+   the call").
    - **A. Fit on a maximised window.** Maximise the window, show the
      controls, click Fit (or press W). Good: the window takes its fitted
      size within about half a second, with no black bars at the top or
@@ -134,7 +139,16 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      on the picture, now in front, pauses it.
    - Close the player you started (its window's close button), and check
      with `Get-Process VideoPlayer -ErrorAction SilentlyContinue` that it
-     ended. Then `Remove-Item env:VP_SETTINGS_DIR`.
+     ended.
+   - Check that the player kept its settings in its own folder:
+     `Get-ChildItem -Path dist\hands-on-settings -Recurse -Filter *.ini | Select-Object FullName, LastWriteTime`
+     Good: `dist\hands-on-settings\VideoPlayer\Video Player.ini`, written
+     during these checks. Write `Hands-on settings: their own`. If it isn't
+     there, or is older than these checks, the player used the owner's own
+     settings, and their player may now open at the test window's size and
+     place. Don't change or delete anything in the owner's settings or the
+     registry to undo that: write `Hands-on settings: the owner's (<what the
+     command printed>)`, and Cloud tells the owner.
    - Write the PC's display scaling (Settings shows it; don't change it).
 7. **Put the folder back** where step 1 found it: `git checkout <the
    branch>`, or `git checkout --detach <the commit>`. Don't pull, reset or
@@ -158,5 +172,6 @@ text as it is, with ~ for the home folder and <user> for any user name; each
 function of step 4, in each run, PASS or FAIL; step 5's line; the output of
 any failure; your words on every test not tested; "Installer kept: ...";
 the window checks A, B, D and E, each PASS, FAIL or NOT CHECKED, with what
-you saw; "Folder put back: yes, on <branch or commit>" or git's words. No
-video titles, private paths or secrets: this repository is public. -->
+you saw; "Hands-on settings: their own, or the owner's (why)"; "Folder put
+back: yes, on <branch or commit>" or git's words. No video titles, private
+paths or secrets: this repository is public. -->
