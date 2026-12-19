@@ -1233,13 +1233,17 @@ bool isHidden(const QFileInfo &entry)
 /// library (iMovie, Final Cut): what is in it isn't the user's to play.
 /// (No other system has such folders.) A Blu-ray disc's or a camcorder
 /// card's folders are the user's films, though macOS counts them as one
-/// thing too (its type public.avchd-collection): BDMV with its index file in
-/// it, and the folder around it if that is called AVCHD or ends in .avchd.
+/// thing too (its type public.avchd-collection): a BDMV with its index file
+/// in it, an AVCHD around one, and any folder named .avchd. By the name
+/// alone: no look at the disk, and an app that holds a BDMV stays an app.
 bool isAppsPackage(const QFileInfo &folder)
 {
-    const QLatin1String disc("BDMV");
-    return folder.isBundle() && folder.fileName().compare(disc, Qt::CaseInsensitive) != 0
-           && !QFileInfo(folder.absoluteFilePath() + QLatin1Char('/') + disc).isDir();
+    if (!folder.isBundle())
+        return false;
+    const QString name = folder.fileName();
+    return name.compare(QLatin1String("BDMV"), Qt::CaseInsensitive) != 0
+           && name.compare(QLatin1String("AVCHD"), Qt::CaseInsensitive) != 0
+           && !name.endsWith(QLatin1String(".avchd"), Qt::CaseInsensitive);
 }
 
 /// One folder to read: its path and how far below the opened folder it is.
@@ -1487,8 +1491,8 @@ struct Scan
 
     /// True if a picked folder gives the file at `path` when it is read
     /// (read()): the file is in that folder or below it, within
-    /// kMaxFolderDepth, with no hidden file or folder on the way, nor a
-    /// bundle. By the path as written or through links.
+    /// kMaxFolderDepth, with no hidden file or folder on the way, nor an
+    /// app's package. By the path as written or through links.
     bool pickedFolderGives(const QString &path)
     {
         if (folderGivesFrom(path))
@@ -1936,7 +1940,7 @@ struct Scan
 
         // Names are judged first, so a subtitle, picture or .nfo costs no
         // look at the disk beyond the folder listing itself (on a network
-        // drive each look is a round trip). Hidden and bundle checks, which
+        // drive each look is a round trip). Hidden and package checks, which
         // may ask the disk, are made only for what would be kept.
         using Named = std::pair<QString, QString>;   // name, absolute path
         std::vector<Named> files;

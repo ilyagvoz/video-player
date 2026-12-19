@@ -13,7 +13,10 @@
      opens as a playlist (as File > Open Folder does), at LSHandlerRank
      "None": the app accepts such a drop but is never a folder's default
      app, so Finder keeps opening folders itself. Only plain folders
-     (public.folder): not packages such as apps or photo libraries. -->
+     (public.folder) and those of a Blu-ray disc or camcorder card (BDMV
+     and AVCHD, which macOS counts as packages of the type
+     public.avchd-collection): not other packages, such as apps or photo
+     libraries. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
@@ -87,6 +90,7 @@
             <key>LSItemContentTypes</key>
             <array>
                 <string>public.folder</string>
+                <string>public.avchd-collection</string>
             </array>
         </dict>
     </array>

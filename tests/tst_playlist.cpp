@@ -5199,8 +5199,9 @@ private slots:
     // macOS counts a disc's or a camcorder card's folder with its index
     // file in it as one thing, as it does an app: the films in it are listed
     // all the same, from the card, from any folder on the way, and with a
-    // clip picked too. An app's own films stay out on a Mac (elsewhere an
-    // app is a folder as any other).
+    // clip or a CUE sheet picked too. An app's own films stay out on a Mac,
+    // also those of one that holds a BDMV (elsewhere an app is a folder as
+    // any other).
     void discAndCardFoldersAreReadThoughAMacTakesThemForOneThing()
     {
         QTemporaryDir tmp;
@@ -5210,7 +5211,8 @@ private slots:
                                  "Card/PRIVATE/AVCHD/BDMV/STREAM/00000.MTS", "Card/PRIVATE/AVCHD/BDMV/STREAM/00001.MTS",
                                  "Imports/Trip.avchd/BDMV/INDEX.BDM", "Imports/Trip.avchd/BDMV/STREAM/00002.MTS",
                                  "Imports/disc/bdmv/index.bdmv", "Imports/disc/bdmv/STREAM/00003.m2ts",
-                                 "Imports/Tool.app/Contents/Info.plist", "Imports/Tool.app/Contents/Resources/intro.mp4"})
+                                 "Imports/Tool.app/Contents/Info.plist", "Imports/Tool.app/Contents/Resources/intro.mp4",
+                                 "Imports/Tool.app/BDMV/INDEX.BDM", "Imports/Tool.app/BDMV/STREAM/00004.MTS"})
             touch(root, QLatin1String(name));
         const QStringList card{"Card/PRIVATE/AVCHD/BDMV/STREAM/00000.MTS", "Card/PRIVATE/AVCHD/BDMV/STREAM/00001.MTS"};
 #ifdef Q_OS_MACOS
@@ -5224,13 +5226,24 @@ private slots:
             QCOMPARE(relative(root, media::expandPaths({root + QLatin1String(from)})), card);
         QStringList imports{"Imports/disc/bdmv/STREAM/00003.m2ts"};
 #ifndef Q_OS_MACOS
-        imports << "Imports/Tool.app/Contents/Resources/intro.mp4";
+        imports << "Imports/Tool.app/BDMV/STREAM/00004.MTS" << "Imports/Tool.app/Contents/Resources/intro.mp4";
 #endif
         imports << "Imports/Trip.avchd/BDMV/STREAM/00002.MTS";
-        QCOMPARE(relative(root, media::expandPaths({root + "/Imports"})), imports);
+        QStringList listed = relative(root, media::expandPaths({root + "/Imports"}));
+        listed.sort();
+        imports.sort();
+        QCOMPARE(listed, imports);
         // A clip picked with its card plays once, where it was picked.
         QCOMPARE(relative(root, media::expandPaths({root + "/" + card.at(1), root + "/Card"})),
                  QStringList({card.at(1), card.at(0)}));
+        // A CUE sheet of the card's clips, picked with the card: the card
+        // gives them, once each (Scan::folderGivesFrom()).
+        QFile cue(root + "/clips.cue");
+        QVERIFY(cue.open(QIODevice::WriteOnly));
+        for (const QString &clip : card)
+            cue.write("FILE \"" + clip.toUtf8() + "\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+        cue.close();
+        QCOMPARE(relative(root, media::expandPaths({root + "/clips.cue", root + "/Card"})), card);
     }
 
     // A camera card: hundreds of raw photos and their edit files beside a

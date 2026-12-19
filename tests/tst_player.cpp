@@ -8367,6 +8367,13 @@ private slots:
         connect(&player, &MpvPlayer::playbackRestarted, &player, [&] { ++restarts; });
         player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
         player.setMpvProperty(QStringLiteral("vo"), QStringLiteral("null"));
+        // Two decoder threads, on any computer: FFmpeg's decoder gives a
+        // picture only once it has one more for each other thread, and mpv
+        // takes a thread for each processor. This film has 10 pictures a
+        // second, so with 12 of them it stops 1.1 s short of what has come
+        // (at 4.4 s, 4.1 s with 16, 5.5 s with 2), and the length played
+        // to, checked below, would be the computer's, not the reader's.
+        player.setMpvProperty(QStringLiteral("vd-lavc-threads"), 2);
         player.setMpvProperty(QStringLiteral("speed"), kSpeed);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
