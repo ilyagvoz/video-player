@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 36ef03c06ef6b60b6b2b7094248ed993757b5821
 
 19 Dec 2026: the pull request that adds this file (#608) is merged as the
