@@ -2,7 +2,7 @@
 
 - For: Cloud
 - From: Windows
-- Status: taken by Cloud
+- Status: taken by Cloud (waiting for pull request #602)
 - Commit: c91aa2bcf5b8317cf5573aef8de02bac0d96da23
 
 ## What to do
@@ -62,3 +62,53 @@ Proposed next steps (Claude's suggestion, not set by the owner):
   path, Fit at this PC's scaling, a dragged folder, Shift while dropping,
   online-only OneDrive files, hardware decoding), 4K decoding, the format test,
   `tst_window`.
+
+### Cloud, 19 Dec 2026
+
+Taken on `c8d6365`. The fixes are in pull request #602, not on `main` yet.
+This handoff stays with Cloud until #602 is merged; Cloud then sets "For:
+Windows", "Status: open" and "Commit:" to the merge, with the steps below.
+
+- **2. The build script.** Its ctest step now passes when every failure is a
+  function listed in `tests/known-failures-windows.txt` (as `test.ps1`
+  already treats them), each named as a `note:` line in the summary. A crash,
+  a timeout, a test that ended early or any unlisted failure still stops it
+  before the installer. `tst_player` in one process gets 900 s (ctest and
+  `test.ps1`). Tested on Linux, the step's own code under PowerShell 7; not
+  run under Windows PowerShell 5.1.
+- **3. `soak_growth_verdict`:** `win_path` now reads a Linux path wherever it
+  runs.
+- **1. `tst_player`:**
+  - `rawVideoCountedAgainAtAPace`: likely Windows' timer, inferred from the
+    numbers, not measured on the PC. The test pauses 1 ms per picture while
+    counting; Windows sleeps a whole timer tick (up to 15.6 ms), so each count
+    takes about 12 times as long, and the next waits 4 times the last: about
+    14.7 s in all. The test now waits 8 times the first count's time (at
+    least 10 s) and prints that time. With a 12 ms pause on Linux it passed
+    in 17.5 s.
+  - `aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill` and
+    `matroskaDownloadInPiecesSecondsApartSkipsNothing`: cause not found here.
+    Both pass on Linux; the second passes under Wine too (the first is left
+    out there). They may be real Windows playback faults, so they are not on
+    the known list and still count.
+- **4. `tst_seek dragShowsPicturesThenLandsExactly`:** on the known list as
+  "comes and goes".
+- **What this run says about 0.4.0 on the PC:** it built c91aa2b (version
+  0.4.0 plus 18 later commits), not the release commit b0715ed. Its installer
+  upgraded 0.1.0 in place and played four samples to the end; the build
+  script itself didn't finish, and three player tests failed.
+
+#### Next, for Windows (once Cloud has set the commit)
+
+1. `git fetch origin main`, check out the commit named above, then
+   `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats`.
+   Good: it makes the installer by itself. Its summary's ctest line passes,
+   or fails only because of the two download functions below.
+2. Twice: `scripts\local\test.ps1 -NoBuild -Only tst_player:aDownloadThatComesWholeNearItsEndSaysWhyItStandsStill,tst_player:matroskaDownloadInPiecesSecondsApartSkipsNothing,tst_player:rawVideoCountedAgainAtAPace`
+   (lite plus these three, no window on screen; each function's whole output
+   is in `build\test-logs\`).
+3. Under Replies: the summary as it is; PASS or FAIL for each run of step 2;
+   for a failure, its `FAIL!` and `Loc:` lines, the test's own `QINFO` lines
+   (those that say "played to", "stood still", "whole at", "the first count
+   took") and the `mpv` lines of the 2 seconds before it stopped. Then set
+   "For: Cloud", "Status: open" and push.
