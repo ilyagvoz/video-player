@@ -108,7 +108,8 @@ from concurrent.futures import ThreadPoolExecutor
 # script to the end of making the clips. Whatever of those lies in the
 # repository, but not in the clips' own folder, is listed (a folder by the
 # names in it). A module's byte code read from __pycache__ counts as its
-# .py file.
+# .py file, and the import system's own look through a folder for modules
+# doesn't count as listing it.
 REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 INPUTS_FILE = "inputs.json"
 
@@ -142,6 +143,21 @@ class InputWatch:
             p = os.path.join(os.path.dirname(os.path.dirname(p)), parts[-1].split(".")[0] + ".py")
         return p
 
+    @staticmethod
+    def _by_import():
+        """True when Python's import system lists the folder: it looks
+        through each folder of sys.path (the script's own, tests/formats,
+        first) for a module, and again whenever that folder changed, as when
+        it writes the __pycache__ of offered_clips.py. Which modules are found
+        there is what the files listed say; the folder's names are not an
+        input."""
+        f = sys._getframe(2)
+        while f is not None:
+            if f.f_code.co_filename.startswith("<frozen importlib"):
+                return True
+            f = f.f_back
+        return False
+
     def __call__(self, event, args):
         # An error here would fail whatever raised the event (an open, a
         # program's start): instead the watch counts as broken, and no list
@@ -168,6 +184,8 @@ class InputWatch:
                 with self.lock:
                     self.files.add(p)
         elif event in ("os.listdir", "os.scandir"):
+            if self._by_import():
+                return
             p = self._in_repo(args[0] if args and args[0] is not None else ".")
             if p:
                 with self.lock:

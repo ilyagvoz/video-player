@@ -174,14 +174,20 @@ def check_inputs(work):
         shutil.copy(os.path.join(HERE, name), fmt)
     for name in ("make_spatial_sound.py", "make_tune_mod.py"):
         shutil.copy(os.path.join(HERE, "..", "data", name), data)
+    os.makedirs(os.path.join(repo, "src", "playlist"))
+    shutil.copy(os.path.join(HERE, "..", "..", "src", "playlist", "MediaFiles.cpp"), os.path.join(repo, "src", "playlist"))
     with open(os.path.join(data, "README.md"), "w") as f:
         f.write("test files\n")
     tool = os.path.join(fmt, "generate_clips.py")
     out = os.path.join(repo, "clips")       # in the repository, as on CI
     env = dict(os.environ, MODE="plain", PIDS=os.path.join(work, "pids-plain"),
                MARK=os.path.join(work, "mark-plain"), PY=sys.executable)
-    p = subprocess.run([sys.executable, "-I", tool, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
-                        "--min-clips", "1", "--only", "mp4_vvc_aac,mp4_h264_aac,audio_mod_tracker"],
+    # Without -I, as the format check runs it: the script's folder is then
+    # first on Python's import path, and Python lists it again once the
+    # script writes offered_clips.py's __pycache__ there. That is not a
+    # folder the clips are made from (it would fail every later check).
+    p = subprocess.run([sys.executable, tool, out, "--ffmpeg", os.path.join(work, "ffmpeg"),
+                        "--min-clips", "1", "--offered", "--only", "mp4_vvc_aac,mp4_h264_aac,audio_mod_tracker"],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, timeout=120)
     expect("inputs: the clips are made (stand-in FFmpeg)", p.returncode == 0, p.stdout)
 
@@ -201,6 +207,9 @@ def check_inputs(work):
     expect("inputs: the sample a clip was made from is listed with its SHA-256, and so is the script",
            files.get("tests/formats/samples/mp4_vvc_aac.mp4") == vvc_sha
            and "tests/formats/generate_clips.py" in files, json.dumps(record, indent=1))
+    expect("inputs: the offered types' list and their samples' script are listed (--offered)",
+           "src/playlist/MediaFiles.cpp" in files and "tests/formats/offered_clips.py" in files,
+           json.dumps(record, indent=1))
     expect("inputs: the modules loaded from tests/data are listed (one when the script starts, one for a clip)",
            "tests/data/make_spatial_sound.py" in files and "tests/data/make_tune_mod.py" in files,
            json.dumps(record, indent=1))
