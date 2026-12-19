@@ -14,6 +14,7 @@
 // Needs a display and OpenGL, as tst_window (-DVP_UI_TESTS=ON).
 
 #include "KeysActive.h"
+#include "MacKey.h"
 #include "OwnSettings.h"
 #include "ShortWindow.h"
 #include "Skip.h"
@@ -33,6 +34,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -53,6 +55,7 @@
 #include <QToolButton>
 #include <QWindow>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -689,6 +692,46 @@ private slots:
 
     /// While the keyboard is on the bar it stays shown; Tab brings faded
     /// controls back first, so it lands on them.
+    // Cmd+? on a Mac opens the player's list of keys, from the first press
+    // on. The Mac's check of 0.5.0 found that it opened macOS's own Help
+    // search instead, until the list had been opened from the menu once.
+    void commandQuestionMarkOpensTheKeyList()
+    {
+#ifdef Q_OS_MACOS
+        const auto list = [this] { return m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")); };
+        QVERIFY(!list());
+        QVERIFY2(!mackey::pressCommandQuestionMark(), "macOS's Help menu opened");
+        QTRY_VERIFY(list() && list()->isVisible());
+        // Again with the list open: the same list, no second one.
+        QVERIFY(!mackey::pressCommandQuestionMark());
+        QCOMPARE(m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")).size(), 1);
+        list()->close();
+        QTRY_VERIFY(!list());
+        QVERIFY(!mackey::pressCommandQuestionMark());
+        QTRY_VERIFY(list() && list()->isVisible());
+#else
+        QSKIP("macOS only: elsewhere no system key is in the way (tst_window presses the list's key)");
+#endif
+    }
+
+    // The player's window can go with its list of keys still open (its close
+    // button, with the list behind it). The list, as it went, gave the focus
+    // away, which set the menu items for the window in front: they were gone
+    // already, and the player crashed.
+    void theWindowClosesWithTheKeyListOpen()
+    {
+        const QList<QAction *> actions = m_window->actions();
+        const auto keys = std::find_if(actions.begin(), actions.end(), [](const QAction *a) {
+            return a->shortcut() == QKeySequence(QKeySequence::HelpContents);
+        });
+        QVERIFY(keys != actions.end());
+        (*keys)->trigger();
+        auto *list = m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts"));
+        QVERIFY(list);
+        QTRY_VERIFY(QGuiApplication::focusWindow() == list->windowHandle());
+        m_window.reset();
+    }
+
     void barStaysWhileTheKeyboardIsOnIt()
     {
         const Quicker quicker;

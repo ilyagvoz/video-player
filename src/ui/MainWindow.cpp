@@ -14,6 +14,7 @@
 #include "ui/ControlBar.h"
 #include "ui/DropZone.h"
 #include "ui/EmptyState.h"
+#include "ui/HelpKey.h"
 #include "ui/MediaKeys.h"
 #include "ui/Notices.h"
 #include "ui/PlaylistPanel.h"
@@ -617,6 +618,10 @@ MainWindow::~MainWindow()
         saveVolume();
     m_sizer->flush();
     qApp->removeEventFilter(this);
+    // A window of the player's still open (the list of keys, the About box)
+    // goes after this, with the other children, and the focus with it: not
+    // to updateWindowItems(), whose actions may be gone by then.
+    disconnect(qApp, &QGuiApplication::focusWindowChanged, this, nullptr);
     // The render context must be freed before the mpv core is destroyed:
     // delete the video widget now, before the player (a child QObject).
     delete m_video;
@@ -802,6 +807,9 @@ void MainWindow::createActions()
     addAction(m_actCloseWindow);
     addAction(m_actMinimize);
     fillMenuBar(menuBar());
+    // The Keyboard Shortcuts item shows Cmd+?, but macOS answers that key
+    // with its own Help search (HelpKey.h).
+    helpkey::takeCommandQuestionMark(this, [this] { m_actKeys->trigger(); });
 #endif
 }
 

@@ -246,6 +246,12 @@ if(WIN32)
     # video's own window a plain child window (user32's window styles).
     target_link_libraries(vp_ui PRIVATE dwmapi user32)
 endif()
+# macOS keeps Cmd+?, the key of the Keyboard Shortcuts list, for its own Help
+# search: the player takes it first (ui/HelpKey.h).
+if(APPLE)
+    target_sources(vp_ui PRIVATE ui/HelpKeyMac.mm)
+    set_source_files_properties(ui/HelpKeyMac.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+endif()
 # The system's media controls: media keys from anywhere and the system's
 # panel of what plays (ui/MediaKeys.h). Windows: its System Media Transport
 # Controls (the Windows Runtime's activation and strings, runtimeobject);

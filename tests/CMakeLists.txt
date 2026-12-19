@@ -821,6 +821,13 @@ if(VP_UI_TESTS)
         vp_copy_soundfont(${name})
     endforeach()
 
+    # tst_access presses Cmd+? as a Mac's keyboard does (MacKey.h).
+    if(APPLE)
+        target_sources(tst_access PRIVATE MacKey.mm)
+        set_source_files_properties(MacKey.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+        target_link_libraries(tst_access PRIVATE "-framework AppKit")
+    endif()
+
     # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
     # tst_window_size's (Fit still looking for bars when the person
     # resizes) and tst_window's (a film's file slow to close as it ends):
