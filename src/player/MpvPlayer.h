@@ -633,6 +633,9 @@ private:
     /// The look at the keyframes has answered (`answered`), or the seek
     /// waiting for it has waited long enough: that seek goes now.
     void endKeyframeWait(bool answered);
+    /// FLAC in Ogg: exact seeks start kOggFlacOffset earlier (FFmpeg's
+    /// index of an Ogg FLAC file pairs pages with later times).
+    void useOggFlacOffset();
     /// No answer from that look yet, and no seek may wait for it longer:
     /// exact seeks start kUnknownGapOffset back until it answers.
     void useUnknownGapOffset();
@@ -1109,6 +1112,7 @@ private:
     bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet
     std::optional<VideoTrack> m_videoTrack;   // videoTrack()
     bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
+    bool m_flacSound = false;        // its sound track is FLAC (useOggFlacOffset())
     QVariantList m_unplayedSound;    // its tracks, if none of its sound played (sayIfSoundUndecodable())
     std::optional<QSet<QString>> m_decoderCodecs;   // mpv's decoders' codecs, once read
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())

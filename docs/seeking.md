@@ -362,6 +362,24 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   (`vpwav://`, `src/player/WavHeaderFix.h`) that reads it as it is, with
   only those four header bytes put right; files whose figure is within 2 %
   open as before, and the file on disk is never changed.
+- **FLAC in Ogg** (.oga, and .ogg holding FLAC): FFmpeg's Ogg reader
+  (6.1 to 9.1, and the master of December 2026 in the Windows engine)
+  times only the packet that ends a page, and counts the others on from
+  where it was asked to start. Every packet it has read goes into FFmpeg's
+  list of places with its page's position, so all but one entry per page
+  pair the page's start with a later time. A skip into what has been read
+  (back, or forward into what mpv read ahead) starts at the page and counts
+  from such a time: the sound played from up to a page earlier than the
+  place asked for (1 s as FFmpeg writes them, 0.34 s as the flac tool
+  does), while the clock showed that place, ran on and then stepped back
+  to the sound at the next page. The bar to 12.0 s in a 24 s song played
+  from 11.16 s; the clock moved 1.1 s in the 2 s after the click. In such a
+  file exact seeks start 2 s earlier (`hr-seek-demuxer-offset`,
+  `kOggFlacOffset`): mpv decodes the mis-timed page, drops it as before
+  the target, and lands by the next page's own time. Ogg Vorbis and Opus
+  time each page's first packet themselves, and plain .flac files don't go
+  through Ogg: they are left as they were. Measured on the Linux, Mac and
+  Windows engines alike (`tst_player oggFlacSkipLandsWhereTheClockSays`).
 - **RealMedia with RealAudio 14.4 sound, as FFmpeg writes it** (videos,
   and sound alone, .rm or .ra by FFmpeg's name; .rmvb, and .rv, .rvx and
   .rax, the names freedesktop.org's MIME database gives RealMedia, go the

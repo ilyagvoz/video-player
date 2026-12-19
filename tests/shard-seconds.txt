@@ -201,6 +201,7 @@ tst_player emptySizeReadIsReadAgain 0.21
 tst_player videoSizeSettlesForEachFile 0.21
 tst_player ps2MusicPlaysFromItsFirstSampleAndSeeksWhereAsked 0.19
 tst_player cutShortMatroskaLookedAtAgainReadsWhatIsNew 0.19
+tst_player oggFlacSkipLandsWhereTheClockSays 0.19
 tst_player chainedOggPlaysEverySong 0.18
 tst_player motionJpegEstimateAsksAcrossAStretchWithNoPictures 0.18
 tst_player lateSizeReplyForTheLastFileIsDropped 0.17
