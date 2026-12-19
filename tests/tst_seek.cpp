@@ -122,6 +122,9 @@ public:
                 m_lastMpvFrameAt = m_clock.elapsed();
             }
         });
+#ifdef Q_OS_MACOS
+        m_video->window()->windowHandle()->installEventFilter(this);
+#endif
         m_clock.start();
     }
 
@@ -137,12 +140,17 @@ public:
     }
     const QList<Picture> &pictures() const { return m_pictures; }
     int restarts() const { return m_restarts; }
+    /// The window was out of sight at some moment (macOS only). macOS draws
+    /// nothing in a window that others cover whole: the player lands its
+    /// seek all the same, and shows the picture as soon as the window can be
+    /// seen, but until then no new picture is there to record.
+    bool wasCovered() const { return m_covered; }
     /// Where the watch stands, for a check that failed: the playback-restarts
     /// it saw, whether it waits for a frame drawn for mpv, and the video
     /// widget's frames and way to the screen.
     QString state() const
     {
-        return QStringLiteral("%1 playback-restarts; %2; frames asked %3, answered %4; %5%6")
+        return QStringLiteral("%1 playback-restarts; %2; frames asked %3, answered %4; %5%6%7")
             .arg(m_restarts)
             .arg(m_restarted ? QStringLiteral("waiting for the next frame drawn for mpv")
                              : QStringLiteral("waiting for no frame"))
@@ -151,7 +159,8 @@ public:
             .arg(m_video->isDirect()
                      ? QStringLiteral("drawn in the native window (%1 frames there)").arg(m_video->framesDrawnDirect())
                      : QStringLiteral("drawn by Qt"))
-            .arg(m_video->directPending() ? QStringLiteral(", a change of that pending") : QString());
+            .arg(m_video->directPending() ? QStringLiteral(", a change of that pending") : QString())
+            .arg(m_covered ? QStringLiteral("; the window was covered at some moment") : QString());
     }
     /// The watch's clock start on QElapsedTimer's reference clock, which
     /// SeekPacing's log lines are on too.
@@ -193,6 +202,20 @@ public:
         return m_pictures.isEmpty() ? Picture{-1, 0.0} : m_pictures.last();
     }
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        // Qt sends this when macOS says the window can't be seen any more,
+        // too (elsewhere it is no sign of that, and the tests have a screen
+        // of their own).
+        if (event->type() == QEvent::Expose && !m_covered && !static_cast<QWindow *>(watched)->isExposed()) {
+            m_covered = true;
+            qWarning("Another window covered the test's: a picture missing or late from here on may only have been "
+                     "out of sight. Leave the Mac alone while this test runs.");
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
 private:
     /// The picture after the latest playback-restart is on screen since `at`.
     void record(qint64 at)
@@ -216,6 +239,7 @@ private:
     MpvVideoWidget *m_video;
     QElapsedTimer m_clock;
     QList<Picture> m_pictures;
+    bool m_covered = false;
     bool m_restarted = false;          // waits for the next frame drawn for mpv
     qint64 m_restartAt = -1;
     double m_restartPos = 0.0;
@@ -434,6 +458,13 @@ struct Result {
 
 } // namespace
 
+/// Before a check of what the window showed (PictureWatch::wasCovered()).
+#define SKIP_IF_COVERED() \
+    do { \
+        if (m_watch->wasCovered()) \
+            VP_SKIP("another window covered the test's, so what it showed can't be told"); \
+    } while (false)
+
 class TestSeek : public QObject
 {
     Q_OBJECT
@@ -460,6 +491,12 @@ private:
         // Shorter on Linux CI, at the same width (ShortWindow.h).
         shortwindow::resize(m_window.get(), {960, 600});
         keysactive::prepare(m_window.get());
+#ifdef Q_OS_MACOS
+        // In front of the other apps' windows: a Mac draws nothing in a
+        // window they cover, and these tests look at what is drawn
+        // (PictureWatch::wasCovered()).
+        m_window->setWindowFlag(Qt::WindowStaysOnTopHint);
+#endif
         m_window->show();
         if (!QTest::qWaitForWindowExposed(m_window.get()))
             return false;
@@ -554,9 +591,10 @@ private:
         }
         const Picture last = settle(800);
         QVERIFY2(overtaken >= 1, "no press came during a seek, so this test shows nothing");
-        QVERIFY2(std::abs(last.pos - want) < 0.15, qPrintable(QStringLiteral("landed at %1, not %2").arg(last.pos).arg(want)));
         QVERIFY(std::abs(player->getMpvProperty(QStringLiteral("time-pos")).toDouble() - want) < 0.15);
         QVERIFY(std::abs(m_bar->value() / 1000.0 - want) < 0.06);
+        SKIP_IF_COVERED();
+        QVERIFY2(std::abs(last.pos - want) < 0.15, qPrintable(QStringLiteral("landed at %1, not %2").arg(last.pos).arg(want)));
     }
 
     void press(Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier, bool repeat = false)
@@ -714,12 +752,12 @@ private:
     }
 
     /// What the watch and the player saw in `r`, printed before a check of
-    /// it fails: the seek tests failed now and then on the owner's Mac (a
-    /// held key's landing, 10.7 s short, once in a full run) and PC (a drag
-    /// with 2 pictures and a gap of 1.7 s), and passed alone, with nothing
-    /// to say where the chain from seek to picture broke. Every picture
-    /// counted, each check's state, and the player's seek log, all in ms on
-    /// the watch's clock.
+    /// it fails: the drag test fails now and then on the owner's PC (2
+    /// pictures, then none for 1.7 s), and passes alone, with nothing to say
+    /// where the chain from seek to picture broke. (The Mac's one failure, a
+    /// held key's landing 10.7 s short, was a covered window:
+    /// PictureWatch::wasCovered().) Every picture counted, each check's
+    /// state, and the player's seek log, all in ms on the watch's clock.
     void tellWhatWasSeen(const Result &r, const SeekPacing &log) const
     {
         QStringList lines;
@@ -1083,8 +1121,11 @@ private slots:
         report(r);
         qInfo("pacing: %d seeks sent; %d waited for a keyframe seek's picture and went %lld ms after it at most",
               pacing.sent(), pacing.waited(), pacing.longestWaitMs());
-        if (pacing.sent() < 3 || pacing.waited() < 1 || !pacing.faults().isEmpty() || r.exactRepeats != 0
-            || r.distinct < 3 || r.maxGapMs >= 1500 || std::abs(r.landErr) >= 0.25)
+        // What it saw, before a check below fails (not before a skip).
+        const bool pacingFails = pacing.sent() < 3 || pacing.waited() < 1 || !pacing.faults().isEmpty();
+        const bool picturesFail = r.exactRepeats != 0 || r.distinct < 3 || r.maxGapMs >= 1500
+            || std::abs(r.landErr) >= 0.25 || r.settleMs < 0 || r.settleMs >= 3000;
+        if (pacingFails || (picturesFail && !m_watch->wasCovered()))
             tellWhatWasSeen(r, pacing);
         QVERIFY2(pacing.sent() >= 3, "the seek log shows no seeks sent: have its words changed (MpvPlayer.cpp, lcSeek)?");
         QVERIFY2(pacing.waited() >= 1,
@@ -1092,6 +1133,10 @@ private slots:
         QVERIFY2(pacing.faults().isEmpty(),
                  qPrintable(QStringLiteral("the player went back to its event loop with a seek it could send held back, after: ")
                             + pacing.faults().join(QStringLiteral("; "))));
+        // The Mac's check of 0.5.0 failed here, 10.7 s short, as it does
+        // with the window covered as the key goes up: the player has landed,
+        // unseen.
+        SKIP_IF_COVERED();
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
         QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
         QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");
@@ -1107,6 +1152,7 @@ private slots:
             VP_SKIP(kNotActive);
         const Result r = keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, 31, 3);
         report(r);
+        SKIP_IF_COVERED();
         QCOMPARE(r.timeouts, 0);
         QVERIFY2(std::abs(r.landErr) < 0.2, "5 s is 5 s");
         QVERIFY2(r.worstMs < 4000, "an exact seek across a 20 s keyframe gap");
@@ -1128,7 +1174,9 @@ private slots:
         // Before the seek is done, the bar is already where it goes, and
         // stays there: it never jumps back to where the picture was.
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
-        QVERIFY(m_watch->waitFirstAfter(0).at >= 0);
+        const bool shown = m_watch->waitFirstAfter(0).at >= 0;
+        SKIP_IF_COVERED();
+        QVERIFY(shown);
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
     }
 
@@ -1164,6 +1212,7 @@ private slots:
         release(Qt::Key_Right);
         const Picture last = settle(800);
         const QList<Picture> shown = m_watch->pictures();
+        SKIP_IF_COVERED();
         QVERIFY(!shown.isEmpty());
         for (const Picture &p : shown)
             qInfo("picture at %.3f s, %lld ms after the first press", p.pos, p.at - t0);
@@ -1224,11 +1273,13 @@ private slots:
         (void)QTest::qWaitFor([this] { return std::abs(m_window->player()->duration() - 30.0) < 0.001; }, 5000);
         const Result right = keyPresses(QStringLiteral("Right (5 s), raw MPEG-2"), Qt::Key_Right, {}, 5, 2, 2, true);
         report(right);
+        SKIP_IF_COVERED();
         QCOMPARE(right.timeouts, 0);
         QVERIFY2(std::abs(right.landErr) < 0.2, "5 s is 5 s");
         QVERIFY2(right.barErr < 0.3, "the bar shows where the picture is");
         const Result left = keyPresses(QStringLiteral("Left (5 s), raw MPEG-2"), Qt::Key_Left, {}, -5, 25, 2, true);
         report(left);
+        SKIP_IF_COVERED();
         QCOMPARE(left.timeouts, 0);
         QVERIFY2(std::abs(left.landErr) < 0.2, "5 s back is 5 s");
         QVERIFY2(left.barErr < 0.3, "the bar shows where the picture is");
@@ -1293,6 +1344,7 @@ private slots:
         SeekPacing log;
         const Result r = barDrag(0.1, 0.7, 1500);
         report(r);
+        SKIP_IF_COVERED();
         if (r.distinct < 3 || std::abs(r.landErr) >= 0.25)
             tellWhatWasSeen(r, log);
         QVERIFY2(r.distinct >= 3, "the picture must follow the handle");
@@ -1314,6 +1366,7 @@ private slots:
         const double asked = m_bar->sliderPosition() / 1000.0;
         QTest::mouseRelease(win, Qt::LeftButton, {}, at);
         const Picture last = settle(800);
+        SKIP_IF_COVERED();
         QVERIFY(last.at >= 0);
         QCOMPARE(m_watch->restarts(), 1);   // one exact seek, not one per press and release
         QVERIFY(std::abs(last.pos - asked) < 0.2);

@@ -14,6 +14,7 @@
 // Needs a display and OpenGL, as tst_window (-DVP_UI_TESTS=ON).
 
 #include "KeysActive.h"
+#include "MacKey.h"
 #include "OwnSettings.h"
 #include "ShortWindow.h"
 #include "Skip.h"
@@ -33,6 +34,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -53,6 +55,7 @@
 #include <QToolButton>
 #include <QWindow>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 
@@ -689,6 +692,50 @@ private slots:
 
     /// While the keyboard is on the bar it stays shown; Tab brings faded
     /// controls back first, so it lands on them.
+    // Cmd+? on a Mac opens the player's list of keys, from the first press
+    // on. The Mac's check of 0.5.0 found that it opened macOS's own Help
+    // search instead, until the list had been opened from the menu once.
+    void commandQuestionMarkOpensTheKeyList()
+    {
+#ifdef Q_OS_MACOS
+        const auto list = [this] { return m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts")); };
+        QVERIFY(!list());
+        QVERIFY2(!mackey::pressCommandQuestionMark(), "macOS's Help menu opened");
+        QTRY_VERIFY(list() && list()->isVisible());
+        // Again with the list open: the same list, no second one.
+        QVERIFY(!mackey::pressCommandQuestionMark());
+        QCOMPARE(m_window->findChildren<QDialog *>(QStringLiteral("KeyboardShortcuts")).size(), 1);
+        list()->close();
+        QTRY_VERIFY(!list());
+        QVERIFY(!mackey::pressCommandQuestionMark());
+        QTRY_VERIFY(list() && list()->isVisible());
+#else
+        VP_SKIP("macOS only: elsewhere no system key is in the way (tst_window presses the list's key)");
+#endif
+    }
+
+    // The player's window destroyed with its list of keys still open, as by
+    // the test above. The list, as it went, gave the focus away, which set
+    // the menu items for the window in front: they were gone already, and
+    // the program crashed. (The app itself didn't, closed by its window's
+    // button with the list open: 0.5.0 on a Mac, 19 December.)
+    void theWindowClosesWithTheKeyListOpen()
+    {
+        const QList<QAction *> actions = m_window->actions();
+        const auto keys = std::find_if(actions.begin(), actions.end(), [](const QAction *a) {
+            return a->shortcut() == QKeySequence(QKeySequence::HelpContents);
+        });
+        QVERIFY(keys != actions.end());
+        (*keys)->trigger();
+        auto *list = m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts"));
+        QVERIFY(list);
+        // Without the focus the list gives none away as it goes. (A Mac that
+        // keeps Terminal in front leaves it without: KeysActive.h.)
+        if (!QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == list->windowHandle(); }, 5000))
+            VP_SKIP("the system didn't give the list the keyboard, so its going shows nothing");
+        m_window.reset();
+    }
+
     void barStaysWhileTheKeyboardIsOnIt()
     {
         const Quicker quicker;
