@@ -168,6 +168,17 @@ def tune_mod(rows):
     return mod.tune_mod(rows)
 
 
+def spatial_sound():
+    """tests/data/make_spatial_sound.py: stand-ins for newer iPhones'
+    spatial sound (an APAC track first, then stereo AAC)."""
+    spec = importlib.util.spec_from_file_location(
+        "make_spatial_sound",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "make_spatial_sound.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 # The IAMF 5.1 samples' channels, in the order they reach the output
 # (FFmpeg's), each with the peak its tone was made at (samples/
 # make_samples.sh: a 300 Hz tone in the front left at -14 dB, 500 Hz in the
@@ -744,6 +755,20 @@ CLIPS = [
          size=(320, 180), data=lambda: sample("mov_hevc_alpha.mov")),
     dict(name="mov_mvhevc_spatial", dur=1.0, file="mov_mvhevc_spatial.mov", container="QuickTime MOV", vc="MV-HEVC, two views (iPhone spatial video)", ac="AAC",
          size=(320, 180), data=lambda: sample("mov_mvhevc_spatial.mov")),
+    # Newer iPhones' spatial sound: Apple's APAC track first and marked
+    # default, which no FFmpeg decodes, then the same sound in stereo AAC
+    # (some iPhone 17 videos; tests/data/make_spatial_sound.py makes the
+    # APAC track from an AAC one). mpv by itself chose APAC: no sound in
+    # the video, and the recording of sound alone (Voice Memos) didn't play;
+    # the app plays the stereo track (src/player/SoundChoice.h).
+    dict(name="mov_h264_spatial_sound_first", dur=1.0, file="mov_h264_spatial_sound_first.mov", container="QuickTime MOV",
+         vc="H.264", ac="APAC spatial (no decoder) first, then AAC stereo (iPhone)", audio_decoder="aac",
+         size=(320, 180), steps=[["ffmpeg"] + spatial_sound().ffmpeg_args(1.0, True, size="320x180") + ["{tmp}"],
+                                 lambda out, tmp: spatial_sound().spatial_first(out, tmp)]),
+    dict(name="audio_spatial_sound_first", dur=SOUND_SECONDS, file="audio_spatial_sound_first.m4a", container="MPEG-4 audio M4A",
+         ac="APAC spatial (no decoder) first, then AAC stereo (iPhone Voice Memos)", kind="audio", audio_decoder="aac",
+         steps=[["ffmpeg"] + spatial_sound().ffmpeg_args(SOUND_SECONDS, False, bitrate="96k") + ["{tmp}"],
+                lambda out, tmp: spatial_sound().spatial_first(out, tmp)]),
     # Cameras
     dict(name="mov_hevc_422_10bit", dur=1.0, file="mov_hevc_422_10bit.mov", container="QuickTime MOV", vc="HEVC 4:2:2 10-bit (mirrorless camera)", ac="PCM 24-bit",
          size=(320, 180), args=vsrc(320, 180, dur=1.0) + asrc(dur=1.0) + X265 + ["-pix_fmt", "yuv422p10le", "-tag:v", "hvc1", "-c:a", "pcm_s24le"]),

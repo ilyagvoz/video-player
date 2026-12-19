@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QRect>
+#include <QSet>
 #include <QStringList>
 #include <QSize>
 #include <QString>
@@ -451,6 +452,10 @@ signals:
     void mutedChanged(bool muted);
     /// The file played without sound because no audio device could be opened.
     void audioDeviceFailed();
+    /// `path` plays its picture with no sound: it has sound tracks, but
+    /// this player has no decoder for any of them (an iPhone's spatial
+    /// sound alone, say: SoundChoice.h).
+    void soundUndecodable(const QString &path);
     /// mpv log lines at warning level or worse (VP_MPV_LOG changes the level).
     void logMessage(const QString &level, const QString &text);
     /// A "script-message" from another mpv client (e.g. a test over IPC).
@@ -742,6 +747,8 @@ private:
     /// FFmpeg's codec of the sound playing, in mpv's `track-list`, if no
     /// track is a moving picture (a cover is none); else empty.
     static QString audioOnlyCodec(const QVariantList &tracks);
+    /// soundUndecodable() if no track of m_unplayedSound can be decoded.
+    void sayIfSoundUndecodable();
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
     /// Works out canSeek() and clockRuns() for this file again.
@@ -1101,6 +1108,8 @@ private:
     bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet
     std::optional<VideoTrack> m_videoTrack;   // videoTrack()
     bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
+    QVariantList m_unplayedSound;    // its tracks, if none of its sound played (sayIfSoundUndecodable())
+    std::optional<QSet<QString>> m_decoderCodecs;   // mpv's decoders' codecs, once read
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
