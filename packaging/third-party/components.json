@@ -61,9 +61,11 @@
     "common": [
       "LGPL-2.1"
     ],
+    "note": "Built with three changes, taken from libplacebo's own later code (commits 2a5f6e49, 997068c6 and 6d11c1c3, December 2026): its shaders ask the size of a rectangle texture, and read a texel from one, in the way OpenGL defines for that kind of texture, so video decoded by the Mac's hardware is scaled as intended. Video Player's source code holds the changes, as the patches in its folder packaging/libplacebo-patches.",
     "for": {
       "windows-own": {
-        "source": "https://github.com/haasn/libplacebo (tag v7.387.0), the GitHub mirror of https://code.videolan.org/videolan/libplacebo"
+        "source": "https://github.com/haasn/libplacebo (tag v7.387.0), the GitHub mirror of https://code.videolan.org/videolan/libplacebo",
+        "note": ""
       }
     }
   },
