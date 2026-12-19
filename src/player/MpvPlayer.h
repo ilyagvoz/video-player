@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QRect>
+#include <QSet>
 #include <QStringList>
 #include <QSize>
 #include <QString>
@@ -451,6 +452,10 @@ signals:
     void mutedChanged(bool muted);
     /// The file played without sound because no audio device could be opened.
     void audioDeviceFailed();
+    /// `path` plays its picture with no sound: it has sound tracks, but
+    /// this player has no decoder for any of them (an iPhone's spatial
+    /// sound alone, say: SoundChoice.h).
+    void soundUndecodable(const QString &path);
     /// mpv log lines at warning level or worse (VP_MPV_LOG changes the level).
     void logMessage(const QString &level, const QString &text);
     /// A "script-message" from another mpv client (e.g. a test over IPC).
@@ -528,6 +533,10 @@ private:
     /// that far yet: true if it is to wait until mpv has (seekTo()). The
     /// length is then how far mpv has read.
     bool seekWaitsForReading(double seconds);
+    /// A seek sent to mpv is running, not one waiting to be sent (for mpv's
+    /// reading, the file's format, its keyframes or first picture, or a
+    /// reach not yet at its seek).
+    bool decodesForASeek() const;
     /// The file playing is read straight through, never seeked in by
     /// FFmpeg (a chained Ogg recording, PS2 music, xWMA or Olympus
     /// dictation, LocalStreams.h): mpv seeks only among what it has read of it.
@@ -600,6 +609,7 @@ private:
     /// A dictation's length, from the frames its blocks state, counted in
     /// the background: it overrides mpv's where that is off.
     void countDictationLength();
+    void countMusepackLength();
     /// Such a file still being written as it opened (a download, a copy)
     /// grows: looked at again (its size, then its frames), its length
     /// grows with it, and once it is whole, it has the length it states.
@@ -706,7 +716,7 @@ private:
     void leaveDownloadEdge(bool fileGone = false);
     /// Sends the seek with a drop of what mpv read ahead before it, in one
     /// go (nothing of mpv's comes between): mpv's error, or 0.
-    int sendSeekAfterADrop(double target, const QString &flags);
+    int sendSeekAfterADrop(const QString &target, const QString &flags);
     /// mpv holds the file playing open at its end, not paused there, while
     /// `hold` (counted: holds within a hold are kept): a file there can't
     /// end on its own meanwhile (dropReadAhead()).
@@ -741,6 +751,8 @@ private:
     /// FFmpeg's codec of the sound playing, in mpv's `track-list`, if no
     /// track is a moving picture (a cover is none); else empty.
     static QString audioOnlyCodec(const QVariantList &tracks);
+    /// soundUndecodable() if no track of m_unplayedSound can be decoded.
+    void sayIfSoundUndecodable();
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
     /// Works out canSeek() and clockRuns() for this file again.
@@ -1011,6 +1023,9 @@ private:
     bool m_waitedSeekGoes = false;      // the seek going now has waited (seekTo())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
+    // A seek in this file decoded its sound from where it landed, not from
+    // the start (Seeking::fromStart): made before mpv said the format.
+    bool m_seekedFromElsewhere = false;
     int m_lateRetries = 0;           // seeks again to this target after landing late
     int m_earlyRetries = 0;          // seeks again to this target after landing early (endSeek())
     double m_earlyLanding = -1;      // where the last of those landed
@@ -1098,6 +1113,8 @@ private:
     std::optional<VideoTrack> m_videoTrack;   // videoTrack()
     bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
     bool m_flacSound = false;        // its sound track is FLAC (useOggFlacOffset())
+    QVariantList m_unplayedSound;    // its tracks, if none of its sound played (sayIfSoundUndecodable())
+    std::optional<QSet<QString>> m_decoderCodecs;   // mpv's decoders' codecs, once read
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)

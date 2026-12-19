@@ -75,6 +75,7 @@ tst_player rawMotionJpegSeekWaitForTheFirstPictureEnds 13.24
 tst_player grownAfterItsOldEndWasReadPlaysToItsEnd 10.78
 tst_player exactSeekInTransportStreamPastItsLastKeyframeLands 10.55
 tst_player dahuaExportSkipsLand 8.04
+tst_player aDictationLongerThanWhatIsHeldSeeksAnywhere 8.04
 tst_player grownWhilePlayingIsNotCutShort 8.00
 tst_player cutShortFileSeeksWithinWhatIsThere 7.92
 tst_player pausedSongJumpsAddUp 7.18
@@ -88,9 +89,11 @@ tst_player ra144VideoKeepsItsSoundAfterASkip 6.35
 tst_player trueHdShowsItsLength 6.29
 tst_player aKeyHeldBackWhileASeekWaitsForTheReadingGoesBack 6.14
 tst_player longChainedOggSeekAsItLoadsWaitsForTheReading 6.10
+tst_player aKeyHeldInLongDictationKeepsTheWindowAnswering 6.07
 tst_player aJoinedTsKeepsOneClock 5.78
 tst_player aSeekInALongDictationGivenUpLeavesNoTrace 5.47
 tst_player rawVideoSkipsStopAtWhatIsWritten 5.41
+tst_player aDictationKeepsItsTimeThroughSeeks 5.38
 tst_player cutShortMp4CopiedFromMatroskaPlaysOnAsItGrows 5.31
 tst_player aSongWhoseDownloadEndsWhilePausedEndsAsItPlaysAgain 5.30
 tst_player saysWhenASongIsCutShort 4.99
@@ -108,7 +111,6 @@ tst_player rawMpegVideoShowsItsLengthAndSkips 3.58
 tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed 3.55
 tst_player playFromHeldJumpFollowsMpv 3.35
 tst_player weaklyFoundFormatsPlay 3.16
-tst_player aDictationLongerThanWhatIsHeldSeeksAnywhere 3.10
 tst_player headerIsNotReadOnTheWindowsThread 3.08
 tst_player cutShortFileThatGrowsKeepsItsLengthWhenALookFails 3.05
 tst_player aLongTiVoRecordingReachesWhatMpvDoesntHold 2.99
@@ -141,7 +143,6 @@ tst_player playingSongJumpIsNotHeld 1.51
 tst_player seekEndsAtMpvsOwnTime 1.50
 tst_player newFileAsPlayStartsHasItsOwnTime 1.41
 tst_player nullsoftFilmSkipsLand 1.41
-tst_player aDictationKeepsItsTimeThroughSeeks 1.38
 tst_player aPlaylistThatNamesItselfSaysNothingOfTheNextFile 1.33
 tst_player emptySizeReadsEnd 1.33
 tst_player keyframeSeekNotMadeEndsTheHold 1.24

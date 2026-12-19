@@ -2241,6 +2241,69 @@ std::optional<double> countAv1Obu(const QString &path, const std::function<bool(
     return double(ticks) / kRawTicks;
 }
 
+std::optional<double> musepackSv8Length(const QString &path)
+{
+    // As FFmpeg's reader takes it (libavformat/mpc8.c): "MPCK", then chunks
+    // of a two-letter key, their size (with the key and the size) in 7 bits
+    // a byte, the top bit set on all but the last, and their data. The
+    // stream header ("SH") holds a CRC (4 bytes), the version (8), the
+    // samples (the encoder's silence at the start among them: FFmpeg plays
+    // it), that silence's count, then the rate's index in the top 3 bits
+    // of the next byte.
+    FileBytes bytes(path);
+    if (!bytes.open(false) || bytes.size() < 10)
+        return std::nullopt;
+    // An ID3v2 tag first (its size is "syncsafe": 7 bits a byte), as FFmpeg
+    // skips one before any reader.
+    qint64 start = 0;
+    if (const uchar *t = bytes.at(0, 10); t && t[0] == 'I' && t[1] == 'D' && t[2] == '3')
+        start = 10 + ((qint64(t[6] & 0x7F) << 21) | ((t[7] & 0x7F) << 14) | ((t[8] & 0x7F) << 7) | (t[9] & 0x7F))
+                + ((t[5] & 0x10) ? 10 : 0);
+    const qint64 look = std::min<qint64>(bytes.size() - start, FileBytes::kWindow);
+    const uchar *d = look >= 4 ? bytes.at(start, look) : nullptr;
+    if (!d || std::memcmp(d, "MPCK", 4) != 0)
+        return std::nullopt;
+    qint64 pos = 4;
+    const auto varlen = [&](qint64 &at) -> std::optional<qint64> {
+        qint64 v = 0;
+        for (int i = 0; i < 9 && at < look; ++i) {
+            const uchar c = d[at++];
+            v = (v << 7) | (c & 0x7F);
+            if (!(c & 0x80))
+                return v;
+        }
+        return std::nullopt;
+    };
+    while (pos + 2 < look) {
+        const qint64 chunk = pos;
+        const bool header = d[pos] == 'S' && d[pos + 1] == 'H';
+        qint64 at = pos + 2;
+        const std::optional<qint64> size = varlen(at);
+        if (!size || *size < at - chunk)
+            return std::nullopt;
+        if (header) {
+            at += 5;   // CRC, version
+            const std::optional<qint64> samples = varlen(at);
+            if (!samples || !varlen(at) || at >= look || *samples <= 0)
+                return std::nullopt;
+            static constexpr int kRates[4] = {44100, 48000, 37800, 32000};
+            const int index = d[at] >> 5;
+            if (index > 3)
+                return std::nullopt;
+            return double(*samples) / kRates[index];
+        }
+        if (d[pos] < 'A' || d[pos] > 'Z' || d[pos + 1] < 'A' || d[pos + 1] > 'Z')
+            return std::nullopt;   // not a chunk's key: not SV8 as FFmpeg reads it
+        // A chunk that runs past what was read is refused before its size
+        // (up to 2^63 - 1) is added to its place, where it could overflow:
+        // the stream header can't come after it anyway.
+        if (*size > look - chunk)
+            return std::nullopt;
+        pos = chunk + *size;
+    }
+    return std::nullopt;
+}
+
 std::optional<double> countTiVo(const QString &path, const std::function<bool()> &goOn)
 {
     // As FFmpeg reads it (libavformat/ty.c): 128 KB chunks. A part header
@@ -2807,6 +2870,49 @@ bool lengthIsHowFarRead(const QString &format)
     return kRead.contains(format);
 }
 
+bool soundFromStart(const QString &format, const QString &audioOnlyCodec)
+{
+    // Sound whose every sample is stored as a change from the one before,
+    // carried from packet to packet, with nothing in the file to start
+    // afresh from: FFmpeg's decoder starts those running values from zero
+    // after a seek, so the sound after it is wrong to the end of the file,
+    // though the seek lands where it was asked to. In the app, a skip in
+    // each offered sample against the same stretch played straight through
+    // (tests/formats/skip_sound.py: 3 s clips, 20 s, 10-minute and 1-hour
+    // copies; mpv 0.41 with FFmpeg 8.0.1, 18 December 2026): High Voltage's
+    // ALP (.tun, and .pcm, "alp", IMA ADPCM) 21 to 24 dB too quiet;
+    // Capcom's MCA ("mca", Nintendo DSP ADPCM) an offset of 0.02 to 0.32 of
+    // full scale; Yamaha's SMAF (.mmf, "mmf") 5 to 9 dB too loud with an
+    // offset of 0.15 to 0.24; Dreamcast streams (.str, "dcstr", AICA ADPCM)
+    // 2.5 to 4.6 dB too loud, an offset of 0.05 to 0.09; Olympus dictation
+    // in LP mode (.dss, "dss", G.723.1) 3 dB too loud, and 4 s on a
+    // full-scale offset, a loud noise (in SP mode, "dss_sp", right: not
+    // here); Xilam's DERF (.adp,
+    // "derf", DPCM) 5 dB too loud, an offset of 0.09; Westwood's AUD (.aud,
+    // "wsaud", IMA ADPCM) is read straight through for its start
+    // (localstreams::isWestwoodAud()), and a seek in what mpv holds of it
+    // was wrong the same way. Decoded again from the file's start, every
+    // one matched the sound played straight through (mpv's
+    // hr-seek-demuxer-offset as long as the target: its reader seeks to
+    // 0 s exactly, the one place ALP's reader can go back to;
+    // MpvPlayer::sendSeek()). A skip to 10 s before the end of an hour's
+    // file then took 0.35 s (.mmf), 0.38 s (.aud), 0.55 s (.tun) and 1.3 s
+    // (.dss); of 10 minutes, 0.31 s (.str) and 0.71 s (.mca), on 4 cores.
+    // Each file of the other offered types came back right after a seek,
+    // or right within half a second as speech decoders settle (Speex, AMR,
+    // GSM). Not G.729 (.g729, .act): its sound after a seek is as loud,
+    // within 0.4 dB from 2 s on, its wave a little off, as in any player;
+    // and it decodes slowly enough that a skip near the end of an hour's
+    // call would take many seconds.
+    static const QStringList kFromStart = {QStringLiteral("alp"),   QStringLiteral("mca"),
+                                           QStringLiteral("mmf"),   QStringLiteral("dcstr"),
+                                           QStringLiteral("wsaud"), QStringLiteral("dss"),
+                                           QStringLiteral("derf")};
+    if (format == QLatin1String("dss"))
+        return audioOnlyCodec == QLatin1String("g723_1");
+    return kFromStart.contains(format);
+}
+
 bool implausibleVideoLength(double seconds, qint64 bytes)
 {
     return seconds > 24 * 3600 && bytes > 0 && double(bytes) / seconds < 2000;
@@ -2858,6 +2964,7 @@ Seeking seekingFor(const QString &format, double seconds, const QString &audioOn
         s.canSeek = false;
         s.clockRuns = false;
     }
+    s.fromStart = s.canSeek && soundFromStart(format, audioOnlyCodec);
     return s;
 }
 

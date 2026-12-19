@@ -2414,7 +2414,11 @@ private slots:
         const QSize screen(300, 216);
         m_window->openFiles({data("karaoke")});
         STEP(waitForPicture(QStringLiteral("Track 01.cdg"), screen));
-        QCOMPARE(m_window->playlist()->files(), QStringList{data("karaoke/Track 01.cdg")});
+        // A folder's list holds absolute paths. The PC check kit builds this
+        // test with a data folder relative to the test program ("data"), so
+        // the expected path is made absolute the same way.
+        QCOMPARE(m_window->playlist()->files(),
+                 QStringList{QFileInfo(data("karaoke/Track 01.cdg")).absoluteFilePath()});
         MpvPlayer *player = m_window->player();
         QTRY_VERIFY_WITH_TIMEOUT(
             player->getMpvProperty(QStringLiteral("current-tracks/audio")).toMap().value(QStringLiteral("external")).toBool(),

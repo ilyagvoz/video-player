@@ -4,6 +4,7 @@
 #include "player/IamfMix.h"
 
 #include <QByteArray>
+#include <QSet>
 #include <QString>
 
 #include <functional>
@@ -36,12 +37,13 @@ struct mpv_handle;
 /// And TiVo recordings whose clock rolls over part-way, the same
 /// ("vpty://", TiVoClock.h).
 /// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, and Xbox
-/// and PC games' xWMA sound, whose start FFmpeg's seek to it misses, are
-/// read straight through, held whole (isPs2Stream(), isXwma(),
-/// Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
+/// and PC games' xWMA sound and Westwood's .aud, whose start FFmpeg's seek
+/// to it misses, are read straight through, held whole (isPs2Stream(),
+/// isXwma(), isWestwoodAud(), Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
 /// .nuv, Nintendo's .thp and Nullsoft's .nsv) are read straight through
 /// and held whole the same way (isUnindexedFilm()); security cameras' .dav
-/// is read as it is, ahead into mpv's cache (isDahuaExport()).
+/// is read as it is, ahead into mpv's cache (isDahuaExport()), and so is
+/// Musepack SV8, held whole (isMusepackFileName()).
 /// And Amiga IFF sound is read as an AIFF ("vpiff://", AmigaSound.h).
 /// And karaoke pictures (.cdg) play with the song beside them as their
 /// sound (Route::song).
@@ -83,7 +85,8 @@ struct Route {
     /// usual 150 MB ahead and 50 MB behind (with readWhole): a file read
     /// through a stream that can't seek, whose every part must stay in
     /// mpv's cache for a seek back to land there (isChainedOgg(),
-    /// isPs2Stream(), isXwma(), and Olympus dictation, DssEnd.h).
+    /// isPs2Stream(), isXwma(), isWestwoodAud(), and Olympus dictation,
+    /// DssEnd.h).
     bool holdAll = false;
     /// With holdAll: how much mpv holds ahead and behind, in mpv's words
     /// ("96MiB"), in place of kHoldAllBytes and kHoldAllBackBytes; empty:
@@ -400,6 +403,29 @@ bool isXwmaFileName(const QString &path);
 /// first 12 bytes.
 bool isXwma(const QString &path);
 
+/// Whether `path` is named as Westwood Studios' game sound (.aud: Command
+/// & Conquer, Red Alert, Blade Runner).
+bool isWestwoodAudFileName(const QString &path);
+
+/// Whether the file at `path` is Westwood's sound as FFmpeg's reader tells
+/// it (libavformat/westwood_aud.c, wsaud_probe()): a rate of 8 to 48 kHz,
+/// the top six bits of its flags clear, its kind 1 (SND1) or 99 (IMA
+/// ADPCM), and the first chunk's mark 0x0000DEAF at byte 16. That reader
+/// has no seek of its own, and FFmpeg's search for a place in it fails
+/// having read on (mpv: "Seek failed"): mpv newer than 0.37 (Ubuntu
+/// 26.04's 0.41) seeks to the start as it turns the sound on (RealAudio1.h),
+/// and the sound lost its first two chunks. Its IMA ADPCM, each sample a
+/// change from the one before, then played from a wrong state, 25 dB too
+/// quiet at first and still 4 dB at 20 s (mpv 0.41 with FFmpeg 8.0.1, 18
+/// December 2026); and a skip, decoded afresh from wherever the search
+/// stopped, the same. So such a file is read straight through, by the
+/// stream that can't seek, and held whole by mpv (Route::readWhole,
+/// Route::holdAll), which plays it from its first sample and seeks among
+/// what it holds, back to the start for each skip
+/// (medialength::soundFromStart()). Game sound of 22 kHz at 4 bits a
+/// sample: an hour is 40 MB. Reads the file's first 20 bytes.
+bool isWestwoodAud(const QString &path);
+
 /// Whether `path` is named as one of the films whose reader in FFmpeg
 /// can't find a place in them (isUnindexedFilm()): .nuv, .thp or .nsv.
 bool isUnindexedFilmFileName(const QString &path);
@@ -482,6 +508,34 @@ bool isDahuaExportFileName(const QString &path);
 /// file's first 5 bytes.
 bool isDahuaExport(const QString &path);
 
+/// Whether `path` is named as Musepack (.mpc, and the older .mpp and
+/// .mp+). One that is SV8, as Musepack's encoder (mpcenc) has written since
+/// 2009 (medialength::musepackSv8Length() reads its header), is read as it
+/// is, ahead into mpv's cache and held whole (Route::readWhole,
+/// Route::holdAll): mpv then finds every place among the packets it holds,
+/// timed as FFmpeg read them in order. FFmpeg's own seek in SV8 goes by the
+/// file's seek table, a place every second packet (each 1.67 s at 44.1
+/// kHz), and takes the second one for the second packet where it is the
+/// third (libavformat/mpc8.c, mpc8_parse_seektable(): its time `i`, not `i
+/// << seekd`; the same in FFmpeg 8.0, 9.1 and master, 18 December 2026).
+/// So a seek to anywhere from 0.84 s to 5.85 s, as Left back to the start
+/// makes, landed 1.67 s late, with the clock showing the place asked for
+/// and running 1.67 s behind the sound to the end; in a 3 s song that
+/// third packet is past the end, and any skip ended it. FFmpeg rounds the
+/// place to the nearest packet first, so a seek elsewhere can land up to
+/// 0.84 s late; the player then seeks again from further back
+/// (MpvPlayer, kLateSeek), and near the start that went into the wrong
+/// packet too. Measured in the app with each skip's sound
+/// compared with the file decoded straight through (mpv 0.41 with FFmpeg
+/// 8.0.1, 18 December 2026): Right from 1 s landed at 7.70 s for 6.02 and
+/// Left from 7 s at 3.70 for 2.02 (a 3-minute song), back from 30 minutes
+/// in at 4.71 for 3.02 (an hour's). Among the packets mpv holds, each skip
+/// landed where it was asked to. An hour at Musepack's usual quality (about
+/// 170 kbit/s) is about 75 MB, well within kHoldAllBytes. SV7 and older
+/// (FFmpeg's "mpc" reader, a seek table of single frames) are left as they
+/// are.
+bool isMusepackFileName(const QString &path);
+
 /// Whether `path` is named as a file that may be read straight through
 /// and held whole (isChainedOgg(), isPs2Stream(), isXwma(),
 /// isUnindexedFilm(), and Olympus dictation, DssEnd.h): by its name alone,
@@ -517,7 +571,8 @@ bool sameFileName(const QString &a, const QString &b, bool windows);
 /// it chooses its tracks (its "on_preloaded" hook), joins the tracks of
 /// IAMF surround sound that mpv shows split, so that all its channels
 /// play (IamfMix.h): read from the file's descriptors, with the same
-/// wait. Delete it before the mpv core
+/// wait; or, where mpv would choose a sound track it has no decoder for,
+/// has it play one it can decode (SoundChoice.h). Delete it before the mpv core
 /// (mpv_terminate_destroy), after stopping playback: a check that still
 /// waits (a stalled drive) is then left behind, not waited for, and mpv,
 /// stopped, doesn't open the file.
@@ -547,12 +602,18 @@ private:
     // `look`(path) the same way.
     Route lookOf(const QString &path, const std::function<Route(const QString &, const std::function<bool()> &)> &look);
     // At mpv's "on_preloaded": the join of the file's IAMF sub-streams, if
-    // it has them.
-    void joinSplitSound();
+    // it has them; true if they were joined.
+    bool joinSplitSound();
+    // Then, if not: a sound track mpv can decode, where it would choose
+    // one it can't (SoundChoice.h).
+    void chooseDecodableSound();
 
     mpv_handle *m_client = nullptr;
     std::shared_ptr<Shared> m_shared;
     bool m_ok = false;
+    // The codecs of mpv's decoders (chooseDecodableSound()), read once.
+    QSet<QString> m_decoders;
+    bool m_decodersRead = false;
     std::thread m_thread;
 };
 

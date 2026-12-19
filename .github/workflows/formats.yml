@@ -7,7 +7,9 @@ name: Format playback
 # file type the app offers (--offered, tests/formats/offered_clips.py: about
 # 70 more, some made with sox or mpcenc), then the real app plays each one.
 # A type the app offers with no sample fails the run, unless offered_clips.py
-# names it as one no free encoder makes. See tests/formats/README.md.
+# names it as one no free encoder makes. Then each clip of sound alone is
+# skipped in once, and the sound after the skip must be the file's own
+# (tests/formats/skip_sound.py). See tests/formats/README.md.
 #
 # On Ubuntu 26.04: its FFmpeg 8.0 and mpv 0.41 decode what the app's own
 # builds decode (the Mac's libmpv is built on FFmpeg 8.0; the Windows build's
@@ -102,7 +104,11 @@ jobs:
       - name: Start the job's clock
         run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
+      # Checking out takes 1-6 s (238 runs of these workflows, December 2026).
+      # On 19 December 2026 one fetch hung, silent, until the job's 5-minute
+      # cap; this limit fails such a hang after 1 minute instead.
       - uses: actions/checkout@v5
+        timeout-minutes: 1
 
       # Installing the packages is the slowest step to set up (30-55 s with
       # apt, even from cached .deb files: dpkg unpacks ~300 packages and runs
@@ -340,6 +346,31 @@ jobs:
           if [ "$room" -lt 40 ]; then
             echo "::warning::The lanes ended only $room s before their stop: a slow start (clips made and code compiled anew) or more clips leave a normal run little room."
           fi
+          exit "$rc"
+
+      # The sound after a skip (tests/formats/skip_sound.py): every clip of
+      # steady sound alone (195 on 18 December 2026) plays in the app with
+      # no window (offscreen), is skipped once, as Right does, and the sound
+      # after the skip must be the file's own at that place, played straight
+      # through by FFmpeg: its level and its offset, not only where the skip
+      # landed. Game and phone sound stored as changes from one sample to
+      # the next played wrong to its end after a skip (MediaLength.cpp,
+      # soundFromStart()); a skip in it now decodes it again from the start.
+      # A clip lasts about 2 s of real time and 0.16 s of CPU; 16 at a
+      # time, they took 26 s on 4 cores (Ubuntu 26.04 Docker, 18 December
+      # 2026), after the lanes and before the same stop as theirs: a clip
+      # that can't end by then isn't started, and fails.
+      - name: Skip in every sound clip, and hear the sound after it
+        if: always() && steps.make.outcome == 'success'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          stop_at=$((VP_JOB_START + 280))
+          rc=0
+          python3 tests/formats/skip_sound.py --app build/bin/VideoPlayer --clips clips --audio-only \
+            --jobs 16 --stop-at "$stop_at" --out results/skip-sound.json --logs results/skip-sound-logs || rc=$?
+          now=$(date +%s)
+          echo "The skips ended $((now - VP_JOB_START)) s after the job began: room $((stop_at - now)) s before the stop."
           exit "$rc"
 
       - name: Results table

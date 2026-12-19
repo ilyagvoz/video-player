@@ -440,6 +440,15 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=0.5" \
 # rate (tst_player)
 ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
        -c:v vc2 -b:v 100k -f dirac dirac_64x36_30fps.drc
+
+# Musepack SV8, 12 s, mono 44.1 kHz, a tone of 400 Hz rising 200 Hz each
+# second (tst_player's stepTone()), so the pitch says where in the file the
+# sound is: FFmpeg's own seek in SV8 lands 0.8 to 1.7 s late
+# (LocalStreams.h, isMusepackFileName()). mpcenc is Ubuntu's
+# musepack-tools (1.30.1); its packets are 1.67 s long. About 38 KB
+ffmpeg -f lavfi -i "aevalsrc=0.4*sin(2*PI*(400*t+200*floor(t)*t-100*floor(t)*floor(t)-100*floor(t))):s=44100:d=12" \
+       -c:a pcm_s16le steps.wav
+mpcenc --telephone steps.wav steps_12s.mpc
 ```
 
 | File | Content |
@@ -562,3 +571,7 @@ ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=30:duration=1" \
 | bars_letterbox_pixelcrop.mkv | bars_letterbox.mp4 in Matroska with a crop of its own (PixelCrop, 10 rows off the top and the bottom), which mpv applies (shown 640x340): Fit leaves it as its crop shows it. About 13 KB |
 | bars_edge_hevc10.mkv | the letterboxed film as 10-bit HEVC (Main 10), 10 frames a second, each a keyframe, whose picture reaches 2 rows further into the top bar and 1 into the bottom one from 2.9 s to 3.2 s (an uneven edge): the second round finds a trim smaller by no more than the margin Fit cuts beyond the bars, and the trim stays (tst_black_bars, tst_window_size). Needs ffmpeg with libx265. About 24 KB |
 | bars_edge_far_hevc10.mkv | the same, reaching 3 rows further into the top bar only: more than the margin, so the second round's change is shown (the trim comes off). About 24 KB |
+| sound_spatial_first.mov | H.264 160x90, 1 s; a 4-channel sound track (660 Hz) marked as Apple's spatial APAC, which no FFmpeg decodes, first and default, then AAC stereo (440 Hz), not default: newer iPhones' spatial sound (tst_player: the stereo track plays). Written by `python3 make_spatial_sound.py` (FFmpeg writes both in AAC; the first sample entry is then renamed "apac"). About 14 KB |
+| sound_spatial_first.m4a | the same two sound tracks alone, as a Voice Memos recording (tst_player: it plays, the stereo track). About 10 KB |
+| sound_spatial_only.mov | H.264 160x90, 1 s, with the APAC track alone (tst_player: the picture plays, and the player says its sound can't be decoded). About 9 KB |
+| sound_two_tracks.mov | sound_spatial_first.mov as FFmpeg wrote it, before the rename: AAC 4-channel (660 Hz) first and default, then AAC stereo (440 Hz) (tst_player: played after sound_spatial_first.mov, it plays its first track). About 14 KB |

@@ -14,6 +14,7 @@
 #include "player/MidiStream.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
+#include "player/SoundChoice.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
@@ -125,6 +126,9 @@ constexpr quint64 kReachPauseReply = quint64(1) << 49;
 constexpr quint64 kReachPauseBackReply = quint64(1) << 48;
 constexpr quint64 kReopenReplyTag = quint64(1) << 47;
 constexpr quint64 kReachHopReply = quint64(1) << 46;
+// The read of mpv's decoders, for a file whose sound didn't play
+// (soundchoice::noSoundDecodable()), with its generation.
+constexpr quint64 kDecodersReplyTag = quint64(1) << 45;
 
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
@@ -1762,6 +1766,36 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     m_readOnIsNext = std::exchange(m_askingReadOn, false);
     if (!std::isfinite(seconds))
         return;
+    // Sound decoded again from the file's start for every seek (fromStart,
+    // sendSeek()), while mpv decodes for one already sent: the new one waits
+    // for it to land, and only the newest waits (endSeek() sends it then, as
+    // any seek). mpv answers nothing else as it decodes a file it holds from
+    // its start, so nothing is asked of it here: the window would wait for
+    // the answer. Each repeat of a held key replaced the running decode
+    // with one from the start again, and the window waited on mpv for each:
+    // in an hour of Olympus LP dictation or Westwood's .aud, a held Left
+    // left the window unanswered for up to 8 s on Linux and 9 s under Wine,
+    // and skips ran on for 13 s after the key was let go (the second look at
+    // #586). The place shown is the newest target meanwhile, and the next
+    // skip counts from it (seekBase()).
+    if (m_seekSupport.fromStart && m_seekSupport.canSeek && decodesForASeek()) {
+        double target = std::max(0.0, seconds);
+        if (m_duration > 0 && !m_durationEstimated)
+            target = std::min(target, m_duration);   // decided again as it goes (above all, past the length)
+        if (target != m_seekTarget)
+            m_seekForward = target > m_seekTarget;
+        qCDebug(lcSeek, "[%05lld] asked: %.3f s exact, waits for the decode from the start for %.3f s", seekLogClock(),
+                target, m_seekTarget);
+        m_seekTarget = target;
+        m_lastSeekWasKeyframe = false;
+        m_seekHeld = false;
+        m_resumeHeld = false;
+        m_seekPending = true;
+        m_pendingTarget = std::max(0.0, seconds);
+        m_pendingExact = true;
+        emit positionChanged(position());
+        return;
+    }
     // A seek is cut to the length (below). Past the length the player has
     // heard of, mpv may hold more: in a long recording read straight
     // through (LocalStreams.h, Route::holdAll), its length grows as mpv
@@ -1808,6 +1842,12 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         qCDebug(lcSeek, "[%05lld] asked: %.3f s, not made: the file can't be seeked in", seekLogClock(), seconds);
         return;
     }
+    // Sound decoded again from the file's start for every seek
+    // (medialength::seekingFor(), fromStart; sendSeek()): a keyframe seek
+    // would decode it from where it lands, and play it wrong. Every seek
+    // is exact, also a key held down (MainWindow::seekBy()).
+    if (m_seekSupport.fromStart)
+        exact = true;
     // Past what mpv has read of a file it reads straight through: mpv can't
     // seek there yet ("Cannot seek in this stream"), and cut to the length
     // read so far, the seek would land there. Undo of a cleared list goes
@@ -2169,6 +2209,34 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // Undo is sought then. Not for a seek to the end or past it, which ends
     // the file as before.
     holdEndForSeek(exact && (m_fileFormat.isEmpty() || isMpegTs()) && (m_duration <= 0 || target < m_duration));
+    // Sound whose every sample builds on the one before
+    // (medialength::seekingFor(), fromStart): mpv's reader goes back to 0 s
+    // exactly, as far back as the target is (mpv's hr-seek-demuxer-offset,
+    // set for this seek), and the decoder decodes from there, up to the
+    // target. Decoded from anywhere else, its running values start from
+    // nothing and the sound plays wrong to the end of the file. 0 s
+    // exactly, not further back: High Voltage's ALP reader goes back to
+    // 0 s and nowhere else, and a seek before the start (mpv's offset of
+    // 100000 s) landed it a packet on, the sound 16 dB too quiet (mpv
+    // 0.41). The offset is this seek's: the next file's starts at 0 again
+    // (MPV_EVENT_START_FILE), and each seek here sets its own. The offset
+    // and the target the very same number: mpv keeps the offset as a float
+    // (single precision), so the target is made one, and sent in full, not
+    // to the millisecond (secondsArg()). Any difference was a seek to just
+    // off 0 s, which ALP's reader refused ("Seek failed"): -0.0005 s with
+    // the target a fraction of a millisecond off its text, and 0.000023 s
+    // with the text's 3588.001 s against the float's 3588.0009766 (mpv
+    // 0.41, 18 December 2026). A float is within 0.25 ms of the target
+    // through 4096 s, and within 4 ms through 18 hours.
+    QString targetText = secondsArg(target);
+    if (m_seekSupport.fromStart && exact) {
+        target = double(float(target));
+        targetText = QString::number(target, 'f', 9);
+        m_demuxerOffset = target;
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    } else {
+        m_seekedFromElsewhere = true;
+    }
     // A keyframe seek goes to the keyframe at or before the target going
     // back, and at or after it going forward (mpv picks that from where the
     // picture is), so the picture always moves the way it was asked to.
@@ -2186,13 +2254,13 @@ void MpvPlayer::sendSeek(double target, bool exact)
     if (readOn.drop) {
         // The wake goes with the drop, once nothing can refuse it
         // (dropReadAhead()).
-        err = sendSeekAfterADrop(target, flags);
+        err = sendSeekAfterADrop(targetText, flags);
     } else {
         // A Matroska download's reader that waits for its next cluster lets
         // go now, or mpv would run the seek only once that cluster has come
         // (GrowingMatroska.h).
         growingmkv::wake(m_mpv);
-        NodeBuilder node(QVariantList{QStringLiteral("seek"), secondsArg(target), flags});
+        NodeBuilder node(QVariantList{QStringLiteral("seek"), targetText, flags});
         err = mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node());
     }
     if (err < 0) {
@@ -2411,7 +2479,12 @@ void MpvPlayer::endSeek(bool landed)
         m_lastSeekWasKeyframe = false;
     if (m_seekPending) {
         m_seekPending = false;
-        startSeek(m_pendingTarget, m_pendingExact);
+        // One that waited for a decode from the start (seekTo()): decided
+        // now as any seek, mpv free to answer.
+        if (m_seekSupport.fromStart)
+            seekTo(m_pendingTarget, m_pendingExact);
+        else
+            startSeek(m_pendingTarget, m_pendingExact);
     }
     if (!m_seeking)
         emit positionChanged(position());
@@ -2700,10 +2773,24 @@ QString MpvPlayer::audioOnlyCodec(const QVariantList &tracks)
     return codec;
 }
 
+void MpvPlayer::sayIfSoundUndecodable()
+{
+    const QVariantList tracks = std::exchange(m_unplayedSound, {});
+    if (m_decoderCodecs && soundchoice::noSoundDecodable(tracks, *m_decoderCodecs)) {
+        qInfo("mpv: %s plays with no sound: no decoder for any of its sound tracks",
+              qPrintable(QFileInfo(m_currentFile).fileName()));
+        emit soundUndecodable(m_currentFile);
+    }
+}
+
 void MpvPlayer::countFramesIfNeeded(const QString &format)
 {
     if (format == QLatin1String("dss")) {
         countDictationLength();
+        return;
+    }
+    if (format == QLatin1String("mpc8")) {
+        countMusepackLength();
         return;
     }
     const quint64 generation = m_fileGeneration;
@@ -2928,6 +3015,35 @@ void MpvPlayer::countDictationLength()
             qInfo("mpv: the dictation says it lasts %.1f s; its %lld frames last %.1f s", self->m_duration,
                   count.frames, s);
             self->m_dictationCounted = true;
+            self->setDurationOverride(std::max(s, self->m_position));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::countMusepackLength()
+{
+    // FFmpeg states Musepack SV8's length in whole packets of 1.67 s, up to
+    // one short; its header states its samples (medialength::
+    // musepackSv8Length()), and the sound plays to them, so the bar and a
+    // skip near the end go that far. Within a few milliseconds of what FFmpeg
+    // decodes: the last frame's padding (up to 0.036 s) is no sound.
+    QPointer<MpvPlayer> self(this);
+    const QString path = m_currentFile;
+    const quint64 generation = m_fileGeneration;
+    if (path.contains(QLatin1String("://")))
+        return;
+    QThreadPool::globalInstance()->start([self, path, generation] {
+        if (!QFileInfo(path).isFile() || cloudfiles::isCloudOnly(path))
+            return;
+        const std::optional<double> seconds = medialength::musepackSv8Length(path);
+        if (!seconds)
+            return;
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds] {
+            if (!self || self->m_fileGeneration != generation || self->m_endLookKept)
+                return;
+            if (std::abs(s - self->m_duration) < 0.01)
+                return;   // mpv's length is right already
+            qInfo("mpv: the file says it lasts %.2f s; its header's samples last %.2f s", self->m_duration, s);
             self->setDurationOverride(std::max(s, self->m_position));
         }, Qt::QueuedConnection);
     });
@@ -3687,7 +3803,7 @@ MpvPlayer::SeekReadOn MpvPlayer::readOnForASeek(double target)
     return readOn;
 }
 
-int MpvPlayer::sendSeekAfterADrop(double target, const QString &flags)
+int MpvPlayer::sendSeekAfterADrop(const QString &target, const QString &flags)
 {
     // What is there now is read from here on: the next look reads on only
     // for what comes after it (readOnIfMpvHeldAnOldEnd()).
@@ -3703,7 +3819,7 @@ int MpvPlayer::sendSeekAfterADrop(double target, const QString &flags)
     // before; the seek's own playback-restart is the first after mpv runs
     // it (MPV_EVENT_SEEK, handleEvent()).
     const QString then = QStringLiteral("; seek %1 %2; script-message-to %3 %4 %5")
-                             .arg(secondsArg(target), flags, QString::fromUtf8(mpv_client_name(m_mpv)),
+                             .arg(target, flags, QString::fromUtf8(mpv_client_name(m_mpv)),
                                   QLatin1String(kSeekTakenMessage), QString::number(m_seekSerial));
     // Once mpv has taken the seek it ends no file before running it (mpv's
     // handle_eof() waits for a seek): the hold ends with the list.
@@ -4092,7 +4208,13 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
     // of that (a file longer than it holds): the file is opened again from
     // its start first (checkReading(), startReach()). mpv itself would
     // answer "Cannot seek in this stream", and leave the sound where it was.
-    if (seekNeedsReopen(seconds, cache))
+    // Sound decoded again from its start for every seek (Seeking::fromStart:
+    // Olympus dictation in LP mode, Westwood's .aud) needs the start held
+    // whatever the place: mpv's seek goes there, and its decoder decodes on
+    // to the place. It still waits for the reading below: sent before mpv
+    // has read that far, the seek went to the length the file's header
+    // claims, short of the one counted as it read (CI, 18 December 2026).
+    if (seekNeedsReopen(m_seekSupport.fromStart ? 0.0 : seconds, cache))
         return true;
     const double readTo = cache.value(QStringLiteral("cache-end")).toDouble();
     if (cache.value(QStringLiteral("eof")).toBool()) {
@@ -4105,7 +4227,22 @@ bool MpvPlayer::seekWaitsForReading(double seconds)
         m_lengthReadNow = readTo;
         applyDuration(readTo);
     }
+    // Decoded from the start, in a file longer than all mpv may hold of it
+    // (dictation past about an hour and a half, LocalStreams.h,
+    // kDictationHoldBytes): mpv reads on through the file as it decodes up to
+    // the place, so the seek goes once it holds all it may, from the start.
+    // Not stepping on to the place (startReach(), hopOn()), which would let
+    // go of the start.
+    if (m_seekSupport.fromStart && readsNoFurther(cache))
+        return false;
     return seconds + kReadPastSeek > readTo;
+}
+
+bool MpvPlayer::decodesForASeek() const
+{
+    // In a reach (startReach()), once its seek has been sent (Reach::landing).
+    return m_seeking && !m_readingWait->isActive() && !m_seekWaitsForFormat && !m_seekWaitsForKeyframes
+           && !m_seekWaitsForFirstPicture && (!m_reach.active || m_reach.landing);
 }
 
 bool MpvPlayer::readsStraightThrough()
@@ -4142,8 +4279,10 @@ void MpvPlayer::checkReading()
         limitMs = ms;
 #endif
     // Before what mpv still holds of the file's start: it is opened again
-    // from there, out of sight (startReach()).
-    if (seekNeedsReopen(m_pendingTarget, cache)) {
+    // from there, out of sight (startReach()). For sound decoded again from
+    // its start, the start itself (seekWaitsForReading()).
+    const bool fromStart = m_seekSupport.fromStart;
+    if (seekNeedsReopen(fromStart ? 0.0 : m_pendingTarget, cache)) {
         startReach();
         if (reopenFromStart())
             return;
@@ -4157,7 +4296,7 @@ void MpvPlayer::checkReading()
         emit positionChanged(position());
         return;
     }
-    const bool reached = all || m_pendingTarget + kReadPastSeek <= readTo;
+    const bool reached = all || m_pendingTarget + kReadPastSeek <= readTo || (fromStart && readsNoFurther(cache));
     if (readTo > m_readingLastEnd) {
         m_readingLastEnd = readTo;
         m_readingGrewClock.start();
@@ -4171,8 +4310,10 @@ void MpvPlayer::checkReading()
     // through it, out of sight, letting go of what lies behind, until it
     // holds the place (startReach()). Each step reads on by all it may
     // hold. One that read nothing new isn't made again: the seek goes as
-    // far as mpv has read, below.
-    if (!reached && readsNoFurther(cache) && readTo > m_reach.lastHop + kReadPastSeek) {
+    // far as mpv has read, below. Not for sound decoded again from its
+    // start, whose start mpv must keep: its seek goes once mpv holds all it
+    // may (reached, above), and mpv reads on as it decodes.
+    if (!reached && !fromStart && readsNoFurther(cache) && readTo > m_reach.lastHop + kReadPastSeek) {
         startReach();
         hopOn(readTo);
         return;
@@ -4542,13 +4683,24 @@ void MpvPlayer::updateSeeking()
     // the time played is unknown, not 0:00. The length it states holds.
     if (m_pictureOff && m_fileFormat == QLatin1String("vivo"))
         now.clockRuns = false;
-    if (now.canSeek == m_seekSupport.canSeek && now.clockRuns == m_seekSupport.clockRuns)
+    if (now.canSeek == m_seekSupport.canSeek && now.clockRuns == m_seekSupport.clockRuns
+        && now.fromStart == m_seekSupport.fromStart)
         return;
+    const bool fromStartNow = now.fromStart && !m_seekSupport.fromStart;
     m_seekSupport = now;
     if (!now.canSeek)
         qInfo("mpv: %s can't be seeked in: the seek bar and keys leave it playing",
               m_noSeekStream ? "a file read through the app's stream that can't seek"
                              : qPrintable(m_fileFormat + QLatin1String(" files")));
+    if (fromStartNow) {
+        qInfo("mpv: %s files: each seek decodes the sound again from the start", qPrintable(m_fileFormat));
+        // A seek made before mpv said the format (Undo's way back, as the
+        // file loads: MainWindow::onFileLoaded()) decoded from where it
+        // landed, and its sound plays wrong to the end: it goes again, the
+        // same way as any seek now, to where it was asked to go.
+        if (m_seekedFromElsewhere)
+            seekTo(seekBase(), true);
+    }
     emit seekingChanged();
 }
 
@@ -5018,8 +5170,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         } else if ((event.reply_userdata & kTracksReplyTag)
                    && (event.reply_userdata & ~kTracksReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            QVariantList tracks;
             if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data) {
-                const QVariantList tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
+                tracks = nodeToVariant(static_cast<mpv_node *>(prop->data)).toList();
                 m_audioOnlyCodec = audioOnlyCodec(tracks);
                 m_videoTrack = VideoTrack::None;
                 for (const QVariant &t : tracks) {
@@ -5049,6 +5202,24 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             updateSeeking();
             if (m_videoTrack)
                 emit videoTrackKnown();
+            // A picture whose sound didn't play: if no sound track can be
+            // decoded, the window says so (the decoders, read once, the
+            // first time, without waiting).
+            if (m_videoTrack.value_or(VideoTrack::None) != VideoTrack::None && soundchoice::soundUnplayed(tracks)) {
+                m_unplayedSound = tracks;
+                if (m_decoderCodecs)
+                    sayIfSoundUndecodable();
+                else
+                    mpv_get_property_async(m_mpv, kDecodersReplyTag | m_fileGeneration, "decoder-list",
+                                           MPV_FORMAT_NODE);
+            }
+        } else if (event.reply_userdata & kDecodersReplyTag) {
+            const auto *prop = static_cast<const mpv_event_property *>(event.data);
+            if (event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data)
+                m_decoderCodecs = soundchoice::decoderCodecs(
+                    nodeToVariant(static_cast<mpv_node *>(prop->data)).toList());
+            if ((event.reply_userdata & ~kDecodersReplyTag) == m_fileGeneration && m_decoderCodecs)
+                sayIfSoundUndecodable();
         } else if ((event.reply_userdata & kFormatReplyTag)
             && (event.reply_userdata & ~kFormatReplyTag) == m_fileGeneration) {
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
@@ -5186,6 +5357,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             m_demuxerOffset = 0.0;
             mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
         }
+        m_seekedFromElsewhere = false;
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         // The picture's size stays the last file's until mpv has set up

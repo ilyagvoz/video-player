@@ -77,6 +77,14 @@ QString media(const char *name)
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
 constexpr int kTimeoutMs = 10000;
+// A seek in sound decoded again from the file's start (MpvPlayer::sendSeek(),
+// medialength::soundFromStart()): its time is the decode's, up to the place,
+// and that is CPU. An hour of Olympus LP dictation (G.723.1) decoded to
+// 3500 s took 1.5 s on one free core and 3 s on half of one; on GitHub's
+// runners, with 16 or more busy tests on 4 cores, 1170 s of it took about
+// 7 s and 3500 s more than 10 (18 December 2026). The tests wait for these
+// as long as that, and say how long it took where it matters.
+constexpr int kDecodeFromStartMs = 3 * kTimeoutMs;
 
 // Bits written most significant first, as the headers of raw MPEG-4,
 // H.263 and H.261 video are.
@@ -2161,6 +2169,123 @@ private slots:
         QVERIFY(!player.videoSize().isValid());
     }
 
+    // Newer iPhones' spatial sound (src/player/SoundChoice.h): Apple's APAC
+    // track first and marked default, which no FFmpeg decodes, then the same
+    // sound in stereo AAC (tests/data/make_spatial_sound.py). The stereo
+    // track plays, beside a picture and alone (a Voice Memos recording,
+    // which otherwise did not play at all), and nothing says the sound
+    // can't be decoded. mpv by itself chose the APAC track: 0.41 and older
+    // then had no sound (0.42 tries the next track once a decoder fails).
+    void soundTrackWithNoDecoderGivesWayToOneWithOne_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("picture");
+        QTest::newRow("video") << QStringLiteral("sound_spatial_first.mov") << true;
+        QTest::newRow("sound alone") << QStringLiteral("sound_spatial_first.m4a") << false;
+    }
+
+    void soundTrackWithNoDecoderGivesWayToOneWithOne()
+    {
+        QFETCH(QString, name);
+        QFETCH(bool, picture);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
+        const QString path = media(name.toUtf8().constData());
+        player.load(path);
+        QVERIFY2(loaded.wait(kTimeoutMs), qPrintable(QStringLiteral("%1 didn't load: %2").arg(name,
+                 failed.isEmpty() ? QString() : failed.first().at(1).toString())));
+        const QVariantMap sound = player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        QCOMPARE(sound.value(QStringLiteral("codec")).toString(), QStringLiteral("aac"));
+        QCOMPARE(sound.value(QStringLiteral("audio-channels")).toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
+                                     QStringLiteral("channel-count")).toInt() == 2, kTimeoutMs);
+        if (picture)
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(failed.isEmpty());
+        QVERIFY(undecodable.isEmpty());
+    }
+
+    // The track chosen in place of the APAC one is this file's choice only
+    // (file-local-options/aid): the next file, with a single sound track,
+    // has its sound, and a file with two decodable tracks after it plays
+    // its default first track, as mpv chooses, not the track number chosen
+    // for the APAC file.
+    void soundTrackChosenInsteadLastsForItsFileOnly()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        const auto sound = [&player] {
+            return player.getMpvProperty(QStringLiteral("current-tracks/audio")).toMap();
+        };
+        const auto channels = [&player] {
+            return player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
+                QStringLiteral("channel-count")).toInt();
+        };
+        const auto play = [&](const char *name) {
+            loaded.clear();
+            ended.clear();
+            player.load(media(name));
+            return loaded.wait(kTimeoutMs);
+        };
+
+        QVERIFY(play("sound_spatial_first.mov"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+
+        // One mono AAC track, id 1.
+        QVERIFY(play("clip_160x90.mp4"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
+        QCOMPARE(sound().value(QStringLiteral("codec")).toString(), QStringLiteral("aac"));
+        QTRY_COMPARE_WITH_TIMEOUT(channels(), 1, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+        // Track 1 (4 channels, default) and track 2 (stereo), both AAC.
+        QVERIFY(play("sound_two_tracks.mov"));
+        QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(channels(), 4, kTimeoutMs);
+        QVERIFY(failed.isEmpty());
+    }
+
+    // The same picture with the APAC track alone: no sound can be had, so
+    // the picture plays to its end with none, and the player says that its
+    // sound can't be decoded (the window shows it), not that it played.
+    void videoWhoseSoundHasNoDecoderPlaysAndSaysSo()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
+        const QString path = media("sound_spatial_only.mov");
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(undecodable.count(), 1, kTimeoutMs);
+        QCOMPARE(undecodable.first().first().toString(), path);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(failed.isEmpty());
+
+        // A file whose sound plays says nothing of the kind.
+        undecodable.clear();
+        ended.clear();
+        player.load(media("clip_160x90.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QVERIFY(undecodable.isEmpty());
+    }
+
     // A karaoke disc's track as rippers save it ("MP3+G"): its CD+G
     // pictures (.cdg, no sound) and its song beside them, one name. The
     // pictures play with the song as their sound (LocalStreams.h,
@@ -3016,6 +3141,171 @@ private slots:
         }
     }
 
+    // Musepack SV8 (LocalStreams.h, isMusepackFileName()): FFmpeg's own seek
+    // in it takes the second place in its seek table for the second packet
+    // where it is the third (1.67 s each). A skip to 2 s landed at 3.67 s,
+    // with the clock showing 2; one to 6 s first at 6.69 s (FFmpeg rounds
+    // to the nearest packet), then, sought again from 2 s earlier, at
+    // 7.67 s. mpv holds the file whole and finds the place among what it
+    // holds. The sound goes to a file (mpv's ao=pcm), as fast as mpv
+    // decodes: after the skip it must be the rest of the file, each
+    // second's tone in place. And the length is the header's samples, 12 s,
+    // not FFmpeg's whole packets, 11.70 s (countMusepackLength()).
+    void musepackSkipLandsWhereTheClockSays()
+    {
+        const QString song = media("steps_12s.mpc");
+        for (const double target : {2.0, 6.0}) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const QString out = dir.filePath(QStringLiteral("heard.raw"));
+            MpvPlayer player(MpvPlayer::Mode::Headless);
+            showLog(player);
+            // gapless-audio=no, as in imaAdpcmSkipLandsWhereTheClockSays().
+            for (const auto &[name, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                              {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                              {"audio-channels", "mono"}, {"audio-samplerate", "8000"},
+                                              {"gapless-audio", "no"}}) {
+                const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+                QVERIFY2(mpv_set_option_string(player.handle(), name, v.constData()) >= 0, name);
+            }
+            QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+            QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+            QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            player.setHoldAtEnd(true);
+            player.pause();
+            player.load(song);
+            QVERIFY(loaded.wait(kTimeoutMs));
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 12.0) < 0.01 && !restarted.isEmpty(),
+                                      qPrintable(QString::number(player.duration())), kTimeoutMs);
+            player.seek(target);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY2(std::abs(player.position() - target) < 0.05, qPrintable(QString::number(player.position())));
+            player.setHoldAtEnd(false);
+            player.play();
+            QVERIFY(ended.wait(kTimeoutMs));
+            QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+
+            // From the target to the end: what FFmpeg decodes runs 0.016 s
+            // past 12 s (the last frame's padding).
+            std::vector<qint16> heard;
+            const auto seconds = [&] {
+                QFile file(out);
+                if (!file.open(QIODevice::ReadOnly))
+                    return 0.0;
+                const QByteArray bytes = file.readAll();
+                heard.resize(size_t(bytes.size() / 2));
+                std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+                return heard.size() / 8000.0;
+            };
+            const double left = 12.016 - target;
+            QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - left) < 0.1,
+                                      qPrintable(QStringLiteral("skipped to %1 s, heard %2 s, not %3")
+                                                     .arg(target).arg(heard.size() / 8000.0).arg(left)),
+                                      3000);
+            // Each second's tone where the clock says it is, judged in its
+            // middle (0.2 s from 0.1 s after the turn of a second).
+            for (int second = int(target) + 1; second < 12; ++second) {
+                const double from = second + 0.1 - target;
+                const double tone = toneAt(heard, from, 0.2);
+                QVERIFY2(std::abs(tone - stepTone(second)) < 30,
+                         qPrintable(QStringLiteral("skipped to %1 s: %2 s after it, %3 Hz; second %4 has %5 Hz")
+                                        .arg(target).arg(from).arg(tone).arg(second).arg(stepTone(second))));
+            }
+        }
+    }
+
+    // Musepack SV8 as FFmpeg's reader tells it, and its length from its
+    // header (MediaLength.h, musepackSv8Length(); LocalStreams.h,
+    // isMusepackFileName()).
+    void musepackSv8IsHeldWholeAndTimedByItsHeader()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        // A chunk: its key, its size with the key and the size (7 bits a
+        // byte, the top bit on all but the last), its data.
+        const auto chunk = [](const char *key, const QByteArray &data) {
+            const qint64 size = 2 + 1 + data.size();
+            QByteArray c(key, 2);
+            if (size < 128)
+                c += char(size);
+            else
+                c += char(0x80 | ((size + 1) >> 7)) + QByteArray(1, char((size + 1) & 0x7F));
+            return c + data;
+        };
+        // The stream header: CRC, version 8, the samples (529200, in 7-bit
+        // bytes), the silence at the start (0), the rate's index (top 3
+        // bits) and the channels and packet size (mono, 64 frames).
+        const auto header = [&](int rateIndex) {
+            return chunk("SH", QByteArray(4, '\0') + QByteArray::fromHex("08" "a0a630" "00")
+                                   + char(rateIndex << 5) + char(0x03));
+        };
+        const QByteArray tags = chunk("RG", QByteArray(9, '\0')) + chunk("EI", QByteArray(4, '\0'));
+        const QByteArray body = chunk("AP", QByteArray(300, '\x55')) + chunk("SE", {});
+        const QByteArray song = "MPCK" + chunk("SO", QByteArray(1, '\x10')) + header(0) + tags + body;
+        QCOMPARE(medialength::musepackSv8Length(write(QStringLiteral("song.mpc"), song)).value_or(-1), 12.0);
+        // 48 kHz; after an ID3v2 tag (as FFmpeg skips one); the data file's.
+        QCOMPARE(medialength::musepackSv8Length(write(QStringLiteral("song48.mpc"), "MPCK" + header(1) + body))
+                     .value_or(-1),
+                 529200.0 / 48000);
+        const QByteArray id3 = QByteArray("ID3\x04\0\0\0\0\x01\x02", 10) + QByteArray(130, '\0');
+        QCOMPARE(medialength::musepackSv8Length(write(QStringLiteral("tagged.mpc"), id3 + song)).value_or(-1), 12.0);
+        QCOMPARE(medialength::musepackSv8Length(media("steps_12s.mpc")).value_or(-1), 12.0);
+        // Read whole by mpv, as it is, under each of Musepack's names.
+        for (const char *name : {"song.mpc", "SONG.MPP", "song.mp+"}) {
+            const QString path = write(QString::fromLatin1(name), song);
+            QVERIFY2(localstreams::isMusepackFileName(path), name);
+            const localstreams::Route route = localstreams::routeFor(path);
+            QVERIFY2(route.url.isEmpty(), name);
+            QVERIFY2(route.readWhole, name);
+            QVERIFY2(route.holdAll, name);
+        }
+        // Not SV8: SV7 ("MP+"), a rate FFmpeg doesn't know, no stream
+        // header, no samples, not a chunk, a key that isn't two capital
+        // letters before a good stream header, a chunk the most a size can
+        // say long (2^63 - 1: added to its place, that would overflow), a
+        // chunk of size 0 (the next would be at the same place), a size,
+        // samples or silence count in more than the 9 bytes FFmpeg reads, a
+        // stream header cut off in its samples or before its rate, an ID3v2
+        // tag longer than the file, chunks after something else than "MPCK",
+        // a size cut off by the end; played as they are.
+        QByteArray noSamples = "MPCK" + chunk("SH", QByteArray(4, '\0') + QByteArray::fromHex("08" "00" "00" "00" "03"));
+        const QByteArray tooBig = QByteArray::fromHex("ffffffffffffffff7f") + QByteArray(64, '\0');
+        for (const auto &[name, bytes] :
+             {std::pair{"sv7.mpc", QByteArray("MP+\x07", 4) + QByteArray(1020, '\x40')},
+              {"rate.mpc", "MPCK" + header(4) + body}, {"noheader.mpc", "MPCK" + tags + body},
+              {"nosamples.mpc", noSamples + body}, {"junk.mpc", QByteArray("MPCK\x01\x02\x03\x04", 8)},
+              {"key.mpc", QByteArray("MPCK\x01\x02\x03", 7) + header(0) + body},
+              {"lowkey.mpc", "MPCK" + chunk("so", QByteArray(1, '\x10')) + header(0) + body},
+              {"huge.mpc", "MPCK" "AA" + tooBig}, {"hugelater.mpc", "MPCK" + tags + "AA" + tooBig},
+              {"zero.mpc", "MPCK" "AA" + QByteArray(1, '\0') + header(0) + body},
+              {"longsize.mpc", "MPCK" "AA" + QByteArray(9, '\x80') + char(12) + header(0) + body},
+              {"longsilence.mpc", "MPCK" "SH" + QByteArray(1, char(23)) + QByteArray(4, '\0')
+                                      + QByteArray::fromHex("08" "a0a630") + QByteArray(9, '\x80') + QByteArray(1, '\0')
+                                      + QByteArray::fromHex("0003") + body},
+              {"longsamples.mpc", "MPCK" "SH" + QByteArray(1, char(20)) + QByteArray(4, '\0') + QByteArray(1, '\x08')
+                                      + QByteArray(9, '\x80') + QByteArray::fromHex("000003") + body},
+              {"cutsamples.mpc", "MPCK" "SH" + QByteArray(1, char(14)) + QByteArray(4, '\0') + QByteArray::fromHex("08" "a0a6")},
+              {"cutrate.mpc", "MPCK" "SH" + QByteArray(1, char(14)) + QByteArray(4, '\0') + QByteArray::fromHex("08" "a0a630" "00")},
+              {"id3past.mpc", QByteArray("ID3\x04\0\0\0\0\x7f\x7f", 10) + song},
+              {"magic.mpc", "MPCJ" + header(0) + body}, {"cutsize.mpc", "MPCK" + tags + "AA\x80"},
+              {"short.mpc", QByteArray("MPCK")}}) {
+            const QString path = write(QString::fromLatin1(name), bytes);
+            QVERIFY2(!medialength::musepackSv8Length(path), name);
+            QVERIFY2(!localstreams::routeFor(path).readWhole, name);
+        }
+        // Under another name it is not looked at.
+        const QString renamed = write(QStringLiteral("song.raw"), song);
+        QVERIFY(!localstreams::isMusepackFileName(renamed));
+        QVERIFY(!localstreams::routeFor(renamed).readWhole);
+    }
+
     // FLAC in Ogg (.oga; MpvPlayer.cpp, kOggFlacOffset): FFmpeg's list of
     // places in such a file pairs the start of each page it has read with
     // the times of the page's later packets too, so a skip into what it has
@@ -3535,14 +3825,16 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
             restarted.clear();
             player.seekTo(3500, /*exact=*/true);
+            // LP's seeks decode from its start (kDecodeFromStartMs).
             QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where("as it loads", 3500)),
-                                      kTimeoutMs);
+                                      kDecodeFromStartMs);
             QTRY_VERIFY2_WITH_TIMEOUT(at(3500), qPrintable(where("as it loads", 3500)), kTimeoutMs);
             QVERIFY(player.canSeek());
             const auto seekTo = [&](double target) {
                 restarted.clear();
                 player.seekTo(target, /*exact=*/true);
-                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs);
+                return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); },
+                                       kDecodeFromStartMs);
             };
             for (const double target : {600.0, 10.0, 3500.0}) {
                 QVERIFY2(seekTo(target), qPrintable(where("paused", target)));
@@ -3619,13 +3911,86 @@ private slots:
                 .arg(readAtSeek)
                 .arg(readTo());
         };
-        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()), kTimeoutMs);
+        // About 4 s of reading, then the decode from the start (kDecodeFromStartMs).
+        QTRY_VERIFY2_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), qPrintable(where()),
+                                  kDecodeFromStartMs);
         // Landed (a moment for mpv's report of the sound's time): a seek that
         // went short has landed too, elsewhere, and fails here at once.
         const auto landed = [&] { return sound().isValid() && std::abs(sound().toDouble() - kTarget) < 0.15; };
         QVERIFY2(QTest::qWaitFor(landed, 2000), qPrintable(where()));
         qInfo("landed at %.3f s, %lld ms after the seek; mpv had read to %.1f s then", sound().toDouble(),
               clock.elapsed() - startedMs, readAtSeek);
+    }
+
+    // A key held down near the end of an hour of Olympus LP dictation,
+    // whose every seek decodes the sound again from the file's start
+    // (medialength::soundFromStart()): the window is never kept waiting on
+    // mpv, and once the key is let go the seeks settle on the last place
+    // asked for, one decode from the start at a time (MpvPlayer::seekTo()).
+    // Each repeat (every 33 ms, MainWindow::seekBy()) started a new decode
+    // from the start, replacing the one running, and each call waited for
+    // mpv, which answers nothing as it decodes: the window stood still for
+    // up to 8 s, and seeks went on landing seconds after the key was let go
+    // (the second look at #586); here each repeat waited up to 170 ms. Each
+    // repeat now asks nothing of mpv while a decode runs, and the window
+    // waits no more than 250 ms at a time, as in tst_big_folder. (Past all
+    // mpv holds, aDictationLongerThanWhatIsHeldSeeksAnywhere.)
+    void aKeyHeldInLongDictationKeepsTheWindowAnswering()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("hour.dss"));
+        QVERIFY(writeLongDss(path, dssend::kCodecLp, 44, 2727));   // 3600 s, all held
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        const auto sound = [&] { return player.getMpvProperty(QStringLiteral("audio-pts")); };
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0, kTimeoutMs);
+        constexpr double kFrom = 3500;
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > kFrom, kTimeoutMs);
+        QVERIFY(player.canSeek());
+        restarted.clear();
+        player.seekTo(kFrom, /*exact=*/true);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && !player.isSeeking(), kDecodeFromStartMs);
+
+        constexpr qint64 kStallMs = 250;
+        qint64 longestGap = 0;
+        QElapsedTimer beat;
+        beat.start();
+        QTimer heart;
+        heart.setInterval(10);
+        connect(&heart, &QTimer::timeout, &player, [&] { longestGap = std::max(longestGap, beat.restart()); });
+        heart.start();
+        qint64 longestCall = 0;
+        int repeats = 0;
+        QElapsedTimer held;
+        held.start();
+        while (held.elapsed() < 2000) {
+            QElapsedTimer call;
+            call.start();
+            player.seekRelative(-5, /*exact=*/false);   // a repeat of a held Left
+            longestCall = std::max(longestCall, call.elapsed());
+            ++repeats;
+            QTest::qWait(33);
+        }
+        const double target = player.position();   // the last place asked for
+        QVERIFY2(std::abs(target - (kFrom - 5.0 * repeats)) < 0.5,
+                 qPrintable(QStringLiteral("%1 repeats from %2 s shown at %3 s").arg(repeats).arg(kFrom).arg(target)));
+        QElapsedTimer settle;
+        settle.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kDecodeFromStartMs);
+        const qint64 settledMs = settle.elapsed();
+        heart.stop();
+        qInfo("%d repeats: the longest call took %lld ms, the longest wait between beats %lld ms; settled %lld ms "
+              "after the key",
+              repeats, longestCall, longestGap, settledMs);
+        QVERIFY2(longestCall <= 100, qPrintable(QStringLiteral("a repeat took %1 ms").arg(longestCall)));
+        QVERIFY2(longestGap <= kStallMs, qPrintable(QStringLiteral("the window waited %1 ms").arg(longestGap)));
+        QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && std::abs(sound().toDouble() - target) < 0.15,
+                                  qPrintable(QStringLiteral("sound at '%1', not %2 s").arg(sound().toString()).arg(target)),
+                                  2000);
     }
 
     // A dictation's length, shown as it opens, is all of it: the frames its
@@ -3734,13 +4099,28 @@ private slots:
     // and playing; the place shown never drops to 0:00 on the way (the file
     // is opened again from its start, out of sight), the list's file is not
     // said to end or load again, and pause and volume stay as they were.
+    void aDictationLongerThanWhatIsHeldSeeksAnywhere_data()
+    {
+        QTest::addColumn<int>("codec");
+        QTest::addColumn<int>("frames");
+        QTest::addColumn<int>("times");
+        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
+        QTest::newRow("SP") << int(dssend::kCodecSp) << 506 << 100;
+        // LP, each seek decoded again from the start (medialength::
+        // soundFromStart()): from a file opened again, as mpv reads on
+        // through it. 20 minutes.
+        QTest::newRow("LP") << int(dssend::kCodecLp) << 44 << 909;
+    }
+
     void aDictationLongerThanWhatIsHeldSeeksAnywhere()
     {
+        QFETCH(int, codec);
+        QFETCH(int, frames);
+        QFETCH(int, times);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("long.dss"));
-        // 506 SP frames (12.1 s) end at a block's end: 20 minutes and 12 s.
-        QVERIFY(writeLongDss(path, dssend::kCodecSp, 506, 100));
+        QVERIFY(writeLongDss(path, codec, frames, times));
         // About 170 s ahead and 40 s behind (mpv keeps about 24 KB a second
         // of SP).
         localstreams::setDictationHoldForTests("4MiB", "1MiB");
@@ -3771,7 +4151,7 @@ private slots:
         };
         player.pause();
         player.load(path);
-        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1200, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(restarted.count() > 0 && player.duration() > 1195, kTimeoutMs);
         QTRY_COMPARE_WITH_TIMEOUT(player.volume(), 37.0, kTimeoutMs);
         QVERIFY(player.isPaused());
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
@@ -3789,7 +4169,7 @@ private slots:
             volumeSaid.clear();
             lengths.clear();
             player.seekTo(target, /*exact=*/true);
-            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kTimeoutMs))
+            if (!QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); }, kDecodeFromStartMs))
                 return false;
             // The place shown on the way: the target, never 0:00 or where
             // mpv stood as it read up to it.
@@ -9400,6 +9780,79 @@ private slots:
         // A real 30-hour recording, and a tiny test clip.
         QVERIFY(!medialength::implausibleVideoLength(30 * 3600, 20LL * 1000 * 1000 * 1000));
         QVERIFY(!medialength::implausibleVideoLength(30, 30000));
+    }
+
+    // Game and phone sound stored as changes from one sample to the next
+    // (MediaLength.cpp, soundFromStart()): a seek in it decodes again from
+    // the file's start, so that the sound after it is right. What it sounds
+    // like is checked by the format check (tests/formats/skip_sound.py),
+    // with a sample of each offered type.
+    void deltaCodedSoundSeeksFromItsStart()
+    {
+        using medialength::seekingFor;
+        for (const char *format : {"alp", "mca", "mmf", "dcstr", "wsaud", "derf"}) {
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 0).fromStart, format);
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 3600).fromStart, format);
+            QVERIFY2(seekingFor(QString::fromLatin1(format), 3600).canSeek, format);
+        }
+        // Olympus dictation in LP mode (G.723.1); not in SP mode, whose
+        // sound comes back right after a seek, nor before mpv says which.
+        QVERIFY(seekingFor(QStringLiteral("dss"), 3600, QStringLiteral("g723_1")).fromStart);
+        QVERIFY(!seekingFor(QStringLiteral("dss"), 3600, QStringLiteral("dss_sp")).fromStart);
+        QVERIFY(!seekingFor(QStringLiteral("dss"), 3600).fromStart);
+        // Others decode on from wherever the seek lands; and a file that
+        // can't seek has no seek to make from the start.
+        for (const char *format : {"mov,mp4,m4a,3gp,3g2,mj2", "wav", "adx", "brstm", "bcstm", "g729", "shn", "h264", ""})
+            QVERIFY2(!seekingFor(QString::fromLatin1(format), 30).fromStart, format);
+
+        // Westwood's .aud: read straight through and held whole, so that
+        // mpv's seek to its start, as the sound is turned on, can't lose its
+        // first chunks (LocalStreams.h, isWestwoodAud()). Its header as
+        // FFmpeg's reader tells it: the rate, the sizes, flags, kind 99 (IMA
+        // ADPCM), then the first chunk's sizes and its mark.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            const QString path = dir.filePath(name);
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString();
+            return path;
+        };
+        QByteArray aud = QByteArray::fromHex("2256" "00080000" "00200000" "00" "63");   // 22050 Hz, mono, IMA ADPCM
+        aud += QByteArray::fromHex("0004" "0008" "afde0000") + QByteArray(1024, '\x11');
+        const QString music = write(QStringLiteral("score.AUD"), aud);
+        QVERIFY(!music.isEmpty());
+        QVERIFY(localstreams::isWestwoodAudFileName(music));
+        QVERIFY(localstreams::isWestwoodAud(music));
+        const localstreams::Route route = localstreams::routeFor(music);
+        QCOMPARE(route.url, realaudio1::linearStreamUrl(music));
+        QVERIFY(route.readWhole);
+        QVERIFY(route.holdAll);
+        // Westwood's SND1 (kind 1) is read the same way; a rate past 48 kHz,
+        // another kind or no chunk mark is not Westwood's, and plays as it is.
+        QByteArray snd1 = aud;
+        snd1[11] = 1;
+        QVERIFY(localstreams::isWestwoodAud(write(QStringLiteral("voice.aud"), snd1)));
+        QByteArray fast = aud;
+        fast[0] = char(0x80);
+        fast[1] = char(0xbb);   // 48000 Hz still is
+        QVERIFY(localstreams::isWestwoodAud(write(QStringLiteral("fast.aud"), fast)));
+        fast[1] = char(0xbc);   // 48256 Hz is not
+        QByteArray kind = aud;
+        kind[11] = 2;
+        QByteArray mark = aud;
+        mark[16] = 0;
+        for (const auto &[name, bytes] : {std::pair{"faster.aud", fast}, {"kind.aud", kind}, {"mark.aud", mark},
+                                          {"short.aud", aud.left(19)}}) {
+            const QString path = write(QString::fromLatin1(name), bytes);
+            QVERIFY2(!localstreams::isWestwoodAud(path), name);
+            QVERIFY2(localstreams::routeFor(path).url.isEmpty(), name);
+        }
+        // Under another name it is not looked at.
+        const QString renamed = write(QStringLiteral("score.raw"), aud);
+        QVERIFY(!localstreams::isWestwoodAudFileName(renamed));
+        QVERIFY(localstreams::routeFor(renamed).url.isEmpty());
     }
 
     // Formats FFmpeg can't seek in: any seek ends playback there and then

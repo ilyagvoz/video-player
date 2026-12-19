@@ -88,7 +88,11 @@ jobs:
       - name: Start the job's clock
         run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
+      # Checking out takes 1-6 s (238 runs of these workflows, December 2026).
+      # On 19 December 2026 one fetch hung, silent, until the job's 5-minute
+      # cap; this limit fails such a hang after 1 minute instead.
       - uses: actions/checkout@v5
+        timeout-minutes: 1
 
       # The cache key names what the build is made of: the FFmpeg version
       # and source (build-macos.sh's pin and codec libraries), the parts the

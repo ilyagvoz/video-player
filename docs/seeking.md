@@ -877,6 +877,19 @@ those, took up to 250 MB more, and moved the same fault to skips just past what
 was held (tst_player dahuaExportSkipsLand,
 dahuaExportBeyondWhatIsReadWholeStaysAsItIs).
 
+Musepack SV8 (.mpc, .mpp, .mp+) is timed by FFmpeg in packets of 1.67 s
+(at 44.1 kHz), and its reader takes the second place in the file's seek
+table, which is the third packet, for the second (FFmpeg 8.0, 9.1 and
+master). A seek to anywhere from 0.84 s to 5.85 s, as Left back near the
+start makes, landed 1.67 s late, the clock showing the place asked for and
+running 1.67 s behind the sound to the end, in songs of any length; in a
+3 s song any skip ended it. And its stated length is whole packets, up to
+1.67 s short. The file is read whole into mpv's cache as it is, and held
+(`localstreams::isMusepackFileName`): every skip lands among what mpv
+holds, where asked. Its length is the header's samples
+(`medialength::musepackSv8Length`; tst_player
+musepackSkipLandsWhereTheClockSays, `steps_12s.mpc`).
+
 ## Amiga sound
 
 FFmpeg's IFF reader hands an Amiga sample (.8svx, .svx, .iff, .16sv) over
@@ -891,6 +904,72 @@ unpacked as the format's specification says, high nibble first (FFmpeg
 takes the low one first, which adds noise: 29 dB against 34 dB on a clean
 tone). The format check fails an audio clip whose decoder hands over more
 than 0.6 s at once (`play_clips.py`, PIECE_MAX).
+
+## Sound stored as changes from one sample to the next
+
+Some game and phone sound stores each sample as a change from the one
+before, carried from packet to packet, with nothing in the file to start
+afresh from: High Voltage's ALP (.tun, .pcm), Capcom's MCA, Yamaha's SMAF
+(.mmf), Dreamcast streams (.str), Westwood's .aud, Olympus dictation
+in LP mode (.dss, G.723.1) and Xilam's DERF (.adp). FFmpeg's decoder starts those running
+values from zero after a seek, so the sound after a skip was wrong to the
+end of the file, though the skip landed where it should: 21 to 24 dB too quiet
+(.tun), shifted off centre by 0.02 to 0.32 of full scale (.str, .mca,
+.mmf, the last also 5 to 9 dB too loud), 3 dB too loud and then, a few
+seconds on, a loud full-scale noise (.dss). So a seek in these formats decodes the
+sound again from the file's start (`medialength::soundFromStart()`,
+`Seeking::fromStart`): every seek in them is exact, and mpv's reader goes
+back to 0 s exactly (mpv's `hr-seek-demuxer-offset` as long as the
+target), the one place ALP's reader can go back to; the decoder decodes
+from there up to the target. mpv keeps that offset as a float, so the
+target is made one and sent in full: an offset 0.02 ms short of the target
+had ALP's reader asked for 0.000023 s, which it refused, and the sound
+after a skip near the end of an hour's .tun was a full-scale offset
+(`MpvPlayer::sendSeek()`).
+
+Westwood's .aud was wrong even with no skip: its FFmpeg reader can't seek,
+and its search for a place fails having read on, so mpv's seek to the
+start as it turns the sound on (mpv newer than 0.37) lost its first two
+chunks, and the sound played 25 dB too quiet, still 4 dB at 20 s. It is
+read straight through and held, as the films above
+(`localstreams::isWestwoodAud`), and plays from its first sample.
+
+What a skip costs, near the end of a long file (the app, mpv 0.41 with
+FFmpeg 8.0.1, 4 cores, 18 December 2026; a skip near the start costs
+nothing more):
+
+| File | A skip to 10 s before its end |
+|---|---|
+| .mmf, 1 hour | 0.35 s |
+| .aud, 1 hour | 0.38 s |
+| .tun, 1 hour | 0.55 s |
+| .dss (LP), 1 hour | 1.3 s |
+| .str, 10 minutes | 0.31 s (about 2 s an hour) |
+| .mca, 10 minutes | 0.71 s (about 4 s an hour) |
+
+Each file of the other offered types came back right after a seek, or
+right within half a second as speech decoders settle (Speex, AMR, GSM).
+Not G.729 (.g729, .act): its sound after a seek is as loud, within 0.4 dB
+from 2 s on, its wave a little off, as in any player, and it decodes
+slowly enough that a skip near the end of an hour's call would take many
+seconds. The format check skips in every clip of steady sound and holds
+the sound after the skip to the file's own at that place, played straight
+through (`tests/formats/skip_sound.py`); without the decoding from the
+start, it fails the eight offered types above.
+
+A key held down, or quick presses, in such a file: while mpv decodes for
+one skip, the next waits for it to land, the newest only, and the window
+asks nothing of mpv meanwhile (`MpvPlayer::seekTo()`, `endSeek()`). mpv
+answers nothing else as it decodes a file it holds from its start, and
+each repeat used to start a new decode from the start: in an hour of LP
+dictation or .aud the window stood still for up to 8 s on Linux and 9 s
+under Wine, and skips landed seconds after the key was let go. Now the
+window answers within 15 ms, and the last skip lands 0.5 to 1.6 s after
+the key (2 s of Left from 58 minutes, Ubuntu 26.04, 4 cores; tst_player
+aKeyHeldInLongDictationKeepsTheWindowAnswering). In LP dictation longer
+than mpv holds (about an hour and a half, `kDictationHoldBytes`), a seek
+goes once mpv holds all it may from the file's start, and mpv reads on as
+it decodes; a skip there costs a decode from the start, about 2 s an hour.
 
 ## What stays slow
 
