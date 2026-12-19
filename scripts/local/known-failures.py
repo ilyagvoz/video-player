@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Whether a ctest run on the owner's PC failed only where plain main fails too.
+"""Whether a ctest run on the owner's PC or Mac failed only where the code fails there without any change too.
 
 scripts/local/build-windows.ps1 runs this with its own Python when its ctest
 step fails, so that the failures listed in tests/known-failures-windows.txt
 (they fail on the owner's PC without any change: see that file) don't stop
 the build before the installer, as scripts/local/test.ps1 doesn't count them
-either. Every other failure still counts.
+either. scripts/local/build-macos.sh does the same with
+tests/known-failures-macos.txt, so that they don't fail the Mac's verdict.
+Every other failure still counts.
 
 A test that ctest says failed is "known" only when all of these hold:
   - ctest says "Failed" (not a timeout, a crash or an exception);

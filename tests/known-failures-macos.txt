@@ -1,0 +1,11 @@
+# Test functions that fail on the owner's Mac with the code unchanged, so
+# that scripts/local/build-macos.sh doesn't count them: its ctest step names
+# each as a "note:" line and still passes. "<program> <function>", one a
+# line, as in known-failures-windows.txt. Only add one after seeing it fail
+# the same way on the owner's Mac on a commit without the change at hand;
+# take it out once it is fixed. Only a QtTest function that failed in a test
+# that ran to its end can be let through: a crash, a timeout, a test that
+# ended early or a failed Python test always counts.
+#
+# None yet: the Mac's last full check (of 12 December's code, on
+# 13 December 2026) passed every test.

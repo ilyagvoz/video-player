@@ -102,7 +102,9 @@ What to name for the area:
   changes; Linux CI's "Format playback" runs it on other changes.
 - A new failure is yours until shown otherwise. Only if it looks unrelated,
   build plain `main` in another worktree and run that one function there; on
-  Windows, if it fails there too, add it to `tests/known-failures-windows.txt`.
+  Windows, if it fails there too, add it to `tests/known-failures-windows.txt`;
+  on the owner's Mac, to `tests/known-failures-macos.txt` (only
+  `build-macos.sh` reads that one).
 - On the owner's own computer, warn before a run that opens windows (anything
   but plain lite): mouse and keyboard must be left alone. On a Mac `test.sh`
   runs the tests that open windows last, in one block, with a red note on

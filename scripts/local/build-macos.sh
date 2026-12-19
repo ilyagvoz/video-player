@@ -20,7 +20,9 @@
 #      libplacebo pinned to a commit), for arm64, into deps/macos.
 #      Only the first run builds it (5-10 minutes); later runs reuse it
 #      until a version in that script changes.
-#   5. Configure (with the window tests), build, run the tests (ctest).
+#   5. Configure (with the window tests), build, run the tests (ctest). A
+#      failure listed in tests/known-failures-macos.txt (the code has it on
+#      the owner's Mac without any change) is named but not counted.
 #   6. cmake --install into stage/, then packaging/macos/make-dmg.sh:
 #      dist/VideoPlayer-<version>-macos.dmg (bundle checked for macOS 13, and
 #      that every library it loads is inside it or part of macOS: nothing
@@ -601,12 +603,34 @@ build() { with_brew; "$VENV/bin/cmake" --build "$BUILD"; }
 # tst_window depends on keyboard focus, so it runs on Linux only (as in CI);
 # the window-size test has its own step.
 # ctest's own log (LastTest.log) and what it printed are kept for the
-# summary's "not tested:" and "note:" lines (test_notes); an old log is
-# deleted first, so it can never stand in for this run's.
+# summary's "not tested:" and "note:" lines (test_notes); old ones are
+# deleted first, so they can never stand in for this run's. A run that
+# failed only where the code fails on the owner's Mac without any change
+# too passes (only_known_failures), and each of those failures is a note.
 run_tests() {
     with_brew
-    rm -f "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt"
-    "$VENV/bin/ctest" --test-dir "$BUILD" --output-on-failure -E '^tst_window' 2>&1 | tee "$STATE/ctest-output.txt"
+    rm -f "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt" "$STATE/known-failures.txt"
+    local rc=0
+    "$VENV/bin/ctest" --test-dir "$BUILD" --output-on-failure -E '^tst_window' 2>&1 | tee "$STATE/ctest-output.txt" || rc=$?
+    [[ $rc == 0 ]] || only_known_failures || return "$rc"
+}
+# only_known_failures: whether the ctest run that just failed failed only
+# where the code fails on the owner's Mac without any change too
+# (tests/known-failures-macos.txt, as the PC's build script does with its
+# own list). scripts/local/known-failures.py, beside this script, decides
+# from ctest's own log and what it printed, and writes one "known:" or
+# "new:" line a failure into $STATE/known-failures.txt. A crash, a timeout, a
+# test that ended early, and any failure not on the list count; so does a
+# missing list or Python.
+only_known_failures() {
+    local list rc=0
+    list="$(from_src tests/known-failures-macos.txt)"
+    [[ -f $list && -x "$VENV/bin/python" ]] || return 1
+    "$VENV/bin/python" -I "$ROOT/scripts/local/known-failures.py" --out "$STATE/known-failures.txt" "$list" \
+        "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt" || rc=$?
+    [[ -f "$STATE/known-failures.txt" ]] && cat "$STATE/known-failures.txt"
+    [[ $rc == 0 ]] || return 1
+    echo "Only failures that the code has on this Mac without any change too (tests/known-failures-macos.txt): not counted."
 }
 
 # --- 6. .dmg -------------------------------------------------------------------------
@@ -1215,11 +1239,15 @@ step "Tests (ctest)" run_tests check
 # Whatever it gave: each test that didn't run, and why, as "not tested:".
 # tst_window and the window-size test's runs at Linux's display scalings
 # never run here (run_tests' -E '^tst_window' leaves them out, and ctest
-# doesn't list what -E left out), so they are named too.
+# doesn't list what -E left out), so they are named too. And each known
+# failure that was not counted, as a "note:".
 if [[ ${RESULTS[${#RESULTS[@]} - 1]} != "NOT RUN" ]]; then
     NOTES[${#STEPS[@]} - 1]="$(printf '%s\n' "not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)" \
         "not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the test at this Mac's own scaling)"
-        test_notes "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt")"
+        test_notes "$BUILD/Testing/Temporary/LastTest.log" "$STATE/ctest-output.txt"
+        if [[ ${RESULTS[${#RESULTS[@]} - 1]} == PASS* && -f "$STATE/known-failures.txt" ]]; then
+            sed -n 's/^known: \([^ ]*\) \(.*\)$/note: \1: \2 failed, a known failure on this Mac (not counted)/p' "$STATE/known-failures.txt"
+        fi)"
 fi
 
 if [[ -x "$SRC/packaging/macos/make-dmg.sh" && -f "$SRC/cmake/Packaging.cmake" ]]; then
