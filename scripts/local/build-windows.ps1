@@ -16,7 +16,9 @@
     4. Qt 6.10.1 for MSVC 2022 x64 into deps\Qt, like install-qt-action.
     5. libmpv: the package pinned by name and SHA-256 in
        scripts\ci\get-libmpv-windows.ps1, into deps\mpv.
-    6. Configure (with the window tests), build, run the tests (ctest).
+    6. Configure (with the window tests), build, run the tests (ctest). A
+       failure listed in tests\known-failures-windows.txt (plain main has
+       it on the owner's PC too) is named but not counted.
     7. cmake --install into stage\, check the files the installer needs.
     8. Inno Setup: dist\VideoPlayer-<version>-windows-x64-setup.exe.
     9. packaging\windows\smoke-test.ps1: installs it for the current user,
@@ -1057,23 +1059,63 @@ function Get-TestNotes([string[]]$Files) {
     return @(Limit-CauseLine "note: the tests that didn't run could not be listed ($why): see ctest's lines in $LogFile" 300)
 }
 
+# Test-OnlyKnownFailures: whether the ctest run that just failed failed only
+# where plain main fails on the owner's PC too (tests\known-failures-windows.txt,
+# which scripts\local\test.ps1 doesn't count either). known-failures.py,
+# beside this script, decides from ctest's own log and what it printed, and
+# writes one "known:" or "new:" line a failure into $KnownFailures. A crash,
+# a timeout, a test that ended early and any failure not on the list count.
+$KnownFailures = Join-Path $Build 'known-failures.txt'
+function Test-OnlyKnownFailures {
+    # In this function only: a program's error output is text (see Native).
+    $ErrorActionPreference = 'Continue'
+    if (-not (Test-Path -LiteralPath $VenvPy)) { return $false }
+    $list = From-Src 'tests\known-failures-windows.txt'
+    if (-not (Test-Path -LiteralPath $list)) { return $false }
+    & $VenvPy -I (Join-Path $PSScriptRoot 'known-failures.py') --out $KnownFailures $list $LastTestLog $CtestOutput 2>&1 |
+        ForEach-Object { Write-Host "$_" }
+    $only = ($LASTEXITCODE -eq 0)
+    if (Test-Path -LiteralPath $KnownFailures) {
+        Get-Content -LiteralPath $KnownFailures -Encoding UTF8 | Where-Object { $_ } | ForEach-Object { Write-Host $_ }
+    }
+    if ($only) { Write-Host 'Only failures that plain main has on this PC too (tests\known-failures-windows.txt): not counted.' }
+    return $only
+}
+
 # tst_window depends on keyboard focus, so it runs on Linux only (as in CI);
 # the window-size test has its own step below. ctest's own log and what it
 # printed are kept for the "not tested:" lines (Get-TestNotes); old ones are
-# deleted first, so they can never stand in for this run's.
+# deleted first, so they can never stand in for this run's. A run that
+# failed only where plain main fails here too passes (Test-OnlyKnownFailures),
+# so that the installer is still made.
 Step 'Tests (ctest)' {
-    Remove-Item -LiteralPath $LastTestLog, $CtestOutput -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $LastTestLog, $CtestOutput, $KnownFailures -Force -ErrorAction SilentlyContinue
+    $failed = $null
     try {
-        Native 'ctest' { & ctest --test-dir $Build --output-on-failure -E '^tst_window' }
+        try {
+            Native 'ctest' { & ctest --test-dir $Build --output-on-failure -E '^tst_window' }
+        } catch {
+            $failed = $_
+        }
     } finally {
         Save-StepOutput $CtestOutput
+    }
+    if ($null -ne $failed) {
+        # Only ctest's own failure (Exec's message), never ctest missing.
+        if ($failed.Exception.Message -notlike 'ctest failed (exit code *' -or -not (Test-OnlyKnownFailures)) { throw $failed }
     }
 }
 # Whatever it gave: each test that didn't run, and why, as "not tested:".
 # tst_window never runs here (the step leaves it out), so it is named too.
+# And each known failure that was not counted, as a "note:".
 if ($Results['Tests (ctest)'] -ne 'NOT RUN') {
+    $known = @()
+    if ($Results['Tests (ctest)'] -like 'PASS*' -and (Test-Path -LiteralPath $KnownFailures)) {
+        $known = @(Get-Content -LiteralPath $KnownFailures -Encoding UTF8 | Where-Object { $_ -like 'known: *' } |
+            ForEach-Object { $kf = $_.Substring(7) -split ' ', 2; "note: $($kf[0]): $($kf[1]) failed, a known failure on this PC (not counted)" })
+    }
     $Notes['Tests (ctest)'] = @("not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)") +
-        @(Get-TestNotes -Files $LastTestLog, $CtestOutput)
+        @(Get-TestNotes -Files $LastTestLog, $CtestOutput) + $known
 }
 
 # --- 7-9. install folder, installer, smoke test ----------------------------------

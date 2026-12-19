@@ -77,13 +77,15 @@ function Start-OneTest([string]$name, [string]$function, [string]$tag) {
     return [pscustomobject]@{ Name = $name; Function = $function; Process = $p; Log = $log; Began = Get-Date }
 }
 
-# The functions that failed ('(ended early)' if it left no result).
+# The functions that failed, and '(ended early)' if it ended before its totals.
 function Get-Failures($run) {
     $lines = @()
     if (Test-Path $run.Log) { $lines = @(Get-Content $run.Log) }
     $failed = @($lines | ForEach-Object { if ($_ -match '^(FAIL!|XPASS)\s*: \w+::(\w+)\(') { $Matches[2] } } | Select-Object -Unique)
     $ended = @($lines | Where-Object { $_ -match '^Totals:' }).Count -gt 0
-    if ($failed.Count -eq 0 -and ($run.Process.ExitCode -ne 0 -or -not $ended)) { $failed = @('(ended early)') }
+    # A run that ended before its totals (killed, or a crash after a known
+    # failure) counts too, whatever failed before.
+    if (-not $ended -or ($failed.Count -eq 0 -and $run.Process.ExitCode -ne 0)) { $failed += @('(ended early)') }
     return , $failed
 }
 
@@ -116,7 +118,9 @@ function Invoke-Tests($list, [int]$atOnce) {
         $still = @()
         foreach ($r in $running) {
             if ($r.Process.HasExited) { Complete-OneTest $r; continue }
-            if (((Get-Date) - $r.Began).TotalSeconds -gt 300) { $r.Process.Kill(); $r.Process.WaitForExit() }
+            # tst_player whole took 539 s on the owner's PC (tests\CMakeLists.txt: 900 s there too).
+            $limit = if ($r.Name -eq 'tst_player' -and -not $r.Function) { 900 } else { 300 }
+            if (((Get-Date) - $r.Began).TotalSeconds -gt $limit) { $r.Process.Kill(); $r.Process.WaitForExit() }
             $still += $r
         }
         $running = $still

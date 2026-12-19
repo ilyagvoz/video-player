@@ -12625,6 +12625,13 @@ private slots:
         QCOMPARE(opens().size(), 1);
         const qint64 took = firstEnded - opens().first();
         QVERIFY2(took > 100, qPrintable(QStringLiteral("the first count took %1 ms").arg(took)));
+        qInfo("the first count took %lld ms", qlonglong(took));
+        // The next count starts 4 times that long after it ended, and reads
+        // 7/5 as many pictures: some 5.4 times that long in all. Windows
+        // sleeps whole ticks of its timer (up to 15.6 ms) for each picture's
+        // 1 ms pause, so there the counts take some 12 times as long, and
+        // the two needed 14.7 s on the owner's PC (19 December 2026).
+        const int countedWithin = int(std::max<qint64>(kTimeoutMs, 8 * took));
         // Grown, and a skip past the count, the moment it is in.
         {
             QFile grows(path);
@@ -12634,7 +12641,7 @@ private slots:
         player.seekTo(*firstSeconds + 1, true);
         QVERIFY(player.isLengthEstimated());
         QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - *wholeSeconds) < 0.001 && !player.isLengthEstimated(),
-                                  qPrintable(QString::number(player.duration(), 'f', 4)), kTimeoutMs);
+                                  qPrintable(QString::number(player.duration(), 'f', 4)), countedWithin);
         QCOMPARE(opens().size(), 2);
         const qint64 waited = opens().at(1) - firstEnded;
         QVERIFY2(waited >= 2 * took,
