@@ -1011,14 +1011,15 @@ if(VP_UI_TESTS)
     # two and a half times as long. The rows of a monitor unplugged as that
     # frame comes run beside them on a display of two monitors
     # (tst_window_size_openbox_monitors, below). The last has a window
-    # maximised as the next video's size comes too (about 1 s).
+    # maximised as the next video's size comes too (about 1 s), and before
+    # its first picture (about 3 s).
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
             "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame"
             "fitUsesTheFrameItGetsBackWhenItComes"
             "aFrameThatStaysCountsOnceTheWindowIsPlaced whatThePersonDoesBeforeTheLateFrameWins"
             "whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight undoFitByKeyAndFromMaximised"
-            "automaticFitWaitsForTheFrameItGetsBack changeAsTheVideosSizeComesStays")
+            "automaticFitWaitsForTheFrameItGetsBack changeAsTheVideosSizeComesStays changeBeforeTheFirstPictureStays")
         list(LENGTH vp_openbox_shares vp_openbox_count)
         set(i 0)
         foreach(functions IN LISTS vp_openbox_shares)
