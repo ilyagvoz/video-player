@@ -888,7 +888,8 @@ folder reading, "Open with" on Windows and Mac) and each with a sample here
 112 s before, in Ubuntu 26.04 Docker with 10 lanes on 4 cores). With the
 app's sound off (`aid=no`) all 17 new samples fail. Each also played to
 its end, with its start and every channel's level as FFmpeg decodes the
-whole file, through the Windows build's pinned libmpv under Wine.
+whole file, through the Windows build's pinned libmpv on its own (a small
+libmpv program under Wine, not the app).
 
 | Audio-only | |
 |---|---|
@@ -942,7 +943,7 @@ empty, they left 32 s of room in 10 lanes, so the check now plays them in
 passing: `.github/workflows/formats.yml`). With the app's sound off (`aid=no`) all
 14 new sound samples fail, and with its picture off (`vid=no`) the Video
 CD's. Each new sample also played to its end in Ubuntu 24.04 and 26.04,
-in the Windows build's pinned libmpv under Wine, and decoded to its end
+in the installed Windows app (with its pinned libmpv) under Wine, and decoded to its end
 with the Mac's engine pins (FFmpeg 8.0, libopenmpt 0.8.10) built on
 Linux; all 15 in one folder were listed and played to their end.
 
@@ -978,7 +979,7 @@ the compiler cache (packages installed and every clip made anew), 89 s.
 With the app's sound off
 (`aid=no`) every new sample with sound fails (all but Bink's and the raw
 H.266), and with its picture off (`vid=no`) every new video. Each new
-sample also played to its end in the Windows build's pinned libmpv under
+sample also played to its end in the installed Windows app (with its pinned libmpv) under
 Wine, and the 12 that FFmpeg reads decoded to their end with the Mac's
 FFmpeg pin (8.0, its n8.0 tag, built on Linux); the Mac's libopenmpt
 0.8.10 was read, not built: its loaders for the four new trackers are
@@ -1018,7 +1019,7 @@ tone once for all the files that hold it (the same bytes, sooner: in one
 run before that change, making every clip took 12.6 s longer). With the app's sound off
 (`aid=no`) every new sample with sound fails, and with its picture off
 (`vid=no`) every new video; each one cut to half its length fails. Each
-new sample also played to its end in the Windows build's pinned libmpv
+new sample also played to its end in the installed Windows app (with its pinned libmpv)
 under Wine. For the Mac, FFmpeg's n8.0 tag was read, not built: none of
 the readers and decoders these samples use differ from 8.0.1, which plays
 them here.
@@ -1058,7 +1059,7 @@ against 79.2 and 77.6 s for the 458 clips and 8 controls before them, and
 making every clip took 25.9 and 24.5 s against 26.2 and 22.4 s. With the app's sound off (`aid=no`) every new
 sample with sound fails, and with its picture off (`vid=no`) every new
 video; each one cut to half its length fails. Each new sample also played
-to its end in the Windows build's pinned libmpv under Wine. For the Mac,
+to its end in the installed Windows app (with its pinned libmpv) under Wine. For the Mac,
 FFmpeg's n8.0 tag was read, not built: none of the readers and decoders
 these samples use differ from 8.0.1, which plays them here; nor do the
 Mac's and Windows' libopenmpt 0.8.10 loaders for the four trackers differ
@@ -1115,7 +1116,7 @@ and was made in 29 s both times with it and 27 s and 31 s without, so the
 format check's room is unchanged within its noise. With the app's sound
 off (`aid=no`) every new sample fails, and with its picture off
 (`vid=no`) every new video; each one cut to half its length fails. Each
-new sample also played to its end in the Windows build's pinned libmpv
+new sample also played to its end in the installed Windows app (with its pinned libmpv)
 under Wine. For the Mac, FFmpeg's n8.0 tag was read, not built: none of
 the readers and decoders these samples use differ from 8.0.1, which plays
 them here. MIDI as .smf plays through the app's own synthesizer, as .mid
@@ -1144,7 +1145,7 @@ looked inside at any size, as .msf files are.
 Tried and left out: the PSP's homebrew films (.pmp: H.264 and MP3).
 FFmpeg's reader marks no frame as a key frame, and the Windows build's
 libmpv, decoding in hardware, drops every picture while it waits for one:
-under Wine the sample played its sound and showed nothing (Ubuntu's mpv,
+under Wine the installed app played the sample's sound and showed nothing (Ubuntu's mpv,
 decoding in software, showed all 25 frames). Sierra's SOL (.sol: game sound). mpv reads all of a
 short file while it probes, then can't seek back to its start, so it
 starts 0.19 s in, with its DPCM out of step and loud. YouKu's KUX (.kux):
@@ -1166,7 +1167,7 @@ format check's room is unchanged within its noise. With the app's sound
 off (`aid=no`) every new sound sample fails, and with its picture off
 (`vid=no`) the new video; each one cut to half its length fails. Random bytes under each of the ten names
 play nothing in mpv. Each new sample also played to its end in the
-Windows build's pinned libmpv under Wine, the .cine film with its picture
+installed Windows app (with its pinned libmpv) under Wine, the .cine film with its picture
 upright, as here. For the Mac, FFmpeg's n8.0 tag was read, not built: the
 readers and decoders the .cine and .mac samples use are the same in 8.0.1,
 which plays them here. The eight trackers play through libopenmpt: the
@@ -1222,7 +1223,7 @@ the same. With the app's
 sound off (`aid=no`) every new sample fails, and with its picture off
 (`vid=no`) every new video; each one cut to half its length fails. Random
 bytes under each of the eleven names play nothing in mpv. Each new sample
-also played to its end in the Windows build's pinned libmpv under Wine.
+also played to its end in the installed Windows app (with its pinned libmpv) under Wine.
 For the Mac, FFmpeg's n8.0 tag was read, not built: its RealMedia, Vivo,
 MP4 and AIFF readers are the same in 8.0.1, which plays them here. The
 three trackers play through libopenmpt, whose loaders for them are the
@@ -1342,7 +1343,7 @@ app's sound off (`aid=no`) all 12 fail, and with its picture off
 under each of the twelve names play nothing in mpv. 30 s copies of each
 played at their own speed in the app, with the Right and Left keys moving
 5 s forward and back and the file playing on to its end, in Ubuntu 26.04
-and in the Windows build's pinned libmpv under Wine.
+and in the installed Windows app (with its pinned libmpv) under Wine.
 
 | Video | |
 |---|---|
@@ -1418,7 +1419,8 @@ byte by byte as the .flc one is. In Ubuntu 26.04 (FFmpeg 8.0.1, mpv
 counted at 30 s each in the app; in the .flc one, paused at 3, 6, 20 and
 27 s, Right and Left landed at 8, 1, 25 and 22 s, to the frame, and played
 from 28 s it ran to its end and the folder's next film followed. The
-Windows build's pinned libmpv under Wine played the sample and both copies
+Windows build's pinned libmpv on its own (a small libmpv program under
+Wine, not the app) played the sample and both copies
 to their end, its exact seeks landing; the Mac pins' FFmpeg 8.0, with the
 app's patches and built on Linux, decoded every frame of each with no
 error. Random bytes under the name open in neither engine. The name taken
@@ -1455,8 +1457,8 @@ half its length fails; random bytes under each of the eleven names play
 nothing in mpv. 30 s copies of each played at their own speed in the
 app, with the Right and Left keys moving 5 s forward and back and the
 file playing on to its end; the raw .263's length, which FFmpeg doesn't
-state, is counted from its pictures (30.04 s). The Windows build's pinned
-libmpv under Wine played each sample with its sound and picture, and the
+state, is counted from its pictures (30.04 s). The installed Windows app (with its pinned
+libmpv) under Wine played each sample with its sound and picture, and the
 30 s copies there with Right and Left landing 5 s on and back.
 
 | Video | |
@@ -1519,8 +1521,8 @@ own speed in the app, the Right and Left keys moving 5 s forward and back
 to its end. In the .evob, as in the same file named .vob, a skip lands on
 the next keyframe, 0.2 to 0.28 s past the time asked (FFmpeg finds the
 keyframe after the target in a program stream; the app seeks again only
-when that is over 0.3 s late, `docs/seeking.md`). The Windows build's
-pinned libmpv under Wine played each sample with its sound and picture,
+when that is over 0.3 s late, `docs/seeking.md`). The installed Windows app (with its
+pinned libmpv) under Wine played each sample with its sound and picture,
 and the 30 s copies there with Right and Left landing as in Ubuntu.
 Raw TrueHD (.truehd, .true-hd, and .thd before them) has no length in it,
 where FFmpeg guessed 2 to 5 s for a 30 s file: the app counts its access
@@ -1621,8 +1623,7 @@ sound off (`aid=no`) all 9 with sound fail, and with its picture off
 (`vid=no`) all 4 videos; each cut to half its length fails; random bytes
 under each of the ten names play nothing in mpv. 30 s copies of each
 played at their own speed in the app, with the Right and Left keys moving
-5 s forward and back and the file playing on to its end. The Windows
-build's pinned libmpv under Wine played each sample with its sound and
+5 s forward and back and the file playing on to its end. The installed Windows app (with its pinned libmpv) under Wine played each sample with its sound and
 picture, and the 30 s copies there with Right and Left landing 5 s on and
 back.
 
@@ -1708,7 +1709,7 @@ app's sound off (`aid=no`) all 10 fail, and with its picture off
 (`vid=no`) all 5 videos; each cut to half its length fails; random bytes
 under each of the ten names play nothing in mpv. 30 s copies of each played at their own speed in the app, with the
 Right and Left keys moving 5 s forward and back and the file playing on to
-its end. The Windows build's pinned libmpv under Wine played each sample
+its end. The installed Windows app (with its pinned libmpv) under Wine played each sample
 with its sound and picture, and the 30 s copies there with Right and Left
 landing 5 s on and back.
 
@@ -1798,7 +1799,7 @@ speed in the app, the Right and Left keys moving 5 s forward and back
 (4.88 to 4.99 s, -5.0 to -5.11 s) and the file playing on to its end; the
 sound recorded from the app (PulseAudio) has the same level in the second
 after each key as in the second before it, within 0.35 dB, and no DC
-offset (at most 0.0001). The Windows build's pinned libmpv under Wine
+offset (at most 0.0001). The installed Windows app (with its pinned libmpv) under Wine
 played each sample with its sound and picture, and the 30 s copies there
 with Right and Left landing 5 s on and back (.tps as .ts does: the first
 look lands on the next key frame, 20 s, and the app's second seek brings
