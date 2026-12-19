@@ -22,6 +22,7 @@ class QTimer;
 
 #include "player/MediaLengthTypes.h"
 #include "player/PlaybackPolicy.h"
+#include "player/VrView.h"
 
 struct mpv_handle;
 struct mpv_event;
@@ -215,6 +216,32 @@ public:
     {
         return !m_videoCropOption.isEmpty() && m_videoCropOption != m_pictureTrimValue;
     }
+    /// The flat VR view (VrView.h, docs/vr.md): a VR video's one eye shown
+    /// as an ordinary camera would have filmed it, straight lines straight.
+    /// On by itself for a file whose container or name says it is VR (set
+    /// as it opens: LocalStreams.h), known once it has loaded; and by
+    /// setVrView() for the file playing now. Off again with the next file.
+    /// vrViewChanged() says each change.
+    bool isVrViewOn() const { return m_vrLayout.isVr(); }
+    /// How the flat view reads the frames; None while it is off.
+    vrview::Layout vrLayout() const { return m_vrLayout; }
+    /// Shows the file playing now as its flat VR view (`on`), or as stored.
+    /// The layout it opened with, if it had one; else as its name and its
+    /// frames' shape suggest (vrview::forFlatView()). Needs a picture
+    /// shown: false, and nothing changed, without one (or while the next
+    /// file starts). mpv shows the new picture at once, paused too, and says
+    /// its size (videoSizeChanged()); the Fit button's trim
+    /// (setPictureTrim()) comes off, being of the other picture.
+    bool setVrView(bool on);
+    /// Where the flat view looks (vrview::Look); straight ahead as it
+    /// comes on, and as the next file starts.
+    vrview::Look vrLook() const { return m_vrLook; }
+    /// Turns the flat view `right` and `up` degrees (vrview::turned(): no
+    /// further than the picture goes), to see what is beside, above or
+    /// below the view ahead. mpv shows it at once, paused too; the view's
+    /// size stays. False, and nothing changed, with the view off or turned
+    /// as far as it goes that way already.
+    bool turnVrView(double right, double up);
     /// videoSize() is the size of the file playing now. False from load(),
     /// and from the start of each next file, until that file's first picture
     /// is shown (or it turns out to have none), when videoSizeSettled()
@@ -432,6 +459,9 @@ signals:
     /// short (an unfinished download or copy). What was there played.
     void fileIncomplete(const QString &path);
     void videoSizeChanged(const QSize &size);
+    /// isVrViewOn() changed: set as the file opened (known as it has
+    /// loaded), asked for (setVrView()), or the next file started.
+    void vrViewChanged(bool on);
     /// isVideoSizeSettled() has become true: videoSize() is the new file's.
     void videoSizeSettled();
     void durationChanged(double seconds);
@@ -482,6 +512,9 @@ private:
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void checkUntaggedHdr(const QVariantMap &decoderParams);
+    /// The flat VR view the file opened with (its filters, as it loaded).
+    void readVrView();
+    void setVrLayout(const vrview::Layout &layout);
     void readVideoParams();
     void checkPictureTrim();
     /// What describeLoadError() needs to know of a local file, from the disk.
@@ -1137,6 +1170,11 @@ private:
     int m_videoSourceHeight = 0;
     QSize m_videoFrameSize;            // videoFrameSize()
     QRect m_videoCrop;                 // videoCrop()
+    vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
+    QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
+    vrview::Look m_vrLook;             // vrLook()
+    bool m_vrTurnAsked = false;        // turnVrView()'s write is on its way to mpv
+    quint64 m_vrAsks = 0;              // setVrView() calls, ever
     bool m_pictureTrimmed = false;     // setPictureTrim() is in force
     QString m_videoCropOption;         // mpv's video-crop, as last reported
     QString m_pictureTrimValue;        // the last video-crop setPictureTrim() set

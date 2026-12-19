@@ -19,6 +19,7 @@
 #include "player/TsJoins.h"
 #include "player/WavHeaderFix.h"
 #include "player/WindowsPaths.h"
+#include "player/ContainerCrop.h"
 #include "player/PlaybackPolicy.h"
 
 #include <mpv/client.h>
@@ -5448,6 +5449,12 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_tsStart = -1;
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
         m_endLookEnded = false;
+        // The flat VR view was the last file's: mpv put its filters back as
+        // that file ended. This one's, if it opens with one, is read as it
+        // loads (readVrView()).
+        m_vrEntry.clear();
+        m_vrLook = {};
+        setVrLayout({});
         break;
     }
 
@@ -5476,6 +5483,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         if (hasTsName(m_currentFile) && !m_currentFile.contains(QLatin1String("://")))
             m_keyframeLookFor = m_fileGeneration;
         emit fileLoaded(m_currentFile);
+        readVrView();
         // Its length, asked for without waiting (see checkLength()). mpv
         // reports only changes: a file as long as the one before, whose
         // report of no length in between came too late to be seen, would
@@ -5978,7 +5986,10 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
         // For this file only: mpv applies the file-local option at once,
         // puts the filter list back when the file ends, and refuses the
         // write when no file is playing, so the filter never outlives it.
-        filters.append(playback::mpvFilterEntry(withShape));
+        // Before the flat VR view, if any: the colours of the frames it
+        // is made from (VrView.h), whose shape the decoder's report gives.
+        const auto vr = std::find_if(filters.begin(), filters.end(), vrview::isFlatViewEntry);
+        filters.insert(vr, playback::mpvFilterEntry(withShape));
         setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
     };
     const auto keep = [answers, decide](QVariant Answers::*slot) {
@@ -5991,6 +6002,154 @@ void MpvPlayer::checkUntaggedHdr(const QVariantMap &decoderParams)
     readMpvProperty(QStringLiteral("vf"), this, keep(&Answers::filters));
     readMpvProperty(QStringLiteral("video-params"), this, keep(&Answers::videoParams));
     readMpvProperty(QStringLiteral("video-crop"), this, keep(&Answers::videoCrop));
+}
+
+void MpvPlayer::readVrView()
+{
+    // The filters it opened with (LocalStreams.cpp): the flat view's entry
+    // among them, if any. mpv answers after it has set them, as it does
+    // before the file loads.
+    const quint64 generation = m_fileGeneration, asks = m_vrAsks;
+    readMpvProperty(QStringLiteral("vf"), this, [this, generation, asks](const QVariant &value) {
+        // Another file since, or setVrView() asked meanwhile: its ask
+        // stands.
+        if (generation != m_fileGeneration || asks != m_vrAsks)
+            return;
+        const QVariantList filters = value.toList();
+        const auto entry = std::find_if(filters.begin(), filters.end(), vrview::isFlatViewEntry);
+        if (entry == filters.end())
+            return;
+        m_vrEntry = entry->toMap();
+        m_vrLook = vrview::lookOfFilters(filters);
+        setVrLayout(vrview::layoutOfFilters(filters));
+        emit logMessage(QStringLiteral("info"), QStringLiteral("[player] VR: the file opened in its flat view (%1)")
+                                                    .arg(vrview::describe(m_vrLayout)));
+    });
+}
+
+void MpvPlayer::setVrLayout(const vrview::Layout &layout)
+{
+    if (layout == m_vrLayout)
+        return;
+    const bool wasOn = m_vrLayout.isVr();
+    m_vrLayout = layout;
+    if (wasOn != layout.isVr())
+        emit vrViewChanged(layout.isVr());
+}
+
+bool MpvPlayer::setVrView(bool on)
+{
+    if (!m_fileWasLoaded || m_starting || !m_videoFrameSize.isValid() || !m_videoSize.isValid())
+        return false;
+    if (on == isVrViewOn())
+        return true;
+    if (on && m_vrEntry.isEmpty()) {
+        // Not VR as it opened: the frames shown now are what the view is
+        // made from.
+        const vrview::Layout layout = vrview::forFlatView(m_currentFile, m_videoFrameSize);
+        m_vrEntry = vrview::filterEntryFor(layout, m_videoFrameSize);
+        if (m_vrEntry.isEmpty())
+            return false;
+    }
+    // Straight ahead each time it comes on: V off and on again is the way
+    // back from a view turned round (turnVrView()).
+    if (on) {
+        m_vrLook = {};
+        m_vrEntry = vrview::entryLooking(m_vrEntry, m_vrLook);
+    }
+    ++m_vrAsks;
+    // The Fit button's trim was of the other picture, and video-crop is the
+    // view's now: off, as for another file (PictureTrim forgets it too).
+    m_pictureTrimmed = false;
+    m_pictureTrimValue.clear();
+    m_pictureTrimAsked = QRect();
+    m_pictureTrimCheck->stop();
+    setVrLayout(on ? vrview::layoutOfFilters({m_vrEntry}) : vrview::Layout());
+    // Written to the filters as mpv has them then (an HDR10 file's colours
+    // may have joined them), for this file alone: mpv puts them back as it
+    // ends. mpv makes the new picture at once, paused too (it shows the
+    // frame again), and says its size. The filters work on frames in
+    // memory: a decoder on the graphics chip copies them back for it
+    // (playback::copyBackHwdec(), as LocalStreams.cpp does).
+    const quint64 generation = m_fileGeneration, asks = m_vrAsks;
+    struct Answers {
+        QVariant filters, hwdec;
+        int waiting = 2;
+    };
+    const auto answers = std::make_shared<Answers>();
+    const auto write = [this, generation, asks, on, answers] {
+        // Not once the next file is asked for: mpv would take the write
+        // as that file's, which starts with its own view (or none).
+        if (--answers->waiting > 0 || generation != m_fileGeneration || asks != m_vrAsks || m_starting)
+            return;
+        QVariantList filters = answers->filters.toList();
+        filters.removeIf(vrview::isFlatViewEntry);
+        if (on) {
+            const QString hwdec = answers->hwdec.toString();
+            const QString copyBack = playback::copyBackHwdec(hwdec);
+            if (!hwdec.isEmpty() && copyBack != hwdec)
+                setMpvProperty(QStringLiteral("file-local-options/hwdec"), copyBack);
+            filters.append(m_vrEntry);
+        }
+        // The view shown whole; off, as the file opened: its container's
+        // crop's frames whole, or none (ContainerCrop.h).
+        const QString videoCrop =
+            on ? vrview::videoCropForFilters(filters) : containercrop::videoCropForFilters(filters);
+        emit logMessage(QStringLiteral("info"),
+                        on ? QStringLiteral("[player] VR: flat view on (%1)").arg(vrview::describe(m_vrLayout))
+                           : QStringLiteral("[player] VR: flat view off, shown as stored"));
+        setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+        setMpvProperty(QStringLiteral("file-local-options/video-crop"), videoCrop);
+    };
+    readMpvProperty(QStringLiteral("vf"), this, [answers, write](const QVariant &v) {
+        answers->filters = v;
+        write();
+    });
+    readMpvProperty(QStringLiteral("hwdec"), this, [answers, write](const QVariant &v) {
+        answers->hwdec = v;
+        write();
+    });
+    return true;
+}
+
+bool MpvPlayer::turnVrView(double right, double up)
+{
+    if (!isVrViewOn() || m_vrEntry.isEmpty())
+        return false;
+    const vrview::Look look = vrview::turned(m_vrLayout, m_vrLook, right, up);
+    if (look == m_vrLook)
+        return false;
+    m_vrLook = look;
+    m_vrEntry = vrview::entryLooking(m_vrEntry, look);
+    // Written to the filters as mpv has them then, for this file alone, as
+    // setVrView() writes them; mpv shows the new view at once, paused too.
+    // One write on its way at a time: a turn asked meanwhile goes with it,
+    // as m_vrEntry is when mpv answers. Each write makes v360 build its
+    // tables again (about half a second for an 8K VR180: docs/vr.md), and
+    // mpv answers no read while it does, so a quick run of turns makes one
+    // or two of them, not one each.
+    if (m_vrTurnAsked)
+        return true;
+    m_vrTurnAsked = true;
+    const quint64 generation = m_fileGeneration;
+    readMpvProperty(QStringLiteral("vf"), this, [this, generation](const QVariant &value) {
+        m_vrTurnAsked = false;
+        // Another file since or asked for (mpv would take the write as its
+        // own), or the view off: nothing to turn. On, but not among the
+        // filters yet: setVrView()'s write, still to come, writes it as it
+        // is then.
+        if (generation != m_fileGeneration || m_starting || !isVrViewOn())
+            return;
+        QVariantList filters = value.toList();
+        const auto entry = std::find_if(filters.begin(), filters.end(), vrview::isFlatViewEntry);
+        if (entry == filters.end() || *entry == QVariant(m_vrEntry))
+            return;
+        *entry = m_vrEntry;
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] VR: the flat view looks %1").arg(vrview::describe(m_vrLook)));
+        setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+    });
+    return true;
 }
 
 void MpvPlayer::readVideoParams()

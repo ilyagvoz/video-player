@@ -15,7 +15,8 @@ class QObject;
 namespace videoprobe {
 
 /// The picture's size as mpv shows it (turned by the file's rotation, its
-/// pixels made square, the part its container says to show cut out), or an
+/// pixels made square, the part its container says to show cut out; for a
+/// VR video that opens in its flat view, the view's: docs/vr.md), or an
 /// invalid size: not known within `timeoutMs` (a slow drive), a format
 /// this doesn't read, no video, a file only in the cloud.
 /// Reads Matroska and WebM files everywhere, and on macOS QuickTime and MP4

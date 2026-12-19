@@ -466,7 +466,8 @@ def phase_install(a):
 # tst_manifest reads the app's manifest out of the built VideoPlayer.exe
 # (resource 1 of type RT_MANIFEST) and checks that Windows takes it in a
 # program that carries it; none of it may skip.
-UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_matroska_start", "offscreen"),
+UNIT_TESTS = (("tst_sizing", "offscreen"), ("tst_container_crop", "offscreen"), ("tst_vr_view", "offscreen"),
+              ("tst_matroska_start", "offscreen"),
               ("tst_ts_joins", "offscreen"), ("tst_playlist", "offscreen"),
               ("tst_player", "offscreen"),
               ("tst_playback", "offscreen"), ("tst_single_instance", "offscreen"), ("tst_startup_trace", "offscreen"),

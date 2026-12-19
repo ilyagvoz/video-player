@@ -1,8 +1,11 @@
 #pragma once
 
+#include "player/VrView.h"
+
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QVariantList>
 
 class QIODevice;
 
@@ -58,6 +61,24 @@ Crop readMatroska(QIODevice &file);
 /// thread.
 Crop cropOf(const QString &path);
 
+/// All that the same read finds of the first video track's picture: its
+/// crop, its stored frame, and whether its container marks it as a VR
+/// picture (Google's spherical video boxes and Apple's in MP4 and
+/// QuickTime, Matroska's Projection and StereoMode: VrView.h).
+struct Header {
+    Crop crop;              ///< invalid if all of the frame shows
+    QSize frame;            ///< the stored frame; empty if not read
+    vrview::Metadata vr;
+    /// The frames as they leave the crop: the part shown, or all of them.
+    QSize shown() const { return crop.isValid() ? crop.rect.size() : frame; }
+};
+/// The header of the file at `path`, as cropOf() reads it (and never on the
+/// window's thread, either).
+Header headerOf(const QString &path);
+/// The same from an MP4 or QuickTime file, or a Matroska or WebM one.
+Header readMp4Header(QIODevice &file);
+Header readMatroskaHeader(QIODevice &file);
+
 /// What the first video track of a Matroska or WebM file says of its
 /// picture, for its size before mpv has opened it (VideoProbe.h).
 struct MatroskaPicture {
@@ -66,6 +87,7 @@ struct MatroskaPicture {
     QSize display;        ///< DisplayWidth x DisplayHeight; 0 where not given
     quint64 displayUnit = 0;   ///< DisplayUnit: 0 pixels, 3 an aspect ratio
     double roll = 0;      ///< ProjectionPoseRoll, in degrees
+    vrview::Metadata vr;  ///< its Projection and StereoMode, as VR
 };
 /// The picture of the file at `path`, if it is a Matroska or WebM file
 /// (else an empty frame). Reads its headers, as cropOf() does: never on the
@@ -81,5 +103,10 @@ QString filterFor(const Crop &crop);
 /// filter, and would be cut out of the cut frame a second time; this puts
 /// the whole cut frame back on view. Empty for an invalid Crop.
 QString videoCropFor(const Crop &crop);
+/// The same for a file whose filters are `filters` (mpv's "vf" property):
+/// for its crop's filter (filterFor()), if one is among them; else empty.
+/// What video-crop goes back to as the flat VR view is turned off
+/// (MpvPlayer::setVrView()).
+QString videoCropForFilters(const QVariantList &filters);
 
 } // namespace containercrop
