@@ -298,6 +298,8 @@ protected:
 
 private:
     void onVideoSizeSettled();
+    /// Whether the window, normal, has the size a Fit to the video showing gives.
+    bool hasFittedSize() const;
     void fitAutomatically();
     bool isPlacedAfterTrimmedFit() const;
     /// fit(), and the automatic Fit with `lookForBars` false.

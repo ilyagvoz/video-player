@@ -2827,6 +2827,37 @@ private slots:
         STEP(fitAndCheckNoBars(video));
     }
 
+    // The person resizes the window just as mpv has said the next video's
+    // size, with the window fitted to it already, before its first picture.
+    // The player then still asked mpv whether the picture is a song's
+    // cover, and the automatic Fit, done with the answer, undid the resize.
+    void resizeAsTheVideosSizeComesStays()
+    {
+        turnAutoFitOnAsThePersonDid();
+        STEP(openWindow(true));
+        STEP(setUserGeometry());
+        FitSpy fitted(m_window->sizer());
+        const QSize video(3840, 2160);
+        // Connected after the sizer: called once it has asked, before the
+        // answer.
+        int fitsBefore = -1;
+        QRect mine;
+        connect(m_window->player(), &MpvPlayer::videoSizeSettled, m_window.get(), [&] {
+            if (fitsBefore >= 0)
+                return;
+            fitsBefore = fitted.count();
+            mine = QRect(m_window->pos() + QPoint(60, 80), QSize(700, 450).boundedTo(m_window->size()));
+            m_window->setGeometry(mine);
+        });
+        STEP(playAlone(QStringLiteral("color_3840x2160.mp4"), video));
+        QVERIFY(fitsBefore >= 0);
+        if (fitsBefore == 0)
+            VP_SKIP("the size read ahead came after mpv's own, so the window wasn't fitted yet: nothing to test");
+        QTest::qWait(500);
+        QCOMPARE(fitted.count(), fitsBefore);
+        QCOMPARE(m_window->size(), mine.size());
+    }
+
     // Restarts: off at a first start, a video keeps the window's size, and
     // it stays off after a restart. Turned on in the menu, it fits the
     // video showing, and stays on after a restart: the window comes back at

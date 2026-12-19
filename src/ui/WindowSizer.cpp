@@ -818,14 +818,32 @@ void WindowSizer::onVideoSizeSettled()
     m_videoShowing = false;
     if (!m_player->videoSize().isValid())
         return;   // audio only
+    // The window has the video's size already (fitted before its first
+    // picture, fitAhead(), or the next episode): nothing to do. Read now, not
+    // with the answer below: a resize between the two is the person's, and
+    // was undone (the Mac's check of 0.5.0, tst_window_size).
+    const bool fitted = m_autoFit && hasFittedSize();
     // An audio file's cover art is a picture, but no video to fit.
     m_player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), this,
-                              [this, file = m_player->fileGeneration()](const QVariant &coverArt) {
+                              [this, fitted, file = m_player->fileGeneration()](const QVariant &coverArt) {
                                   if (file != m_player->fileGeneration())
                                       return;   // the next file has started
                                   m_videoShowing = !coverArt.toBool();
+                                  if (fitted && isNormal() && !m_stateUnconfirmed) {
+                                      m_autoFitWaiting = false;
+                                      return;
+                                  }
                                   fitAutomatically();
                               });
+}
+
+bool WindowSizer::hasFittedSize() const
+{
+    if (!isNormal() || m_stateUnconfirmed)
+        return false;
+    const sizing::FitResult fit = sizing::fitWindowToVideo(
+        fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
+    return fit.valid && fit.geometry.size() == m_window->size();
 }
 
 void WindowSizer::fitAutomatically()
@@ -839,9 +857,7 @@ void WindowSizer::fitAutomatically()
     m_autoFitWaiting = false;
     if (isNormal() && !m_stateUnconfirmed) {
         // Already the right size (the next episode): leave it where it is.
-        const sizing::FitResult fit = sizing::fitWindowToVideo(
-            fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
-        if (fit.valid && fit.geometry.size() == m_window->size())
+        if (hasFittedSize())
             return;
         if (isPlacedAfterTrimmedFit()) {
             qInfo("Fit: the window keeps the place the person gave it after the last Fit trimmed bars; "
