@@ -8379,6 +8379,11 @@ private slots:
         player.pause();
         player.load(path);
         QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        // Counted, and held at the end of what has come (written to just
+        // now), before it grows: a count that read the file only once it had
+        // grown took that as what had come, never saw it grow, and it ended
+        // there as cut short (on GitHub's runners).
+        QTRY_VERIFY_WITH_TIMEOUT(player.holdsAtDownloadEdgeForTests(), kTimeoutMs);
         // Grown since it opened, as a download does: seen to grow, it waits
         // at the end of what has come, and says so.
         QVERIFY(writeUpTo(opened, grown, QIODevice::WriteOnly | QIODevice::Append));
