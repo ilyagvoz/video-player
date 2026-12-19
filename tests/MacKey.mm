@@ -9,7 +9,6 @@
 #undef small
 
 #import <AppKit/AppKit.h>
-#import <Carbon/Carbon.h>
 
 namespace mackey {
 
@@ -22,11 +21,19 @@ bool pressCommandQuestionMark()
                                                           usingBlock:^(NSNotification *) { opened = true; }];
     NSTimer *close = [NSTimer timerWithTimeInterval:1 repeats:NO block:^(NSTimer *) { [NSApp.mainMenu cancelTracking]; }];
     [NSRunLoop.currentRunLoop addTimer:close forMode:NSRunLoopCommonModes];
-    // The key that has "/" and "?" on a US keyboard.
-    CGEventRef press = CGEventCreateKeyboardEvent(nullptr, kVK_ANSI_Slash, true);
-    CGEventSetFlags(press, CGEventFlags(kCGEventFlagMaskCommand | kCGEventFlagMaskShift));
-    [NSApp sendEvent:[NSEvent eventWithCGEvent:press]];
-    CFRelease(press);
+    // The key that has "?" in this Mac's keyboard layout: on a US one the
+    // one with "/", on a German one the one right of 0.
+    NSEvent *press = nil;
+    for (CGKeyCode key = 0; key < 128 && !press; ++key) {
+        CGEventRef made = CGEventCreateKeyboardEvent(nullptr, key, true);
+        CGEventSetFlags(made, CGEventFlags(kCGEventFlagMaskCommand | kCGEventFlagMaskShift));
+        NSEvent *event = [NSEvent eventWithCGEvent:made];
+        CFRelease(made);
+        if ([event.charactersIgnoringModifiers isEqualToString:@"?"])
+            press = event;
+    }
+    if (press)
+        [NSApp sendEvent:press];
     [close invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:seen];
     return opened;

@@ -30,9 +30,14 @@ public:
             return false;
         const NSEventModifierFlags held = event.modifierFlags
             & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
-        // The character with Shift counted and Command not: "?" wherever
-        // the keyboard's layout has it.
-        if (held != NSEventModifierFlagCommand || ![event.charactersIgnoringModifiers isEqualToString:@"?"])
+        if (held != NSEventModifierFlagCommand)
+            return false;
+        // "?" with Shift alone counted, as printed on the key, or with
+        // Command counted too: some layouts (Russian - PC, Arabic, Dvorak
+        // with QWERTY for Command) have other characters with Command held.
+        const NSEventModifierFlags all = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift);
+        if (![event.charactersIgnoringModifiers isEqualToString:@"?"]
+            && ![[event charactersByApplyingModifiers:all] isEqualToString:@"?"])
             return false;
         if (QApplication::activeModalWidget() || NSApp.modalWindow || NSApp.keyWindow.attachedSheet)
             return false;

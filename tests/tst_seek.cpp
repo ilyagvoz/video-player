@@ -421,6 +421,13 @@ struct Result {
 
 } // namespace
 
+/// Before a check of what the window showed (PictureWatch::wasCovered()).
+#define SKIP_IF_COVERED() \
+    do { \
+        if (m_watch->wasCovered()) \
+            VP_SKIP("another window covered the test's, so what it showed can't be told"); \
+    } while (false)
+
 class TestSeek : public QObject
 {
     Q_OBJECT
@@ -546,9 +553,10 @@ private:
         }
         const Picture last = settle(800);
         QVERIFY2(overtaken >= 1, "no press came during a seek, so this test shows nothing");
-        QVERIFY2(std::abs(last.pos - want) < 0.15, qPrintable(QStringLiteral("landed at %1, not %2").arg(last.pos).arg(want)));
         QVERIFY(std::abs(player->getMpvProperty(QStringLiteral("time-pos")).toDouble() - want) < 0.15);
         QVERIFY(std::abs(m_bar->value() / 1000.0 - want) < 0.06);
+        SKIP_IF_COVERED();
+        QVERIFY2(std::abs(last.pos - want) < 0.15, qPrintable(QStringLiteral("landed at %1, not %2").arg(last.pos).arg(want)));
     }
 
     void press(Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier, bool repeat = false)
@@ -1035,10 +1043,10 @@ private slots:
         QVERIFY2(pacing.faults().isEmpty(),
                  qPrintable(QStringLiteral("the player went back to its event loop with a seek it could send held back, after: ")
                             + pacing.faults().join(QStringLiteral("; "))));
-        // The Mac's check of 0.5.0 failed here, 10.7 s short, with the
-        // window covered as the key went up: the player had landed, unseen.
-        if (m_watch->wasCovered())
-            VP_SKIP("another window covered the test's, so what it showed can't be told");
+        // The Mac's check of 0.5.0 failed here, 10.7 s short, as it does
+        // with the window covered as the key goes up: the player has landed,
+        // unseen.
+        SKIP_IF_COVERED();
         QCOMPARE(r.exactRepeats, 0);   // a held key seeks to keyframes, which show a picture fast
         QVERIFY2(r.distinct >= 3, "the picture must follow a held key");
         QVERIFY2(r.maxGapMs < 1500, "no long freeze while a key is held");
@@ -1054,6 +1062,7 @@ private slots:
             VP_SKIP(kNotActive);
         const Result r = keyPresses(QStringLiteral("Right (5 s)"), Qt::Key_Right, {}, 5, 31, 3);
         report(r);
+        SKIP_IF_COVERED();
         QCOMPARE(r.timeouts, 0);
         QVERIFY2(std::abs(r.landErr) < 0.2, "5 s is 5 s");
         QVERIFY2(r.worstMs < 4000, "an exact seek across a 20 s keyframe gap");
@@ -1075,7 +1084,9 @@ private slots:
         // Before the seek is done, the bar is already where it goes, and
         // stays there: it never jumps back to where the picture was.
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
-        QVERIFY(m_watch->waitFirstAfter(0).at >= 0);
+        const bool shown = m_watch->waitFirstAfter(0).at >= 0;
+        SKIP_IF_COVERED();
+        QVERIFY(shown);
         QVERIFY(std::abs(m_bar->value() / 1000.0 - (before + 5)) < 0.05);
     }
 
@@ -1111,6 +1122,7 @@ private slots:
         release(Qt::Key_Right);
         const Picture last = settle(800);
         const QList<Picture> shown = m_watch->pictures();
+        SKIP_IF_COVERED();
         QVERIFY(!shown.isEmpty());
         for (const Picture &p : shown)
             qInfo("picture at %.3f s, %lld ms after the first press", p.pos, p.at - t0);
@@ -1171,11 +1183,13 @@ private slots:
         (void)QTest::qWaitFor([this] { return std::abs(m_window->player()->duration() - 30.0) < 0.001; }, 5000);
         const Result right = keyPresses(QStringLiteral("Right (5 s), raw MPEG-2"), Qt::Key_Right, {}, 5, 2, 2, true);
         report(right);
+        SKIP_IF_COVERED();
         QCOMPARE(right.timeouts, 0);
         QVERIFY2(std::abs(right.landErr) < 0.2, "5 s is 5 s");
         QVERIFY2(right.barErr < 0.3, "the bar shows where the picture is");
         const Result left = keyPresses(QStringLiteral("Left (5 s), raw MPEG-2"), Qt::Key_Left, {}, -5, 25, 2, true);
         report(left);
+        SKIP_IF_COVERED();
         QCOMPARE(left.timeouts, 0);
         QVERIFY2(std::abs(left.landErr) < 0.2, "5 s back is 5 s");
         QVERIFY2(left.barErr < 0.3, "the bar shows where the picture is");
@@ -1237,6 +1251,7 @@ private slots:
             VP_SKIP("measuring");
         const Result r = barDrag(0.1, 0.7, 1500);
         report(r);
+        SKIP_IF_COVERED();
         QVERIFY2(r.distinct >= 3, "the picture must follow the handle");
         QVERIFY2(std::abs(r.landErr) < 0.25, "letting go lands where the handle is");
     }
@@ -1256,6 +1271,7 @@ private slots:
         const double asked = m_bar->sliderPosition() / 1000.0;
         QTest::mouseRelease(win, Qt::LeftButton, {}, at);
         const Picture last = settle(800);
+        SKIP_IF_COVERED();
         QVERIFY(last.at >= 0);
         QCOMPARE(m_watch->restarts(), 1);   // one exact seek, not one per press and release
         QVERIFY(std::abs(last.pos - asked) < 0.2);

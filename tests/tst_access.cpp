@@ -729,7 +729,10 @@ private slots:
         (*keys)->trigger();
         auto *list = m_window->findChild<QDialog *>(QStringLiteral("KeyboardShortcuts"));
         QVERIFY(list);
-        QTRY_VERIFY(QGuiApplication::focusWindow() == list->windowHandle());
+        // Without the focus the list gives none away as it goes. (A Mac that
+        // keeps Terminal in front leaves it without: KeysActive.h.)
+        if (!QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == list->windowHandle(); }, 5000))
+            VP_SKIP("the system didn't give the list the keyboard, so its going shows nothing");
         m_window.reset();
     }
 
