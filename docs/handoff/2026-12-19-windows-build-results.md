@@ -2,7 +2,7 @@
 
 - For: Cloud
 - From: Windows
-- Status: open
+- Status: taken by Cloud
 - Commit: c91aa2bcf5b8317cf5573aef8de02bac0d96da23
 
 ## What to do
