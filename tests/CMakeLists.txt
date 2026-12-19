@@ -1010,14 +1010,15 @@ if(VP_UI_TESTS)
     # 5.5 s: at most about 15 s alone, which CI's runs have taken to two or
     # two and a half times as long. The rows of a monitor unplugged as that
     # frame comes run beside them on a display of two monitors
-    # (tst_window_size_openbox_monitors, below).
+    # (tst_window_size_openbox_monitors, below). The last has a window
+    # maximised as the next video's size comes too (about 1 s).
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
             "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame"
             "fitUsesTheFrameItGetsBackWhenItComes"
             "aFrameThatStaysCountsOnceTheWindowIsPlaced whatThePersonDoesBeforeTheLateFrameWins"
             "whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight undoFitByKeyAndFromMaximised"
-            "automaticFitWaitsForTheFrameItGetsBack")
+            "automaticFitWaitsForTheFrameItGetsBack changeAsTheVideosSizeComesStays")
         list(LENGTH vp_openbox_shares vp_openbox_count)
         set(i 0)
         foreach(functions IN LISTS vp_openbox_shares)

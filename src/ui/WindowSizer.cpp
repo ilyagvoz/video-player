@@ -832,7 +832,8 @@ void WindowSizer::onVideoSizeSettled()
                                   if (file != m_player->fileGeneration())
                                       return;   // the next file has started
                                   m_videoShowing = !coverArt.toBool();
-                                  if (fitted && m_player->videoSize() == video && m_window->size() != size
+                                  if (fitted && m_player->videoSize() == video
+                                      && (!isNormal() || m_window->size() != size)
                                       && !(m_window->windowState() & kNoAutoFit)) {
                                       m_autoFitWaiting = false;
                                       return;

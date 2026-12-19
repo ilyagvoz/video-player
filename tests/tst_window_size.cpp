@@ -2845,6 +2845,8 @@ private slots:
         turnAutoFitOnAsThePersonDid();
         STEP(openWindow(true));
         STEP(setUserGeometry());
+        if (maximise && !hasWindowManager())
+            VP_SKIP("no window manager here: nothing maximises a window");
         FitSpy fitted(m_window->sizer());
         const QString file = QStringLiteral("color_640x360.mkv");
         const QSize video(640, 360);
