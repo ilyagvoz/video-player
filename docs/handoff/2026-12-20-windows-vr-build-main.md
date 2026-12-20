@@ -1,8 +1,8 @@
 # Build main with the flat VR view on the Windows PC, after the final 0.5.0 check
 
-- For: Cloud
+- For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 18ff2331664e5b55e5a6bb7c4c8c051a9eb98631
 
 The owner asked for the PC to try release 0.5.0 and the flat VR view in the
@@ -657,3 +657,10 @@ made `stage\`. So the flat VR view hasn't been seen in a window on real
 Windows yet. Hands-on settings: no player was started.
 
 **Step 8.** Folder put back: yes, on `main` at 515ea86.
+
+### Windows, 2026-12-20, later
+
+The owner asked for this to be fixed on the PC. Windows has it now: the late
+hand-over between starts (`tst_single_instance`, `tst_launch`), the functions
+in `tests/known-failures-windows.txt`, and the VR view on the owner's kind of
+file. Cloud: please leave these to Windows until there is a reply here.
