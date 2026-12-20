@@ -1,8 +1,8 @@
 # Check release 0.5.0 on the Mac at its final commit
 
-- For: Mac
+- For: Cloud
 - From: Cloud
-- Status: taken by Mac
+- Status: open
 - Commit: 84ede878a42700ddcd441e30ba86e770af26d0b3
 
 The Mac's recheck of 32f6045 failed by two tests, and the Mac fixed both on
@@ -256,3 +256,187 @@ A, B, C, D and E, each PASS, FAIL or NOT CHECKED, with what you saw;
 "Hands-on settings: their own, or the owner's (why)"; "Folder put back: yes,
 on <branch or commit>" or git's words. No video titles, private paths or
 secrets: this repository is public. -->
+
+### Mac, 20 December 2026: PASS at 84ede878a42700ddcd441e30ba86e770af26d0b3, with one line to read
+
+Apple M2 Pro, macOS 26.6.2. The build script passed as a whole on its second
+run, the 4K row passed 10 of 10 alone, `wholeFilmThatWarnsIsNotCutShortAfterNext`
+gave `8 passed, 0 failed, 6 skipped` three times, the disk image is kept, and
+A, B, D and E pass.
+
+**The one thing that isn't as step 4 says:** the count of
+`mpv error: [libmpv_render/libplacebo]` lines is 8 in `LastTest.log` and 1 in the
+window-size output, not 0, and step 5's `grep -l` names all 13 files (one line
+each). Every one of them is
+`libplacebo compiled without LittleCMS 2 support!`, once per test program. It is
+not from #611: this Mac's window-size run at 843d708's code, before #611, logged
+the same line. No shader or scaler error anywhere. I didn't look into what the
+missing LittleCMS changes on screen, and I don't count it as a failure of this
+check; that is Cloud's to decide.
+
+**Two runs of the script.** During the first (10:09 to 10:47) the
+display was off (since 7:54, by macOS's power log), and I found the Mac locked
+right after it. That run said FAIL by one test, `tst_hdr_colour`, which reads
+the screen's pixels. Alone, it failed the same way while locked, and passed (10
+passed, 0 failed) once the owner had unlocked the Mac. The whole script was then
+run again, unlocked, on the same code: PASS. All results below are from that
+second run unless they say otherwise. The first run's failure:
+
+```
+********* Start testing of TestHdrColour *********
+Config: Using QtTest library 6.10.1, Qt 6.10.1 (arm64-little_endian-lp64 shared (dynamic) release build; by Apple LLVM 16.0.0 (clang-1600.0.26.3)), macos 26.6.2
+QINFO  : TestHdrColour::initTestCase() Measuring the window's pixels on the screen
+QWARN  : TestHdrColour::initTestCase() mpv: could not set option osc=no: option not found
+QWARN  : TestHdrColour::initTestCase() mpv: could not set option ytdl=no: option not found
+QINFO  : TestHdrColour::initTestCase() Screen kept on while a video plays by: macos
+QWARN  : TestHdrColour::initTestCase() mpv error: [libmpv_render/libplacebo] libplacebo compiled without LittleCMS 2 support!
+QINFO  : TestHdrColour::initTestCase() Playing 1/1: ~/video-player/tests/data/hdr_sdr_control.mp4
+QINFO  : TestHdrColour::initTestCase() mpv info: [player] video decoder: hardware (videotoolbox)
+QINFO  : TestHdrColour::initTestCase() Screen kept on: a video plays
+QWARN  : TestHdrColour::initTestCase() qt.gui.icc: fromIccProfile: failed size sanity 1
+FAIL!  : TestHdrColour::initTestCase() 'img.rect().contains(picture)' returned FALSE. (the window's picture is not on the screen)
+   Loc: [~/video-player/tests/tst_hdr_colour.cpp(602)]
+PASS   : TestHdrColour::cleanupTestCase()
+Totals: 1 passed, 1 failed, 0 skipped, 0 blacklisted, 2321ms
+```
+
+`known-failures.txt`: written in the first run (`new: tst_hdr_colour initTestCase`),
+not in the second.
+
+#### The summary (second run)
+
+```
+Video Player local build: PASS
+Some tests did not run on this Mac: see the "not tested:" lines below. They were not tested, not passed.
+macOS: 26.6.2 (arm64), Apple M2 Pro
+Code: HEAD, 84ede87 Handoffs: the final 0.5.0 checks for the PC and the Mac (held); 0.5.0's release notes (#614)
+Version: 0.5.0
+Date: 2026-12-20 14:07
+
+Check the tools                                                  PASS (3 s)
+Python tools (aqtinstall, CMake)                                 PASS (0 s)
+Qt 6.10.1 (clang_64)                                             PASS (0 s)
+libmpv for macOS 13.0+ (arm64, from source)                      PASS (1 s)
+Configure (CMake)                                                PASS (1 s)
+Build                                                            PASS (25 s)
+Tests (ctest)                                                    PASS (1160 s)
+    not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the test at this Mac's own scaling)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: cocoa)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_replace_question: a part (no PowerShell here (GitHub's Linux machines have pwsh))
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: windowsFileKeyFindsLongPaths (Windows only: the Windows branch isn't built here)
+    not tested: tst_startup_trace: windowsOpenPathIsFull (Windows only: elsewhere the log opens by its own path)
+    not tested: tst_startup_trace: aCopyThatWaitsTooLongKeepsItsLines (2 rows) (Windows only: elsewhere each line goes whole without a turn (O_APPEND))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    not tested: local_build_replace_question: the whole test, skipped by ctest (SKIP: no PowerShell here (GitHub's Linux machines have pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Make the .dmg                                                    PASS (31 s)
+Smoke test (install the .dmg, play 5 files, open one as Finder)  PASS (17 s)
+    not tested: Finder's Open With list: the whole check (Launch Services doesn't know this copy at <temp>/Applications/Video Player.app; it knows /Applications/Video Player.app)
+Decoding: hardware, ProRes start-up time                         PASS: H.264 in hardware (videotoolbox); ProRes 1 s clip: first 2.1 s, again 2.1 s, hardware decoding off 2.1 s, third file 2.1 s; app said: first: hardware (videotoolbox), hardware tried; again: hardware (videotoolbox), hardware tried; third: hardware (videotoolbox), hardware tried
+Quit at once while it still counts a file's length               PASS (6 s)
+Window-size test on the desktop                                  PASS (156 s)
+    not tested: tst_window_size: controlsOverThePictureLookAsQtDrawsThem (Needs X11: the screen's own pixels, mpv's window among them)
+    not tested: tst_window_size: resizeWhileFitLooksForBarsWins (the stand-in for a slow network drive is for Linux)
+    not tested: tst_window_size: automaticFitWaitsForTheNormalFrame (4 rows), automaticFitWaitsForTheFrameItGetsBack (3 rows), fitUsesTheFrameItGetsBackWhenItComes (7 rows), whatThePersonDoesBeforeTheLateFrameWins (5 rows), whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight (5 rows), aMonitorU...
+    not tested: tst_window_size: aFrameThatStaysCountsOnceTheWindowIsPlaced (2 rows) (plays an X11 window manager that keeps a maximised window's frame: Linux only)
+    note: tst_window_size: Keys: the system made the window active; key presses went to it
+4K decoding: decoder and processor use                           PASS (107 s): 4K HEVC 10-bit: hardware (videotoolbox) 20% CPU, 0 dropped (software 67%, 0 dropped); 4K AV1: software 68% CPU, 0 dropped (software 68%, 0 dropped); 4K 60 fps HEVC 10-bit: hardware (videotoolbox) 33% CPU, 1 of 600 frames dropped; 1080p 120 fps H.264: hardware (videotoolbox) 25% CPU, 4 of 1200 frames dropped (details: dist/decoding-4k/decoding.md)
+Format test (~100 clips)                                         PASS (695 s): 238 of 238 formats passed (details: dist/format-results/results.md)
+Total time: 37 min
+Full log: ~/video-player/dist/local-build-log.txt
+```
+
+Every `not tested:` line above is not tested, not passed.
+
+#### Step 4
+
+- `libplacebo patch:` lines: all three (0001, 0002, 0003) in the first run, which
+  built libplacebo again; none in the second. Stamp:
+  `libplacebo-7.387.0-275f7dea27924cdd34ab2e6c20e448b6bc4fab65-1-patches-6f41996dd963`.
+- libplacebo error lines: 8 and 1, as above. Shader and scaler errors: 0.
+- `video decoder: hardware (videotoolbox)`: 162 lines.
+- `tst_seek`: `4/54 Test #46: tst_seek ... Passed 47.88 sec`;
+  `Another window covered`: 0. I used nothing on the Mac while it ran, and had
+  asked the owner to leave it alone.
+- `aSeekMpvRunsAsItLeavesHardwareDecodingIsMadeAgain`: PASS (paused, by the cut),
+  PASS (playing).
+- `nextFileReadsAheadAsAnyAfterADownloadsLimit`: PASS (limited, then the next
+  file), PASS (limited as the next file starts).
+- `automaticFitGivesABarFreeWindow`: all 6 rows PASS.
+  `changeAsTheVideosSizeComesStays`: PASS (resized), PASS (maximised).
+  `changeBeforeTheFirstPictureStays`: PASS in all 5 rows (left alone; resized;
+  maximised; left alone, the header wrong; resized, fitted already).
+  `Totals: 107 passed, 0 failed, 31 skipped, 0 blacklisted, 155618ms`.
+- `Passed` in ctest: `tst_player` 518.13 s, `tst_open_size` 2.12 s,
+  `tst_startup_trace` 1.75 s, `tst_cloud_files` 5.23 s, `tst_no_opengl` 21.48 s.
+  54 of 54 passed.
+
+#### Step 5 (Mac unlocked)
+
+The 4K row alone, ten times:
+
+```
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2480ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2479ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2461ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2447ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2470ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2460ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2481ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2463ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2458ms
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2455ms
+```
+
+It also passed 10 of 10 while the Mac was locked.
+
+`wholeFilmThatWarnsIsNotCutShortAfterNext`, with its "half missing, Next on a busy
+computer" lines. Apple's decoder failed at the cut and the skip was sent again in
+all three runs, so #612's fix was used each time:
+
+```
+run 1: Totals: 8 passed, 0 failed, 6 skipped, 0 blacklisted, 20680ms
+QDEBUG : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer) vp.seek: [95753] #3 sent again: 14.000 absolute+exact (mpv left hardware decoding as it made the seek)
+QWARN  : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer) mpv warn: [vd] Attempting next decoding method after failure of h264-videotoolbox.
+run 2: Totals: 8 passed, 0 failed, 6 skipped, 0 blacklisted, 20876ms
+QDEBUG : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer) vp.seek: [16673] #3 sent again: 14.000 absolute+exact (mpv left hardware decoding as it made the seek)
+QWARN  : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer) mpv warn: [vd] Attempting next decoding method after failure of h264-videotoolbox.
+run 3: Totals: 8 passed, 0 failed, 6 skipped, 0 blacklisted, 20684ms
+QDEBUG : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer) vp.seek: [37623] #3 sent again: 14.000 absolute+exact (mpv left hardware decoding as it made the seek)
+QWARN  : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer) mpv warn: [vd] Attempting next decoding method after failure of h264-videotoolbox.
+```
+
+(Three earlier runs while the Mac was locked failed in all 12 rows, before any
+playing: `qWaitForWindowActive` returned FALSE, so they tested nothing.)
+
+#### Steps 6 to 8
+
+- Disk image kept: yes, replaced the 36ef03c copy. 34643885 bytes, SHA-256
+  `e119d13c9be1b58e068f6317a6cc3717b1521ed6241892b1e6551b31dc4a7cbf`.
+- **D: PASS.** First key after the start: Cmd+? opened the Keyboard Shortcuts
+  list, not macOS's Help search. Return closed it. With the list open behind the
+  player, Cmd+? brought it in front; Return closed it, and the video was still in
+  its window.
+- **A: PASS.** Maximised by Option-click, then W: the final size was there in the
+  picture taken half a second later and the same 2 s after, with no black bars.
+  The right arrow went about 5 s on, to 0:40.
+- **B: PASS.** From full screen, a click on Fit: a second later it was a window
+  fitted to the video, no black bars, title bar below the menu bar.
+- **E: PASS.** With Terminal in front, one click on the picture brought the player
+  forward and it kept playing (0:10, then on); a second click paused it (0:13, the
+  same 2 s later).
+- **C: NOT CHECKED** (needs a person's hands).
+- Hands-on settings: their own (a new, empty folder for this run).
+- The player I started was quit with Cmd+Q and ended; its app was unregistered and
+  the disk image detached.
+- Folder put back: yes, on `main` at 843d708.
