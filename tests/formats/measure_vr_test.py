@@ -11,7 +11,8 @@ this runs on any machine without either, in a few seconds:
 - the summary and the report, from what a run measured (main() with the
   clip and the measuring stood in);
 - a stand-in app that serves the player's connection as the app does
-  (--test-hooks): the run measures, quits the app, and the app is gone when
+  (--test-hooks): the run measures (a seek whose picture never comes
+  leaves the turns there untimed), quits the app, and the app is gone when
   the tool returns; one that won't quit is ended by its process id; one
   that never opens the connection, and one that exits at once, fail the run
   and leave no process either. The PC's build script looks for any Video
@@ -62,6 +63,7 @@ def run_tool(work, *extra):
 # A stand-in for the app: serves the player's connection (mpv's JSON IPC,
 # one client) as the app with --test-hooks does, playing a clip in real time
 # at 50 frames a second drawn. MODE: "quits" (as the app, on vp-test-quit),
+# "seek-never-ends" (the same, but a seek's picture never comes),
 # "stays" (answers, but never quits), "silent" (never opens the connection),
 # "dies" (exits at once, code 3).
 FAKE_APP = r'''
@@ -109,7 +111,8 @@ while True:
         elif cmd[0] == "seek":
             base, start = float(cmd[1]), time.monotonic()
             drawn_base = drawn() + 1
-            events.append({"event": "playback-restart"})
+            if MODE != "seek-never-ends":
+                events.append({"event": "playback-restart"})
         elif cmd[:2] == ["script-message", "vp-test-frames"]:
             events.append({"event": "client-message", "args": ["vp-test-frames-done", str(drawn())]})
         elif cmd[:2] == ["script-message", "vp-test-vr-turn"]:
@@ -248,7 +251,7 @@ def main():
             mv.SPOTS = [("mid", 1.5, "half a second after a key frame")]
             mv.TURNS = mv.TURNS[:4]
             mv.PLAY_TURNS_FROM, mv.TURN_GAP, mv.SETTLE_QUIET = 0.5, 0.05, 0.1
-            mv.QUIT_WAIT, mv.CONNECT_WAIT = 1, 1
+            mv.QUIT_WAIT, mv.CONNECT_WAIT, mv.SEEK_WAIT = 1, 1, 1
 
             def stand_in(mode):
                 pidfile = os.path.join(work, "pid-" + mode)
@@ -271,6 +274,12 @@ def main():
                    and r["play"] and r["play"]["drawn"] > 0 and r["turns"]["mid"] == [123.4] * 4
                    and r["play_turns"] and r["exit_code"] == 0, r)
             expect("stand-in app: it quit when asked, and is gone", pid and gone(pid), pid)
+
+            r, pid, took = stand_in("seek-never-ends")
+            expect("a seek whose picture never comes: its turns not timed, but said",
+                   r["turns"]["mid"] == [] and r["turn_answers"]["mid"] == ["the seek to 1.5 s never ended"]
+                   and "not measured (the seek to 1.5 s never ended)" in mv.summary_line(r)
+                   and pid and gone(pid), (pid, r))
 
             r, pid, took = stand_in("stays")
             expect("an app that won't quit: ended by its process id, and gone",

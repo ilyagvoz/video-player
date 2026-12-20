@@ -103,6 +103,8 @@ QUIT_WAIT = 30
 CONNECT_WAIT = 60
 # Paused, no new frame drawn for this long: nothing more is on its way.
 SETTLE_QUIET = 0.5
+# The longest wait for a seek's picture.
+SEEK_WAIT = 60
 
 
 def clip_path(work):
@@ -200,12 +202,12 @@ class Run:
             time.sleep(0.01)
         return None
 
-    def seek(self, to, limit=60):
+    def seek(self, to):
         """Seeks exactly to `to` s, and waits until its picture is shown
         (mpv's playback-restart: time-pos says `to` at once, long before)."""
         self.seen = len(self.ipc.events)
         self.ipc.command("seek", to, "absolute+exact")
-        end = time.monotonic() + limit
+        end = time.monotonic() + SEEK_WAIT
         while time.monotonic() < end and self.proc.poll() is None:
             events = self.ipc.events
             while self.seen < len(events):
@@ -326,7 +328,11 @@ def measure(app, clip):
         # Turned, paused (SPOTS).
         run.ipc.command("set_property", "pause", True)
         for key, at, _ in SPOTS:
-            run.seek(at)
+            if not run.seek(at):
+                # Its picture never came: a turn timed from there would be
+                # timed from somewhere else.
+                r["turn_answers"][key].append(f"the seek to {at} s never ended")
+                continue
             for right, up in TURNS:
                 # Nothing else on its way to the screen: the seek's picture
                 # or the last turn's, drawn.
