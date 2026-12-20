@@ -10,8 +10,12 @@ heaviest kind of VR film there is in the app and reports what it managed:
   frames a second, HEVC 10-bit at 80 Mbit/s, a key frame each second, about
   10 s; its name ends in "_180_LR" and Google's spherical video boxes are in
   it, as a VR180 camera's file has them. Made once with FFmpeg (a few
-  minutes) and kept in --work. The project's own clip, never another file:
-  this tool has no way to be given one.
+  minutes) and kept in --work; where no FFmpeg is found, with the app's
+  own libmpv (--libmpv), in mpv's encoding mode, with the same encoder
+  and settings (tests/formats/libmpv_encode.py; its HEVC is tagged hev1,
+  not hvc1). Either way the file is checked before it is used: HEVC,
+  8192x4096, 10-bit, every frame. The project's own clip, never another
+  file: this tool has no way to be given one.
 - the layout the app found as the file opened (its "[player] VR: the file
   opened in its flat view (...)" line), and the video decoder mpv used;
 - straight ahead, playing: the frames the window drew a second, beside the
@@ -35,7 +39,7 @@ it is gone, so no player of this run is left open after it.
 
 Reported, not judged: the numbers are what this computer manages. Only a
 run where the app couldn't play the clip, or never showed the flat view,
-fails (exit code 1). A clip FFmpeg can't make means nothing was measured:
+fails (exit code 1). A clip that can't be made means nothing was measured:
 that fails too, and the summary line starts with "NOT MEASURED", so a check
 that measured nothing never reads as passed.
 
@@ -43,10 +47,11 @@ The owner's local checks run it (scripts/local/build-windows.ps1,
 scripts/local/build-macos.sh). By hand:
 
     python3 tests/formats/measure_vr.py --app PATH/TO/VideoPlayer \\
-        --work build/vr-clips --out dist/vr-speed
+        --work build/vr-clips --out dist/vr-speed [--libmpv PATH/TO/libmpv-2.dll]
 
 Writes vr-speed.md, vr-speed.json and summary.txt (one line) to --out.
-Needs FFmpeg with libx265.
+Needs FFmpeg with libx265, or, with --libmpv, a libmpv that has it (the
+Windows app's does) and a Python built for the same processor.
 """
 
 import argparse
@@ -55,6 +60,7 @@ import os
 import platform
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -65,7 +71,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "data"))
 from play_clips import IS_WINDOWS, IpcError, connect_ipc  # noqa: E402
-from make_vr_clips import add_to_sample_entry, spherical_boxes  # noqa: E402
+from make_vr_clips import add_to_sample_entry, boxes_of, spherical_boxes  # noqa: E402
 
 # The clip: VR180 side by side, two eyes of 4096x4096.
 W, H, FPS, SECONDS = 8192, 4096, 60, 10
@@ -74,6 +80,17 @@ LABEL = "8K VR180 side by side, 60 fps HEVC 10-bit"
 PATTERN = "testsrc2=size={w}x{h}:rate={fps}:duration={dur},noise=alls=6:allf=t"
 VIDEO = ["-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
          "-b:v", "80M", "-g", str(FPS), "-x265-params", "log-level=error"]
+# The same clip made by libmpv's encoding mode (libmpv_encode.py), where
+# there is no FFmpeg: the pattern and a tone in one lavfi graph (its outputs
+# out0 and out1), and the same encoder and settings as VIDEO. mpv's own
+# format filter makes the 10-bit picture; mpv has no way to set the MP4's
+# tag, so its HEVC is "hev1" (parameter sets may also come in the stream)
+# where FFmpeg's is "hvc1": players and the app read both alike.
+LIBMPV_ENCODE = os.path.join(HERE, "libmpv_encode.py")
+LIBMPV_SOURCE = "av://lavfi:" + PATTERN + "[out0];sine=frequency=440:sample_rate=48000:duration={dur}[out1]"
+LIBMPV_OPTIONS = ["of=mp4", "ovc=libx265", "vf=format=yuv420p10le",
+                  f"ovcopts=preset=ultrafast,b=80M,g={FPS},x265-params=log-level=error",
+                  "oac=aac", "oacopts=b=96k"]
 # Making it takes 2-3 minutes on 4 cores; past this, give up.
 FFMPEG_LIMIT = 1800
 
@@ -112,32 +129,55 @@ def clip_path(work):
     return os.path.join(work, f"vrspeed_8k60_{SECONDS}s_180_LR.mp4")
 
 
-def make_clip(ffmpeg, work):
-    """The clip, made now or by an earlier run: (path, None), or (None, why)."""
+def make_clip(ffmpeg, work, libmpv=None):
+    """The clip, made now or by an earlier run: (path, None), or (None, why).
+    Made with `ffmpeg`, or with `libmpv` when no FFmpeg is found there."""
     path = clip_path(work)
     if os.path.exists(path) and os.path.getsize(path) > 0:
         return path, None
     os.makedirs(work, exist_ok=True)
     tmp = path + ".part.mp4"
-    # No +faststart: the movie box comes after the media, so the boxes put
-    # into it move nothing that a chunk offset points at (add_to_sample_entry).
-    cmd = [ffmpeg, "-v", "error", "-y",
-           "-f", "lavfi", "-i", PATTERN.format(w=W, h=H, fps=FPS, dur=SECONDS),
-           "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={SECONDS}",
-           *VIDEO, "-c:a", "aac", "-b:a", "96k", tmp]
+    # No +faststart (and none in mpv's encoding mode): the movie box comes
+    # after the media, so the boxes put into it move nothing that a chunk
+    # offset points at (add_to_sample_entry).
+    if libmpv and not shutil.which(ffmpeg):
+        # The library's file name only: its folder may be in the home folder,
+        # and the reason goes into the summary.
+        maker = f"libmpv ({os.path.basename(libmpv)})"
+        cmd = [sys.executable, "-I", LIBMPV_ENCODE, "--libmpv", libmpv, "--out", tmp,
+               "--source", LIBMPV_SOURCE.format(w=W, h=H, fps=FPS, dur=SECONDS),
+               *[a for o in LIBMPV_OPTIONS for a in ("--option", o)]]
+        print(f"  no FFmpeg found ({ffmpeg}): making the clip with {maker}")
+    else:
+        maker = "FFmpeg"
+        cmd = [ffmpeg, "-v", "error", "-y",
+               "-f", "lavfi", "-i", PATTERN.format(w=W, h=H, fps=FPS, dur=SECONDS),
+               "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={SECONDS}",
+               *VIDEO, "-c:a", "aac", "-b:a", "96k", tmp]
     t0 = time.monotonic()
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=FFMPEG_LIMIT)
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=FFMPEG_LIMIT)
     except subprocess.TimeoutExpired:
         if os.path.exists(tmp):
             os.remove(tmp)
-        return None, f"FFmpeg took over {FFMPEG_LIMIT} s"
+        return None, f"{maker} took over {FFMPEG_LIMIT} s"
     except OSError as e:   # no FFmpeg there at all
-        return None, f"could not run {ffmpeg}: {e.strerror or e}"
+        return None, f"could not run {cmd[0]}: {e.strerror or e}"
+    # FFmpeg says why on its error output; libmpv_encode.py, on the last line
+    # of its own (x265 itself may write to the error output).
+    said = (p.stderr if maker == "FFmpeg" else p.stdout.strip() or p.stderr).strip().splitlines()
     if p.returncode != 0:
         if os.path.exists(tmp):
             os.remove(tmp)
-        return None, (p.stderr.strip().splitlines() or ["ffmpeg failed"])[-1]
+        return None, (said or [f"{maker} failed"])[-1]
+    why = check_clip(tmp)
+    if why:
+        os.remove(tmp)
+        # Its first error, if it gave one, which is the cause: a libmpv
+        # without libx265 says "codec 'libx265' not found", then plays on
+        # without the picture.
+        return None, f"{maker} made a clip that is not the one asked for: {why}" + \
+            (f" ({said[0]})" if said else "")
     try:
         # VR180 (the front half of the sphere), left eye beside the right.
         add_to_sample_entry(tmp, spherical_boxes("half", 2))
@@ -145,8 +185,66 @@ def make_clip(ffmpeg, work):
         os.remove(tmp)
         return None, f"could not add the spherical video boxes: {e}"
     os.replace(tmp, path)
-    print(f"  made {os.path.basename(path)} in {time.monotonic() - t0:.0f} s")
+    print(f"  made {os.path.basename(path)} with {maker} in {time.monotonic() - t0:.0f} s")
     return path, None
+
+
+def video_track(path):
+    """What the MP4's video track holds: a dict of its sample entry's kind
+    ("hvc1"), width, height, bit depth (from an hvcC box; else None) and
+    its number of frames; or None if it has no video track."""
+    with open(path, "rb") as f:
+        data = f.read()
+
+    def kids(at, skip=8):
+        size = struct.unpack(">I", data[at:at + 4])[0]
+        return {k: a for a, _, k in boxes_of(data, at + skip, at + size)}
+
+    moov = next((a for a, _, k in boxes_of(data, 0, len(data)) if k == b"moov"), None)
+    if moov is None:
+        return None
+    size = struct.unpack(">I", data[moov:moov + 4])[0]
+    for trak, _, kind in boxes_of(data, moov + 8, moov + size):
+        if kind != b"trak":
+            continue
+        mdia = kids(trak).get(b"mdia")
+        hdlr = kids(mdia).get(b"hdlr") if mdia is not None else None
+        if hdlr is None or data[hdlr + 16:hdlr + 20] != b"vide":
+            continue
+        stbl = kids(kids(mdia)[b"minf"])[b"stbl"]
+        stbl_kids = kids(stbl)
+        entry = stbl_kids[b"stsd"] + 16   # after its version, flags and count
+        width, height = struct.unpack(">HH", data[entry + 32:entry + 36])
+        # A visual sample entry's own fields end 86 bytes in; its boxes follow.
+        hvcc = kids(entry, skip=86).get(b"hvcC")
+        # hvcC: bitDepthLumaMinus8 in the low 3 bits of its 18th byte.
+        depth = (data[hvcc + 8 + 17] & 7) + 8 if hvcc is not None else None
+        stsz = stbl_kids[b"stsz"]
+        frames = struct.unpack(">I", data[stsz + 16:stsz + 20])[0]
+        return {"kind": data[entry + 4:entry + 8].decode("latin-1"), "width": width,
+                "height": height, "depth": depth, "frames": frames}
+    return None
+
+
+def check_clip(path):
+    """None when `path` holds the clip asked for (HEVC, W x H, 10-bit, every
+    frame), else what it holds instead."""
+    try:
+        v = video_track(path)
+    except (OSError, SystemExit, KeyError, struct.error, IndexError) as e:
+        return f"its MP4 could not be read ({e})"
+    if v is None:
+        return "no video track (is libx265 missing?)"
+    got = []
+    if v["kind"] not in ("hvc1", "hev1"):
+        got.append(f"{v['kind']}, not HEVC")
+    if (v["width"], v["height"]) != (W, H):
+        got.append(f"{v['width']}x{v['height']}")
+    if v["depth"] != 10:
+        got.append(f"{v['depth'] or 'unknown'}-bit")
+    if v["frames"] < FPS * SECONDS:
+        got.append(f"{v['frames']} of its {FPS * SECONDS} frames")
+    return ", ".join(got) or None
 
 
 class Run:
@@ -473,6 +571,8 @@ def main():
     ap.add_argument("--work", required=True, help="folder for the clip (kept, reused)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--ffmpeg", default="ffmpeg")
+    ap.add_argument("--libmpv", help="the app's libmpv (libmpv-2.dll), to make the clip with "
+                    "where --ffmpeg is not found (libmpv_encode.py)")
     ap.add_argument("--label", default=platform.system())
     args = ap.parse_args()
     # A Windows console can't print every character of the app's log.
@@ -480,10 +580,10 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     print(f"{LABEL} ({W}x{H}), {SECONDS} s:")
-    path, err = make_clip(args.ffmpeg, args.work)
+    path, err = make_clip(args.ffmpeg, args.work, args.libmpv)
     if not path:
-        summary = (f"NOT MEASURED: FFmpeg could not make the {LABEL} clip, so the app played nothing "
-                   f"({err}). Needs an FFmpeg with libx265")
+        summary = (f"NOT MEASURED: the {LABEL} clip could not be made, so the app played nothing "
+                   f"({err}). Needs an FFmpeg with libx265, or a libmpv with it (--libmpv)")
         with open(os.path.join(args.out, "summary.txt"), "w", encoding="utf-8") as f:
             f.write(summary + "\n")
         with open(os.path.join(args.out, "vr-speed.md"), "w", encoding="utf-8") as f:
