@@ -92,7 +92,13 @@ Only after the final 0.5.0 check has been answered. Before step 0, run
   check's reply. Only if that check has been taken for more than a day with
   no reply (`git log -1 --format=%cI origin/main -- docs/handoff/2026-12-19-windows-final-check-0.5.0.md`
   gives when it was taken) is it free to take again (`README.md`): then take
-  that one first, as written there.
+  that one first, as written there. Its Status already says taken, so for a
+  change to push, add the line
+  `Taken again by Windows on <date>: no reply had come for over a day.`
+  under its Status.
+
+Waiting or stopping here changes nothing in this file: the last rule below
+starts only with step 0's push.
 
 No go from the owner is needed ("On the owner's computers" in `CLAUDE.md`).
 Before the first build starts, say once in this chat, whether or not someone
@@ -117,9 +123,11 @@ needs the build folder that the script makes. So:
   this PC). It builds, runs every test, makes the installer and runs the
   window-size test, all with nothing installed.
 - **The area tests** (step 4) come after it, still with nothing installed.
-- **The second run** (step 5), with `-Install`, comes only if those passed.
-  It runs the same tests again (about 20 minutes), then its smoke test
-  installs this build over the owner's copy and checks it there.
+- **The second run** (step 5), with `-Install`, comes only if the first
+  run's results on the changed code and the area tests passed (step 5 says
+  what must hold). It runs the same tests again (about 20 minutes), then
+  its smoke test installs this build over the owner's copy and checks it
+  there.
 
 ### Rules for this handoff
 
@@ -152,8 +160,12 @@ On top of `CLAUDE.md` and `README.md` in this folder:
 - Windows PowerShell 5.1: one command per call, with real paths. If Claude
   Code blocks a command, don't run it another way: say what it said (steps 2
   and 5 say what to do then).
-- Whenever you stop, for any reason: do step 8 first, then step 9 with what
-  you have.
+- Once step 0's push has gone through (this file says `taken by Windows` on
+  `origin/main`, by your commit), whenever you stop, for any reason: do
+  step 8 first, then step 9 with what you have. Before that push, stopping
+  changes nothing in this file: if you wait or stop in "When to start", or
+  step 0 finds that another session has taken it, remove any worktree you
+  made, commit nothing, and stop.
 
 ### Steps
 
@@ -163,7 +175,8 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    `git fetch origin main` and read this file on `origin/main` again. If it
    still says `Status: open`, make the change again on the new `origin/main`
    and push once more. If it says taken, another session has it: remove
-   your worktree and stop.
+   your worktree and stop, as the last rule says. Once the push has gone
+   through, remove this worktree.
 1. **The code.**
    - In the clone this repository's Claude on the PC works in:
      `git status --porcelain --untracked-files=no` prints nothing, or stop
@@ -177,6 +190,9 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      then copy the clone's `deps\` into it (Qt, libmpv and the Python
      environment). Run every later command in that worktree.
    - Check: `git rev-parse HEAD` in it prints exactly the commit above;
+     `git branch -r --contains 18ff2331664e5b55e5a6bb7c4c8c051a9eb98631`
+     lists `origin/main` (the commit is on `main`, as `CLAUDE.md` asks of
+     what is built on the owner's computers);
      `Select-String -Path CMakeLists.txt -Pattern "VERSION 0.5.0"` finds one
      line (this build calls itself 0.5.0, as said above);
      `Test-Path tests\formats\measure_vr.py` prints `True`;
@@ -230,7 +246,9 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    `build\Testing\Temporary\LastTest.log` with its own, so the ctest step's
    output is read from `build\ctest-output.txt` (it holds every test's
    `Passed` or `Failed` line, and the whole output of each failed one, known
-   failures included). Each command's output:
+   failures included). Write each command's output. Step 5 installs only
+   if these are good (it says exactly what must hold); step 4 runs
+   whatever they say, since it installs nothing:
    - `Select-String -Path build\ctest-output.txt -Pattern "tst_vr_view |tst_player |tst_seek |tst_open_size |tst_startup_trace |tst_cloud_files |tst_no_opengl "`
      (good: each `Passed`; `tst_player` and `tst_seek` may say `Failed` only
      if the summary names each of their failures on a known-failure `note:`
@@ -243,12 +261,19 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    - The summary's `not tested:` lines: write every one that names
      `tst_vr_view`, one of the VR or Ogg functions above, or
      `flatVrViewFitsAndVTurnsItOff`. Good is none. Each one is not tested,
-     never passed.
+     never passed. The script cuts a line at 300 characters, ending it in
+     `...`: write a cut line of `tst_vr_view`, `tst_player` or
+     `tst_window_size` as it is, with `(cut)`. If `tst_player` passed and
+     one of its lines is cut, the names after the cut can't be seen: count
+     its VR and Ogg functions as not tested.
    - `Select-String -Path build\window-size-output.txt -Pattern "flatVrViewFitsAndVTurnsItOff|automaticFitGivesABarFreeWindow|Totals:"`
      (good: every `PASS`, `FAIL!` or `SKIP` line says `PASS`, and `Totals:`
      says `0 failed`). A `SKIP` is not tested, never passed: write it with
      its reason line. `flatVrViewFitsAndVTurnsItOff` skips if the window
-     can't be made active, for example when the PC was in use.
+     can't be made active, for example when the PC was in use; step 4 runs
+     it again. If no line names `flatVrViewFitsAndVTurnsItOff`, write
+     `flatVrViewFitsAndVTurnsItOff: not found` (the file keeps a long step's
+     first 5000 and last 15000 lines): not found is not a pass.
    - **The VR view's speed on this PC:** the summary's `VR flat view: speed`
      line as it is. If it says PASS or FAIL (FFmpeg was there after all),
      also `Get-Content dist\vr-speed\summary.txt`: the layout the player
@@ -286,13 +311,32 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    skips on a PC (it needs X11) and parts of `tst_shipped` too: that is
    expected; write them as not tested. For a failure, its function's whole
    output from its log file, from its start to its `FAIL!` and `Loc:` lines.
-   A new failure here (its last line says `FAILED`) means no install: leave
-   step 5 out and do the steps after it.
-5. **The second run: install over the owner's copy**, only if step 2's run
-   passed (its first line PASS, or FAIL only for a `NOT MEASURED` VR speed
-   line) and step 4 has no new failure. Look for a running player first, as
-   the rules say. Then, as the 0.5.0 checks did (`-Install` is the
-   script's own yes to its question):
+   Then
+   `Select-String -Path build\test-logs\tst_window_size.txt -Pattern "flatVrViewFitsAndVTurnsItOff"`
+   (good: its line says `PASS`; a `SKIP` is not tested: write it with its
+   reason line). A new failure here (its last line says `FAILED`) means no
+   install: leave step 5 out and do the steps after it.
+5. **The second run: install over the owner's copy**, only if all of these
+   hold, since an install needs the changed area's tests passed (`CLAUDE.md`,
+   "Installing on the owner's PC"):
+   - step 2's run passed: its first line PASS, or FAIL only for a
+     `NOT MEASURED` VR speed line;
+   - step 3: `tst_vr_view`, `tst_open_size`, `tst_startup_trace`,
+     `tst_cloud_files` and `tst_no_opengl` passed, `tst_player` and
+     `tst_seek` passed or failed only by known failures, no VR or Ogg
+     function failed, and neither `tst_vr_view` nor any of those functions
+     is on a `not tested:` line, apart from `flatVrViewFitsAndVTurnsItOff`
+     (next point);
+   - `flatVrViewFitsAndVTurnsItOff` says `PASS` in step 3's window-size
+     lines or in step 4's, and fails in neither: skipped or not found in
+     the first run, it needs a `PASS` in step 4;
+   - step 4 has no new failure.
+
+   If one doesn't hold, leave step 5 out, write
+   `Install: left out (<which, and why>)`, and do the steps after it. A VR
+   test that didn't run is as much a reason as one that failed. Otherwise,
+   look for a running player first, as the rules say. Then, as the 0.5.0
+   checks did (`-Install` is the script's own yes to its question):
    `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats -Install`
    About 20 minutes, in the background, followed as in step 2: it runs the
    same tests again, then installs.
@@ -329,9 +373,12 @@ On top of `CLAUDE.md` and `README.md` in this folder:
    changes to the window are the VR view's own (among them a Fit pressed
    right after V, which waits for the view's size), and V tries those.
    - **Look first**, since the owner may have opened their player
-     meanwhile: `Get-Process VideoPlayer -ErrorAction SilentlyContinue`. If
-     it lists a player, write V as NOT CHECKED ("the owner's player was
-     open"). Otherwise run `Get-Date`, for the settings check below.
+     meanwhile: `Get-Process VideoPlayer -ErrorAction SilentlyContinue | Select-Object Id, Path`.
+     If it lists a player, write V as NOT CHECKED ("the owner's player was
+     open") and leave the rest of this step out. Otherwise
+     `Test-Path stage\VideoPlayer.exe`: if it prints `False`, write V as
+     NOT CHECKED ("no build in stage\") and leave the rest out. If it
+     prints `True`, run `Get-Date`, for the settings check below.
    - **Start the build's own copy** with a settings folder and a
      single-instance key of its own, with the project's VR180 sample clip.
      The key keeps it apart from the owner's player: without it, a player of
@@ -342,8 +389,12 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      the quotes around the clip's path keep a space in the folder's path
      from splitting it):
      `$env:VP_SETTINGS_DIR = "$PWD\dist\hands-on-settings"; $env:VP_INSTANCE_KEY = 'vp-hands-on-vr'; Start-Process -FilePath stage\VideoPlayer.exe -ArgumentList ('"{0}"' -f "$PWD\tests\data\vrmeta_hemi_sbs.mp4")`
-     If no player window is there once that call has ended, don't start it
+     Then `Get-Process VideoPlayer -ErrorAction SilentlyContinue | Select-Object Id, Path`:
+     good is one player, whose Path is this worktree's
+     `stage\VideoPlayer.exe`; note its Id. If none is there, don't start it
      another way: write V as NOT CHECKED ("the player ended with the call").
+     If the request for access to its window gets no answer or is declined,
+     write V as NOT CHECKED with that reason, and close the player as below.
    - **V.** The clip is two seconds of one still picture, and stays on its
      last picture at its end. If a key seems to do nothing there, press
      Space and try the key once more, and write that you did.
@@ -354,21 +405,26 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      mid-grey squares with a red disc right of and above the middle, not
      two bent pictures side by side. Click Fit (or press W): within about a
      second the window has the picture's 16:9 shape, with no black bars.
-     Press L: "Looking 30° right", the squares still straight and even, the
-     window's size unchanged. The wall ends some way to the right: past it,
-     at the picture's right side, is a plain area of soft colour with no
-     squares, which is part of the clip. Press L until the message ends
-     "the picture goes no further": no streaks or black at the picture's
-     right edge.
+     Press L: "Looking 30° right", the window's size unchanged, and the
+     wall now seen at an angle: its lines straight or nearly so, running
+     together towards the right, its squares smaller towards the right
+     (several times smaller at the right than at the left), and the red
+     disc moved left, to just left of the middle. Nothing bent into arcs,
+     and no second picture beside it. The wall ends some way to the right:
+     past it, at the picture's right side, is a plain area of soft colour
+     with no squares, which is part of the clip. Press L until the message
+     ends "the picture goes no further": no streaks or black at the
+     picture's right edge.
      Press V: "VR view off: shown as stored", two bent pictures side by side,
      the window's size unchanged. Press W: the window takes the stored
      picture's 2:1 shape. Press V and, right after it, W: the flat view,
      looking straight ahead, and within about three seconds the window has
      the view's 16:9 shape again, with no black bars. Write what each
      message said.
-   - Close the player you started (its window's close button), and check
-     with `Get-Process VideoPlayer -ErrorAction SilentlyContinue` that it
-     ended.
+   - Close the player you started: its window's close button, or, if you
+     can't click it, `(Get-Process -Id <its Id>).CloseMainWindow()`. Check
+     with `Get-Process VideoPlayer -ErrorAction SilentlyContinue | Select-Object Id, Path`
+     that it ended. Close no player with another Id.
    - Check that the player kept its settings in its own folder:
      `Get-ChildItem -Path dist\hands-on-settings -Recurse -Filter *.ini | Select-Object FullName, LastWriteTime`
      Good: `dist\hands-on-settings\VideoPlayer\Video Player.ini`, written
@@ -378,10 +434,12 @@ On top of `CLAUDE.md` and `README.md` in this folder:
      and place. Don't change or delete anything in the owner's settings or
      the registry to undo that: write `Hands-on settings: the owner's (<what
      the command printed>)`, and Cloud tells the owner.
-8. **Put the folder back**: remove the temporary worktree (after step 9, if
-   you answer from it), and check that the clone is on the branch and commit
-   step 1 noted: `git status --short --branch`. Don't pull, reset or force
-   anything.
+8. **Put the folder back**: remove the build's worktree (step 1's; step 0's
+   went after its push, and step 9 removes its own). Then check, in the
+   clone, that it is on the branch and commit step 1 noted
+   (`git status --short --branch` and `git rev-parse HEAD`), and that
+   `git worktree list` shows none of this run's worktrees. Don't pull,
+   reset or force anything.
 9. **Answer here**: `git fetch origin main`, then edit this file as it is on
    `origin/main` (a temporary worktree of `origin/main`, never your own
    branch): your reply at the end of Replies, `For: Cloud`,
@@ -391,19 +449,21 @@ On top of `CLAUDE.md` and `README.md` in this folder:
 
 A good result: the first run's summary says PASS with known failures only as
 `note:` lines and the window-size step passed; step 3's rows pass, with no
-VR or Ogg function not tested; the VR speed line is written as it is; step 4
-has no failure; the second run's smoke test, window-size step and `Install
-this build for you` say PASS; the 0.5.0 installer is unchanged; and V passes
-or is not checked for a stated reason.
+VR or Ogg function not tested, and `flatVrViewFitsAndVTurnsItOff` passed in
+step 3 or step 4; the VR speed line is written as it is; step 4 has no
+failure; the second run's smoke test, window-size step and `Install this
+build for you` say PASS; the 0.5.0 installer is unchanged; and V passes or
+is not checked for a stated reason.
 
 ## Replies
 
 <!-- Write: when you started, and what the final 0.5.0 check's file said
 then; both runs' summaries as they are, with ~ for the home folder and
 <user> for any user name; the output of any failure; any block's words and
-what the owner said; the two looks for a running player around step 5;
-step 3's lines, the VR speed line (and summary.txt if there is one), and
-the drag test's printout if its note line was there; step 4's last lines
+what the owner said; the two looks for a running player around step 5, or
+"Install: left out (why)"; step 3's lines, step 4's
+`flatVrViewFitsAndVTurnsItOff` line, the VR speed line (and summary.txt if
+there is one), and the drag test's printout if its note line was there; step 4's last lines
 and Totals lines; "0.5.0 installer: ..."; V, PASS, FAIL or NOT CHECKED,
 with what you saw and each message; "Hands-on settings: their own, or the
 owner's (why)"; "Folder put back: yes, on <branch or commit>" or git's
