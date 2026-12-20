@@ -1429,6 +1429,17 @@ private slots:
         STEP(fitAndCheckNoBars(QSize(1024, 512)));
         const QRect fittedStored = m_window->geometry();
 
+        // A trim of black bars is the stored picture's: the view is made of
+        // the whole frame, and the trim stays off as the view goes off.
+        QVERIFY(player->setPictureTrim(QRect(0, 64, 1024, 384)));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 384));
+        QVERIFY(player->setVrView(true));
+        QTRY_COMPARE(player->videoSize(), vrViewSize());
+        QVERIFY(player->setVrView(false));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 512));
+        QTest::qWait(300);
+        QCOMPARE(m_window->geometry(), fittedStored);
+
         // J, L, I and K look around while the view is on, and only then;
         // the window keeps its size.
         QTest::keyClick(m_window.get(), Qt::Key_L);

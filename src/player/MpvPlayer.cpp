@@ -6170,11 +6170,17 @@ bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)
     ++m_vrAsks;
     // The Fit button's trim was of the other picture, and video-crop is the
     // view's now: off, as for another file (PictureTrim forgets it too).
+    const bool wasTrimmed = m_pictureTrimmed;
     m_pictureTrimmed = false;
     m_pictureTrimValue.clear();
     m_pictureTrimAsked = QRect();
     m_pictureTrimCheck->stop();
     if (m_vrShaderLayout.isVr()) {
+        // The shader needs the whole frame, and sets no video-crop of its
+        // own. (A trim is only ever made where the container names no crop,
+        // so what is taken off here is the trim: setPictureTrim().)
+        if (wasTrimmed)
+            setMpvProperty(QStringLiteral("video-crop"), QString());
         setVrLayout(on ? m_vrShaderLayout : vrview::Layout());
         emit logMessage(QStringLiteral("info"),
                         on ? QStringLiteral("[player] VR: flat view on (%1), drawn by the renderer")
