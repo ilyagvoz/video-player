@@ -406,9 +406,11 @@ private slots:
     // (5 s): of several files opened together, one then joined the window
     // that much later (the PC's run of 20 December 2026, 2 in 30 of
     // slowStartingPrimaryStillGetsEveryFile). The stand-in answers at once
-    // and takes the files 200 ms later, which on Windows (and under Wine)
-    // makes this order every time. On Linux and macOS a write is done as it
-    // is made, so it is the plain hand-off there.
+    // and takes the files 200 ms later, which on Windows makes this order
+    // (under Wine, every run without the fix took 5.2 s). On Linux and macOS
+    // the start's write goes into the system's buffer as soon as it waits
+    // for it, so the answer usually comes after; when the stand-in answers
+    // before that, Qt takes the answer in while it waits there too.
     void answerThatCameFirstIsTakenAtOnce()
     {
         const QString key = freshKey();
