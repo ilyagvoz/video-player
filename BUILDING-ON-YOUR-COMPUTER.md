@@ -106,10 +106,17 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    Installing over your copy would close a Video Player that is open, so
    the run never does while one is: keep Video Player closed until the
    run ends. If one is open when the smoke test comes, the other checks
-   run first and the script looks again at the end; if it is still open
-   then, your copy stays as it was, the smoke test and "Install this
+   run first and the script looks again at the end, every 5 seconds for
+   up to 2 minutes, so you can still close it then; if it is still open
+   after that, your copy stays as it was, the smoke test and "Install this
    build for you" say why, and the run doesn't fail for it. Close Video
-   Player and run the script again to install the new build.
+   Player and run the script again to install the new build. Setup itself
+   is told not to close Video Player: if you open it just as Setup starts,
+   Setup stops and leaves your copy as it was, and the summary says so in
+   the same way. A Video Player running from the build's own folders
+   (`build\`, `stage\`) or from a test install isn't yours, and Setup
+   can't close it, so the install doesn't wait for it; the summary notes it,
+   since it is probably left over from the build's tests.
    The test install is the "Install for me only" kind (no admin rights),
    and a run on your PC whose smoke test runs (you typed `y`, or no Video
    Player was installed for you) is the only place it is checked: on Linux, the
