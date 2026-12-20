@@ -5490,6 +5490,13 @@ private slots:
             // only after mpv's word that it ended (holdmpv::AsFileEnds).
             player->setMpvProperty(QStringLiteral("demuxer-thread"), false);
         }
+#ifdef Q_OS_WIN
+        // The graphics card's decoder gives up on the broken picture at the
+        // cut, and mpv needs the window's thread to go on with another
+        // decoder: held here, it never came to the film's end.
+        if (!next.isEmpty())
+            player->setMpvProperty(QStringLiteral("hwdec"), QStringLiteral("no"));
+#endif
         const QStringList files = {data("clip_160x90.mp4"), film, data("tone.opus")};
         m_window->openFiles(files);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle(), 10000);
@@ -8289,6 +8296,10 @@ private slots:
         // mouse: the slider, or the volume button, which, pointed at, opens
         // the slider upright above it, inside the window.
         QWidget host;
+        // As the player's window, it takes the keyboard itself: Windows gives it
+        // to a window's first control, the bar's, where nothing else does.
+        host.setFocusPolicy(Qt::StrongFocus);
+        host.setFocus();
         host.resize(1000, 400);
         auto *bar = new ControlBar(&host);
         host.show();

@@ -14,7 +14,9 @@
 // The window keeps the size the user gave it throughout.
 //
 // What goes away here is a folder in a temporary folder (renamed), so the
-// test needs no special rights. A file whose drive drops out while it plays
+// test needs no special rights. Windows renames no folder with a file open
+// in it: there the folder is a junction to another one, and the junction
+// goes (Drive below). A file whose drive drops out while it plays
 // is made by cutting the playing file short and moving its folder away: mpv
 // reads that as it reads a USB stick pulled out (its data ends early,
 // "partial file"), and the path is gone, as on a removed drive.
@@ -39,6 +41,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
@@ -179,6 +182,61 @@ bool stalledShareExists(const QString &path)
     return QFileInfo::exists(path);
 }
 
+/// A folder that can go away while a file in it is open, as a drive pulled
+/// out does, and come back. Its files are then at `away`.
+class Drive
+{
+public:
+    explicit Drive(const QString &path, const QString &away)
+        : m_path(path)
+        , m_away(away)
+    {
+#ifdef Q_OS_WIN
+        // The files are at `away` all along, and `path` is a junction to it:
+        // a file opened through the junction stays open once that is gone.
+        m_made = QDir().mkpath(away) && connectJunction();
+#else
+        m_made = QDir().mkpath(path);
+#endif
+    }
+
+    bool made() const { return m_made; }
+
+    bool goAway()
+    {
+#ifdef Q_OS_WIN
+        return QDir().rmdir(m_path) && !QFileInfo::exists(m_path);   // the junction, not what it names
+#else
+        return QDir().rename(m_path, m_away);
+#endif
+    }
+
+    bool comeBack()
+    {
+#ifdef Q_OS_WIN
+        return connectJunction();
+#else
+        return QDir().rename(m_away, m_path);
+#endif
+    }
+
+private:
+#ifdef Q_OS_WIN
+    bool connectJunction()
+    {
+        QProcess mklink;
+        mklink.setProgram(QStringLiteral("cmd.exe"));
+        mklink.setNativeArguments(QStringLiteral("/d /c mklink /J \"%1\" \"%2\"")
+                                      .arg(QDir::toNativeSeparators(m_path), QDir::toNativeSeparators(m_away)));
+        mklink.start();
+        return mklink.waitForFinished(10000) && mklink.exitCode() == 0 && QFileInfo(m_path).isDir();
+    }
+#endif
+
+    QString m_path, m_away;
+    bool m_made = false;
+};
+
 bool truncateTo(const QString &path, qint64 bytes)
 {
     QFile file(path);
@@ -289,6 +347,9 @@ private slots:
         STEP(newDir());
         // "Stick" plays first; "Disk" holds a file that stays.
         const QString stick = m_dir->path() + QStringLiteral("/Stick");
+        const QString away = m_dir->path() + QStringLiteral("/Stick, unplugged");
+        Drive drive(stick, away);
+        QVERIFY(drive.made());
         const QString first = nested ? stick + QStringLiteral("/Season 1") : stick;
         QVERIFY(QDir().mkpath(first));
         QVERIFY(copy(QStringLiteral("clip_30s.mp4"), first + QStringLiteral("/000 playing.mp4")));
@@ -320,8 +381,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), total, 15000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 15000);
 
-        const QString away = m_dir->path() + QStringLiteral("/Stick, unplugged");
-        QVERIFY(QDir().rename(stick, away));
+        QVERIFY(drive.goAway());
         player->seekTo(28.0, true);
 
         if (anythingAfter) {
@@ -362,7 +422,7 @@ private slots:
 
         // The stick is back: its files play again when asked for, and their
         // marks go.
-        QVERIFY(QDir().rename(away, stick));
+        QVERIFY(drive.comeBack());
         const int loadsBefore = int(loaded.count());
         // (With nothing after it, the list has stopped: Play starts it again.)
         if (anythingAfter)
@@ -383,7 +443,8 @@ private slots:
     {
         STEP(newDir());
         const QString share = m_dir->path() + QStringLiteral("/Share");
-        QVERIFY(QDir().mkpath(share));
+        Drive drive(share, m_dir->path() + QStringLiteral("/Share, dropped"));
+        QVERIFY(drive.made());
         QVERIFY(copy(QStringLiteral("clip_30s.mp4"), share + QStringLiteral("/000 playing.mp4")));
         const QStringList gone = makeClips(share, 20);
         QCOMPARE(gone.size(), 20);
@@ -400,7 +461,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->count(), 22, 15000);
 
-        QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
+        QVERIFY(drive.goAway());
         STEP(holdTheShare());
         player->seekTo(28.0, true);
         // The share is asked about once its first file after the one playing
@@ -500,7 +561,9 @@ private slots:
         const QString playing = QStringLiteral("1 playing.") + QFileInfo(clip).suffix();
         STEP(newDir());
         const QString stick = m_dir->path() + QStringLiteral("/Stick");
-        QVERIFY(QDir().mkpath(stick));
+        const QString away = m_dir->path() + QStringLiteral("/Stick, unplugged");
+        Drive drive(stick, away);
+        QVERIFY(drive.made());
         QVERIFY(copy(clip, stick + QLatin1Char('/') + playing));
         QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), stick + QStringLiteral("/2 next.mp4")));
         QVERIFY(copy(QStringLiteral("clip_160x90.mp4"), stick + QStringLiteral("/3 after.mp4")));
@@ -532,8 +595,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
         QTest::qWait(300);
         // The drive goes: what is not read yet can't be, and its path is gone.
-        const QString away = m_dir->path() + QStringLiteral("/Stick, unplugged");
-        QVERIFY(QDir().rename(stick, away));
+        QVERIFY(drive.goAway());
         QVERIFY(truncateTo(away + QLatin1Char('/') + playing, cutAt));
         player->play();
 
@@ -592,7 +654,8 @@ private slots:
         QFETCH(int, tries);
         STEP(newDir());
         const QString share = m_dir->path() + QStringLiteral("/Share");
-        QVERIFY(QDir().mkpath(share));
+        Drive drive(share, m_dir->path() + QStringLiteral("/Share, dropped"));
+        QVERIFY(drive.made());
         QVERIFY(copy(QStringLiteral("clip_30s.mp4"), share + QStringLiteral("/000 playing.mp4")));
         QCOMPARE(makeClips(share, 20).size(), 20);
         const QString disk = m_dir->path() + QStringLiteral("/Disk");
@@ -614,7 +677,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 15000);
         QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("000 playing.mp4"));
 
-        QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
+        QVERIFY(drive.goAway());
         STEP(holdTheShare());
         player->seekTo(28.0, true);
         // 001.mp4 fails, and the list waits for the share's answer.
@@ -646,7 +709,8 @@ private slots:
     {
         STEP(newDir());
         const QString share = m_dir->path() + QStringLiteral("/Share");
-        QVERIFY(QDir().mkpath(share));
+        Drive drive(share, m_dir->path() + QStringLiteral("/Share, dropped"));
+        QVERIFY(drive.made());
         QVERIFY(copy(QStringLiteral("clip_30s.mp4"), share + QStringLiteral("/000 playing.mp4")));
         QCOMPARE(makeClips(share, 20).size(), 20);
         const QString disk = m_dir->path() + QStringLiteral("/Disk");
@@ -662,7 +726,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(list->count(), 22, 15000);
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
 
-        QVERIFY(QDir().rename(share, m_dir->path() + QStringLiteral("/Share, dropped")));
+        QVERIFY(drive.goAway());
         STEP(holdTheShare());
         player->seekTo(28.0, true);
         QTRY_COMPARE_WITH_TIMEOUT(g_checksAsking.load(), 1, 30000);   // about 001.mp4

@@ -96,8 +96,9 @@ Metadata fromMatroska(std::optional<quint64> projectionType, const QByteArray &p
 Layout fromFileName(const QString &path, const QSize &frame);
 
 /// The flat view for a file as it opens: what its container says (if it
-/// says something the flat view can show), else its name's tags (unless
-/// the container says it is flat); None if neither makes it VR. `frame`:
+/// says something the flat view can show, and that the frame's shape can
+/// be, or its name says no better), else its name's tags (unless the
+/// container says it is flat); None if neither makes it VR. `frame`:
 /// the stored frame (after a container's crop).
 Layout decide(const Metadata &metadata, const QString &path, const QSize &frame);
 

@@ -5,9 +5,11 @@
 // sample clips headless and looks at the pictures.
 
 #include "player/ContainerCrop.h"
+#include "player/VrFinder.h"
 #include "player/VrView.h"
 
 #include <QBuffer>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTest>
 
@@ -404,6 +406,96 @@ private slots:
 
     // As many pixels per degree in the view's middle as the file has
     // there, 100 degrees across, 16:9; at most 3840 across.
+    // A VR180 whose container says it is a whole sphere, which eyes as
+    // high as they are wide can't be, and whose name says what it is.
+    void nameCorrectsAnImpossibleContainer()
+    {
+        Metadata sphere;
+        sphere.marked = true;
+        sphere.layout = {Projection::Equirect, Stereo::SideBySide, 0};
+        const Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QVERIFY(vrview::decide(sphere, QStringLiteral("clip 180 180x180 3dh LR.mp4"), QSize(3840, 1920)) == vr180);
+        // Nothing better said, or a shape the container's word fits: that.
+        QVERIFY(vrview::decide(sphere, QStringLiteral("clip.mp4"), QSize(3840, 1920)) == sphere.layout);
+        QVERIFY(vrview::decide(sphere, QStringLiteral("clip_180_LR.mp4"), QSize(7680, 1920)) == sphere.layout);
+    }
+
+    // Two eyes' pictures side by side, told by the pictures alone
+    // (VrFinder.h): the same detail in both halves, moved by its depth.
+    void twoEyesAreSeenInThePictures_data()
+    {
+        QTest::addColumn<bool>("sameScene");
+        QTest::addColumn<bool>("round");
+        QTest::addColumn<int>("moved");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        const Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("two eyes") << true << false << 0 << QSize(6144, 3072) << vr180;
+        QTest::newRow("two eyes, things near") << true << false << 6 << QSize(4096, 2048) << vr180;
+        QTest::newRow("two lenses") << true << true << 3 << QSize(4096, 2048)
+                                    << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("two lenses of 200 degrees") << true << true << 3 << QSize(5800, 2900)
+                                                   << Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        // A film: a sky over a ground, in both halves alike, and all else not.
+        QTest::newRow("a wide film") << false << false << 0 << QSize(3840, 1920) << Layout();
+    }
+    void twoEyesAreSeenInThePictures()
+    {
+        QFETCH(bool, sameScene);
+        QFETCH(bool, round);
+        QFETCH(int, moved);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        constexpr int half = 128;
+        QRandomGenerator random(7);
+        QVector<EyesSeen> seen;
+        for (int picture = 0; picture < 3; ++picture) {
+            // Soft blobs over a gradient from top to bottom; `noise` a grain.
+            const auto scene = [&] {
+                std::vector<double> s(size_t(half) * half);
+                for (int y = 0; y < half; ++y) {
+                    for (int x = 0; x < half; ++x)
+                        s[size_t(y) * half + x] = 190 - y;
+                }
+                for (int blob = 0; blob < 150; ++blob) {
+                    const double cx = random.bounded(half), cy = random.bounded(half), r = 3 + random.bounded(9);
+                    const double level = random.bounded(120) - 60;
+                    for (int y = 0; y < half; ++y) {
+                        for (int x = 0; x < half; ++x)
+                            s[size_t(y) * half + x] += level * std::exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r));
+                    }
+                }
+                return s;
+            };
+            const std::vector<double> left = scene(), right = sameScene ? left : scene();
+            QByteArray bgr0(half * 2 * half * 4, '\0');
+            for (int y = 0; y < half; ++y) {
+                for (int x = 0; x < 2 * half; ++x) {
+                    const bool second = x >= half;
+                    const int ex = x % half;
+                    const double u = (ex + 0.5) * 2 / half - 1, v = (y + 0.5) * 2 / half - 1;
+                    double level = second ? right[size_t(y) * half + std::min(half - 1, ex + moved)]
+                                          : left[size_t(y) * half + ex];
+                    level = std::clamp(level + random.bounded(7) - 3, 30.0, 255.0);
+                    if (round && std::hypot(u, v) > 1)
+                        level = 2;
+                    for (int c = 0; c < 3; ++c)
+                        bgr0[(y * 2 * half + x) * 4 + c] = char(int(level));
+                }
+            }
+            seen.append(eyesIn(reinterpret_cast<const uchar *>(bgr0.constData()), half, half * 2 * 4));
+            const EyesSeen &s = seen.last();
+            qInfo("alike %.2f, detail %d, corners %d, rim %d", s.alike, s.detail, s.darkCorners, s.litRim);
+        }
+        QVERIFY2(layoutSeen(seen, frame) == layout, qPrintable(describe(layoutSeen(seen, frame))));
+        // Two pictures are too few to say, and plain ones say nothing.
+        QVERIFY(!layoutSeen(seen.mid(1), frame).isVr());
+        const QByteArray plain(half * 2 * half * 4, '\x60');
+        const EyesSeen nothing = eyesIn(reinterpret_cast<const uchar *>(plain.constData()), half, half * 2 * 4);
+        QVERIFY(!nothing.informative());
+        QVERIFY(!layoutSeen({nothing, nothing, nothing, nothing}, frame).isVr());
+    }
+
     void flatSize_data()
     {
         QTest::addColumn<Layout>("layout");

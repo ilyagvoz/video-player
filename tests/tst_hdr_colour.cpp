@@ -506,6 +506,9 @@ private:
         // people, MpvVideoWidget.cpp).
         player->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
         player->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        // VP_HDR_MPV="name=value;...": other settings of mpv's, to compare.
+        for (const QString &setting : qEnvironmentVariable("VP_HDR_MPV").split(QLatin1Char(';'), Qt::SkipEmptyParts))
+            player->setMpvProperty(setting.section(QLatin1Char('='), 0, 0), setting.section(QLatin1Char('='), 1));
         m_window->showRestored();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         m_video = m_window->findChild<MpvVideoWidget *>();
@@ -536,8 +539,10 @@ private:
         // that shows HDR as if it were SDR, or sends the screen HDR's own
         // signal, misses both by far (colourfulness 39-72 %, difference
         // 7-27); one whose curve compresses too hard, by less (80 %, 9).
+        // gpu-next measuring each frame's brightness, as on an NVIDIA card,
+        // shows 85 % (84.6 to 86) and 6.0, by design (docs/hdr.md).
         QVERIFY2(m.meanDeltaE <= 7.5, qPrintable(why));
-        QVERIFY2(m.chromaShare >= 0.85, qPrintable(why));
+        QVERIFY2(m.chromaShare >= 0.83, qPrintable(why));
         // Not dim: white (HDR's reference white) near the screen's white.
         QVERIFY2(m.lab[White].L >= 80, qPrintable(why));
         // Black stays black; dark grey is not lifted (a washed-out picture's is).

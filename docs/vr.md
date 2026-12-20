@@ -46,6 +46,35 @@ The player looks, in order, at:
    Apple's specification makes rectilinear, as on iPhone spatial video)
    wins over the name.
 
+A container whose layout can't fit the frame's shape (a 2:1 frame of two
+eyes marked as a 360 for two eyes, say) loses to a name whose tags fit it
+closely.
+
+### By its pictures
+
+Many VR180 files say it nowhere: plain names, no boxes. So for a 2:1 file
+at least 1400 pixels high that none of the above names (and whose container
+says nothing of its picture: neither flat nor a kind of VR not shown), the player looks at the pictures themselves
+(`src/player/VrFinder.cpp`): a small second mpv decodes seven key frames
+spread over the file, 256 x 128 each, and each is asked whether its left
+half shows again in its right half, moved a little, as two eyes' pictures
+do. Three pictures with something to compare, alike by 0.72 at the median,
+make it two eyes side by side. Black corners round lit rims make them a
+lens's circles (190 degrees; 200 in a frame 2900 high, as such cameras
+write them); anything else is VR180.
+
+The file plays as stored until the answer is there, then the view turns
+flat and the automatic Fit follows. It takes about 0.3 s on the small test
+clips, 0.9 s for a 6144 x 3072 HEVC file on an external disk, longer when
+that disk slept (the look goes on for up to 45 s), and is remembered while
+the player runs. V pressed meanwhile wins.
+
+This has been checked on made-up pictures, the project's clips, a wide
+single picture among them, and one bought VR180 file with nothing in its
+name or container (its pictures alike by 0.85 to 0.91). A film with the same
+picture twice side by side (some music videos) would be taken for VR: V
+shows it as stored.
+
 A file that is none of these plays as stored. V shows it flat anyway, by
 its name's tags if it has some, else by its shape: 2:1 as VR180 side by
 side, 1:1 as 360 top and bottom, 1:2 as VR180 top and bottom, 4:1 as 360
@@ -57,6 +86,26 @@ Not shown flat: meshes (`mshp`, Matroska's type 3), Apple's immersive lens
 in alternate frames or colours. They play as stored.
 
 ## The flat view
+
+Two ways draw the same view. Where mpv's renderer runs shaders (gpu-next,
+in the Windows and Mac builds), the graphics chip does; elsewhere (an older
+libmpv, software OpenGL, cube maps, no window) FFmpeg's `v360` filter does,
+on the processor.
+
+### On the graphics chip
+
+`src/player/VrShader.cpp` writes a small mpv user shader
+(`glsl-shaders`) that looks up, for each pixel of the window's picture,
+where the file holds that direction, with the same spline16 as below. The
+layout and the direction are its parameters (`glsl-shader-opts`), so a turn
+changes two numbers and nothing is rebuilt. The frames never leave the
+graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
+(which the app picks for software OpenGL) runs no shaders, so the filter is
+used there. The frame keeps its stored size for mpv, shown at 16:9
+(`video-aspect-override`); `vrshader::viewSize()` gives the size the window
+rules see.
+
+### On the processor
 
 `src/player/VrView.cpp` makes an FFmpeg `v360` filter for mpv's filter
 chain, labelled `@vr`, set for the one file
@@ -89,7 +138,7 @@ v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:h_fov=100.000:
   | `lanc` | 32.9 dB | 93.5 % |
   | `mitchell` | 30.7 dB | 85.7 % |
 
-- **Frames in memory:** v360 works on frames in the computer's memory, so a
+- **Frames in memory** (the filter only): v360 works on frames in the computer's memory, so a
   decoder on the graphics chip copies them back (`hwdec` with `-copy`, as
   for a container's crop: docs/crop.md).
 - **The whole view shown:** `video-crop` is the view's size while it is on;
@@ -124,9 +173,9 @@ of it, and a 100-degree view shows little more than half of a
 VR180 and less than a third of a 360. A wider flat view won't do:
 a 150-degree flat view stretches what is at its sides up to 15 times. The
 stored picture (V off) shows all of it, bent. Steps keep each view
-undistorted and sharp. Each turn rebuilds v360's tables, and mpv draws the
-new view paused too (it shows the frame again). A quick run of presses
-makes one or two rebuilds, not one each. The arrow keys seek and change
+undistorted and sharp. mpv draws the new view paused too. With the filter,
+each turn rebuilds v360's tables, and a quick run of presses makes one or
+two rebuilds, not one each. The arrow keys seek and change
 the file, so the turns use J, L, I and K, which sit together under the
 right hand.
 
@@ -137,7 +186,16 @@ screen).
 
 ## Measured
 
-On the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
+On the owner's PC (NVIDIA RTX 4090, mpv after 0.42, decoding on the chip),
+the project's 8K VR180 clip (8192 x 4096, 60 frames a second, HEVC 10-bit):
+
+| | On the graphics chip | FFmpeg's filter |
+|---|---|---|
+| Playing | 60.0 of 60 frames a second, none dropped | 6.8 |
+| A turn, paused | 2 ms | 2.0 to 3.2 s |
+| Turning while it plays | 60.0 of 60 | - |
+
+The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
 8K VR180 frame (8192 x 4096) to its 3108 x 1748 view:
 
 - **Building v360's tables** (as the view comes on, and at each turn): about
@@ -145,8 +203,7 @@ On the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
 - **Playing:** a test 8K clip played with no clock (`--untimed`) at about
   20 frames a second with the view and 80 without, using about three of
   the four cores. 8K VR180 at 30 or 60 frames a second needs more cores
-  than this: the owner's PC and Mac have more, but the view hasn't been
-  timed on them yet.
+  than this.
 - **The local builds' "VR flat view: speed" step** (`tests/formats/measure_vr.py`)
   times it on the PC and the Mac, in real time, on an 8K VR180 clip of the
   project's own (60 frames a second, HEVC 10-bit). Here, under Xvfb with
@@ -190,6 +247,10 @@ grey level of 255 on average (tests below).
   not (a view turned the wrong way is off by over 80 levels); V off shows
   the stored frame and puts a container's crop back; the turned view
   stays the same size.
+- `tst_window_size` (`flatVrViewIsDrawnStraight`): the graphics chip's
+  view, read back from the window, matches the scene, turned or not, for
+  each layout. (`unlabelledVrIsFoundByItsPictures`): the clips with no name
+  and no boxes to go by open flat, a single wide picture and a mesh don't.
 - `tst_window_size` (`flatVrViewFitsAndVTurnsItOff`): in the window, Fit
   gives a 16:9 window with no bars, V keeps the window's size, and J, L, I
   and K turn the view only while it is on.

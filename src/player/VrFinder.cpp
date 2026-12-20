@@ -1,0 +1,424 @@
+#include "VrFinder.h"
+
+#include "player/CloudFiles.h"
+#include "player/EndPlace.h"
+#include "player/EngineClose.h"
+#include "player/LocalStreams.h"
+#include "player/MpvPlayer.h"
+#include "player/PlaybackPolicy.h"
+
+#include <mpv/client.h>
+
+#include <QDateTime>
+#include <QDir>
+#include <QMetaObject>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QSet>
+
+#include <algorithm>
+#include <array>
+#include <clocale>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace vrview {
+
+namespace {
+
+constexpr int kAcross = 8;           // blocks a side: kAcross * kAcross = EyesSeen::kBlocks
+constexpr double kLeastSpread = 4;   // grey levels a block must vary by to have detail
+
+// Two eyes' halves: the median picture's detail found again.
+constexpr double kAlike = 0.72;
+constexpr double kNotAlike = 0.55;
+
+} // namespace
+
+EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
+{
+    EyesSeen seen;
+    if (!bgr0 || half < 4 * kAcross)
+        return seen;
+    std::vector<float> grey(size_t(half) * half * 2);
+    const auto at = [&](int eye, int x, int y) -> float & { return grey[size_t(eye) * half * half + size_t(y) * half + x]; };
+    // Black around each half's circle, and picture just inside it, looked
+    // at along the diagonals, where the corners are.
+    std::array<int, 2> corner{}, black{};
+    int rim = 0, lit = 0;
+    for (int y = 0; y < half; ++y) {
+        const uchar *line = bgr0 + y * bytesPerLine;
+        for (int x = 0; x < 2 * half; ++x) {
+            const uchar *p = line + qsizetype(x) * 4;
+            const int eye = x / half, ex = x % half;
+            at(eye, ex, y) = 0.114f * p[0] + 0.587f * p[1] + 0.299f * p[2];
+            const double u = std::abs((ex + 0.5) * 2 / half - 1), v = std::abs((y + 0.5) * 2 / half - 1);
+            const double r = std::hypot(u, v);
+            const bool dark = std::max({p[0], p[1], p[2]}) < 26;
+            if (r > 1.12) {
+                ++corner[eye];
+                black[eye] += dark;
+            } else if (r > 0.8 && r < 0.95 && std::min(u, v) > 0.5 * std::max(u, v)) {
+                ++rim;
+                lit += !dark;
+            }
+        }
+    }
+    seen.darkCorners = black[0] > 0.97 * corner[0] && black[1] > 0.97 * corner[1];
+    seen.litRim = lit > 0.4 * rim;
+
+    // Each block of the left half, looked for in the right one: at the same
+    // height (give or take a row or two: a lens a little off), moved to
+    // either side by what depth moves it. As a share of what the two have in
+    // common (the normalised correlation), so brightness doesn't count, nor
+    // a plain sky or wall, which has no detail to find.
+    const int size = half / kAcross, reach = std::max(2, half / 12);
+    double sum = 0;
+    for (int by = 0; by < kAcross; ++by) {
+        for (int bx = 0; bx < kAcross; ++bx) {
+            const int x0 = bx * size, y0 = by * size;
+            const auto stats = [&](int eye, int left, int top, double &mean, double &spread) {
+                double s = 0, ss = 0;
+                for (int y = 0; y < size; ++y) {
+                    for (int x = 0; x < size; ++x) {
+                        const double g = at(eye, left + x, top + y);
+                        s += g;
+                        ss += g * g;
+                    }
+                }
+                const double n = double(size) * size;
+                mean = s / n;
+                spread = std::sqrt(std::max(0.0, ss / n - mean * mean));
+            };
+            double mean = 0, spread = 0;
+            stats(0, x0, y0, mean, spread);
+            if (spread < kLeastSpread)
+                continue;
+            double best = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -reach; dx <= reach; ++dx) {
+                    const int left = x0 + dx, top = y0 + dy;
+                    if (left < 0 || top < 0 || left + size > half || top + size > half)
+                        continue;
+                    double otherMean = 0, otherSpread = 0;
+                    stats(1, left, top, otherMean, otherSpread);
+                    if (otherSpread < kLeastSpread / 2)
+                        continue;
+                    double common = 0;
+                    for (int y = 0; y < size; ++y) {
+                        for (int x = 0; x < size; ++x)
+                            common += (at(0, x0 + x, y0 + y) - mean) * (at(1, left + x, top + y) - otherMean);
+                    }
+                    best = std::max(best, common / (double(size) * size * spread * otherSpread));
+                }
+            }
+            ++seen.detail;
+            sum += best;
+        }
+    }
+    if (seen.detail > 0)
+        seen.alike = sum / seen.detail;
+    return seen;
+}
+
+namespace {
+QMutex g_spokenMutex;
+QSet<QString> g_spoken;   // files whose container says what the picture is
+
+// One spelling of a path: mpv is given another than the window has (Windows'
+// own separators, a prefix for long ones).
+QString spelled(const QString &path)
+{
+    QString p = QDir::fromNativeSeparators(path);
+    if (p.startsWith(QLatin1String("//?/UNC/")))
+        p = QLatin1String("//") + p.mid(8);
+    else if (p.startsWith(QLatin1String("//?/")))
+        p = p.mid(4);
+    return p;
+}
+} // namespace
+
+void noteContainersWord(const QString &path, bool spoke)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    if (spoke)
+        g_spoken.insert(spelled(path));
+    else
+        g_spoken.remove(spelled(path));
+}
+
+bool containerSpoke(const QString &path)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    return g_spoken.contains(spelled(path));
+}
+
+Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure)
+{
+    std::vector<double> alike;
+    int dark = 0, lit = 0;
+    for (const EyesSeen &s : seen) {
+        if (!s.informative())
+            continue;
+        alike.push_back(s.alike);
+        dark += s.darkCorners;
+        lit += s.litRim;
+    }
+    if (sure)
+        *sure = false;
+    if (alike.size() < 3)
+        return {};
+    std::sort(alike.begin(), alike.end());
+    if (sure)
+        *sure = alike.front() >= kAlike || alike.back() < kNotAlike;
+    if (alike[(alike.size() - 1) / 2] < kAlike)
+        return {};
+    // A lens's circles: black corners in every picture, with picture up to
+    // the circle's edge in some (a dark room's corners are black as well).
+    if (dark == int(alike.size()) && lit * 3 >= int(alike.size())) {
+        // How wide the lens saw isn't in the picture. 5800x2900 is what
+        // the 200-degree lens's videos are sold at; else the common 190.
+        return {Projection::Fisheye, Stereo::SideBySide, frame.height() == 2900 ? 200.0 : 190.0};
+    }
+    return {Projection::HalfEquirect, Stereo::SideBySide, 0};
+}
+
+} // namespace vrview
+
+namespace {
+
+constexpr quint64 kSeekReply = quint64(1) << 60;
+constexpr quint64 kShotReply = quint64(2) << 60;
+constexpr quint64 kKindMask = quint64(0xf) << 60;
+
+// In percent of the file: from its middle outwards, away from the titles.
+constexpr std::array<double, VrFinder::kPictures> kPlaces{50, 30, 70, 20, 60, 40, 80};
+
+void setOption(mpv_handle *mpv, const char *name, const char *value)
+{
+    const int err = mpv_set_option_string(mpv, name, value);
+    if (err < 0)
+        qWarning("VR: the look for two eyes: could not set mpv's %s=%s: %s", name, value, mpv_error_string(err));
+}
+
+const mpv_node *mapValue(const mpv_node &map, const char *key)
+{
+    if (map.format != MPV_FORMAT_NODE_MAP || !map.u.list)
+        return nullptr;
+    for (int i = 0; i < map.u.list->num; ++i) {
+        if (std::strcmp(map.u.list->keys[i], key) == 0)
+            return &map.u.list->values[i];
+    }
+    return nullptr;
+}
+
+qint64 intValue(const mpv_node &map, const char *key)
+{
+    const mpv_node *v = mapValue(map, key);
+    return v && v->format == MPV_FORMAT_INT64 ? v->u.int64 : -1;
+}
+
+} // namespace
+
+VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
+    : QObject(parent)
+    , m_player(player)
+{
+    m_timer.setSingleShot(true);
+    m_timer.setInterval(kLongestMs);
+    connect(&m_timer, &QTimer::timeout, this, [this] { finish("it took too long"); });
+    connect(player, &MpvPlayer::videoSizeChanged, this, &VrFinder::consider);
+    connect(player, &MpvPlayer::videoSizeSettled, this, &VrFinder::consider);
+    // Asked for, or known after all: nothing to look for.
+    connect(player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
+        if (on)
+            close();
+    });
+    connect(player, &MpvPlayer::endOfFile, this, &VrFinder::close);
+}
+
+VrFinder::~VrFinder()
+{
+    close();
+}
+
+void VrFinder::consider()
+{
+    if (m_player->fileGeneration() == m_generation || !m_player->isVideoSizeSettled())
+        return;
+    const QSize frame = m_player->videoFrameSize();
+    if (!frame.isValid())
+        return;
+    m_generation = m_player->fileGeneration();
+    close();
+    const QString path = m_player->currentFile();
+    // Two square pictures side by side, give or take 2 %; from a disk; and
+    // all of it here (a look at a file still in the cloud would fetch it).
+    if (m_player->isVrViewOn() || frame.height() < m_leastHeight
+        || std::abs(frame.width() / 2.0 / frame.height() - 1) > 0.02 || path.isEmpty()
+        || path.contains(QLatin1String("://")) || cloudfiles::isCloudOnly(path) || vrview::containerSpoke(path))
+        return;
+    m_frame = frame;
+    m_path = path;
+    if (const auto known = m_known.constFind(path); known != m_known.cend()) {
+        if (known->isVr()) {
+            const vrview::Layout layout = *known;
+            emit found(layout);
+        }
+        return;
+    }
+    start(path);
+}
+
+void VrFinder::start(const QString &path)
+{
+    ++m_serial;
+    m_place = 0;
+    m_seen.clear();
+    m_step = Step::Opening;
+    m_startedMs = QDateTime::currentMSecsSinceEpoch();
+    std::setlocale(LC_NUMERIC, "C");   // as libmpv needs (MpvPlayer)
+    m_mpv = mpv_create();
+    if (!m_mpv)
+        return;
+    // Decode only, a keyframe at a time, as BarProbe does.
+    for (const auto &[name, value] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"vo", "null"}, {"ao", "null"}, {"aid", "no"}, {"sid", "no"}, {"audio-display", "no"}, {"pause", "yes"},
+             {"hr-seek", "no"}, {"hwdec", "auto-copy-safe"}, {"cache", "no"}, {"keep-open", "always"}, {"idle", "yes"},
+             {"config", "no"}, {"terminal", "no"}, {"osc", "no"}, {"ytdl", "no"}, {"load-scripts", "no"},
+             {"input-default-bindings", "no"}, {"video-rotate", "no"}})
+        setOption(m_mpv, name, value);
+    for (const QString &name : playback::builtinScriptOffOptions())
+        mpv_set_option_string(m_mpv, name.toUtf8().constData(), "no");
+    const QByteArray filter = QStringLiteral("lavfi=[scale=%1:%2:flags=area,setsar=1]").arg(2 * kHalf).arg(kHalf).toUtf8();
+    setOption(m_mpv, "vf", filter.constData());
+    mpv_set_wakeup_callback(m_mpv, [](void *ctx) {
+        QMetaObject::invokeMethod(static_cast<VrFinder *>(ctx), &VrFinder::drain, Qt::QueuedConnection);
+    }, this);
+    if (mpv_initialize(m_mpv) < 0) {
+        close();
+        return;
+    }
+#ifdef Q_OS_WIN
+    const QByteArray file = MpvPlayer::pathForMpv(path, true).toUtf8();
+#else
+    const QByteArray file = MpvPlayer::pathForMpv(path, false).toUtf8();
+#endif
+    const char *load[] = {"loadfile", file.constData(), nullptr};
+    mpv_command_async(m_mpv, 0, load);
+    m_timer.start();
+}
+
+void VrFinder::close()
+{
+    m_timer.stop();
+    if (!m_mpv)
+        return;
+    mpv_handle *mpv = m_mpv;
+    m_mpv = nullptr;
+    mpv_set_wakeup_callback(mpv, nullptr, nullptr);
+    engineclose::close(mpv, nullptr);   // never holds the window (EngineClose.h)
+}
+
+void VrFinder::drain()
+{
+    while (m_mpv) {
+        const mpv_event *event = mpv_wait_event(m_mpv, 0);
+        if (event->event_id == MPV_EVENT_NONE)
+            break;
+        handle(*event);
+    }
+}
+
+void VrFinder::handle(const mpv_event &event)
+{
+    switch (event.event_id) {
+    case MPV_EVENT_FILE_LOADED:
+        m_step = Step::FirstFrame;
+        break;
+    case MPV_EVENT_PLAYBACK_RESTART:
+        if (m_step == Step::FirstFrame) {
+            next();
+        } else if (m_step == Step::Seeking) {
+            const char *shot[] = {"screenshot-raw", "video", nullptr};
+            m_step = Step::Shooting;
+            if (mpv_command_async(m_mpv, kShotReply | m_serial, shot) < 0)
+                finish("mpv refused a picture");
+        }
+        break;
+    case MPV_EVENT_END_FILE:
+        if (const auto *end = static_cast<const mpv_event_end_file *>(event.data);
+            end && end->reason == MPV_END_FILE_REASON_ERROR)
+            finish("mpv could not open the file");
+        break;
+    case MPV_EVENT_COMMAND_REPLY:
+        if ((event.reply_userdata & ~kKindMask) != m_serial)
+            break;
+        if ((event.reply_userdata & kKindMask) == kSeekReply && event.error < 0 && m_step == Step::Seeking) {
+            next();
+        } else if ((event.reply_userdata & kKindMask) == kShotReply && m_step == Step::Shooting) {
+            read(event);
+            bool sure = false;
+            vrview::layoutSeen(m_seen, m_frame, &sure);
+            if (sure)
+                finish("sure");
+            else
+                next();
+        }
+        break;
+    case MPV_EVENT_SHUTDOWN:
+        finish("mpv ended");
+        break;
+    default:
+        break;
+    }
+}
+
+void VrFinder::next()
+{
+    if (m_place >= int(kPlaces.size())) {
+        finish("all looked at");
+        return;
+    }
+    const QByteArray place = QByteArray::number(kPlaces[size_t(m_place++)], 'f', 1);
+    const char *seek[] = {"seek", place.constData(), "absolute-percent+keyframes", nullptr};
+    m_step = Step::Seeking;
+    if (mpv_command_async(m_mpv, kSeekReply | m_serial, seek) < 0)
+        finish("mpv refused a seek");
+}
+
+void VrFinder::read(const mpv_event &event)
+{
+    const auto *reply = static_cast<const mpv_event_command *>(event.data);
+    if (event.error < 0 || !reply)
+        return;
+    const mpv_node *format = mapValue(reply->result, "format");
+    const mpv_node *data = mapValue(reply->result, "data");
+    const qint64 stride = intValue(reply->result, "stride");
+    if (!format || format->format != MPV_FORMAT_STRING || std::strcmp(format->u.string, "bgr0") != 0 || !data
+        || data->format != MPV_FORMAT_BYTE_ARRAY || intValue(reply->result, "w") != 2 * kHalf
+        || intValue(reply->result, "h") != kHalf || stride < 2 * kHalf * 4
+        || qint64(data->u.ba->size) < stride * kHalf)
+        return;
+    m_seen.append(vrview::eyesIn(static_cast<const uchar *>(data->u.ba->data), kHalf, stride));
+}
+
+void VrFinder::finish(const char *why)
+{
+    if (!m_mpv)
+        return;
+    close();
+    const vrview::Layout layout = vrview::layoutSeen(m_seen, m_frame);
+    QStringList pictures;
+    for (const vrview::EyesSeen &s : std::as_const(m_seen))
+        pictures << QStringLiteral("%1 of %2%3").arg(s.alike, 0, 'f', 2).arg(s.detail).arg(
+            s.darkCorners ? QStringLiteral(" round") : QString());
+    qInfo("VR: a 2:1 file that doesn't say it is VR (%dx%d): its pictures show %s (%s; %d ms, %s)", m_frame.width(),
+          m_frame.height(), layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
+          qPrintable(pictures.join(QStringLiteral(", "))), int(QDateTime::currentMSecsSinceEpoch() - m_startedMs), why);
+    if (m_seen.size() >= 3)
+        m_known.insert(m_path, layout);
+    if (layout.isVr() && m_player->fileGeneration() == m_generation && !m_player->isVrViewOn())
+        emit found(layout);
+}

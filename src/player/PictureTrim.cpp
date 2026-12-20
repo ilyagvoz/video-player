@@ -117,6 +117,13 @@ bool PictureTrim::prepare()
         m_looked = true;
         return true;
     }
+    if (m_player->isVrViewOn()) {
+        // The flat view is all picture, made from a part of the frames: a
+        // trim of theirs would cut what it is made from.
+        qInfo("Fit: the flat VR view: no look for bars");
+        m_looked = true;
+        return true;
+    }
     const QRect whole(QPoint(0, 0), m_frameSize);
     if ((m_player->videoCrop().isValid() && m_player->videoCrop() != whole) || m_player->isVideoCropSetForFile()) {
         // The file asks for a crop of its own (an MKV's PixelCrop, or one

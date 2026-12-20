@@ -61,17 +61,25 @@ Measured in the window (HDR10 clip; the HLG clip is within 1 of each):
 | gpu renderer with frame measuring (Linux CI), BT.2390 | 6.5 | 89 % | 85.6 | 10.6 | 3.7 |
 | gpu renderer without it (OpenGL 4.1: macOS before it moved to gpu-next), BT.2390 | 1.7 | 98 % | 91.3 | 7.0 | 1.7 |
 | gpu-next (Windows, macOS; with or without compute shaders), BT.2390 | 3.7 | 90 % | 85.9 | 9.3 | 4.8 |
+| gpu-next measuring each frame (NVIDIA RTX 4090, Windows), BT.2390 | 5.8 | 86 % | 82.0 | 10.2 | 7.2 |
+| the same, HLG clip | 6.0 | 85 % | 81.4 | 10.3 | 7.5 |
 | gpu-next, Dolby Vision 5 clip | 4.1 | 94 % | 85.6 | 9.3 | 5.1 |
 | gpu renderer, Dolby Vision 5 clip (Dolby Vision ignored) | 28.0 | - | - | - | - |
 | gpu-next, its own spline (before) | 8.9 | 81 % | 74.8 | 11.2 | 14.0 |
 | clipped (`tone-mapping=clip`) | 6.0 | 89 % | 88.6 | 11.4 | 0.0 |
 | HDR signal sent to the screen (`target-trc=pq`) | 16.3 | 39 % | 62.1 | 7.0 | 9.3 |
 | HDR read as SDR (colour tags ignored) | 16.3 | 39 % | 62.1 | 7.0 | 9.3 |
-| limits the test sets | at most 7.5 | at least 85 % | at least 80 | at least 3 | at least 0.5 |
+| limits the test sets | at most 7.5 | at least 83 % | at least 80 | at least 3 | at least 0.5 |
 
 Without frame measuring, BT.2390 puts 1000 cd/m2 at the screen's white and
 400 just below it (pixel value 250 of 255), so "1000 over 400" is small
 there; clipped, it is exactly 0.
+
+On that NVIDIA card gpu-next draws HDR a little darker, and its measuring
+is why: `hdr-compute-peak=no` gives the numbers of the row without the card
+to the digit. The app leaves the measuring on. It is there for films
+mastered far brighter than most of their scenes, which would look dim
+without it.
 
 Each clip plays as the first file of a new window, and the clips once more
 one after another in one window (with an HDR10 clip that lost its tags

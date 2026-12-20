@@ -3,6 +3,7 @@
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
 #include "player/VideoProbe.h"
+#include "player/VrFinder.h"
 #include "player/StartupTrace.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -319,6 +320,19 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::videoSizeChanged, this, [this, fitAfterVrSize] {
         if (m_vrSizeWait->isActive())
             fitAfterVrSize();
+    });
+
+    // A VR video that says so nowhere, found by its pictures: shown flat, as
+    // one that says it opens. The window follows as for a file that opens:
+    // fitted to the view if it was fitted to the frames (the automatic Fit).
+    m_vrFinder = new VrFinder(m_player, this);
+    connect(m_vrFinder, &VrFinder::found, this, [this](const vrview::Layout &layout) {
+        if (!m_player->setVrView(true, layout))
+            return;
+        m_vrSizeLoad = m_player->loadSerial();
+        m_vrSizeWait->start();
+        if (m_actAutoFit->isChecked() && !isMaximized() && !isFullScreen() && !isMinimized())
+            m_fitAfterVrSize = true;
     });
 
     m_saveVolumeTimer->setSingleShot(true);

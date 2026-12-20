@@ -391,11 +391,14 @@ def measure(app, clip):
     run = Run(app, clip)
     try:
         run.connect()
-        # The flat view, as the file opened: its entry ("@vr") among mpv's filters.
+        # The flat view, as the file opened: its entry ("@vr") among mpv's
+        # filters, or, drawn on the graphics chip, its shader's parameters.
         end = time.monotonic() + 60
         while time.monotonic() < end and run.proc.poll() is None:
             vf = run.get("vf")
-            if isinstance(vf, list) and any(isinstance(f, dict) and f.get("label") == "vr" for f in vf):
+            shader = run.get("glsl-shader-opts")
+            if (isinstance(vf, list) and any(isinstance(f, dict) and f.get("label") == "vr" for f in vf)) \
+                    or (isinstance(shader, dict) and "vr_projection" in shader):
                 r["flat_view"] = True
                 break
             time.sleep(0.1)
@@ -560,7 +563,7 @@ def report(r, label):
                      + (f"{fps:.1f} frames a second drawn; " if fps is not None else "")
                      + f"{pt['dropped']} frames dropped by the player.")
     lines += ["", "Frames drawn are the clip's frames the window drew; the player drops a frame "
-              "when it is late. A turn makes the view's tables again (docs/vr.md); paused, mpv "
+              "when it is late. Drawn by FFmpeg's filter, a turn makes the view's tables again (docs/vr.md); paused, mpv "
               "also decodes the frame shown again, from a key frame before it."]
     return "\n".join(lines) + "\n"
 

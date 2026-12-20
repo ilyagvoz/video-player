@@ -5,6 +5,7 @@
 #include "CloudFiles.h"
 #include "ContainerCrop.h"
 #include "DiskLooks.h"
+#include "VrShader.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -59,7 +60,7 @@ QSize matroskaSize(const QString &path)
         return {};
     const bool sideways = std::lround(p.roll / 90.0) % 2 != 0;
     // A VR picture shows as its flat view, in square pixels (VrView.h).
-    if (const QSize flat = vrview::flatSize(vrview::decide(p.vr, path, p.shown.size()), p.shown.size());
+    if (const QSize flat = vrshader::viewSize(vrview::decide(p.vr, path, p.shown.size()), p.shown.size());
         flat.isValid())
         return asMpvShows(flat, sideways, 0, 0);
     // DisplayUnit 0 is pixels and 3 an aspect ratio: the same shape either
@@ -82,7 +83,7 @@ QSize quickTimeSize(const QString &path)
     const containercrop::Crop &crop = header.crop;
     const QSize shown = crop.isValid() && crop.frame == track.stored ? crop.rect.size() : track.stored;
     // A VR picture shows as its flat view, in square pixels (VrView.h).
-    if (const QSize flat = vrview::flatSize(vrview::decide(header.vr, path, shown), shown); flat.isValid())
+    if (const QSize flat = vrshader::viewSize(vrview::decide(header.vr, path, shown), shown); flat.isValid())
         return asMpvShows(flat, track.sideways, 0, 0);
     return asMpvShows(shown, track.sideways, track.across, track.down);
 }
