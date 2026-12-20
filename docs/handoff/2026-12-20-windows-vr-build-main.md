@@ -704,6 +704,10 @@ was up at every run: `controlsFadeAndReturn`,
 `pictureDrawnDirectlyWithTheControlsOverIt`, `seekBarTimeTipFollowsANewLength`.
 They pass on Linux CI. **Not checked** here; they run once the PC is unlocked
 and idle, and a failure then is Windows' to fix.
+The run also reached `tst_window`'s 300 s limit in `directDrawingCanBeLimited`,
+so the 29 functions after it had not run. Run one by one since: 28 pass, and
+`pointerOverAPlayingPictureBringsTheControlsBack` fails, the PC still locked.
+It needs the pointer too, so six wait for an unlocked screen, not five.
 
 **Installed** over the owner's copy with `smoke-test.ps1 -Upgrade`, which passed.
 Not through `build-windows.ps1`: its window steps can't pass on a locked PC. The
