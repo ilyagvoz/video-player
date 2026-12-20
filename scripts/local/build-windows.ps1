@@ -1579,11 +1579,21 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
             if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
             $p = Start-Process -FilePath $script:Setup -ArgumentList $installArgs -PassThru -Wait
             if ($p.ExitCode -ne 0) {
-                $open = @(Get-OpenPlayers 'Install this build for you')
-                if ($open.Count -gt 0) {
+                # Setup stopped for an open player only if it stopped (exit
+                # code 5: an install that couldn't replace a file in use,
+                # with message boxes suppressed) and a Video Player is open
+                # from the very folder it installs into. Any other failure,
+                # or a player open from anywhere else, stays a FAIL.
+                $into = $(if ($script:PreviousDir) { $script:PreviousDir } else { "$("$env:LOCALAPPDATA".TrimEnd('\'))\Programs\Video Player" }).TrimEnd('\')
+                $all = @(Get-OpenPlayers 'Install this build for you')
+                $open = @($all | Where-Object { $_ -match '^process \d+, (.+)$' -and $Matches[1].StartsWith($into + '\', 'OrdinalIgnoreCase') })
+                if ($p.ExitCode -eq 5 -and $open.Count -gt 0) {
                     $script:StoppedByPlayer = 'a Video Player was opened just as Setup started, so Setup stopped without closing it: close Video Player and run this again'
                     Write-Host ''
                     Write-Host "Setup stopped (exit code $($p.ExitCode)), and did not close the Video Player that is open ($($open -join '; ')). Close Video Player and run this again to install this build." -ForegroundColor Yellow
+                } elseif ($all.Count -gt 0) {
+                    Write-Host ''
+                    Write-Host "Video Player is open ($($all -join '; ')), but Setup did not stop for it (exit code $($p.ExitCode); it installs into $into): this stays a failure." -ForegroundColor Yellow
                 }
                 throw "installer exit code $($p.ExitCode)"
             }

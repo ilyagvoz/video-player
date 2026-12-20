@@ -421,7 +421,7 @@ if(Python3_Interpreter_FOUND)
     # told to close nothing, and stopping for a player opened as it starts
     # is said, not a failure; the wait for the player at the end; a leftover
     # player from the build's folders. Plus smoke-test.ps1's own install
-    # step over the copy. Twenty-four cases, four at a time, a few seconds.
+    # step over the copy. Twenty-seven cases, four at a time, a few seconds.
     add_test(NAME local_build_open_player
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_open_player_test.py")
     set_tests_properties(local_build_open_player PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
@@ -1446,7 +1446,7 @@ set(vp_test_seconds
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
     local_build_known_failures 7 local_build_replace_question 5
-    local_build_open_player 5
+    local_build_open_player 15
     tst_window_size_small_1.75x 1)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)

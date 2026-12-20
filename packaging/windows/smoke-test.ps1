@@ -139,13 +139,16 @@ $rc = Wait-Exit $p 300 'The installer'
 if ($rc -ne 0) {
     Get-Content "$work\install.log" -ErrorAction SilentlyContinue
     if ($Upgrade) {
-        # Why it stopped, when a Video Player is open from the copy's folder.
+        # Why it stopped, when it stopped (exit code 5: a file in use that it
+        # couldn't replace, with message boxes suppressed) and a Video
+        # Player is open from the copy's folder. Any other failure stays as
+        # it was.
         $open = @(Get-Process -Name 'VideoPlayer' -ErrorAction SilentlyContinue | Where-Object {
             $exe = $null
             try { $exe = $_.Path } catch { }
             $exe -and $exe.StartsWith($dir + '\', 'OrdinalIgnoreCase')
         } | ForEach-Object { "process $($_.Id), $($_.Path)" })
-        if ($open.Count -gt 0) {
+        if ($rc -eq 5 -and $open.Count -gt 0) {
             throw "Setup stopped, and did not close the Video Player that is open from $dir ($($open -join '; ')): the installed copy is as it was (installer exit code $rc)"
         }
     }

@@ -56,7 +56,9 @@ FAILURES = []
 HARNESS_HEAD = r"""
 param([string]$Work, [string]$Previous, [string]$Players, [switch]$Keep, [switch]$Install,
       [switch]$NoPath, [switch]$SameBuild, [switch]$SmokeFails, [switch]$Blocked,
-      [switch]$SetupStops, [int]$InstallExit = 0, [string]$LeftoverAt = 'build')
+      [switch]$SetupStops, [int]$InstallExit = 0, [string]$LeftoverAt = 'build',
+      [string]$OpenPath = 'C:\Apps\Video Player\VideoPlayer.exe')
+$env:LOCALAPPDATA = 'C:\Users\a\AppData\Local'   # where -Install puts a first install
 $ErrorActionPreference = 'Stop'
 $global:Phase = 0                       # 0: before the smoke test; 1: the end of the run
 # Per phase, what each look finds, in turn ("open>closed": open at the
@@ -72,6 +74,7 @@ $global:NoPath = [bool]$NoPath
 $global:SmokeFails = [bool]$SmokeFails
 $global:SetupStops = [bool]$SetupStops
 $global:InstallExit = $InstallExit
+$global:OpenPath = $OpenPath
 $global:LeftoverExe = $(if ($LeftoverAt -eq 'smoke') { 'C:\Users\a\AppData\Local\Temp\vp-smoke-1234\Video Player\VideoPlayer.exe' } else { Join-Path $Work 'build\src\VideoPlayer.exe' })
 function Now-Finds {
     $plan = $global:Plan[$global:Phase]
@@ -93,7 +96,7 @@ function Get-Process {
     if ($global:NoPath) {
         $p | Add-Member -MemberType ScriptProperty -Name Path -Value { throw 'Access is denied' }
     } else {
-        $p | Add-Member -MemberType NoteProperty -Name Path -Value 'C:\Apps\Video Player\VideoPlayer.exe'
+        $p | Add-Member -MemberType NoteProperty -Name Path -Value $global:OpenPath
     }
     return $p
 }
@@ -160,6 +163,7 @@ INSTALL = "Install this build for you"
 # close and the summary's notes (step -> a part of the note; none else).
 WAITED = "1,25"    # a look, then one every 5 s for 2 minutes
 NOCLOSE = "args=/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS"
+TARGET = "C:\\Users\\a\\AppData\\Local\\Programs\\Video Player\\VideoPlayer.exe"   # -Install's own folder
 LEFTOVER = "running from this build's own folders or a test install (process 5151, "
 CASES = [
     ("your copy, Video Player closed: the smoke test installs over it in its place",
@@ -220,10 +224,18 @@ CASES = [
      ["-Players", "closed,open", "-Install"],
      {SMOKE_NEW: "PASS", INSTALL: "SKIPPED (Video Player was open"},
      ["SMOKE phase=0 open=False upgrade=no"], "0,25", False, {"slept": 120}),
-    ("no copy of yours, -Install, a player opened as Setup started: Setup stops, said why, no FAIL",
-     ["-Players", "closed,closed>open", "-Install", "-InstallExit", "5"],
+    ("no copy of yours, -Install, a player opened from where it installs as Setup started: Setup stops, said why, no FAIL",
+     ["-Players", "closed,closed>open", "-Install", "-InstallExit", "5", "-OpenPath", TARGET],
      {SMOKE_NEW: "PASS", INSTALL: "SKIPPED (a Video Player was opened just as Setup started"},
      ["SMOKE phase=0 open=False upgrade=no", "INSTALL phase=1 open=False " + NOCLOSE], "0,2", False),
+    ("no copy of yours, -Install, Setup stops with a player open from elsewhere: FAIL, said",
+     ["-Players", "closed,closed>open", "-Install", "-InstallExit", "5"],
+     {SMOKE_NEW: "PASS", INSTALL: "FAIL"},
+     ["SMOKE phase=0 open=False upgrade=no", "INSTALL phase=1 open=False " + NOCLOSE], "0,2", True),
+    ("no copy of yours, -Install, Setup fails otherwise with a player open from where it installs: FAIL",
+     ["-Players", "closed,closed>open", "-Install", "-InstallExit", "1", "-OpenPath", TARGET],
+     {SMOKE_NEW: "PASS", INSTALL: "FAIL"},
+     ["SMOKE phase=0 open=False upgrade=no", "INSTALL phase=1 open=False " + NOCLOSE], "0,2", True),
     ("no copy of yours, -Install, Setup fails with no player open: FAIL",
      ["-Players", "closed,closed", "-Install", "-InstallExit", "5"],
      {SMOKE_NEW: "PASS", INSTALL: "FAIL"},
@@ -341,7 +353,8 @@ def run_case(shell, parts, case):
     # waiting and, still open, as it gives up).
     m = re.search(r"^SEENPHASES (\d+)", out, re.M)
     phases = int(m.group(1)) if m else -1
-    which = "(process 4242)" if "-NoPath" in args else "(process 4242, C:\\Apps\\Video Player\\VideoPlayer.exe)"
+    path = args[args.index("-OpenPath") + 1] if "-OpenPath" in args else "C:\\Apps\\Video Player\\VideoPlayer.exe"
+    which = "(process 4242)" if "-NoPath" in args else "(process 4242, %s)" % path
     said = len(re.findall(r"(?:^Video Player is (?:still )?open |the Video Player that is open )%s" % re.escape(which), out, re.M))
     if phases < 0 or not phases <= said <= 2 * phases:
         problems.append("Video Player was found open in %d part(s) of the run, and %d line(s) say %s" % (phases, said, which))
@@ -391,6 +404,8 @@ try { & $Script @smokeArgs; Write-Output 'RETURNED' } catch { Write-Output ("THR
 SMOKE_CASES = [
     ("smoke test over your copy, Setup stops with a player open from it: says so",
      ["-Upgrade", "-Rc", "5", "-OpenIn", "prev"], "STOPPED", True),
+    ("smoke test over your copy, Setup fails otherwise with a player open from it: the exit code",
+     ["-Upgrade", "-Rc", "1", "-OpenIn", "prev"], "installer exit code 1", True),
     ("smoke test over your copy, Setup fails with no player open: the exit code, as before",
      ["-Upgrade", "-Rc", "5"], "installer exit code 5", True),
     ("smoke test over your copy, Setup fails with a player open from elsewhere: the exit code",
