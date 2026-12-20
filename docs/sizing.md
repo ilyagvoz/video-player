@@ -80,7 +80,11 @@ it; for a header that was wrong it fits again, as before. A size the person
 gives the window after that early Fit, while the picture is still to come
 (resized or maximised; a film slow to start), stays when the picture comes,
 as one given just as mpv says the video's size does. One the system gave it
-meanwhile (shrunk onto a smaller monitor) is fitted again. Files only in
+meanwhile (shrunk onto a smaller monitor) is fitted again. Each time a size
+stays so, the log says it ("Fit: the window, fitted to this ... video ...,
+was resized to ... since; keeping that"), and whether the window counted as
+fitted only by the last Fit, to a free area of the screen that has changed
+since (a Mac's Dock). Files only in
 iCloud aren't read (it would wait for the download). `tst_open_size` checks
 the header's size against mpv's for 27 clips and both early fits.
 
@@ -345,13 +349,15 @@ first, then fits the window to the picture that is left.
   found and fit at once. The trim stays while the file plays (the window
   resized by hand, full screen and back) and ends when another file starts,
   the same file is opened again, or playback stops. No setting, no menu.
-- **The person's size wins.** If the window is resized, or moved, while the
-  look still runs (up to 2 s, 4 s on a busy computer, or longer on a drive
-  slow to answer), that
-  Fit is dropped: the window keeps what the person gave it, and that is
-  what is remembered. The picture is trimmed all the same. (A size or place
-  the window system puts back as the window leaves full screen or
-  maximised doesn't count.)
+- **The person's size wins.** If the window is resized, moved or
+  maximised (or made full screen, or minimised) while the look still runs
+  (up to 2 s, 4 s on a busy computer, or longer on a drive slow to answer),
+  that Fit is dropped, and the log says so: the window keeps what the
+  person gave it, and that is what is remembered. The picture is trimmed
+  all the same. A Fit pressed after that is a new one, whose Undo goes
+  back to the window as the person had it then. (A size or place the
+  window system puts back as the window leaves full screen or maximised
+  doesn't count.)
 - **How it looks:** a second mpv core of its own, decoding only (no picture
   shown, no sound, software decoding, no cache), takes the keyframe nearest
   each of 10 places spread from 5 % to 95 % of the file (in an order that
