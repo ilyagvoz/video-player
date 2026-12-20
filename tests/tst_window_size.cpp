@@ -1448,7 +1448,7 @@ private slots:
         QVERIFY(player->isVrViewOn());
         QVERIFY(item->isChecked());
         QCOMPARE(m_window->controls()->message(),
-                 QStringLiteral("Flat VR view: VR180 side by side. J, L, I, K look around; V shows it as stored"));
+                 QStringLiteral("Flat VR view: VR180 side by side. Drag to look around; V shows it as stored"));
         // Fit at once, before mpv has said the view's size: it waits for
         // it, and fits the view, not the picture before.
         QCOMPARE(player->videoSize(), QSize(1024, 512));
@@ -1529,6 +1529,98 @@ private slots:
         QVERIFY(player->turnVrView(20, 10));
         QVERIFY2(matches(player->vrLook(), match), qPrintable(off(match)));
         qInfo("turned: %s", qPrintable(off(match)));
+    }
+
+    // The mouse on the flat view: a drag turns it, the picture going with
+    // the hand, and never pauses, however long the button is held; a click
+    // pauses and plays as ever, a slow one as it is let go. On the picture
+    // as stored a drag is what it always was: a click.
+    void aDragLooksRoundTheFlatVrView()
+    {
+        STEP(openWindow(false, true));
+        STEP(play(QStringLiteral("vrmeta_hemi_sbs.mp4"), vrViewSize()));
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        QTRY_VERIFY(player->isVrViewOn());
+        FitSpy fitted(m_window->sizer());
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        if (keysactive::activate(m_window.get()) == keysactive::How::None)
+            VP_SKIP("The window can't be made active here, so a click only brings it forward");
+        QTest::qWait(500);   // past the click that brings a window forward
+        auto *picture = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(picture);
+        const int clickWait = QApplication::doubleClickInterval() + 300;
+        const QPoint middle = picture->rect().center();
+        const int step = picture->width() / 10;
+        // To the window, as the system says them: Qt finds the widget.
+        QWindow *window = m_window->windowHandle();
+        const auto inWindow = [&](const QPoint &at) { return picture->mapTo(m_window.get(), at); };
+        const auto press = [&](const QPoint &at) { QTest::mousePress(window, Qt::LeftButton, {}, inWindow(at)); };
+        const auto move = [&](const QPoint &at) { QTest::mouseMove(window, inWindow(at)); };
+        const auto release = [&](const QPoint &at) { QTest::mouseRelease(window, Qt::LeftButton, {}, inWindow(at)); };
+
+        // Held for longer than a click waits, before the drag and in it.
+        QVERIFY(!player->isPaused());
+        press(middle);
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "paused while the button was held");
+        for (int i = 1; i <= 100; ++i)   // as fast as a mouse can say it
+            move(middle + QPoint(-step * i / 100, step * i / 200));
+        const vrview::Look look = player->vrLook();
+        QVERIFY2(look.yaw > 10 && look.yaw < 14 && look.pitch > 5 && look.pitch < 8, qPrintable(vrview::describe(look)));
+        QTest::qWait(clickWait);
+        release(middle + QPoint(-step, step / 2));
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "the drag paused the video");
+        QVERIFY(player->vrLook() == look);
+        // Moves with no button down turn nothing.
+        move(middle);
+        QVERIFY(player->vrLook() == look);
+
+        // A quick click, by a hand that isn't quite still: pauses.
+        press(middle);
+        move(middle + QPoint(2, 1));
+        release(middle + QPoint(2, 1));
+        QTRY_VERIFY(player->isPaused());
+        QVERIFY(player->vrLook() == look);
+        // Paused, a drag turns it as well, and it stays paused.
+        QTest::qWait(clickWait);
+        press(middle);
+        move(middle + QPoint(step, 0));
+        release(middle + QPoint(step, 0));
+        QVERIFY(player->vrLook().yaw < look.yaw - 10);
+        QTest::qWait(clickWait);
+        QVERIFY(player->isPaused());
+        if (m_rendering) {
+            // What is drawn is the last place the hand went.
+            VrSceneMatch match;
+            const bool drawn = QTest::qWaitFor([&] {
+                const QImage shown = grabPicture();
+                match = matchVrScene(shown.constBits(), shown.width(), shown.height(), shown.bytesPerLine(),
+                                     player->vrLook());
+                return match.difference < 8;
+            }, 5000);
+            QVERIFY2(drawn, qPrintable(QStringLiteral("off by %1").arg(match.difference)));
+        }
+        // A slow click plays as it is let go, once.
+        press(middle);
+        QTest::qWait(clickWait);
+        QVERIFY(player->isPaused());
+        release(middle);
+        QTRY_VERIFY(!player->isPaused());
+        QTest::qWait(clickWait);
+        QVERIFY(!player->isPaused());
+
+        // As stored: held, it pauses as every video does, and turns nothing.
+        QVERIFY(player->setVrView(false));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 512));
+        press(middle);
+        move(middle + QPoint(step, 0));
+        QTRY_VERIFY(player->isPaused());
+        release(middle + QPoint(step, 0));
+        QTest::qWait(clickWait);
+        QVERIFY(player->isPaused());
     }
 
     // A VR video that says so neither in its container nor in its name is

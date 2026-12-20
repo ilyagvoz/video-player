@@ -266,6 +266,11 @@ public slots:
     void toggleVrView();
     /// Turns the flat VR view (J, L, I, K) and says where it looks.
     void turnVrView(double right, double up);
+    /// The mouse on the flat VR view, pressed, moved or let go: a drag
+    /// looks around (MpvPlayer::dragVrView()).
+    void dragVrView(const QMouseEvent *event);
+    /// The picture was clicked once, and no second click came in time.
+    void pictureClicked();
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
     /// Empties the playlist and stops; Undo (button or Ctrl+Z) brings the
@@ -600,6 +605,14 @@ private:
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click
+    // The left button is held on a flat VR view: a drag turns the view, and
+    // only a press let go without one is a click (dragVrView()).
+    struct {
+        bool held = false;
+        bool dragged = false;    // it moved far enough to be a drag
+        bool clickDue = false;   // m_clickTimer ended meanwhile
+        QPointF at;              // on the picture, where the view was last turned from
+    } m_vrHold;
     QElapsedTimer m_activatedAt;  // since the window became the active one
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
     // V asked for the other picture, whose size mpv hasn't said yet: a Fit

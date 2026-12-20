@@ -292,7 +292,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_clickTimer->setSingleShot(true);
     m_clickTimer->setInterval(QApplication::doubleClickInterval());
-    connect(m_clickTimer, &QTimer::timeout, this, &MainWindow::togglePlayPause);
+    connect(m_clickTimer, &QTimer::timeout, this, &MainWindow::pictureClicked);
 
     // A video file reports its picture a moment after it starts; wait that
     // long before showing the "audio only" screen, so it doesn't flash.
@@ -539,11 +539,11 @@ MainWindow::MainWindow(QWidget *parent)
         for (QAction *turn : std::as_const(m_vrTurnActions))
             turn->setEnabled(on);
         // On by itself as a VR file opens, or asked for: what it shows, and
-        // the keys that look round it (off asked for: toggleVrView()).
+        // how to look round it (off asked for: toggleVrView()).
         if (on)
-            m_controls->showMessage(tr("Flat VR view: %1. J, L, I, K look around; V shows it as stored")
+            m_controls->showMessage(tr("Flat VR view: %1. Drag to look around; V shows it as stored")
                                         .arg(vrview::describe(m_player->vrLayout())),
-                                    ControlBar::kMessageMs, QString(), tr("Flat VR view: J, L, I, K look around"));
+                                    ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
         updateNowPlaying();
     });
     // A file found to have no picture, often with no change of size (sound
@@ -946,6 +946,7 @@ void MainWindow::showKeyboardShortcuts()
     // What the mouse does over the video.
     row(tr("Click the video"), tr("Play/Pause"));
     row(tr("Double-click the video"), tr("Fullscreen"));
+    row(tr("Drag the video"), tr("Flat VR view: look around"));
     // One row for the wheel: the list just fits a 1366x768 screen at 125 %
     // in one column, and two would be wider than it.
     row(tr("Mouse wheel"), tr("Volume; over the seek bar, back / forward 5 s"));
@@ -2805,6 +2806,53 @@ void MainWindow::turnVrView(double right, double up)
                                    : tr("Looking %1: the picture goes no further").arg(where));
 }
 
+void MainWindow::dragVrView(const QMouseEvent *event)
+{
+    // Each event comes twice (the filter on the picture and the one on the
+    // whole app): the second finds nothing left to do.
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+        if (event->button() == Qt::LeftButton) {
+            m_vrHold = {};
+            m_vrHold.held = m_player->isVrViewOn();
+            m_vrHold.at = event->position();
+        }
+        break;
+    case QEvent::MouseMove:
+        if (!m_vrHold.held)
+            break;
+        if (!(event->buttons() & Qt::LeftButton)) {   // let go where nobody said so
+            m_vrHold = {};
+            break;
+        }
+        if (!m_vrHold.dragged) {
+            if ((event->position() - m_vrHold.at).manhattanLength() < QApplication::startDragDistance())
+                break;   // a hand that clicks isn't quite still
+            m_vrHold.dragged = true;
+            m_vrHold.clickDue = false;
+            m_clickTimer->stop();
+        }
+        m_player->dragVrView(m_vrHold.at, event->position(), m_video->size());
+        m_vrHold.at = event->position();
+        break;
+    case QEvent::MouseButtonRelease:
+        if (event->button() == Qt::LeftButton && std::exchange(m_vrHold, {}).clickDue)
+            togglePlayPause();
+        break;
+    default:
+        break;
+    }
+}
+
+void MainWindow::pictureClicked()
+{
+    // Still held on a flat VR view, it may yet become a drag.
+    if (m_vrHold.held)
+        m_vrHold.clickDue = true;
+    else
+        togglePlayPause();
+}
+
 // ---------------------------------------------------------------------------
 // Playback flow
 
@@ -3705,6 +3753,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     case QEvent::HoverMove:
         if (auto *w = qobject_cast<QWidget *>(watched); w && w->window() == this)
             onMouseMoved(QCursor::pos());
+        if (watched == m_video && event->type() == QEvent::MouseMove)
+            dragVrView(static_cast<QMouseEvent *>(event));
+        break;
+    case QEvent::MouseButtonRelease:
+        if (watched == m_video)
+            dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::Resize:
         if (watched == m_area)
@@ -3728,11 +3782,14 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             // Wait to see whether it becomes a double click (fullscreen).
             m_clickTimer->start();
         }
+        if (watched == m_video)
+            dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::MouseButtonDblClick:
         if ((watched == m_video || watched == m_empty)
             && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
             m_clickTimer->stop();
+            m_vrHold = {};
             toggleFullscreen();
             return true;
         }
@@ -3768,6 +3825,7 @@ void MainWindow::changeEvent(QEvent *event)
 void MainWindow::contextMenuEvent(QContextMenuEvent *event)
 {
     m_clickTimer->stop();
+    m_vrHold = {};
     QMenu *menu = buildContextMenu();
     menu->popup(event->globalPos());
     event->accept();

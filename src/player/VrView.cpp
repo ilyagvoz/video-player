@@ -703,6 +703,36 @@ Look turned(const Layout &layout, const Look &look, double right, double up)
     return to;
 }
 
+Look dragged(const Layout &layout, const Look &look, const QPointF &from, const QPointF &to, const QSizeF &area)
+{
+    if (!layout.isVr() || area.isEmpty())
+        return look;
+    // The two places on a screen 1 ahead of the eye.
+    const double width = std::min(area.width(), area.height() * kShapeW / kShapeH);
+    const double scale = 2 * std::tan(kAcrossDegrees / 2 * kRadian) / width;
+    const double x = (to.x() - area.width() / 2) * scale, y = (area.height() / 2 - to.y()) * scale;
+    const Direction held = inPicture(look, (from.x() - area.width() / 2) * scale, (area.height() / 2 - from.y()) * scale);
+    // The tilt that has what is held as high as `to`, then the turn that
+    // has it there (inPicture(), solved for the look; the horizon level).
+    // Straight up or down is as far as the tilt goes.
+    const Direction ray = unit({x, y, 1});
+    const double high = std::hypot(ray.y, ray.z);
+    const double pitch = std::clamp((std::asin(std::clamp(held.y / high, -1.0, 1.0)) - std::atan2(ray.y, ray.z)) / kRadian,
+                                    -90.0, 90.0);
+    const double ahead = -ray.y * std::sin(pitch * kRadian) + ray.z * std::cos(pitch * kRadian);
+    double right = std::remainder((std::atan2(held.x, held.z) - std::atan2(ray.x, ahead)) / kRadian - look.yaw, 360.0);
+    // Near straight up or down the smallest move would need a whole turn:
+    // there the view turns at most kMostTurn times what the hand did across.
+    constexpr double kMostTurn = 4.0;
+    const double hand = (std::atan((from.x() - area.width() / 2) * scale) - std::atan(x)) / kRadian;
+    if (std::hypot(held.x, held.z) < 0.05)
+        right = hand;   // held by the very top: it only goes round there
+    const double most = kMostTurn * std::hypot(hand, pitch - look.pitch);
+    right = std::clamp(right, -most, most);
+    // From straight ahead towards where the hand asks, as far as that goes.
+    return turned(layout, Look{}, look.yaw + right, pitch);
+}
+
 QString graphFor(const Layout &layout, const QSize &frame, const Look &look)
 {
     const QSize size = flatSize(layout, frame);
