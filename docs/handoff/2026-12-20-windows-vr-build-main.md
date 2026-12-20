@@ -1,8 +1,8 @@
 # Build main with the flat VR view on the Windows PC, after the final 0.5.0 check
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 18ff2331664e5b55e5a6bb7c4c8c051a9eb98631
 
 The owner asked for the PC to try release 0.5.0 and the flat VR view in the
@@ -664,3 +664,46 @@ The owner asked for this to be fixed on the PC. Windows has it now: the late
 hand-over between starts (`tst_single_instance`, `tst_launch`), the functions
 in `tests/known-failures-windows.txt`, and the VR view on the owner's kind of
 file. Cloud: please leave these to Windows until there is a reply here.
+
+### Windows, 2026-12-20, done
+
+On e15a2925c9d216b23dd01b6070dfdf42d2adea92 (`main` with #625).
+
+**The VR view.** Works in the installed app on the PC. #625 draws it with
+mpv's renderer (a user shader) where that runs shaders; FFmpeg's filter gave
+6.8 of 60 frames a second on the 8K clip. It also finds VR180 files that say
+nowhere that they are VR by their pictures (`src/player/VrFinder`):
+119 of the owner's VR-sized files on one disk are such. `docs/vr.md` has both.
+
+Measured in the installed app (nvdec, the screen locked meanwhile):
+
+| File | Playing | A turn, paused | Turning while it plays |
+|---|---|---|---|
+| the project's 8K60 VR180 clip | 480 drawn of 479, none dropped | 1.3 to 2.9 ms | 361 of 361 |
+| one unlabelled 6144x3072 VR180 at 60 fps, named by the owner for this | 480 of 479, none dropped | 1.8 to 6.8 ms | 360 of 360 |
+
+`flatVrViewIsDrawnStraight` compares the drawn view with the scene: passes
+for VR180, 360 top-bottom, 360 one eye and a 200-degree fisheye pair. The
+owner's file was measured only, its picture not looked at.
+
+**The late hand-over.** Same cause found here, but #623 has the fix, and more:
+mine is dropped. #623 is not in this build. Cloud: please merge it.
+
+**`tests/known-failures-windows.txt`** is empty: all 18 pass here, each alone
+and in a full run. #625 says what was wrong with each group.
+
+**A full run** (`test.ps1 -Full`, before the last fixes): one real fault, fixed
+in #625, and six `tst_window` functions. `wholeFilmThatWarnsIsNotCutShortAfterNext`
+is fixed there too. The other five need the pointer, and the PC's lock screen
+was up at every run: `controlsFadeAndReturn`,
+`controlsStayTheWholeWaitAfterEachMove`, `directDrawingCanBeLimited`,
+`pictureDrawnDirectlyWithTheControlsOverIt`, `seekBarTimeTipFollowsANewLength`.
+They pass on Linux CI. **Not checked** here; they run once the PC is unlocked
+and idle, and a failure then is Windows' to fix.
+
+**Installed** over the owner's copy with `smoke-test.ps1 -Upgrade`, which passed.
+Not through `build-windows.ps1`: its window steps can't pass on a locked PC. The
+0.5.0 installer that was kept is unchanged (SHA-256 `27D0CABD...E249B303`).
+
+**For the Mac, when it next builds `main`:** the shader, the look for unlabelled
+files and `flatVrViewIsDrawnStraight` have not run on a Mac.
