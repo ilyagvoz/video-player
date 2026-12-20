@@ -1,8 +1,8 @@
 # Build main with the flat VR view on the Windows PC, after the final 0.5.0 check
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 18ff2331664e5b55e5a6bb7c4c8c051a9eb98631
 
 The owner asked for the PC to try release 0.5.0 and the flat VR view in the
@@ -469,3 +469,191 @@ with what you saw and each message; "Hands-on settings: their own, or the
 owner's (why)"; "Folder put back: yes, on <branch or commit>" or git's
 words. No video titles, private paths or secrets: this repository is
 public. -->
+
+### Windows, 2026-12-20
+
+**The first run did not pass at 18ff233, so nothing was installed: the
+owner's Video Player is still the final 0.5.0 (84ede87).** Every VR and Ogg
+test in the ctest step passed. Two tests that aren't about this build's
+changes failed for the first time on this PC, and one of them comes back: see
+"The two new failures".
+
+Started at about 17:04, local time. The final 0.5.0 check's file said
+`For: Cloud`, `Status: open` (answered). Step 1's checks all held. The first
+run ended by 17:24. No command was blocked.
+
+**Step 2, the first run's summary:**
+
+```
+Video Player local build: FAIL
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 18ff233 VR flat view: speed, a step of the PC and Mac builds (#620)
+Version: 0.5.0
+Date: 2026-12-20 17:24
+
+Check the tools                                              PASS (0 s)
+Set up the C++ compiler (MSVC x64)                           PASS (1 s)
+Python tools (aqtinstall, CMake, Ninja)                      PASS (1 s)
+Qt 6.10.1 (win64_msvc2022_64)                                PASS (0 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)   PASS (4 s)
+Configure (CMake)                                            PASS (5 s)
+Build                                                        PASS (80 s)
+Tests (ctest)                                                FAIL
+    why: ctest failed (exit code 8)
+    why: FAIL! : TestSeek::dragShowsPicturesThenLandsExactly() 'r.distinct >= 3' returned FALSE. (the picture must follow the handle)
+    why: The following tests FAILED: tst_single_instance (Failed); tst_seek (Failed); tst_hdr_colour (Failed); tst_vanished_files (Failed); tst_launch (Failed) [+23 more like these in the log]
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: commandQuestionMarkOpensTheKeyList (macOS only: elsewhere no system key is in the way (tst_window presses the list's key))
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (16 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Install into stage\ (Qt, libmpv, MSVC runtime)               NOT RUN
+Make the installer (Inno Setup)                              NOT RUN
+Smoke test (install for this user, play 3 files, uninstall)  NOT RUN
+Window-size test on the desktop                              NOT RUN
+4K decoding: decoder and processor use                       NOT RUN
+VR flat view: speed                                          NOT RUN
+Format test (~100 clips)                                     NOT RUN
+Total time: 20 min
+Full log: ~\video-player\work\vr-main\dist\local-build-log.txt
+```
+
+The script stopped before the installer, so it wrote no known-failure `note:`
+lines. Its log names two failures as `new:`:
+
+```
+new: tst_single_instance slowStartingPrimaryStillGetsEveryFile
+new: tst_launch severalFilesOpenedTogetherStartOneWindow
+```
+
+The other failed functions are all in `tests\known-failures-windows.txt`:
+`tst_seek` `dragShowsPicturesThenLandsExactly`, `tst_hdr_colour`
+`naturalColour` (3 rows) and `naturalColourFromFileToFile`, and
+`tst_vanished_files` `goneFolderIsSkippedInOneStep`,
+`stalledDriveDoesntHoldTheWindow`, `driveGoesWhileAFilePlays`,
+`listEditedWhileCheckWaits` and `oldAnswerIsLeftOut` (12 rows).
+
+**The two new failures**, as `build\ctest-output.txt` has them:
+
+```
+FAIL!  : TestSingleInstance::slowStartingPrimaryStillGetsEveryFile() 'busy.elapsed() < 3000' returned FALSE. (the later starts must not wait for the window)
+~\video-player\work\vr-main\tests\tst_single_instance.cpp(293) : failure location
+FAIL!  : TestLaunch::severalFilesOpenedTogetherStartOneWindow() 'log.contains(QStringLiteral("Playing 1/3: ") + data("clip_160x90.mp4"))' returned FALSE. (Settings: kept in ~\AppData\Local\Temp\tst_launch-IfEanY (VP_SETTINGS_DIR)?
+Media keys: the system's are left alone (VP_NO_SYSTEM_MEDIA_KEYS)?
+Screen kept on while a video plays by: windows?
+Playing 1/2: ~/video-player/work/vr-main/tests/data/clip_160x90.mp4?
+mpv warn: [ffmpeg/video] h264: NVDEC requires 33 decode surfaces, exceeding the hardware limit of 32; capping to 32. Decoding may fail for this stream.?
+Screen kept on: a video plays?
+mpv info: [player] video decoder: hardware (nvdec)?
+Video: Qt made the video's own window a layered window; it is a plain child window again?
+)
+~\video-player\work\vr-main\tests\tst_launch.cpp(291) : failure location
+QWARN  : TestLaunch::severalFilesOpenedTogetherStartOneWindow() QProcess: Destroyed while process ("~\\video-player\\work\\vr-main\\build\\bin\\VideoPlayer.exe") is still running.
+```
+
+What I looked at beyond the steps (nothing changed, nothing installed; these
+runs don't count as a pass):
+
+- `src/instance`, `src/main.cpp`, `src/ui/ExternalOpen.cpp` and both tests are
+  the same as at 84ede87, where both tests passed on this PC an hour earlier.
+  So the final 0.5.0 has the same code.
+- `slowStartingPrimaryStillGetsEveryFile` alone, 30 times: 28 passed in about
+  0.35 s, 2 failed the same way at about 5.2 s. It had also failed 1 of 3 just
+  before (5.2 s). Run together with `racingStartsEndUpInOneWindow`, 8 of 8
+  passed, but 3 of them took about 5.5 s instead of 0.5 s.
+- `secondStartHandsOverFiles` (one second start, not two at once), 20 times:
+  20 passed, each about 0.24 s.
+- `severalFilesOpenedTogetherStartOneWindow` alone, 5 times, and the whole of
+  `tst_launch` once: all passed.
+- So now and then, when two or more starts hand over at once, one takes about
+  5 s longer, and its file still arrives (`Role::Sent`). 5 s is
+  `m_answerMs` in `SingleInstance.h`, the limit of `sendTo()`'s
+  `waitForBytesWritten` and `waitForReadyRead`; the waits to connect and to
+  disconnect are 1 s each. A wait there that isn't woken though the data has
+  come would look like this. That is a guess from the code, not measured.
+- `tst_launch`'s failure may be the same thing: the window had 2 of the 3
+  files when the test looked. Not shown.
+- If so, for a person: of several videos opened together from Explorer, now and
+  then one joins the list about 5 s late.
+
+**Step 3.**
+
+```
+ 2/46 Test  #1: tst_player .......................   Passed  571.22 sec
+ 3/46 Test #38: tst_seek .........................***Failed   44.28 sec
+ 5/46 Test #16: tst_no_opengl ....................   Passed   24.25 sec
+19/46 Test #14: tst_cloud_files ..................   Passed    6.76 sec
+25/46 Test #15: tst_open_size ....................   Passed    2.84 sec
+30/46 Test  #7: tst_vr_view ......................   Passed    0.20 sec
+34/46 Test #12: tst_startup_trace ................   Passed    7.86 sec
+```
+
+- `tst_player` passed whole, so its VR and Ogg functions did. No
+  `not tested:` line names `tst_vr_view` or one of those functions, and no
+  `tst_player` or `tst_vr_view` line is cut.
+- `tst_seek` failed only by `dragShowsPicturesThenLandsExactly`, a known one.
+- `flatVrViewFitsAndVTurnsItOff`: not tested. The window-size step was
+  `NOT RUN`, so there is no `build\window-size-output.txt`.
+- The VR view's speed: `VR flat view: speed   NOT RUN`. This PC has no FFmpeg
+  on its path either.
+- The drag test's printout, with the measuring line before it:
+
+```
+QINFO  : TestSeek::dragShowsPicturesThenLandsExactly() seek_longgop.mp4             | drag bar           | first 4 ms | worst -1 ms | settle -1652 ms | pictures 2 (2 new) | max gap 1652 ms | landed -1.60 s off | timeouts 0/93 | bar off 0.00 s
+QINFO  : TestSeek::dragShowsPicturesThenLandsExactly() Seen (ms on the watch's clock; pressed or grabbed at 1607, let go at 3310):
+  picture at 1611 ms: 0.000 s (mpv said the seek was done at 1611 ms)
+  picture at 1658 ms: 13.700 s (mpv said the seek was done at 1660 ms)
+  the watch: 2 playback-restarts; waiting for no frame; frames asked 50, answered 50; drawn in the native window (62 frames there)
+  the player: not seeking, the last seek exact; shown 16.400 s, asked 16.400 s; the window active
+  settling: from 3611 ms: the player's seeks done (none running, the last exact) at 3611 ms, then the last picture waited for until 4414 ms
+  the player's seek log (vp.seek), from the press or grab:
+    1608 ms [21729] asked: 13.696 s keyframe, from 13.000 s (picture at 13.000 s)
+    1608 ms [21729] #2 sent: 13.696 s keyframe
+    1609 ms [21729] #2 taken by mpv
+    1610 ms [21730] #2 run by mpv
+    1611 ms [21731] #2 done: target 13.696 s, picture at 0.000 s
+    1622 ms [21743] asked: 13.696 s exact, from 13.696 s (picture at 0.000 s)
+    1622 ms [21743] #3 sent: 13.696 s exact
+    1622 ms [21743] #3 taken by mpv
+    1628 ms [21748] #3 run by mpv
+    1660 ms [21780] #3 done: target 13.696 s, picture at 13.700 s
+FAIL!  : TestSeek::dragShowsPicturesThenLandsExactly() 'r.distinct >= 3' returned FALSE. (the picture must follow the handle)
+~\video-player\work\vr-main\tests\tst_seek.cpp(1350) : failure location
+```
+
+**Step 4.** Left out, as step 2 says: the summary's first line isn't PASS.
+
+**Step 5.** Install: left out (the first run failed on the two new failures
+above). So there were no looks for a player around it. No player was running
+right before the first run or after it.
+
+**Step 6.** 0.5.0 installer: unchanged,
+`27D0CABD8B7EC884032D2CBE57A599B9D75EBBD2DDCD5916E355568EA249B303`.
+
+**Step 7.** V: NOT CHECKED ("no build in stage\"): the run stopped before it
+made `stage\`. So the flat VR view hasn't been seen in a window on real
+Windows yet. Hands-on settings: no player was started.
+
+**Step 8.** Folder put back: yes, on `main` at 515ea86.
