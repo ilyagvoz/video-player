@@ -497,6 +497,63 @@ private slots:
         QVERIFY(!layoutSeen({nothing, nothing, nothing, nothing}, frame).isVr());
     }
 
+    // A film's plain sky over a soft ground, its two halves two parts of
+    // one wide picture: the sky, its edge and soft shapes are found beside
+    // themselves, so in any other half as well, and say nothing of two eyes
+    // (counted, they made such a film 0.73 to 0.79 alike, and VR). The same
+    // scene twice, as two eyes see it, still is.
+    void aSkyOverSoftGroundIsNoTwoEyes_data()
+    {
+        QTest::addColumn<bool>("twoEyes");
+        QTest::newRow("a film") << false;
+        QTest::newRow("two eyes") << true;
+    }
+    void aSkyOverSoftGroundIsNoTwoEyes()
+    {
+        QFETCH(bool, twoEyes);
+        constexpr int half = 128, skyRows = 80;
+        const QSize frame(3840, 1920);
+        QRandomGenerator random(11);
+        QVector<EyesSeen> seen;
+        for (int picture = 0; picture < 5; ++picture) {
+            // Sky: lighter towards the horizon, the same all along a row.
+            // Ground: soft shapes, two eyes' width of them.
+            const int width = 2 * half;
+            std::vector<double> scene(size_t(width) * half);
+            for (int y = 0; y < half; ++y) {
+                for (int x = 0; x < width; ++x)
+                    scene[size_t(y) * width + x] = y < skyRows ? 200 - y : 110;
+            }
+            for (int blob = 0; blob < 60; ++blob) {
+                const double cx = random.bounded(width), cy = skyRows + random.bounded(half - skyRows);
+                const double r = 6 + random.bounded(8.0), level = random.bounded(100.0) - 50;
+                for (int y = skyRows; y < half; ++y) {
+                    for (int x = 0; x < width; ++x)
+                        scene[size_t(y) * width + x] += level * std::exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r));
+                }
+            }
+            QByteArray bgr0(width * half * 4, '\0');
+            for (int y = 0; y < half; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    // Two eyes: the left half's scene again on the right,
+                    // moved by its depth.
+                    const int from = twoEyes && x >= half ? std::max(0, x - half - 3) : x;
+                    const int level = int(std::clamp(scene[size_t(y) * width + from], 0.0, 255.0));
+                    for (int c = 0; c < 3; ++c)
+                        bgr0[(y * width + x) * 4 + c] = char(level);
+                }
+            }
+            seen.append(eyesIn(reinterpret_cast<const uchar *>(bgr0.constData()), half, width * 4));
+            const EyesSeen &s = seen.last();
+            qInfo("alike %.2f, detail %d", s.alike, s.detail);
+        }
+        if (twoEyes)
+            QVERIFY2(layoutSeen(seen, frame) == (Layout{Projection::HalfEquirect, Stereo::SideBySide, 0}),
+                     qPrintable(describe(layoutSeen(seen, frame))));
+        else
+            QVERIFY2(!layoutSeen(seen, frame).isVr(), qPrintable(describe(layoutSeen(seen, frame))));
+    }
+
     void flatSize_data()
     {
         QTest::addColumn<Layout>("layout");
