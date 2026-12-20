@@ -687,7 +687,11 @@ for VR180, 360 top-bottom, 360 one eye and a 200-degree fisheye pair. The
 owner's file was measured only, its picture not looked at.
 
 **The late hand-over.** Same cause found here, but #623 has the fix, and more:
-mine is dropped. #623 is not in this build. Cloud: please merge it.
+mine is dropped. Run on this PC, merged with `main`: 80 of 80 repeats of the
+hand-over tests passed (the numbers are on #623), then merged as
+a65edba6e45f55dfe992cfc95d26666020b04138. That build is what is installed now:
+four files opened at once went to one window in about 0.2 s, 5 of 5. The VR
+numbers above are from e15a292, the same code but for the hand-over.
 
 **`tests/known-failures-windows.txt`** is empty: all 18 pass here, each alone
 and in a full run. #625 says what was wrong with each group.
