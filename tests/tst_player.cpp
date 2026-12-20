@@ -3,6 +3,7 @@
 // plays MIDI through the app's synthesizer, and reports what the UI and the
 // window-size logic rely on.
 
+#include "VrScene.h"
 #include "HoldMpv.h"
 #include "Skip.h"
 #include "player/AmigaSound.h"
@@ -669,77 +670,13 @@ void untaggedHdrAnswerAfter(MpvPlayer &player, const std::function<void()> &mean
     player.holdReadAnswersForTests(false);
 }
 
-// How a picture matches the flat view of the VR sample clips' scene
-// (tests/data/make_vr_clips.py), as an ordinary camera 100 degrees across
-// sees it, looking `look` (turned right about the up axis, then tilted up:
-// v360's yaw and pitch, as checked against FFmpeg): a wall of squares 0.25
-// wide at 1 ahead, light and mid-grey, and a disc of radius 0.1 at (0.5,
-// 0.25) on it, red for the left eye and blue for the right. `difference`:
-// the mean difference of the grey of the picture's pixels from the wall's,
-// off the squares' edges and the disc (0 to 255; a picture still bent, of
-// the wrong part, or turned the wrong way, is far off); `red` and `blue`:
-// the share of the disc's pixels of each colour.
-struct VrSceneMatch {
-    double difference = 255;
-    double red = 0;
-    double blue = 0;
-};
-
+/// matchVrScene() (VrScene.h) of a picture taken from mpv.
 VrSceneMatch matchVrScene(const Picture &picture, const vrview::Look &look = {})
 {
-    VrSceneMatch match;
     if (picture.bgr0.isEmpty())
-        return match;
-    const double f = picture.width / 2.0 / std::tan(50.0 * M_PI / 180.0);   // pixels per unit at 1 ahead
-    const double yaw = look.yaw * M_PI / 180.0, pitch = look.pitch * M_PI / 180.0;
-    // Where on the wall a point of the picture is (false: not on it).
-    const auto onWall = [&](double x, double y, double &wx, double &wy) {
-        const double cx = (x - picture.width / 2.0) / f, cy = (picture.height / 2.0 - y) / f, cz = 1;
-        const double py = cy * std::cos(pitch) + cz * std::sin(pitch);
-        const double pz = -cy * std::sin(pitch) + cz * std::cos(pitch);
-        const double rx = cx * std::cos(yaw) + pz * std::sin(yaw);
-        const double rz = -cx * std::sin(yaw) + pz * std::cos(yaw);
-        if (rz <= 0.05)
-            return false;
-        wx = rx / rz;
-        wy = py / rz;
-        return std::abs(wx) < 2.9 && std::abs(wy) < 2.9;
-    };
-    const auto *pixels = reinterpret_cast<const uchar *>(picture.bgr0.constData());
-    qint64 sum = 0;
-    int counted = 0, disc = 0, red = 0, blue = 0;
-    for (int y = 0; y < picture.height; ++y) {
-        for (int x = 0; x < picture.width; ++x) {
-            double wx = 0, wy = 0, ax = 0, ay = 0, bx = 0, by = 0;
-            if (!onWall(x + 0.5, y + 0.5, wx, wy) || !onWall(x + 1.5, y + 0.5, ax, ay)
-                || !onWall(x + 0.5, y + 1.5, bx, by))
-                continue;
-            // How far on the wall a pixel goes here.
-            const double pixel = std::max(std::hypot(ax - wx, ay - wy), std::hypot(bx - wx, by - wy));
-            const uchar *bgr = pixels + (qint64(y) * picture.width + x) * 4;
-            const double fromDisc = std::hypot(wx - 0.5, wy - 0.25);
-            if (fromDisc < 0.1 - 2 * pixel) {
-                ++disc;
-                red += bgr[2] > 150 && bgr[0] < 110;
-                blue += bgr[0] > 150 && bgr[2] < 110;
-                continue;
-            }
-            const double cx = wx / 0.25, cy = wy / 0.25;
-            const double toEdge = std::min(std::abs(cx - std::round(cx)), std::abs(cy - std::round(cy))) * 0.25;
-            if (fromDisc < 0.1 + 2 * pixel || toEdge < 2 * pixel)
-                continue;
-            const int cell = ((int(std::floor(cx)) + int(std::floor(cy))) % 2 + 2) % 2;
-            const int grey = (bgr[0] + bgr[1] + bgr[2]) / 3;
-            sum += std::abs(grey - (cell == 0 ? 235 : 77));
-            ++counted;
-        }
-    }
-    if (counted == 0 || disc == 0)
-        return match;
-    match.difference = double(sum) / counted;
-    match.red = double(red) / disc;
-    match.blue = double(blue) / disc;
-    return match;
+        return {};
+    return ::matchVrScene(reinterpret_cast<const uchar *>(picture.bgr0.constData()), picture.width, picture.height,
+                        qsizetype(picture.width) * 4, look);
 }
 
 // mpv shows no picture track (vid=no): mpv gives "no" back as false.
@@ -6415,7 +6352,11 @@ private slots:
             QList<double> sentTo;   // what the bar was told after the seek
             connect(&player, &MpvPlayer::fileLoaded, this, [&] {
                 firstPicture = holdmpv::untilSeeking(player, false);
-                player.seek(19.5);   // 195 frames from the keyframe: mpv takes a while
+                // 195 frames from the keyframe, at most 100 a second: a fast
+                // computer was done before this thread looked.
+                player.setMpvProperty(QStringLiteral("hr-seek-framedrop"), false);
+                player.setMpvProperty(QStringLiteral("vf"), QStringLiteral("lavfi=[realtime=speed=10]"));
+                player.seek(19.5);
                 sent = true;
                 seekRuns = holdmpv::untilSeeking(player, true);
             });

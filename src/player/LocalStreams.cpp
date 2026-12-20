@@ -15,6 +15,8 @@
 #include "player/StartupTrace.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
+#include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "player/WavHeaderFix.h"
 #include "playlist/MediaFiles.h"
 
@@ -133,9 +135,32 @@ constexpr StraightRead kStraightReads[] = {
 // the video, its frames are copied back to memory for them
 // (playback::copyBackHwdec()); else the cut would only mark the part on
 // each frame for the renderer, as mpv's own crop does.
+// With a renderer that can (VrShader.h), the flat view is drawn there
+// instead, from the frames where the graphics chip decoded them.
 void applyPicture(mpv_handle *client, const containercrop::Crop &crop, const vrview::Layout &vr,
                   const QSize &vrFrame)
 {
+    const bool byShader = vrshader::knows(vr.projection) && vrshader::usedBy(client);
+    if (byShader) {
+        const QByteArray file = vrshader::file().toUtf8();
+        // A list of one, as a node: a path is never split at a separator.
+        mpv_node item{};
+        item.format = MPV_FORMAT_STRING;
+        item.u.string = const_cast<char *>(file.constData());
+        mpv_node_list list{};
+        list.num = 1;
+        list.values = &item;
+        mpv_node shaders{};
+        shaders.format = MPV_FORMAT_NODE_ARRAY;
+        shaders.u.list = &list;
+        mpv_set_property_string(client, "file-local-options/glsl-shader-opts",
+                                vrshader::options(vr, vrFrame).toUtf8().constData());
+        mpv_set_property(client, "file-local-options/glsl-shaders", MPV_FORMAT_NODE, &shaders);
+        mpv_set_property_string(client, "file-local-options/video-aspect-override",
+                                vrshader::aspect().toUtf8().constData());
+        if (!crop.isValid())
+            return;   // nothing for the filters: the frames stay on the chip
+    }
     if (char *hwdec = mpv_get_property_string(client, "hwdec")) {
         const QString now = QString::fromUtf8(hwdec);
         mpv_free(hwdec);
@@ -146,11 +171,11 @@ void applyPicture(mpv_handle *client, const containercrop::Crop &crop, const vrv
     QStringList filters;
     if (crop.isValid())
         filters << containercrop::filterFor(crop);
-    if (vr.isVr())
+    if (vr.isVr() && !byShader)
         filters << vrview::filterFor(vr, vrFrame);
     filters.removeAll(QString());
     mpv_set_property_string(client, "file-local-options/vf", filters.join(QLatin1Char(',')).toUtf8().constData());
-    const QString videoCrop = vr.isVr() ? vrview::videoCropFor(vr, vrFrame) : containercrop::videoCropFor(crop);
+    const QString videoCrop = vr.isVr() && !byShader ? vrview::videoCropFor(vr, vrFrame) : containercrop::videoCropFor(crop);
     mpv_set_property_string(client, "file-local-options/video-crop", videoCrop.toUtf8().constData());
 }
 
@@ -250,6 +275,7 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.crop = header.crop;
         route.vrFrame = header.shown();
         route.vr = vrview::decide(header.vr, path, route.vrFrame);
+        vrview::noteContainersWord(path, header.vr.marked || header.vr.flat);
         if (header.vr.marked)
             qInfo("VR: the container says %s", qPrintable(header.vr.what));
         if (route.vr.isVr())

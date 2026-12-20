@@ -10,6 +10,7 @@
 #include "HoldMpv.h"
 #include "OwnSettings.h"
 #include "player/VideoProbe.h"
+#include "player/VrShader.h"
 #include "sizing/WindowSizing.h"
 #include "player/MpvPlayer.h"
 #include "playlist/Playlist.h"
@@ -28,6 +29,9 @@ QString data(const char *name)
 {
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
+
+// The VR clips' stored frames: two eyes side by side, one above the other.
+constexpr QSize kVrSbs(1024, 512), kVrTb(1024, 1024);
 } // namespace
 
 class TestOpenSize : public QObject
@@ -62,7 +66,7 @@ private slots:
         QTest::newRow("WebM") << data("color_640x360.webm") << QSize(640, 360);
         QTest::newRow("Matroska, wide pixels, cropped") << data("hdr_pq_untagged_wide_pixelcrop.mkv") << QSize(480, 140);
         // A VR video: its flat view (VrView.h), not its stored frames.
-        QTest::newRow("Matroska, VR 360 top-bottom") << data("vrmeta_sphere_tb.mkv") << QSize(388, 218);
+        QTest::newRow("Matroska, VR 360 top-bottom") << data("vrmeta_sphere_tb.mkv") << vrshader::viewSize({vrview::Projection::Equirect, vrview::Stereo::TopBottom, 0}, kVrTb);
         // QuickTime and MP4: macOS only (AVFoundation).
         QTest::newRow("plain") << data("clip_160x90.mp4") << QSize(160, 90);
         QTest::newRow("turned 270") << data("color_1280x720_rotated270.mp4") << QSize(720, 1280);
@@ -78,8 +82,8 @@ private slots:
         QTest::newRow("QuickTime") << data("hdr_hlg.mov") << QSize(320, 180);
         QTest::newRow("ProRes") << data("prores_1s.mov") << QSize(160, 90);
         QTest::newRow("4K") << data("color_3840x2160.mp4") << QSize(3840, 2160);
-        QTest::newRow("VR180 side by side") << data("vrmeta_hemi_sbs.mp4") << QSize(388, 218);
-        QTest::newRow("VR by its name") << data("vrname_lens_MKX200.mp4") << QSize(350, 196);
+        QTest::newRow("VR180 side by side") << data("vrmeta_hemi_sbs.mp4") << vrshader::viewSize({vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0}, kVrSbs);
+        QTest::newRow("VR by its name") << data("vrname_lens_MKX200.mp4") << vrshader::viewSize({vrview::Projection::Fisheye, vrview::Stereo::SideBySide, 200}, kVrSbs);
     }
     void headerSizeIsMpvs()
     {

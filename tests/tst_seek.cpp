@@ -975,7 +975,10 @@ private:
         const int steps = ms / 16;
         for (int i = 1; i <= steps; ++i) {
             const int x = grab.x() + (m_bar->mapTo(m_window.get(), QPoint(x1, y)).x() - grab.x()) * i / steps;
-            moveMouse(win, QPoint(x, grab.y()), 0);
+            // The window's own events only: the real pointer, moved too, has
+            // no button down, and Windows' word of that ends the drag, as it
+            // should (JumpSlider), whenever it comes in between.
+            QTest::mouseMove(win, QPoint(x, grab.y()));
             QTest::qWait(16);
         }
         const qint64 up = m_watch->now();

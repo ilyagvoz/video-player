@@ -8289,6 +8289,10 @@ private slots:
         // mouse: the slider, or the volume button, which, pointed at, opens
         // the slider upright above it, inside the window.
         QWidget host;
+        // As the player's window, it takes the keyboard itself: Windows gives it
+        // to a window's first control, the bar's, where nothing else does.
+        host.setFocusPolicy(Qt::StrongFocus);
+        host.setFocus();
         host.resize(1000, 400);
         auto *bar = new ControlBar(&host);
         host.show();

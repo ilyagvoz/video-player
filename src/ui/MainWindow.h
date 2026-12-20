@@ -32,6 +32,7 @@ class QMenu;
 class QMenuBar;
 class QPropertyAnimation;
 class QTimer;
+class VrFinder;
 class WindowSizer;
 class KeepAwake;
 class MediaKeys;
@@ -603,6 +604,7 @@ private:
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
     // V asked for the other picture, whose size mpv hasn't said yet: a Fit
     // meanwhile waits for it (toggleVrView(), fitWindowToVideo()).
+    VrFinder *m_vrFinder = nullptr;
     QTimer *m_vrSizeWait = nullptr;
     quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
     bool m_fitAfterVrSize = false;   // Fit was pressed while waiting

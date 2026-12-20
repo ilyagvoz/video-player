@@ -3,6 +3,7 @@
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
 #include "player/StartupTrace.h"
+#include "player/VrShader.h"
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -440,7 +441,9 @@ void MpvVideoWidget::initializeGL()
     // the render context exists, so its first frame already uses it.
     const QByteArray renderer = reinterpret_cast<const char *>(
         context()->functions()->glGetString(GL_RENDERER));
-    if (playback::isSoftwareGlRenderer(renderer)) {
+    const bool simple = playback::isSoftwareGlRenderer(renderer);
+    vrshader::setRendererSimple(simple);   // which runs no shaders
+    if (simple) {
         qInfo("OpenGL renderer \"%s\" draws in software: using mpv's gpu-dumb-mode",
               renderer.constData());
         mpv_set_property_string(m_player->handle(), "gpu-dumb-mode", "yes");

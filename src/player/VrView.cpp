@@ -464,8 +464,17 @@ Layout fromFileName(const QString &path, const QSize &frame)
 
 Layout decide(const Metadata &metadata, const QString &path, const QSize &frame)
 {
-    if (metadata.marked && metadata.layout.isVr())
+    if (metadata.marked && metadata.layout.isVr()) {
+        // Said to be what the frame's shape can't be, and named as what it
+        // is: a VR180 marked by a tool that knows only whole spheres
+        // ("equirectangular, left-right", in eyes as high as they are wide).
+        if (shapeMiss(metadata.layout, frame) > kLooseFit) {
+            const Layout named = fromFileName(path, frame);
+            if (named.isVr() && shapeMiss(named, frame) <= kCloseFit)
+                return named;
+        }
         return metadata.layout;
+    }
     if (metadata.flat)
         return {};   // said to be flat: its name's tags are words of its title
     return fromFileName(path, frame);

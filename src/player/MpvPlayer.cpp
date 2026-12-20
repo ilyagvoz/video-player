@@ -17,6 +17,7 @@
 #include "player/SoundChoice.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
+#include "player/VrShader.h"
 #include "player/WavHeaderFix.h"
 #include "player/WindowsPaths.h"
 #include "player/ContainerCrop.h"
@@ -5546,6 +5547,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // that file ended. This one's, if it opens with one, is read as it
         // loads (readVrView()).
         m_vrEntry.clear();
+        m_vrShaderLayout = {};
         m_vrLook = {};
         setVrLayout({});
         break;
@@ -6101,6 +6103,20 @@ void MpvPlayer::readVrView()
     // among them, if any. mpv answers after it has set them, as it does
     // before the file loads.
     const quint64 generation = m_fileGeneration, asks = m_vrAsks;
+    // Drawn by mpv's renderer, it is among the shader's parameters.
+    if (vrshader::usedBy(m_mpv)) {
+        readMpvProperty(QStringLiteral("glsl-shader-opts"), this, [this, generation, asks](const QVariant &value) {
+            const vrview::Layout layout = vrshader::layoutOf(value.toMap());
+            if (generation != m_fileGeneration || asks != m_vrAsks || !layout.isVr())
+                return;
+            m_vrShaderLayout = layout;
+            m_vrLook = {};
+            setVrLayout(layout);
+            emit logMessage(QStringLiteral("info"),
+                            QStringLiteral("[player] VR: the file opened in its flat view (%1), drawn by the renderer")
+                                .arg(vrview::describe(m_vrLayout)));
+        });
+    }
     readMpvProperty(QStringLiteral("vf"), this, [this, generation, asks](const QVariant &value) {
         // Another file since, or setVrView() asked meanwhile: its ask
         // stands.
@@ -6128,26 +6144,29 @@ void MpvPlayer::setVrLayout(const vrview::Layout &layout)
         emit vrViewChanged(layout.isVr());
 }
 
-bool MpvPlayer::setVrView(bool on)
+bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)
 {
     if (!m_fileWasLoaded || m_starting || !m_videoFrameSize.isValid() || !m_videoSize.isValid())
         return false;
     if (on == isVrViewOn())
         return true;
-    if (on && m_vrEntry.isEmpty()) {
+    if (on && m_vrEntry.isEmpty() && !m_vrShaderLayout.isVr()) {
         // Not VR as it opened: the frames shown now are what the view is
         // made from.
-        const vrview::Layout layout = vrview::forFlatView(m_currentFile, m_videoFrameSize);
-        m_vrEntry = vrview::filterEntryFor(layout, m_videoFrameSize);
-        if (m_vrEntry.isEmpty())
+        const vrview::Layout layout = as.isVr() ? as : vrview::forFlatView(m_currentFile, m_videoFrameSize);
+        if (vrshader::knows(layout.projection) && vrshader::usedBy(m_mpv))
+            m_vrShaderLayout = layout;
+        else
+            m_vrEntry = vrview::filterEntryFor(layout, m_videoFrameSize);
+        if (m_vrEntry.isEmpty() && !m_vrShaderLayout.isVr())
             return false;
     }
     // Straight ahead each time it comes on: V off and on again is the way
     // back from a view turned round (turnVrView()).
-    if (on) {
+    if (on)
         m_vrLook = {};
+    if (on && !m_vrEntry.isEmpty())
         m_vrEntry = vrview::entryLooking(m_vrEntry, m_vrLook);
-    }
     ++m_vrAsks;
     // The Fit button's trim was of the other picture, and video-crop is the
     // view's now: off, as for another file (PictureTrim forgets it too).
@@ -6155,6 +6174,15 @@ bool MpvPlayer::setVrView(bool on)
     m_pictureTrimValue.clear();
     m_pictureTrimAsked = QRect();
     m_pictureTrimCheck->stop();
+    if (m_vrShaderLayout.isVr()) {
+        setVrLayout(on ? m_vrShaderLayout : vrview::Layout());
+        emit logMessage(QStringLiteral("info"),
+                        on ? QStringLiteral("[player] VR: flat view on (%1), drawn by the renderer")
+                                 .arg(vrview::describe(m_vrLayout))
+                           : QStringLiteral("[player] VR: flat view off, shown as stored"));
+        writeVrShader(on);
+        return true;
+    }
     setVrLayout(on ? vrview::layoutOfFilters({m_vrEntry}) : vrview::Layout());
     // Written to the filters as mpv has them then (an HDR10 file's colours
     // may have joined them), for this file alone: mpv puts them back as it
@@ -6203,14 +6231,39 @@ bool MpvPlayer::setVrView(bool on)
     return true;
 }
 
+void MpvPlayer::writeVrShader(bool on)
+{
+    // For this file alone: mpv puts them back as it ends. The parameters
+    // first, so the view is never drawn with another's.
+    if (on) {
+        setMpvProperty(QStringLiteral("file-local-options/glsl-shader-opts"),
+                       vrshader::options(m_vrLayout, m_videoFrameSize, m_vrLook));
+        setMpvProperty(QStringLiteral("file-local-options/glsl-shaders"), QStringList{vrshader::file()});
+        setMpvProperty(QStringLiteral("file-local-options/video-aspect-override"), vrshader::aspect());
+    } else {
+        setMpvProperty(QStringLiteral("file-local-options/glsl-shaders"), QStringList());
+        setMpvProperty(QStringLiteral("file-local-options/video-aspect-override"), QStringLiteral("-1"));
+    }
+}
+
 bool MpvPlayer::turnVrView(double right, double up)
 {
-    if (!isVrViewOn() || m_vrEntry.isEmpty())
+    const bool byShader = m_vrShaderLayout.isVr();
+    if (!isVrViewOn() || (!byShader && m_vrEntry.isEmpty()) || (byShader && !m_videoFrameSize.isValid()))
         return false;
     const vrview::Look look = vrview::turned(m_vrLayout, m_vrLook, right, up);
     if (look == m_vrLook)
         return false;
     m_vrLook = look;
+    if (byShader) {
+        // Two numbers of the shader's: the next drawing has them.
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] VR: the flat view looks %1").arg(vrview::describe(m_vrLook)));
+        if (!m_starting)
+            setMpvProperty(QStringLiteral("file-local-options/glsl-shader-opts"),
+                           vrshader::options(m_vrLayout, m_videoFrameSize, m_vrLook));
+        return true;
+    }
     m_vrEntry = vrview::entryLooking(m_vrEntry, look);
     // Written to the filters as mpv has them then, for this file alone, as
     // setVrView() writes them; mpv shows the new view at once, paused too.

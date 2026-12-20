@@ -232,7 +232,9 @@ public:
     /// file starts). mpv shows the new picture at once, paused too, and says
     /// its size (videoSizeChanged()); the Fit button's trim
     /// (setPictureTrim()) comes off, being of the other picture.
-    bool setVrView(bool on);
+    /// `as`: the layout to show a file in that didn't open with one (what
+    /// its pictures showed: VrFinder.h), in place of that guess.
+    bool setVrView(bool on, const vrview::Layout &as = {});
     /// Where the flat view looks (vrview::Look); straight ahead as it
     /// comes on, and as the next file starts.
     vrview::Look vrLook() const { return m_vrLook; }
@@ -521,6 +523,9 @@ private:
     /// The flat VR view the file opened with (its filters, as it loaded).
     void readVrView();
     void setVrLayout(const vrview::Layout &layout);
+    /// The flat view set to `m_vrLayout`, or off, in mpv's renderer
+    /// (VrShader.h), for the file playing now.
+    void writeVrShader(bool on);
     void readVideoParams();
     void checkPictureTrim();
     /// What describeLoadError() needs to know of a local file, from the disk.
@@ -1184,6 +1189,7 @@ private:
     QSize m_videoFrameSize;            // videoFrameSize()
     QRect m_videoCrop;                 // videoCrop()
     vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
+    vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off
     QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
     vrview::Look m_vrLook;             // vrLook()
     bool m_vrTurnAsked = false;        // turnVrView()'s write is on its way to mpv
