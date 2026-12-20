@@ -152,7 +152,8 @@ Look turned(const Layout &layout, const Look &look, double right, double up);
 
 /// `look` after a drag of the picture from `from` to `to`, places in the
 /// `area` the view is drawn in (the largest kShapeW:kShapeH in its middle):
-/// the picture goes with the hand, so a drag to the left looks right. Where
+/// the picture goes with the hand, so a drag to the left looks right (near
+/// straight up or down, where no level view can follow, it turns round). Where
 /// the picture ends the view slides along its edge, a little nearer straight
 /// ahead, in place of stopping as turned() does: a hand never moves quite
 /// straight, and one at the side can still look up.

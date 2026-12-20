@@ -182,7 +182,9 @@ right hand.
 
 **Dragging the picture** with the left button turns the view too, playing or
 paused (`vrview::dragged()`): the picture goes with the hand, so what was
-grabbed stays under the pointer, and a drag to the left looks right. At the
+grabbed stays under the pointer, the view tilted or not, and a drag to the
+left looks right. (Near straight up or down in a 360 no view with a level
+horizon can follow the hand: it turns round, at most four times as fast.) At the
 edge of a VR180 or a lens's picture the view slides along it, a little back
 towards straight ahead, where a key would go no further: a hand at the side
 can still look up. It says no message, as the picture says it all.

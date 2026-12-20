@@ -7690,14 +7690,26 @@ private slots:
         seen.clock = &clock;
         m_window->windowHandle()->installEventFilter(&seen);
         const auto removeFilter = qScopeGuard([&] { m_window->windowHandle()->removeEventFilter(&seen); });
+        [[maybe_unused]] bool oneLost = false;
         auto move = [&](QPoint to, bool byHand) {
             const QPoint target = m_window->mapToGlobal(to);
-            const qint64 began = clock.elapsed();
+            qint64 began = clock.elapsed();
             if (byHand)
                 moveByHand(m_window.get(), to);
             else
                 QTest::mouseMove(m_window.get(), to);
-            if (!QTest::qWaitFor([&] { return (seen.at - target).manhattanLength() <= 2; }, 5000))
+            const auto arrived = [&] { return (seen.at - target).manhattanLength() <= 2; };
+#ifdef Q_OS_WIN
+            // Windows loses one move, to no window at all, as mpv's own
+            // window comes up under the pointer; all after it arrive. A
+            // hand makes the next at once: so does this, but only once.
+            if (!oneLost && !QTest::qWaitFor(arrived, 500)) {
+                oneLost = true;
+                began = clock.elapsed();
+                moveByHand(m_window.get(), to);
+            }
+#endif
+            if (!QTest::qWaitFor(arrived, 5000))
                 return false;
             lastMove = began;
             lastMoveHad = seen.when;
