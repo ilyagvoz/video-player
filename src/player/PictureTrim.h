@@ -30,7 +30,9 @@ class MpvPlayer;
 /// (MpvPlayer::load()).
 ///
 /// A file that asks for a crop of its own (MpvPlayer::videoCrop(), like
-/// an MKV's PixelCrop) is not trimmed: it shows as its crop has it.
+/// an MKV's PixelCrop) is not trimmed: it shows as its crop has it. Nor is
+/// a VR video's flat view (MpvPlayer::isVrViewOn()), whose video-crop is the
+/// view's; turned on or off, what was found is forgotten.
 ///
 /// If the file's frames change size while it plays (a TV recording, a
 /// joined file), the trim comes off: it was found in the other frames.

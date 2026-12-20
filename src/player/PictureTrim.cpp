@@ -54,6 +54,15 @@ PictureTrim::PictureTrim(MpvPlayer *player, QObject *parent)
             drop("another file started");
         forget();
     });
+    // The flat VR view turned on or off (MpvPlayer::setVrView()): another
+    // picture, which mpv shows untrimmed. What was found was of the other
+    // one; Fit looks again (with the view on, at nothing: its video-crop is
+    // the view's).
+    connect(m_player, &MpvPlayer::vrViewChanged, this, [this] {
+        if (m_state != State::Idle)
+            drop("the flat VR view was turned on or off");
+        forget();
+    });
     // The file ended (played to its end, stopped, failed), or the next one
     // was asked for: stop looking at it at once. Nothing more is read of a
     // file that no longer plays (it may be on a network drive), and no

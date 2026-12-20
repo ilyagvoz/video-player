@@ -284,6 +284,11 @@ ffmpeg -i small.mp4 -c copy small.mkv
 MP4Box -add "small.mp4#video:clap=160,1,120,1,40,1,30,1" -new clap_offcentre_320x240.mp4
 mkvmerge -o pixelcrop_uneven_320x240.mkv --cropping 0:10,20,30,40 small.mkv
 
+# VR videos (docs/vr.md): a known scene drawn in each layout, two said VR
+# by their containers, two by their names, and a 16:9 clip whose name has
+# "180" in it that isn't VR (Python 3 with numpy and Pillow, and ffmpeg).
+python3 make_vr_clips.py
+
 # Audio only, and the same with cover art (one solid-colour picture each).
 S="sine=frequency=660:sample_rate=44100:duration=2"
 ffmpeg -f lavfi -i "$S" -c:a libmp3lame -b:a 32k -ac 1 tone.mp3
@@ -523,6 +528,11 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | crop_mp4_clap.mp4 | MP4 storing 640x480, four colours between 60-line black bars, with a clean aperture box: shows 640x360 (tst_container_crop, tst_player, tst_window_size) |
 | crop_mkv_pixelcrop.mkv | the same in Matroska, with PixelCrop 60 top and bottom |
 | color_640x480_clap352.mp4, color_640x480_pixelcrop352.mkv | the same two crops of a solid colour between 64-line bars, shown 640x352: the edge rows must be the picture's colour, not darker (tst_window_size) |
+| vrmeta_hemi_sbs.mp4 | VR180, the eyes side by side (1024x512), said by Google's spherical video boxes in the MP4: a wall of squares straight ahead, a disc on it red for the left eye and blue for the right; shown flat 388x218 (tst_vr_view, tst_player, tst_window_size, tst_open_size on a Mac) |
+| vrmeta_sphere_tb.mkv | 360, the eyes one above the other (1024x1024), said by Matroska's Projection and StereoMode; shown flat 388x218 (tst_vr_view, tst_player, tst_open_size) |
+| vrname_lens_MKX200.mp4 | two 200-degree fisheye pictures side by side (1024x512), VR by the tag in its name alone; shown flat 350x196 |
+| vrname_walk_360.mp4 | 360, one picture (1024x512), VR by the tag in its name alone; shown flat 388x218 |
+| notvr_match_180.mp4 | an ordinary 640x360 picture whose name ends in "180": not VR, as its shape doesn't fit (tst_vr_view, tst_player) |
 | color_640x480_clap352_rotated90.mp4 | the clean aperture clip turned 90°: cut, then shown 352x640 (tst_player) |
 | clap_offcentre_320x240.mp4 | MP4 320x240 whose clean aperture is 160x120 at 120,90: off the centre (tst_container_crop, tst_player) |
 | pixelcrop_uneven_320x240.mkv | Matroska 320x240 with PixelCrop left 10, top 20, right 30, bottom 40: shows 280x180 |
