@@ -344,8 +344,14 @@ public:
     /// Tests: a raw video film whose pictures are being counted again, as
     /// it grew (rawVideoGrew()): the count runs, or waits its turn.
     bool countsRawVideoAgainForTests() const;
-    /// Test builds only: the fourteen functions above (holdReadAnswersForTests()
-    /// to countsRawVideoAgainForTests()) are compiled only into
+    /// Tests: the player reads what mpv has reported, then does what it
+    /// does when mpv's log says that mpv left hardware decoding for the
+    /// next decoder ("Attempting next decoding method",
+    /// onLeftHardwareDecoding()), which no computer without a hardware
+    /// decoder says. mpv itself decodes on as it was.
+    void leaveHardwareDecodingForTests();
+    /// Test builds only: the fifteen functions above (holdReadAnswersForTests()
+    /// to leaveHardwareDecodingForTests()) are compiled only into
     /// vp_core_test_hooks (VP_TEST_HOOKS, src/CMakeLists.txt), which a test
     /// links with vp_add_test(... HOOKS). The app links vp_core, which has
     /// none of them, so a call from the app fails to link.
@@ -808,6 +814,11 @@ private:
     /// mpv left hardware decoding for a file it has read to its end (a
     /// broken frame in a file cut short): sees whether it decodes on.
     void checkDecoderAfterFallback();
+    /// mpv's log says that it left hardware decoding for the next decoder.
+    void onLeftHardwareDecoding();
+    /// mpv leaves hardware decoding: a seek it runs now is sent again, as
+    /// it was sent (m_sentSeekTarget), or it may never land.
+    void seekAgainAfterFallback();
     void resetSeeking();
     /// mpv's time, `v` seconds (its time-pos): position() and positionChanged().
     void applyTimePos(double v);
@@ -1000,6 +1011,8 @@ private:
     QTimer *m_seekCheck = nullptr;      // a seek mpv took but didn't make (checkSeekIgnored())
     QTimer *m_fallbackCheck = nullptr;  // checkDecoderAfterFallback()
     double m_fallbackAt = -1;           // the position as mpv left hardware decoding
+    QString m_sentSeekTarget;           // the last seek sent to mpv, as sent (sendSeek())
+    QString m_sentSeekFlags;
     QTimer *m_firstPictureWait = nullptr;   // the limit on m_seekWaitsForFirstPicture
     QTimer *m_readingWait = nullptr;    // checkReading(), while a seek waits for mpv's reading
     QElapsedTimer m_readingWaitClock;   // since the first seek that waits for it

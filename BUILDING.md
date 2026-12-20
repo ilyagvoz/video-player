@@ -30,6 +30,12 @@ Windows package is ready-made, so they don't reach it; Video Player's own
 Windows engine (opt-in until it is published as a download) has them.
 Linux uses the system's FFmpeg.
 
+The Mac's libplacebo carries fixes too, backported from libplacebo's own
+later code ([packaging/libplacebo-patches](packaging/libplacebo-patches/README.md)):
+without them every scaler but bilinear fails on hardware-decoded video,
+whose frames reach libplacebo as rectangle textures. They are for the Mac
+alone; no Windows engine needs them.
+
 The Windows package is pinned to one build and checked by its SHA-256, so
 every build uses exactly the same DLL and a changed or tampered download
 stops the build. Both values are at the top of

@@ -388,6 +388,7 @@ void WindowSizer::keepOnScreen()
         m_restoredMaximized = false;
     }
     alignSizeSteps(placed.geometry.size());
+    m_aheadSize = QSize();   // a size of the system's, not the person's (onVideoSizeSettled())
     m_window->setGeometry(placed.geometry);
 }
 
@@ -459,7 +460,13 @@ void WindowSizer::fitAhead(const QSize &video)
         return;
     const sizing::FitRequest request = fitRequest(video, 0);
     const sizing::FitResult fit = sizing::fitWindowToVideo(request, sizing::currentScreens());
-    if (!fit.valid || fit.geometry.size() == m_window->size())
+    if (!fit.valid)
+        return;
+    // Fitted to this file from here, resized now or of that size already:
+    // a change the person makes before its picture comes is theirs.
+    m_aheadLoad = m_player->loadSerial();
+    m_aheadSize = fit.geometry.size();
+    if (fit.geometry.size() == m_window->size())
         return;
     m_lastFit = fit;
     m_lastRequest = request;
@@ -818,14 +825,45 @@ void WindowSizer::onVideoSizeSettled()
     m_videoShowing = false;
     if (!m_player->videoSize().isValid())
         return;   // audio only
+    // The window is fitted to this video already (before its first picture,
+    // fitAhead(), or the next episode). If it then has another size as the
+    // answer below comes, that is the person's (resized or maximised), and
+    // stays: it was undone (the Mac's check of 0.5.0, tst_window_size).
+    const QSize video = m_player->videoSize();
+    const QSize size = m_window->size();
+    const bool fitted = m_autoFit && isNormal() && !m_stateUnconfirmed
+        && (hasFittedSize() || (m_lastFit.valid && m_lastRequest.video == video && m_lastFit.geometry.size() == size));
+    // So too if fitAhead() fitted it to this file before mpv had said this
+    // size, whatever its header said: a change since is the person's, made
+    // while the picture was still to come (a film slow to start).
+    const QSize ahead = m_aheadLoad == m_player->loadSerial() ? m_aheadSize : QSize();
+    m_aheadSize = QSize();
     // An audio file's cover art is a picture, but no video to fit.
+    const quint64 file = m_player->fileGeneration();
     m_player->readMpvProperty(QStringLiteral("current-tracks/video/albumart"), this,
-                              [this, file = m_player->fileGeneration()](const QVariant &coverArt) {
+                              [this, fitted, ahead, video, size, file](const QVariant &coverArt) {
                                   if (file != m_player->fileGeneration())
                                       return;   // the next file has started
                                   m_videoShowing = !coverArt.toBool();
+                                  const QSize now = m_window->size();
+                                  if (m_player->videoSize() == video
+                                      && ((fitted && (!isNormal() || now != size))
+                                          || (ahead.isValid() && (!isNormal() || now != ahead)))
+                                      && !(m_window->windowState() & kNoAutoFit)) {
+                                      m_autoFitWaiting = false;
+                                      return;
+                                  }
                                   fitAutomatically();
                               });
+}
+
+bool WindowSizer::hasFittedSize() const
+{
+    if (!isNormal() || m_stateUnconfirmed)
+        return false;
+    const sizing::FitResult fit = sizing::fitWindowToVideo(
+        fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
+    return fit.valid && fit.geometry.size() == m_window->size();
 }
 
 void WindowSizer::fitAutomatically()
@@ -839,9 +877,7 @@ void WindowSizer::fitAutomatically()
     m_autoFitWaiting = false;
     if (isNormal() && !m_stateUnconfirmed) {
         // Already the right size (the next episode): leave it where it is.
-        const sizing::FitResult fit = sizing::fitWindowToVideo(
-            fitRequest(m_player->videoSize(), m_player->videoSourceHeight()), sizing::currentScreens());
-        if (fit.valid && fit.geometry.size() == m_window->size())
+        if (hasFittedSize())
             return;
         if (isPlacedAfterTrimmedFit()) {
             qInfo("Fit: the window keeps the place the person gave it after the last Fit trimmed bars; "

@@ -1,0 +1,64 @@
+Subject: [PATCH 3/3] shaders/film_grain: fix texelFetch() on rectangle samplers
+
+texelFetch() takes no LOD for a rectangle sampler.
+
+Without this, AV1 film grain on a frame from mpv's VideoToolbox interop
+on macOS (rectangle textures; AV1 is decoded in hardware on Apple M3 and
+later) fails to compile, and libplacebo leaves the grain out from then
+on (PL_RENDER_ERR_FILM_GRAIN). Video Player doesn't reach this today:
+mpv hands libplacebo the grain only with --vd-lavc-film-grain=gpu, or
+when its video output says it draws grain, which the render API's
+(vo_libmpv) doesn't. It is the rest of upstream's fix for rectangle
+samplers, so a later mpv that hands the grain over keeps working.
+
+Source: libplacebo's own commit 6d11c1c35cbf17e24e5a04b54621016ddfa273aa
+by Kacper Michajłow (on master since 12 December 2026; in no release
+yet).
+Adapted to v7.387.0: there these lines are built with GLSL() rather than
+#pragma GLSL, so they call sh_tex_fetch() (what ${texFetch: ...} expands
+to) directly. Checked by tests/libplacebo-patches/check.sh in Video
+Player's source code.
+---
+diff --git a/src/shaders/film_grain_av1.c b/src/shaders/film_grain_av1.c
+index d3bca81..7dcbf69 100644
+--- a/src/shaders/film_grain_av1.c
++++ b/src/shaders/film_grain_av1.c
+@@ -889,8 +889,8 @@ bool pl_shader_fg_av1(pl_shader sh, pl_shader_obj *grain_state,
+     });
+ 
+     ident_t tex_scale = SH_FLOAT(scale.texture_scale);
+-    GLSL("color = vec4("$") * texelFetch("$", ivec2(global_id), 0); \n",
+-         tex_scale, tex);
++    GLSL("color = vec4("$") * "$"(ivec2(global_id)); \n",
++         tex_scale, sh_tex_fetch(sh, tex));
+ 
+     // If we need access to the external luma plane, load it now
+     if (tex_is_cb || tex_is_cr) {
+@@ -915,10 +915,10 @@ bool pl_shader_fg_av1(pl_shader sh, pl_shader_obj *grain_state,
+             });
+ 
+             GLSL("pos = global_id * uvec2(%du, %du);                    \n"
+-                 "averageLuma = texelFetch("$", ivec2(pos), 0)["$"];    \n"
++                 "averageLuma = "$"(ivec2(pos))["$"];                   \n"
+                  "averageLuma *= "$";                                   \n",
+                  1 << sub_x, 1 << sub_y,
+-                 luma, SH_INT(params->luma_comp),
++                 sh_tex_fetch(sh, luma), SH_INT(params->luma_comp),
+                  tex_scale);
+         }
+     }
+diff --git a/src/shaders/film_grain_h274.c b/src/shaders/film_grain_h274.c
+index 4562c12..31a200e 100644
+--- a/src/shaders/film_grain_h274.c
++++ b/src/shaders/film_grain_h274.c
+@@ -194,8 +194,8 @@ bool pl_shader_fg_h274(pl_shader sh, pl_shader_obj *grain_state,
+     });
+ 
+     GLSL("ivec2 pos = ivec2(gl_GlobalInvocationID);     \n"
+-         "color = vec4("$") * texelFetch("$", pos, 0);  \n",
+-         SH_FLOAT(pl_color_repr_normalize(params->repr)), tex);
++         "color = vec4("$") * "$"(pos);                 \n",
++         SH_FLOAT(pl_color_repr_normalize(params->repr)), sh_tex_fetch(sh, tex));
+ 
+     const struct pl_h274_grain_data *data = &params->data.params.h274;
+     ident_t scale_factor = sh_var(sh, (struct pl_shader_var) {

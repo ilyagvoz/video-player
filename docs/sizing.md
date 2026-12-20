@@ -76,7 +76,11 @@ frame's two eyes.
   under way, not after the Fit button trimmed bars.
 
 Either way the automatic Fit then finds the window fitted already and leaves
-it; for a header that was wrong it fits again, as before. Files only in
+it; for a header that was wrong it fits again, as before. A size the person
+gives the window after that early Fit, while the picture is still to come
+(resized or maximised; a film slow to start), stays when the picture comes,
+as one given just as mpv says the video's size does. One the system gave it
+meanwhile (shrunk onto a smaller monitor) is fitted again. Files only in
 iCloud aren't read (it would wait for the download). `tst_open_size` checks
 the header's size against mpv's for 27 clips and both early fits.
 

@@ -64,6 +64,13 @@ Video engine (Contents/Frameworks/libmpv.2.dylib)
     What:    Video rendering
     Licence: LGPL-2.1-or-later
     Source:  https://code.videolan.org/videolan/libplacebo (tag v7.387.0)
+    Note:    Built with three changes, taken from libplacebo's own later code
+             (commits 2a5f6e49, 997068c6 and 6d11c1c3, December 2026): its
+             shaders ask the size of a rectangle texture, and read a texel
+             from one, in the way OpenGL defines for that kind of texture, so
+             video decoded by the Mac's hardware is scaled as intended. Video
+             Player's source code holds the changes, as the patches in its
+             folder packaging/libplacebo-patches.
 
   4. glad commit 73db193f853e2ee079bf3ca8a64aa2eaf6459043
     What:    OpenGL loader, generated code bundled in libplacebo
@@ -622,6 +629,13 @@ Full text in part 3.
 ------------------------------------------------------------------------------
 libplacebo 7.387.0 (commit 275f7dea27924cdd34ab2e6c20e448b6bc4fab65)
 ------------------------------------------------------------------------------
+
+Built with three changes, taken from libplacebo's own later code (commits
+2a5f6e49, 997068c6 and 6d11c1c3, December 2026): its shaders ask the size of a
+rectangle texture, and read a texel from one, in the way OpenGL defines for
+that kind of texture, so video decoded by the Mac's hardware is scaled as
+intended. Video Player's source code holds the changes, as the patches in its
+folder packaging/libplacebo-patches.
 
 Licensed under the terms of: GNU Lesser General Public License, version 2.1.
 Full text in part 3.

@@ -58,6 +58,8 @@ FFMPEG_SHA256=b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e
 # its `git describe` there.
 MPV_VER=0.42.0-248-g97f1d5071   # git describe
 MPV_COMMIT=97f1d50712d2f1256a6a99a5031a91ba9804e65b
+# libplacebo is built with Video Player's patches (packaging/libplacebo-patches:
+# after a bump, its README says what to do with them).
 LIBPLACEBO_VER=7.387.0   # mpv needs 7.387 or newer
 LIBPLACEBO_COMMIT=275f7dea27924cdd34ab2e6c20e448b6bc4fab65   # tag v7.387.0
 LIBASS_VER=0.17.3
@@ -421,7 +423,12 @@ clone_libplacebo() {  # clone_libplacebo <dir>: a fresh clone of tag v$LIBPLACEB
 }
 
 build_libplacebo() {  # mpv's renderer
-    local id="libplacebo-$LIBPLACEBO_VER-$LIBPLACEBO_COMMIT-1"
+    # Video Player's own fixes to libplacebo (packaging/libplacebo-patches:
+    # what each fixes is in its README; tests/libplacebo-patches/check.sh
+    # proves them on Linux). Their hash is part of the recipe id, so a
+    # changed patch rebuilds libplacebo and libmpv.
+    local patches="$HERE/../libplacebo-patches"
+    local id; id="libplacebo-$LIBPLACEBO_VER-$LIBPLACEBO_COMMIT-1-patches-$(bash "$patches/apply.sh" --id)"
     stamp_ok libplacebo "$id" && return 0
     local dir="$SRC/libplacebo-$LIBPLACEBO_VER"
     # Checked on every build. A tree kept from an earlier build (the CI
@@ -440,7 +447,13 @@ build_libplacebo() {  # mpv's renderer
             exit 1
         fi
     fi
-    PYTHONDONTWRITEBYTECODE=1 meson_build "$dir" "$BUILD/libplacebo" \
+    # The pinned tree stays as it is, so the check above holds on the next
+    # build; the patches go into a fresh copy of it, which is what's built.
+    local work="$BUILD/src-libplacebo"
+    fresh_dir "$work"
+    cp -R "$dir/." "$work/"
+    bash "$patches/apply.sh" "$work"
+    PYTHONDONTWRITEBYTECODE=1 meson_build "$work" "$BUILD/libplacebo" \
         -Dvulkan=disabled -Dopengl=enabled -Dd3d11=disabled \
         -Dglslang=disabled -Dshaderc=disabled -Dlcms=disabled -Dlibdovi=disabled \
         -Dunwind=disabled -Dxxhash=disabled \

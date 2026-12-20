@@ -1,0 +1,77 @@
+name: libplacebo patches
+
+# Proves Video Player's own fixes to libplacebo (packaging/libplacebo-patches),
+# which the Mac's libmpv build applies to its libplacebo, on the same
+# libplacebo: the version and commit that packaging/macos/build-libmpv.sh
+# pins, built with its options, patched by the same script.
+# tests/libplacebo-patches/check.sh draws video frames from rectangle
+# textures, as mpv's VideoToolbox interop hands them over on the Mac, in an
+# OpenGL context like the Mac's (GLSL 4.10, no compute shaders; Mesa's
+# software renderer, no window), and compares them with the same frames
+# from ordinary textures; then it takes each patch out again and shows that
+# its fault comes back. Today: every scaler but bilinear failed to compile
+# on the Mac's hardware-decoded video ("textureSize(sampler2DRect, int)"),
+# and AV1 film grain too.
+#
+# Runs only when the patches, their check or the Mac's libmpv build change.
+# Measured on a 4-core machine: about 25 s for the whole check (libplacebo's
+# source 10 s, its build 8 s, the three runs and two small rebuilds 5 s),
+# plus installing the packages.
+#
+# Linux only, one job (GitHub bills each job rounded up to a whole minute),
+# within the owner's rule of "never more than 4-5 minutes total per workflow
+# run across all jobs": timeout-minutes 5, and the last step says how much
+# of that was left ("room").
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/libplacebo-patches/**'
+      - 'tests/libplacebo-patches/**'
+      - 'packaging/macos/build-libmpv.sh'
+      - '.github/workflows/libplacebo-patches.yml'
+  pull_request:
+    paths:
+      - 'packaging/libplacebo-patches/**'
+      - 'tests/libplacebo-patches/**'
+      - 'packaging/macos/build-libmpv.sh'
+      - '.github/workflows/libplacebo-patches.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libplacebo-patches-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: libplacebo patches fix what they say (libplacebo as the Mac's)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the job's clock
+        run: echo "VP_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      # Checking out takes 1-6 s (238 runs of these workflows, December 2026).
+      # On 19 December 2026 one fetch hung, silent, until the job's 5-minute
+      # cap; this limit fails such a hang after 1 minute instead.
+      - uses: actions/checkout@v5
+        timeout-minutes: 1
+
+      # Meson (1.3 or newer: Ubuntu 24.04's is 1.3.2), and EGL with Mesa's
+      # software OpenGL for the check's context.
+      - name: Install Meson, Ninja, EGL and Mesa
+        timeout-minutes: 2
+        run: bash scripts/ci/apt-install.sh meson ninja-build libegl-dev libegl-mesa0 libgl1-mesa-dri
+
+      - name: Build libplacebo with and without the patches, draw from rectangle textures
+        run: bash tests/libplacebo-patches/check.sh "$RUNNER_TEMP/libplacebo-patches"
+
+      - name: Time used
+        if: always()
+        run: |
+          used=$(( $(date +%s) - VP_JOB_START ))
+          echo "This job took $used s of its 300: room $((300 - used)) s."

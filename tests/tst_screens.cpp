@@ -24,6 +24,7 @@
 // without two screens, it skips, unless VP_REQUIRE_SCREENS=1 (as on CI).
 
 #include "FitWait.h"
+#include "HoldMpv.h"
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
@@ -610,6 +611,40 @@ private slots:
         QCOMPARE(fit.screenName, kLeft);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
         QVERIFY(kLeftGeometry.contains(m_window->sizer()->visibleWindow()));
+    }
+
+    // The automatic Fit fitted the window to the next video before its first
+    // picture (WindowSizer::fitAhead()), then the monitor it is on got
+    // smaller while that picture was still to come: the window, shrunk onto
+    // it, is fitted again once the picture comes, to the screen it is on
+    // now. That size was the system's; one the person gives the window in
+    // that wait stays (tst_window_size, changeBeforeTheFirstPictureStays).
+    void autoFitAfterItsMonitorGotSmallerBeforeThePicture()
+    {
+        remember(QRect(1650, 60, 800, 500), kRight);
+        STEP(openWindow());
+        m_window->sizer()->setAutoFit(true);
+        MpvPlayer *player = m_window->player();
+        FitSpy fitted(m_window->sizer());
+        {
+            holdmpv::BeforeNextFile held(*player);
+            m_window->openFiles({kData + QStringLiteral("/color_640x360_aspect235.mkv")});   // shown 846x360
+            VP_TRY_FITS(fitted, 1, 10000);   // fitted ahead, from the header
+            QVERIFY(held.reached());
+            const QRect ahead = m_window->geometry();
+            QCOMPARE(m_window->sizer()->lastFit().screenName, kRight);
+            QVERIFY2(ahead.width() > kSmallGeometry.width(), qPrintable(describe(ahead)));
+            STEP(plugIn(kSmall, kSmallGeometry));
+            STEP(unplug(kRight));
+            QTRY_VERIFY_WITH_TIMEOUT(m_window->geometry() != ahead && !m_window->sizer()->screenCheckPending(), 5000);
+            qInfo("Shrunk onto the smaller monitor: %s", qPrintable(describe(m_window->geometry())));
+        }   // mpv goes on, and shows the picture
+        VP_TRY_FITS(fitted, 2, 10000);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && fit.exact);
+        QCOMPARE(fit.screenName, kSmall);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), fit.geometry, 5000);
+        STEP(checkOnScreen(kSmall));
     }
 
     // Undo after a Fit puts the window back where the person had it, as a
