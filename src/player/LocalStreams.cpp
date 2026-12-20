@@ -15,6 +15,8 @@
 #include "player/StartupTrace.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
+#include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "player/WavHeaderFix.h"
 #include "playlist/MediaFiles.h"
 
@@ -125,14 +127,40 @@ constexpr StraightRead kStraightReads[] = {
     {isTiVoFileName, isTiVoRecording},     // FFmpeg's seek lands at the start, or nowhere near
 };
 
-// Shows only `crop` of the file about to open, with these settings for it
-// alone (ContainerCrop.h): its frames are cut in a video filter, and mpv
-// shows the whole of each cut frame. The filter cuts frames in memory:
-// where the graphics chip decodes the video, its frames are copied back to
-// memory for it (playback::copyBackHwdec()); else the filter would only
-// mark the part on each frame for the renderer, as mpv's own crop does.
-void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
+// Shows only `crop` of the file about to open, and a VR picture (`vr`,
+// made from `vrFrame`) as one flat view, with these settings for it alone
+// (ContainerCrop.h, VrView.h): its frames are cut and reprojected in video
+// filters, the cut first, and mpv shows the whole of each frame they make.
+// The filters work on frames in memory: where the graphics chip decodes
+// the video, its frames are copied back to memory for them
+// (playback::copyBackHwdec()); else the cut would only mark the part on
+// each frame for the renderer, as mpv's own crop does.
+// With a renderer that can (VrShader.h), the flat view is drawn there
+// instead, from the frames where the graphics chip decoded them.
+void applyPicture(mpv_handle *client, const containercrop::Crop &crop, const vrview::Layout &vr,
+                  const QSize &vrFrame)
 {
+    const bool byShader = vrshader::knows(vr.projection) && vrshader::usedBy(client);
+    if (byShader) {
+        const QByteArray file = vrshader::file().toUtf8();
+        // A list of one, as a node: a path is never split at a separator.
+        mpv_node item{};
+        item.format = MPV_FORMAT_STRING;
+        item.u.string = const_cast<char *>(file.constData());
+        mpv_node_list list{};
+        list.num = 1;
+        list.values = &item;
+        mpv_node shaders{};
+        shaders.format = MPV_FORMAT_NODE_ARRAY;
+        shaders.u.list = &list;
+        mpv_set_property_string(client, "file-local-options/glsl-shader-opts",
+                                vrshader::options(vr, vrFrame).toUtf8().constData());
+        mpv_set_property(client, "file-local-options/glsl-shaders", MPV_FORMAT_NODE, &shaders);
+        mpv_set_property_string(client, "file-local-options/video-aspect-override",
+                                vrshader::aspect().toUtf8().constData());
+        if (!crop.isValid())
+            return;   // nothing for the filters: the frames stay on the chip
+    }
     if (char *hwdec = mpv_get_property_string(client, "hwdec")) {
         const QString now = QString::fromUtf8(hwdec);
         mpv_free(hwdec);
@@ -140,9 +168,15 @@ void applyCrop(mpv_handle *client, const containercrop::Crop &crop)
         if (copyBack != now)
             mpv_set_property_string(client, "file-local-options/hwdec", copyBack.toUtf8().constData());
     }
-    mpv_set_property_string(client, "file-local-options/vf", containercrop::filterFor(crop).toUtf8().constData());
-    mpv_set_property_string(client, "file-local-options/video-crop",
-                            containercrop::videoCropFor(crop).toUtf8().constData());
+    QStringList filters;
+    if (crop.isValid())
+        filters << containercrop::filterFor(crop);
+    if (vr.isVr() && !byShader)
+        filters << vrview::filterFor(vr, vrFrame);
+    filters.removeAll(QString());
+    mpv_set_property_string(client, "file-local-options/vf", filters.join(QLatin1Char(',')).toUtf8().constData());
+    const QString videoCrop = vr.isVr() && !byShader ? vrview::videoCropFor(vr, vrFrame) : containercrop::videoCropFor(crop);
+    mpv_set_property_string(client, "file-local-options/video-crop", videoCrop.toUtf8().constData());
 }
 
 } // namespace
@@ -236,8 +270,18 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in Vivo
         route.picturesOwnClock = true;             // and its sound has no times
     }
-    if (containercrop::mayHaveCrop(path))
-        route.crop = containercrop::cropOf(path);
+    if (containercrop::mayHaveCrop(path)) {
+        const containercrop::Header header = containercrop::headerOf(path);
+        route.crop = header.crop;
+        route.vrFrame = header.shown();
+        route.vr = vrview::decide(header.vr, path, route.vrFrame);
+        vrview::noteContainersWord(path, header.vr.marked || header.vr.flat);
+        if (header.vr.marked)
+            qInfo("VR: the container says %s", qPrintable(header.vr.what));
+        if (route.vr.isVr())
+            qInfo("VR: shown flat as %s (frames %dx%d)", qPrintable(vrview::describe(route.vr)),
+                  route.vrFrame.width(), route.vrFrame.height());
+    }
     if (mkvstart::isMatroskaFileName(path)) {
         route.mkvStartAtZero = mkvstart::startsLateFile(path);
         // Still being written (a download that comes in as it plays): read
@@ -1164,8 +1208,8 @@ void OnLoad::run()
                                                                               : route.holdBackBytes.constData());
                         mpv_set_property_string(m_client, "file-local-options/demuxer-donate-buffer", "yes");
                     }
-                    if (route.crop.isValid())
-                        applyCrop(m_client, route.crop);
+                    if (route.crop.isValid() || route.vr.isVr())
+                        applyPicture(m_client, route.crop, route.vr, route.vrFrame);
                     if (route.mkvStartAtZero)
                         mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
                     if (route.picturesOwnClock)

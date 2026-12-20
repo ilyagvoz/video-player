@@ -52,8 +52,8 @@ and current Windows 10).
    Python 3.12 is the version the script looks for first, even if you have
    others. Inno Setup must be version 6 (Inno Setup 7 is a separate
    program; 6 installs beside it). FFmpeg is only for the format test
-   (about 100 kinds of video and audio file) and the 4K decoding check;
-   without it, those two are skipped and everything else still runs. The
+   (about 100 kinds of video and audio file), the 4K decoding check and the
+   VR speed check; without it, those three are skipped and everything else still runs. The
    format test needs an FFmpeg with every encoder its clips ask for (among
    them Vorbis, Theora and Speex), which winget's Gyan.FFmpeg has. The
    script uses the first FFmpeg that has them all (the one in the
@@ -103,6 +103,13 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    nothing: it checks neither the installer nor the "Install for me only"
    install below, and that step shows SKIPPED. Press Enter alone only if
    you don't want your copy replaced now.
+   Installing over your copy would close a Video Player that is open, so
+   the run never does while one is: keep Video Player closed until the
+   run ends. If one is open when the smoke test comes, the other checks
+   run first and the script looks again at the end; if it is still open
+   then, your copy stays as it was, the smoke test and "Install this
+   build for you" say why, and the run doesn't fail for it. Close Video
+   Player and run the script again to install the new build.
    The test install is the "Install for me only" kind (no admin rights),
    and a run on your PC whose smoke test runs (you typed `y`, or no Video
    Player was installed for you) is the only place it is checked: on Linux, the
@@ -129,7 +136,7 @@ clips once). Later runs take about 15–25 minutes (an estimate: the checks
 play every clip each time).
 
 **Where the installer ends up:**
-`video-player\dist\VideoPlayer-0.5.0-windows-x64-setup.exe` (the number is
+`video-player\dist\VideoPlayer-0.6.0-windows-x64-setup.exe` (the number is
 the version). Double-click it to install the player for yourself. To have the
 script install it for you at the end, add `-Install` to the last command.
 
@@ -200,7 +207,7 @@ engine, from source for macOS 13 and later
 (5–10 minutes, once), and downloads Qt (about 1 GB). Later runs take about
 5–10 minutes.
 
-**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.5.0-macos.dmg`.
+**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.6.0-macos.dmg`.
 Open it and drag **Video Player** to **Applications**. The script itself only
 installs a test copy in a temporary folder, which it deletes.
 
@@ -284,6 +291,17 @@ installs a test copy in a temporary folder, which it deletes.
   the line names the others as "not measured" and the check still passes.
   **FAIL: NOT MEASURED** means FFmpeg could make no clip, so nothing was
   checked; the line gives FFmpeg's reason: please paste the summary.
+- The line **VR flat view: speed** plays an 8K VR180 clip the script makes
+  itself (once, a few minutes; never one of your videos; on Windows without
+  FFmpeg, with the app's own libmpv, so nothing more is installed) with the
+  flat VR view on, and says which layout the app found ("VR180 side by side"), the
+  decoder, how many of the clip's 60 frames a second the window drew and
+  how many were dropped, and how long a turn of the view (J, L, I, K)
+  takes: paused, from the key press to the turned picture on screen (the
+  middle and the slowest of 8), and the frames drawn and dropped while
+  turning as it plays. These are reported, not judged; the full report is
+  in `dist/vr-speed/vr-speed.md`. It fails only if the app couldn't play the
+  clip in its flat view, or if no clip could be made ("NOT MEASURED").
 - If the window-size test crashes on the Mac, the script saves the crash
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger
@@ -334,7 +352,8 @@ installers' smoke tests (`packaging/windows/smoke-test.ps1`,
 `packaging/macos/smoke-test.sh`). They add the window-size test on the real
 desktop (`tst_window_size` with `VP_REQUIRE_PIXELS=1`), the format test
 (`tests/formats/`) when present, the 4K decoding check
-(`tests/formats/measure_decoding.py`) when present, and on the Mac the ProRes start-up timing
+(`tests/formats/measure_decoding.py`) and the VR speed check
+(`tests/formats/measure_vr.py`) when present, and on the Mac the ProRes start-up timing
 (`tests/data/prores_1s.mov`). Each script's header lists its steps; `--help`
 (Mac) or `Get-Help scripts\local\build-windows.ps1 -Detailed` (Windows) shows
 it. See [packaging/README.md](packaging/README.md) for what the installers

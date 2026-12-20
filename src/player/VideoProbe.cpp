@@ -5,6 +5,7 @@
 #include "CloudFiles.h"
 #include "ContainerCrop.h"
 #include "DiskLooks.h"
+#include "VrShader.h"
 
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -57,12 +58,16 @@ QSize matroskaSize(const QString &path)
     const containercrop::MatroskaPicture p = containercrop::matroskaPictureOf(path);
     if (!p.frame.isValid() || !p.shown.isValid())
         return {};
+    const bool sideways = std::lround(p.roll / 90.0) % 2 != 0;
+    // A VR picture shows as its flat view, in square pixels (VrView.h).
+    if (const QSize flat = vrshader::viewSize(vrview::decide(p.vr, path, p.shown.size()), p.shown.size());
+        flat.isValid())
+        return asMpvShows(flat, sideways, 0, 0);
     // DisplayUnit 0 is pixels and 3 an aspect ratio: the same shape either
     // way. The others (centimetres, inches, unknown) aren't read for one.
     const bool usable = p.displayUnit == 0 || p.displayUnit == 3;
     const qint64 dw = usable && p.display.width() > 0 ? p.display.width() : p.frame.width();
     const qint64 dh = usable && p.display.height() > 0 ? p.display.height() : p.frame.height();
-    const bool sideways = std::lround(p.roll / 90.0) % 2 != 0;
     return asMpvShows(p.shown.size(), sideways, dw * p.frame.height(), dh * p.frame.width());
 }
 
@@ -74,8 +79,12 @@ QSize quickTimeSize(const QString &path)
         return {};
     // The part shown, as the player cuts it: AVFoundation doesn't apply a
     // clean aperture to the size it gives (ContainerCrop.h).
-    const containercrop::Crop crop = containercrop::cropOf(path);
+    const containercrop::Header header = containercrop::headerOf(path);
+    const containercrop::Crop &crop = header.crop;
     const QSize shown = crop.isValid() && crop.frame == track.stored ? crop.rect.size() : track.stored;
+    // A VR picture shows as its flat view, in square pixels (VrView.h).
+    if (const QSize flat = vrshader::viewSize(vrview::decide(header.vr, path, shown), shown); flat.isValid())
+        return asMpvShows(flat, track.sideways, 0, 0);
     return asMpvShows(shown, track.sideways, track.across, track.down);
 }
 #endif

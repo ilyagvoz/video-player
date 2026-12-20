@@ -1,0 +1,280 @@
+# VR videos shown flat
+
+A VR video stores what a headset shows each eye bent onto a rectangle, most
+often both eyes side by side or one above the other. Played as it is, it
+shows two curved pictures next to each other: hard to judge, and half the
+window wasted. The player shows a VR video as one eye's forward view, as an
+ordinary camera would have filmed it: straight lines straight, the picture
+the window's shape, at the file's own sharpness. The point is to judge a VR
+video's content and quality on a computer screen, without a headset.
+
+- **V** turns the flat view on and off (**Flat VR View** in the View menu
+  and the right-click menu). A file the player knows is VR opens in it.
+- **Drag the picture** with the mouse to look around; a click still pauses.
+- **J, L, I, K** turn it left, right, up and down, 30 degrees a press, to
+  see the rest of the picture.
+
+## Which files are VR
+
+The player looks, in order, at:
+
+1. **What the container says** (read with the crop, `ContainerCrop.cpp`,
+   before mpv opens the file):
+   - MP4 and QuickTime: Google's spherical video boxes (`sv3d` with `equi`
+     or `cbmp`, `st3d` for the eyes) in the video's sample description,
+     the older form (an XML `uuid` box in the track), and Apple's (`vexu`
+     with an `equi`, `hequ` or `fish` projection, `pkin` for the eyes,
+     `hfov` for a lens's angle).
+   - Matroska and WebM: `ProjectionType`, `ProjectionPrivate` (the same
+     bodies as the MP4 boxes) and `StereoMode`.
+
+   Bounds that cut a sphere to its front half (as YouTube's VR180 files
+   have) make it VR180.
+2. **The file's name**, as VR players read it (DeoVR, HereSphere, SKYBOX):
+   tags such as `_180_LR`, `_360_TB`, `_MKX200`, `vr180`, `fisheye190`.
+   Only tags that end the name count for the common ones (`180`, `360`,
+   `fisheye`, `eac`): "trip_360.mp4" is VR, "The.360.Show.2160p.mkv" is
+   not. `fisheye` alone names any lens's picture (an action camera's, a
+   dashcam's, a doorbell's), so it counts only with a tag for two eyes
+   (`_LR`, `_TB`): "GoPro_fisheye.mp4" plays as stored. A projection tag
+   is needed: `_LR` alone is a flat 3D film. And the frame's shape must
+   fit the tags: within a third with a stereo tag (a VR180 side by side
+   squeezed into 3840 x 2160), within 6 % without one, which then decides
+   the eyes' layout from the shape (Canon's dual fisheye frames, 8192 x
+   4320, have eyes 0.95:1: side by side; a 16:9 frame fits no layout).
+3. **A container that says the picture is flat** (Matroska's rectangular
+   projection; Apple's `vexu` with a `rect` projection or none, which
+   Apple's specification makes rectilinear, as on iPhone spatial video)
+   wins over the name.
+
+A container whose layout can't fit the frame's shape (a 2:1 frame of two
+eyes marked as a 360 for two eyes, say) loses to a name whose tags fit it
+closely.
+
+### By its pictures
+
+Many VR180 files say it nowhere: plain names, no boxes. So for a 2:1 file
+at least 1400 pixels high that none of the above names (and whose container
+says nothing of its picture: neither flat nor a kind of VR not shown), the player looks at the pictures themselves
+(`src/player/VrFinder.cpp`): a small second mpv decodes seven key frames
+spread over the file, 256 x 128 each, and each is asked whether its left
+half shows again in its right half, moved a little, as two eyes' pictures
+do. Three pictures with something to compare, alike by 0.72 at the median,
+make it two eyes side by side. Black corners round lit rims make them a
+lens's circles (190 degrees; 200 in a frame 2900 high, as such cameras
+write them); anything else is VR180.
+
+The file plays as stored until the answer is there, then the view turns
+flat and the automatic Fit follows. It takes about 0.3 s on the small test
+clips, 0.9 s for a 6144 x 3072 HEVC file on an external disk, longer when
+that disk slept (the look goes on for up to 45 s), and is remembered while
+the player runs. V pressed meanwhile wins.
+
+This has been checked on made-up pictures, the project's clips, a wide
+single picture among them, and one bought VR180 file with nothing in its
+name or container (its pictures alike by 0.85 to 0.91). A film with the same
+picture twice side by side (some music videos) would be taken for VR: V
+shows it as stored.
+
+A file that is none of these plays as stored. V shows it flat anyway, by
+its name's tags if it has some, else by its shape: 2:1 as VR180 side by
+side, 1:1 as 360 top and bottom, 1:2 as VR180 top and bottom, 4:1 as 360
+side by side. Taking an ordinary wide film for VR would be worse than
+missing a VR file, which one key fixes.
+
+Not shown flat: meshes (`mshp`, Matroska's type 3), Apple's immersive lens
+(`prim`), whose lens needs its own model, and Matroska files whose eyes are
+in alternate frames or colours. They play as stored.
+
+## The flat view
+
+Two ways draw the same view. Where mpv's renderer runs shaders (gpu-next,
+in the Windows and Mac builds), the graphics chip does; elsewhere (an older
+libmpv, software OpenGL, cube maps, no window) FFmpeg's `v360` filter does,
+on the processor.
+
+### On the graphics chip
+
+`src/player/VrShader.cpp` writes a small mpv user shader
+(`glsl-shaders`) that looks up, for each pixel of the window's picture,
+where the file holds that direction, with the same spline16 as below. The
+layout and the direction are its parameters (`glsl-shader-opts`), so a turn
+changes two numbers and nothing is rebuilt. The frames never leave the
+graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
+(which the app picks for software OpenGL) runs no shaders, so the filter is
+used there. The frame keeps its stored size for mpv, shown at 16:9
+(`video-aspect-override`); `vrshader::viewSize()` gives the size the window
+rules see.
+
+### On the processor
+
+`src/player/VrView.cpp` makes an FFmpeg `v360` filter for mpv's filter
+chain, labelled `@vr`, set for the one file
+(`file-local-options/vf`), so mpv takes it off as the file ends:
+
+```
+v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:h_fov=100.000:
+     v_fov=67.665:w=3108:h=1748:interp=spline16,setsar=1
+```
+
+- **One eye:** the left (or the top), whatever the file holds.
+- **100 degrees across, 16:9:** about what a headset shows at once, on a
+  screen's shape. The height's angle keeps the pixels square; the height
+  is rounded down, never taller than 16:9 (see Looking around).
+- **The file's own sharpness:** as many pixels per degree in the middle of
+  the view as the file has there (a VR180 eye 4096 pixels across has 22.8
+  a degree), so mpv scales the view to the window as it scales any video.
+  An 8K VR180 file (8192 x 4096) gives 3108 x 1748; at most 3840 across.
+- **Interpolation:** `spline16`, which kept the most fine detail against an
+  exact render of a wall of fine stripes (a 2048-pixel VR180 eye, the view's
+  middle third, FFmpeg 6.1):
+
+  | v360 `interp` | Match (PSNR) | Detail kept |
+  |---|---|---|
+  | `near` | 26.7 dB | 98.9 % (with jagged edges) |
+  | `line` | 30.3 dB | 84.5 % |
+  | `lagrange9` | 31.0 dB | 92.6 % |
+  | `cube` | 32.7 dB | 92.1 % |
+  | **`spline16`** | **33.1 dB** | **94.3 %** |
+  | `lanc` | 32.9 dB | 93.5 % |
+  | `mitchell` | 30.7 dB | 85.7 % |
+
+- **Frames in memory** (the filter only): v360 works on frames in the computer's memory, so a
+  decoder on the graphics chip copies them back (`hwdec` with `-copy`, as
+  for a container's crop: docs/crop.md).
+- **The whole view shown:** `video-crop` is the view's size while it is on;
+  a crop the container names goes back as the view goes off. The Fit
+  button's look for black bars leaves the view alone.
+
+The view's size is what mpv reports, so the window rules work on it as on
+any video (docs/sizing.md): the automatic Fit, and Fit, size the window to
+16:9; V keeps the window's size, as any change of picture does. The size
+read ahead of the first picture (`VideoProbe.cpp`) is the view's too.
+
+### Looking around
+
+J and L turn the view left and right, I and K up and down, 30 degrees a
+press (v360's `yaw` and `pitch`; the horizon stays level). A whole sphere
+turns round and round, up to straight up and down. VR180 and a lens's
+picture turn as far as all of the view stays in the picture, its corners
+included: past the edge, v360 stretches the edge's pixels into streaks (a
+VR180) or shows the lens's corner (a fisheye), which would look like a
+flaw in the video. For VR180 that is 40 degrees to each side looking
+level, 56 up and down looking straight ahead, and less together: turned
+30 degrees right, 21 up; tilted 30 up, 24 right; at 40 right, not up or
+down at all. A press that would pass the edge turns as far as it goes,
+to a thousandth of a degree (`vrview::turned()`, which checks each edge
+of the view as the arc of a great circle it is). The message says where
+it looks ("Looking 30° right, 21° up"), and "the picture goes no further"
+when a press can't turn at all. V off and on again, and the next file,
+look straight ahead.
+
+Why keys that turn a step: judging a VR video's content means seeing all
+of it, and a 100-degree view shows little more than half of a
+VR180 and less than a third of a 360. A wider flat view won't do:
+a 150-degree flat view stretches what is at its sides up to 15 times. The
+stored picture (V off) shows all of it, bent. Steps keep each view
+undistorted and sharp. mpv draws the new view paused too. With the filter,
+each turn rebuilds v360's tables, and a quick run of presses makes one or
+two rebuilds, not one each. The arrow keys seek and change
+the file, so the turns use J, L, I and K, which sit together under the
+right hand.
+
+**Dragging the picture** with the left button turns the view too, playing or
+paused (`vrview::dragged()`): the picture goes with the hand, so what was
+grabbed stays under the pointer, the view tilted or not, and a drag to the
+left looks right. (Near straight up or down in a 360 no view with a level
+horizon can follow the hand: it turns round, at most four times as fast.) At the
+edge of a VR180 or a lens's picture the view slides along it, a little back
+towards straight ahead, where a key would go no further: a hand at the side
+can still look up. It says no message, as the picture says it all.
+
+A click is still play and pause, a double click full screen
+(`MainWindow::dragVrView()`):
+
+- Moved less than the system's drag distance, it is a click.
+- Once it has moved further it is a drag, and never pauses.
+- A click pauses after the double-click time, as on any video, but not while
+  the button is still down: held longer than that, it pauses as it is let go,
+  if it didn't become a drag.
+- With the view off, and on any other video, a drag does what it always did:
+  it counts as a click.
+
+The renderer's shader is told of one turn at a time, and always of the last
+(`MpvPlayer::writeVrLook()`), as a mouse can move a thousand times a second.
+With the filter a drag follows slowly, a step each time its tables are built.
+
+## Measured
+
+On the owner's PC (NVIDIA RTX 4090, mpv after 0.42, decoding on the chip),
+the project's 8K VR180 clip (8192 x 4096, 60 frames a second, HEVC 10-bit):
+
+| | On the graphics chip | FFmpeg's filter |
+|---|---|---|
+| Playing | 60.0 of 60 frames a second, none dropped | 6.8 |
+| A turn, paused | 2 ms | 2.0 to 3.2 s |
+| Turning while it plays | 60.0 of 60 | - |
+
+The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
+8K VR180 frame (8192 x 4096) to its 3108 x 1748 view:
+
+- **Building v360's tables** (as the view comes on, and at each turn): about
+  0.75 s.
+- **Playing:** a test 8K clip played with no clock (`--untimed`) at about
+  20 frames a second with the view and 80 without, using about three of
+  the four cores. 8K VR180 at 30 or 60 frames a second needs more cores
+  than this.
+- **The local builds' "VR flat view: speed" step** (`tests/formats/measure_vr.py`)
+  times it on the PC and the Mac, in real time, on an 8K VR180 clip of the
+  project's own (60 frames a second, HEVC 10-bit). Here, under Xvfb with
+  software drawing, as a dry run: about 8 of its 60 frames a second drawn,
+  and a turn, paused, about 2.7 s from the press to the turned view drawn
+  (paused, mpv also decodes the frame again from a key frame before it,
+  here up to 30 frames of 8K in software).
+
+The sample clips' views match an exact render of their scene to about one
+grey level of 255 on average (tests below).
+
+## Limits
+
+- One eye only; no 3D. Either eye is the same scene a few centimetres
+  apart.
+- Fisheye files are read as FFmpeg reads a fisheye (equidistant, the
+  circle filling its half of the frame). A lens whose circle is smaller or
+  off-centre shows a little magnified or shifted.
+- The direction of the view isn't kept: each file, and each time V turns
+  the view on, starts straight ahead.
+- The playlist's rows and the window's title don't say a file is VR; the
+  now-playing line says "flat VR view" while it is on.
+
+## Tests
+
+- `tests/data/make_vr_clips.py` draws the scene each clip holds (a wall of
+  squares straight ahead with a red disc for the left eye, blue for the
+  right) in each layout: VR180 side by side said by Google's MP4 boxes, 360
+  top and bottom said by Matroska's Projection, a 200-degree fisheye pair
+  and a 360 named by their tags, and a 16:9 clip named "180" that isn't VR.
+- `tst_vr_view` (lite): reading each kind of metadata, from made-up boxes
+  and the clips; the name rules, with films that only look like VR; the
+  view's size; its filter, read back from mpv's list; how far each kind
+  turns, and that every view the keys reach in eight presses (some
+  hundreds, many at an edge) keeps all of its edge in the picture, while
+  each press cut short stopped at the edge.
+- `tst_player` (`vrVideoShowsItsFlatView`, `flatVrViewTurnsOffAndOnAgain`,
+  `flatVrViewTurns`, `flatVrViewOfAFileThatIsNotMarked`,
+  `untaggedHdrColoursComeBeforeTheFlatVrView`): headless libmpv shows each clip's
+  view and it matches the scene as an ordinary camera sees it, turned or
+  not (a view turned the wrong way is off by over 80 levels); V off shows
+  the stored frame and puts a container's crop back; the turned view
+  stays the same size.
+- `tst_window_size` (`flatVrViewIsDrawnStraight`): the graphics chip's
+  view, read back from the window, matches the scene, turned or not, for
+  each layout. (`unlabelledVrIsFoundByItsPictures`): the clips with no name
+  and no boxes to go by open flat, a single wide picture and a mesh don't.
+- `tst_window_size` (`flatVrViewFitsAndVTurnsItOff`): in the window, Fit
+  gives a 16:9 window with no bars, V keeps the window's size, and J, L, I
+  and K turn the view only while it is on.
+- `tst_vr_view` (`dragging`): how far a drag turns each kind of picture, and
+  along its edge. `tst_window_size` (`aDragLooksRoundTheFlatVrView`): drags
+  and clicks in the window, quick and slow, playing and paused.
+- `tst_open_size`: the size read ahead is the view's.

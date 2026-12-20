@@ -28,6 +28,11 @@
        replace it, the smoke test instead installs this build over your
        copy, in its folder (an upgrade: your settings and "Open with"
        entries stay), runs the same checks and leaves it installed.
+       Installing over your copy would close a Video Player that is open
+       (the installer closes the apps that use its files), so it never
+       does while one is: it looks first, and if one is open, the other
+       checks run first and it looks again at the end. Still open then:
+       your copy stays as it was, and the summary says so.
    10. The window-size test (when the code has it) in real windows on this
        PC's desktop.
    11. 4K decoding (when the code has it and FFmpeg is installed): makes a
@@ -38,6 +43,14 @@
        for drawing, 4K at 60 frames a second (HEVC 10-bit) and 1080p at 120
        (H.264), 10 s each, played once with the app's settings: their
        dropped frames out of all their frames, and the decoding path.
+   11b. VR flat view: speed (when the code has it): makes an 8K VR180 clip
+       of the project's own (once, a few minutes) with FFmpeg, or, where
+       FFmpeg isn't installed, with the app's own libmpv (its encoding mode,
+       nothing installed), plays it in the app with the flat VR view on,
+       and reports the layout
+       the app found, the decoder, the frames drawn a second of the clip's
+       60, the dropped frames, and how long a turn of the view (J, L, I, K)
+       takes, paused and while playing (tests\formats\measure_vr.py).
    12. The format test (when the code has it and FFmpeg is installed): makes
        ~100 short clips in many video and audio formats and plays each one
        in the app. The clips need an FFmpeg with every encoder they ask for
@@ -77,7 +90,8 @@
 
 .PARAMETER Install
   At the end, also install the new build for you (current user, with the
-  "Open with" entries), so it is in the Start menu.
+  "Open with" entries), so it is in the Start menu. Not while a Video
+  Player is open: then it is left out, and the summary says so.
 
 .PARAMETER Engine
   Which libmpv (the playback engine) to build with: shinchiro, the
@@ -232,6 +246,21 @@ function Update-PathFromRegistry {
         }
     }
     if ($add) { $env:PATH = $env:PATH.TrimEnd(';') + ';' + ($add -join ';') }
+}
+
+# The Video Players open now, one line each: "process <id>, <its program>"
+# (the program where Windows tells it). The build's own runs of the app have
+# all ended by the time it looks. Any open one counts, wherever it runs from
+# (another account's too, whose program Windows doesn't tell): when unsure,
+# the install waits rather than close someone's player.
+function Get-OpenPlayers {
+    $lines = @()
+    foreach ($p in @(Get-Process -Name 'VideoPlayer' -ErrorAction SilentlyContinue)) {
+        $exe = $null
+        try { $exe = $p.Path } catch { }
+        $lines += $(if ($exe) { "process $($p.Id), $exe" } else { "process $($p.Id)" })
+    }
+    return $lines
 }
 
 # Your own installed Video Player's folder, or $null (none, or a test copy).
@@ -620,6 +649,7 @@ if ($script:PreviousDir -and -not $Install) {
 }
 if ($script:PreviousDir -and -not $script:KeepInstalled) {
     $SmokeName = 'Smoke test (install over your copy, play 3 files, keep it)'
+    Write-Host 'Please keep Video Player closed while this runs: this build is not installed over your copy while Video Player is open.' -ForegroundColor Yellow
 }
 
 $Failed = $false    # any step or check failed: the verdict is FAIL
@@ -1145,6 +1175,28 @@ function Remove-SmokeLeftover {
 Remove-SmokeLeftover
 $script:Setup = $null
 
+# The smoke test: installs this build (over your copy, with one) and checks it.
+function Invoke-SmokeTest {
+    Step $SmokeName -Check {
+        if ($script:PreviousDir) {
+            Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build is installed over it there, as you chose." -ForegroundColor Yellow
+        }
+        try {
+            $smokeArgs = @{ Installer = $script:Setup; Media = @($SmokeMedia | ForEach-Object { From-Src $_ }) }
+            # With your installed copy: install over it, in its folder, and keep it.
+            if ($script:PreviousDir) { $smokeArgs['Upgrade'] = $script:PreviousDir }
+            & (Join-Path $Src 'packaging\windows\smoke-test.ps1') @smokeArgs
+        } finally {
+            # The smoke test forces Qt's software OpenGL (CI machines have no
+            # GPU). This PC has one: the checks below use it, as people will.
+            Remove-Item env:QT_OPENGL, env:VP_MPV_LOG, env:QT_FORCE_STDERR_LOGGING, env:VP_SETTINGS_DIR, env:VP_NO_SYSTEM_MEDIA_KEYS -ErrorAction SilentlyContinue
+            Remove-SmokeLeftover
+        }
+    }
+}
+$script:SmokeWaits = $false      # put off: a Video Player was open
+$script:SmokeLeftOut = $false    # left out: one was still open at the end
+
 if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
     Step 'Install into stage\ (Qt, libmpv, MSVC runtime)' {
         if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
@@ -1167,22 +1219,24 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
     if ($script:KeepInstalled) {
         Skip $SmokeName 'you kept your installed Video Player'
     } else {
-    Step $SmokeName -Check {
-        if ($script:PreviousDir) {
-            Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build is installed over it there, as you chose." -ForegroundColor Yellow
+        # Over your copy, Setup closes a Video Player that is open (when it
+        # runs silently, Inno Setup closes the apps that use the files it
+        # replaces). So not now if one is open: the checks below run first,
+        # and it looks again after them ("9, put off", after the format test).
+        # A first install goes to a new folder and can close nothing, and
+        # after a failed build step there is nothing to install.
+        $open = @()
+        if ($script:PreviousDir -and -not $script:Blocked) { $open = @(Get-OpenPlayers) }
+        if ($open.Count -gt 0) {
+            $script:SmokeWaits = $true
+            $Results[$SmokeName] = 'NOT RUN (Video Player was open: put off to the end of the run)'
+            Write-Host ''
+            Write-Host "Video Player is open ($($open -join '; '))." -ForegroundColor Yellow
+            Write-Host 'Installing this build over your copy now would close it, so the smoke test waits: the other checks run first, then it looks again.' -ForegroundColor Yellow
+            Write-Host 'To have this build installed, close Video Player once the window-size test has ended (until then, leave the mouse and keyboard alone); if it is still open at the end, your copy stays as it is.' -ForegroundColor Yellow
+        } else {
+            Invoke-SmokeTest
         }
-        try {
-            $smokeArgs = @{ Installer = $script:Setup; Media = @($SmokeMedia | ForEach-Object { From-Src $_ }) }
-            # With your installed copy: install over it, in its folder, and keep it.
-            if ($script:PreviousDir) { $smokeArgs['Upgrade'] = $script:PreviousDir }
-            & (Join-Path $Src 'packaging\windows\smoke-test.ps1') @smokeArgs
-        } finally {
-            # The smoke test forces Qt's software OpenGL (CI machines have no
-            # GPU). This PC has one: the checks below use it, as people will.
-            Remove-Item env:QT_OPENGL, env:VP_MPV_LOG, env:QT_FORCE_STDERR_LOGGING, env:VP_SETTINGS_DIR, env:VP_NO_SYSTEM_MEDIA_KEYS -ErrorAction SilentlyContinue
-            Remove-SmokeLeftover
-        }
-    }
     }
 } else {
     if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }   # no app from an earlier run may stand in
@@ -1283,6 +1337,58 @@ if (-not (Test-Path $decTool)) {
     }
 }
 
+# --- 11b. VR flat view: speed ------------------------------------------------------
+# The flat VR view (docs\vr.md) makes each frame again in the processor, and
+# each turn (J, L, I, K) builds its tables again. The heaviest VR film there
+# is, the project's own clip (8K VR180 side by side, 60 fps HEVC 10-bit,
+# made once and kept in build\vr-clips), played with the view on: the layout
+# the app found, the decoder, frames drawn a second, dropped frames, and the
+# time a turn takes. Reported, not judged, unless the app can't play it in
+# its flat view. The tool plays only its own clip: never one of your videos.
+# Its player has quit, or been ended by its process id, and is gone before
+# the tool exits, so no Video Player of this step is left open.
+$vrName = 'VR flat view: speed'
+$vrTool = Join-Path $Src 'tests\formats\measure_vr.py'
+$vrOut = Join-Path $Dist 'vr-speed'
+if (Test-Path $vrOut) { Remove-Item -Recurse -Force $vrOut }
+# With no FFmpeg, the clip is made by the libmpv beside the app, so nothing
+# more is installed for this step: shinchiro's has libx265 and mpv's encoding
+# mode (tests\formats\libmpv_encode.py). The own engine (-Engine own) has
+# no libx265, and code from before the tool's --libmpv can't use one: both
+# skip, as before.
+$vrMpv = Join-Path (Split-Path $AppExe) 'libmpv-2.dll'
+if (-not (Test-Path $vrMpv)) { $vrMpv = Join-Path $MpvDir 'libmpv-2.dll' }
+if (-not (Test-Path $vrTool)) {
+    Skip $vrName 'not in this code yet: the VR speed pull request'
+} elseif (-not $HaveFfmpeg -and $Engine -ne 'shinchiro') {
+    Skip $vrName "FFmpeg not installed, and the $Engine engine's libmpv has no HEVC encoder (libx265) to make the clip with: winget install --id Gyan.FFmpeg $WingetFlags"
+} elseif (-not $HaveFfmpeg -and -not (Test-ScriptOption $vrTool '--libmpv')) {
+    Skip $vrName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
+} else {
+    Step $vrName -Check {
+        if ($HaveFfmpeg) {
+            # Its clip needs libx265, which an FFmpeg with every clip encoder
+            # has; else the first one found.
+            $ff = (Get-ClipFfmpeg).Path
+            if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
+            $makeArg = @('--ffmpeg', $ff)
+        } else {
+            Write-Host "No FFmpeg: the clip is made with the app's own libmpv ($vrMpv)."
+            $makeArg = @('--libmpv', $vrMpv)
+        }
+        Write-Host 'A video window opens and plays an 8K VR clip for about a minute (making the clip first takes a few minutes, once).' -ForegroundColor Yellow
+        Native 'measure_vr.py' {
+            & $VenvPy $vrTool --app $AppExe --work (Join-Path $Build 'vr-clips') `
+                --out $vrOut --label 'Windows (this PC)' @makeArg
+        }
+    }
+    $vrSummary = Join-Path $vrOut 'summary.txt'
+    if (Test-Path $vrSummary) {
+        # Format-CauseLine: a failure's reason may name a file in the home folder.
+        $Results[$vrName] += ": $(Format-CauseLine ([string](Get-Content $vrSummary | Select-Object -First 1))) (details: dist\vr-speed\vr-speed.md)"
+    }
+}
+
 # --- 12. format test ------------------------------------------------------------
 $formatsDir = Join-Path $Src 'tests\formats'
 $fmtName = 'Format test (~100 clips)'
@@ -1340,10 +1446,30 @@ if ($SkipFormats) {
     }
 }
 
+# --- 9, put off: the smoke test over your copy -------------------------------------
+# It waited because a Video Player was open (step 9). Now, after the other
+# checks: closed, it runs; still open, it is left out and your copy stays
+# as it was. Not a failure: nothing was wrong with the build.
+if ($script:SmokeWaits) {
+    $open = @(Get-OpenPlayers)
+    if ($open.Count -eq 0) {
+        Write-Host ''
+        Write-Host 'Video Player is closed now: the smoke test installs this build over your copy.'
+        Invoke-SmokeTest
+    } else {
+        $script:SmokeLeftOut = $true
+        Skip $SmokeName 'Video Player was still open at the end of the run, so this build was not installed over your copy: close Video Player and run this again'
+        Write-Host ''
+        Write-Host "Video Player is still open ($($open -join '; '))." -ForegroundColor Yellow
+        Write-Host 'This build was not installed over your copy, so that it was not closed. Close Video Player and run this again to install it.' -ForegroundColor Yellow
+    }
+}
+
 # --- optional: install for real -------------------------------------------------
 # With an installed copy that you let this build replace, the smoke test
 # already installed it over that copy (an upgrade, in its folder). Otherwise,
-# with -Install, only a build whose smoke test passed is installed.
+# with -Install, only a build whose smoke test passed is installed, and not
+# while a Video Player is open (Setup would close it).
 $smokeOk = "$($Results[$SmokeName])" -like 'PASS*'
 if ($script:PreviousDir -and -not $script:KeepInstalled) {
     $name = 'Install this build for you'
@@ -1352,7 +1478,10 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
     $isThisBuild = (Test-Path $exeNow) -and (Test-Path $stageExe) -and
         ((Get-FileHash $exeNow).Hash -eq (Get-FileHash $stageExe).Hash)
     $smokeRan = "$($Results[$SmokeName])" -like 'PASS*' -or "$($Results[$SmokeName])" -like 'FAIL*'
-    if ($smokeOk -and $isThisBuild) {
+    if ($script:SmokeLeftOut) {
+        # (Your copy may be this very build already, from an earlier run.)
+        $Results[$name] = 'NOT RUN (Video Player was open, so your installed copy was not touched: close Video Player and run this again)'
+    } elseif ($smokeOk -and $isThisBuild) {
         $Results[$name] = "PASS (the smoke test installed it over your copy, in $script:PreviousDir)"
     } elseif ($isThisBuild) {
         $Results[$name] = "FAIL (this build is installed over your copy, in $script:PreviousDir, but the smoke test then failed; it stays installed)"
@@ -1366,12 +1495,19 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
         $Failed = $true
     }
 } elseif ($Install -and $script:Setup -and $smokeOk) {
-    Step 'Install this build for you' {
-        $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="openwith"')
-        if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
-        $p = Start-Process -FilePath $script:Setup -ArgumentList $installArgs -PassThru -Wait
-        if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
-        Write-Host 'Installed: Start menu > Video Player'
+    $open = @(Get-OpenPlayers)
+    if ($open.Count -gt 0) {
+        Skip 'Install this build for you' 'Video Player was open, and installing would close it: close Video Player and run this again'
+        Write-Host ''
+        Write-Host "Video Player is open ($($open -join '; ')): this build was not installed, so that it was not closed. Close Video Player and run this again to install it." -ForegroundColor Yellow
+    } else {
+        Step 'Install this build for you' {
+            $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="openwith"')
+            if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
+            $p = Start-Process -FilePath $script:Setup -ArgumentList $installArgs -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+            Write-Host 'Installed: Start menu > Video Player'
+        }
     }
 } elseif ($Install) {
     Skip 'Install this build for you' 'the smoke test did not pass'

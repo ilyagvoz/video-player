@@ -53,6 +53,12 @@
 #      (HEVC 10-bit) and 1080p at 120 (H.264), 10 s each, played once with
 #      the app's settings: their dropped frames out of all their frames,
 #      beside the screen's refresh rate (60 or 120 Hz).
+#  10b. VR flat view: speed (when the code has it): makes an 8K VR180 clip of
+#      the project's own with FFmpeg (once, a few minutes), plays it in the app
+#      with the flat VR view on, and reports the layout the app found, the
+#      decoder, the frames drawn a second of the clip's 60, the dropped
+#      frames, and how long a turn of the view (J, L, I, K) takes, paused and
+#      while playing (tests/formats/measure_vr.py).
 #  11. The format test (when the code has it): makes ~100 short clips in many
 #      video and audio formats with FFmpeg and plays each one in the app.
 #      The clips need encoders that Homebrew's plain ffmpeg leaves out
@@ -152,7 +158,7 @@ STAGE="$SRC/stage"
 if [[ $CLEAN == 1 ]]; then rm -rf "${BUILD:?}" "${STAGE:?}" "${DIST:?}"; fi
 mkdir -p "$DIST" "$DEPS"
 # Results of an earlier run must not show up as this run's.
-rm -rf "${DIST:?}/format-results" "$DIST"/VideoPlayer-*-macos.dmg "$DIST"/prores-*.log "$DIST"/hwdec-*.log "$DIST/decoding-4k"
+rm -rf "${DIST:?}/format-results" "$DIST"/VideoPlayer-*-macos.dmg "$DIST"/prores-*.log "$DIST"/hwdec-*.log "$DIST/decoding-4k" "$DIST/vr-speed"
 LOG="$DIST/local-build-log.txt"
 # Colours only for a person at a terminal: decided before the output goes
 # through tee, so a run started by another program (Claude Code, a CI job)
@@ -872,6 +878,23 @@ decoding_4k() {
         --label "macOS (this Mac)"
 }
 
+# --- 10b. VR flat view: speed ------------------------------------------------------------
+# The flat VR view (docs/vr.md) makes each frame again in the processor, and
+# each turn (J, L, I, K) builds its tables again. The heaviest VR film there
+# is, the project's own clip (8K VR180 side by side, 60 fps HEVC 10-bit, made
+# once and kept in build/vr-clips), played with the view on: the layout the
+# app found, the decoder, frames drawn a second, dropped frames, and the time
+# a turn takes. Reported, not judged, unless the app can't play it in its
+# flat view. The tool plays only its own clip: never one of the owner's
+# videos. Its player has quit, or been ended by its process id, and is gone
+# before the tool exits.
+vr_speed() {
+    need_ffmpeg
+    echo "${C_YELLOW}A video window opens and plays an 8K VR clip for about a minute (making the clip first takes a few minutes, once).${C_OFF}"
+    "$VENV/bin/python" "$SRC/tests/formats/measure_vr.py" --app "$(app_bin)" \
+        --work "$BUILD/vr-clips" --out "$DIST/vr-speed" --label "macOS (this Mac)"
+}
+
 # --- 11. format test -----------------------------------------------------------------
 # The clips ask for some encoders by name that Homebrew's plain ffmpeg leaves
 # out (libvorbis, libtheora and libspeex, in ffmpeg 9.1): with it, 4 formats
@@ -1296,6 +1319,14 @@ if [[ -f "$SRC/tests/formats/measure_decoding.py" ]]; then
         set_last "${RESULTS[${#RESULTS[@]} - 1]}: $(head -n1 "$DIST/decoding-4k/summary.txt") (details: dist/decoding-4k/decoding.md)"
 else
     skip "4K decoding: decoder and processor use" "not in this code yet: the hardware decoding pull request"
+fi
+
+if [[ -f "$SRC/tests/formats/measure_vr.py" ]]; then
+    step "VR flat view: speed" vr_speed check
+    [[ -s "$DIST/vr-speed/summary.txt" ]] && \
+        set_last "${RESULTS[${#RESULTS[@]} - 1]}: $(head -n1 "$DIST/vr-speed/summary.txt") (details: dist/vr-speed/vr-speed.md)"
+else
+    skip "VR flat view: speed" "not in this code yet: the VR speed pull request"
 fi
 
 if [[ $FORMATS == 0 ]]; then

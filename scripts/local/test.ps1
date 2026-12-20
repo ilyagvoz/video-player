@@ -35,7 +35,7 @@ $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $Build) { $Build = "$root\build" }
 $started = Get-Date
 
-$liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop', 'tst_matroska_start', 'tst_iamf_mix', 'tst_ts_joins', 'tst_single_instance', 'tst_startup_trace', 'tst_no_opengl', 'tst_media_keys'
+$liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop', 'tst_vr_view', 'tst_matroska_start', 'tst_iamf_mix', 'tst_ts_joins', 'tst_single_instance', 'tst_startup_trace', 'tst_no_opengl', 'tst_media_keys'
 # No window: Qt's offscreen platform, as in tests\CMakeLists.txt. Not
 # tst_media_keys: Windows ties its media controls to a real window (one that
 # is never shown).
@@ -119,7 +119,8 @@ function Invoke-Tests($list, [int]$atOnce) {
         foreach ($r in $running) {
             if ($r.Process.HasExited) { Complete-OneTest $r; continue }
             # tst_player whole took 539 s on the owner's PC (tests\CMakeLists.txt: 900 s there too).
-            $limit = if ($r.Name -eq 'tst_player' -and -not $r.Function) { 900 } else { 300 }
+            # tst_window whole took 296 s there, every function passing or skipped.
+            $limit = if ($r.Function) { 300 } elseif ($r.Name -eq 'tst_player') { 900 } elseif ($r.Name -eq 'tst_window') { 600 } else { 300 }
             if (((Get-Date) - $r.Began).TotalSeconds -gt $limit) { $r.Process.Kill(); $r.Process.WaitForExit() }
             $still += $r
         }

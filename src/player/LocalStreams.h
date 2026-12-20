@@ -26,7 +26,8 @@ struct mpv_handle;
 /// those included, are read whole ahead of play, for skips to land
 /// (Route::readWhole, RealMediaIndex.h). And MP4,
 /// QuickTime and Matroska files whose container says to show only a part
-/// of the picture show that part alone (Route::crop, ContainerCrop.h). And
+/// of the picture show that part alone (Route::crop, ContainerCrop.h), and
+/// VR videos show one eye's view, flat (Route::vr, VrView.h). And
 /// Matroska files whose first frames come before their first cluster's time
 /// start at 0 (Route::mkvStartAtZero, MatroskaStart.h). And raw Dirac
 /// video plays frame by frame at the rate its header states, its times
@@ -70,6 +71,12 @@ struct Route {
     /// The part of the picture its container says to show (ContainerCrop.h);
     /// invalid: all of it, or as mpv reads it itself.
     containercrop::Crop crop;
+    /// A VR picture, shown as one flat view (VrView.h): how its container
+    /// or its name says it is laid out; None for any other picture. Looked
+    /// for where the crop is.
+    vrview::Layout vr;
+    /// The frames the flat view is made from: as they leave the crop.
+    QSize vrFrame;
     /// Start it at 0, not where mpv reads its start from its first cluster
     /// (mpv's demuxer-mkv-probe-start-time off): a Matroska file whose first
     /// frames are shown before that (MatroskaStart.h).

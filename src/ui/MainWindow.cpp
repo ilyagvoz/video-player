@@ -3,6 +3,7 @@
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
 #include "player/VideoProbe.h"
+#include "player/VrFinder.h"
 #include "player/StartupTrace.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -60,6 +61,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -289,7 +292,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_clickTimer->setSingleShot(true);
     m_clickTimer->setInterval(QApplication::doubleClickInterval());
-    connect(m_clickTimer, &QTimer::timeout, this, &MainWindow::togglePlayPause);
+    connect(m_clickTimer, &QTimer::timeout, this, &MainWindow::pictureClicked);
 
     // A video file reports its picture a moment after it starts; wait that
     // long before showing the "audio only" screen, so it doesn't flash.
@@ -299,6 +302,38 @@ MainWindow::MainWindow(QWidget *parent)
     m_pictureTimer->setSingleShot(true);
     m_pictureTimer->setInterval(600);
     connect(m_pictureTimer, &QTimer::timeout, this, &MainWindow::updatePictureState);
+
+    // Fit pressed just after V: the new picture's size comes once mpv has
+    // drawn it (a moment for an 8K VR video, longer on a busy computer), and
+    // a Fit to the size before would leave bars. It waits for the size, or
+    // goes with the size known after a few seconds (a view as large as the
+    // picture stored, or a computer far behind).
+    m_vrSizeWait = new QTimer(this);
+    m_vrSizeWait->setSingleShot(true);
+    m_vrSizeWait->setInterval(3000);
+    const auto fitAfterVrSize = [this] {
+        m_vrSizeWait->stop();
+        if (std::exchange(m_fitAfterVrSize, false) && m_player->loadSerial() == m_vrSizeLoad)
+            fitWindowToVideo();
+    };
+    connect(m_vrSizeWait, &QTimer::timeout, this, fitAfterVrSize);
+    connect(m_player, &MpvPlayer::videoSizeChanged, this, [this, fitAfterVrSize] {
+        if (m_vrSizeWait->isActive())
+            fitAfterVrSize();
+    });
+
+    // A VR video that says so nowhere, found by its pictures: shown flat, as
+    // one that says it opens. The window follows as for a file that opens:
+    // fitted to the view if it was fitted to the frames (the automatic Fit).
+    m_vrFinder = new VrFinder(m_player, this);
+    connect(m_vrFinder, &VrFinder::found, this, [this](const vrview::Layout &layout) {
+        if (!m_player->setVrView(true, layout))
+            return;
+        m_vrSizeLoad = m_player->loadSerial();
+        m_vrSizeWait->start();
+        if (m_actAutoFit->isChecked() && !isMaximized() && !isFullScreen() && !isMinimized())
+            m_fitAfterVrSize = true;
+    });
 
     m_saveVolumeTimer->setSingleShot(true);
     m_saveVolumeTimer->setInterval(400);
@@ -499,6 +534,18 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
     connect(m_player, &MpvPlayer::videoSizeChanged, this, &MainWindow::updatePictureState);
+    connect(m_player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
+        m_actVrView->setChecked(on);
+        for (QAction *turn : std::as_const(m_vrTurnActions))
+            turn->setEnabled(on);
+        // On by itself as a VR file opens, or asked for: what it shows, and
+        // how to look round it (off asked for: toggleVrView()).
+        if (on)
+            m_controls->showMessage(tr("Flat VR view: %1. Drag to look around; V shows it as stored")
+                                        .arg(vrview::describe(m_player->vrLayout())),
+                                    ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
+        updateNowPlaying();
+    });
     // A file found to have no picture, often with no change of size (sound
     // after sound): its card shows then (updatePictureState()).
     connect(m_player, &MpvPlayer::videoSizeSettled, this, &MainWindow::updatePictureState);
@@ -724,6 +771,30 @@ void MainWindow::createActions()
     m_actUndoFit->setEnabled(false);
     m_actAutoFit = make(tr("Fit Every Video Automatically"), &MainWindow::setAutoFit);
     m_actAutoFit->setCheckable(true);
+    // V: a VR video as one eye's flat view, or as stored (docs/vr.md). On by
+    // itself for a file that says it is VR; checked while it is on.
+    m_actVrView = make(tr("Flat VR View"), &MainWindow::toggleVrView, {Qt::Key_V});
+    m_actVrView->setCheckable(true);
+    m_actVrView->setEnabled(false);
+    m_actVrView->setAutoRepeat(false);
+    m_actVrView->setProperty("keysLabel", tr("VR video: flat view, or as stored"));
+    // J, L, I and K turn the flat view left, right, up and down, a step a
+    // press, to see the rest of a VR picture (the arrow keys seek and
+    // change the file); only while it is on. One row in the list of keys.
+    const auto turn = [this](double right, double up) {
+        return [this, right, up] { turnVrView(right, up); };
+    };
+    const double step = vrview::kTurnDegrees;
+    m_vrTurnActions = {make(tr("Look Left"), turn(-step, 0), {Qt::Key_J}),
+                       make(tr("Look Right"), turn(step, 0), {Qt::Key_L}),
+                       make(tr("Look Up"), turn(0, step), {Qt::Key_I}),
+                       make(tr("Look Down"), turn(0, -step), {Qt::Key_K})};
+    for (QAction *a : std::as_const(m_vrTurnActions)) {
+        a->setEnabled(false);
+        // A press a step: each takes mpv a moment to draw (docs/vr.md).
+        a->setAutoRepeat(false);
+        a->setProperty("keysLabel", tr("Flat VR view: look left, right, up, down"));
+    }
     m_actFullscreen = make(tr("Fullscreen"), &MainWindow::toggleFullscreen,
                            {Qt::Key_F, Qt::Key_F11, Qt::Key_Return, Qt::Key_Enter,
 #ifdef Q_OS_MACOS
@@ -736,7 +807,7 @@ void MainWindow::createActions()
     m_actPlaylist = make(tr("Show Playlist"), &MainWindow::togglePlaylist, {Qt::Key_P});
     m_actPlaylist->setCheckable(true);
     make(tr("Leave Fullscreen"), &MainWindow::leaveFullscreen, {Qt::Key_Escape});
-    m_viewActions = {m_actFit, m_actUndoFit, m_actAutoFit, m_actFullscreen, m_actPlaylist};
+    m_viewActions = {m_actFit, m_actUndoFit, m_actAutoFit, m_actVrView, m_actFullscreen, m_actPlaylist};
 
     m_actAbout = make(tr("&About Video Player"), [this] {
         QMessageBox::about(this, tr("About Video Player"),
@@ -845,6 +916,8 @@ void MainWindow::showKeyboardShortcuts()
     const QAction *quit = m_fileActions.last();
     commands.removeAll(const_cast<QAction *>(quit));
     commands.append(const_cast<QAction *>(quit));
+    QString lastWhat;
+    QStringList lastKeys;
     for (const QAction *action : std::as_const(commands)) {
         QStringList keys;
         for (const QKeySequence &key : action->shortcuts()) {
@@ -859,11 +932,21 @@ void MainWindow::showKeyboardShortcuts()
             what.remove(QLatin1Char('&'));
             what.remove(QChar(0x2026));   // "…"
         }
-        row(what, keys.join(QStringLiteral(", ")));
+        // Commands one after another with the same words share a row
+        // (the flat VR view's four turns).
+        if (what == lastWhat) {
+            lastKeys += keys;
+            rows.removeLast();
+        } else {
+            lastWhat = what;
+            lastKeys = keys;
+        }
+        row(what, lastKeys.join(QStringLiteral(", ")));
     }
     // What the mouse does over the video.
     row(tr("Click the video"), tr("Play/Pause"));
     row(tr("Double-click the video"), tr("Fullscreen"));
+    row(tr("Drag the video"), tr("Flat VR view: look around"));
     // One row for the wheel: the list just fits a 1366x768 screen at 125 %
     // in one column, and two would be wider than it.
     row(tr("Mouse wheel"), tr("Volume; over the seek bar, back / forward 5 s"));
@@ -1048,7 +1131,116 @@ QMenu *MainWindow::buildContextMenu()
 
 void MainWindow::enableTestHooks()
 {
-    connect(m_player, &MpvPlayer::clientMessage, this, [this](const QStringList &args) {
+    // The flat VR view's speed (tests/formats/measure_vr.py): the frames of
+    // mpv's this window has drawn, and how long a turn takes to show.
+    struct Drawn {
+        quint64 answered = 0;   // m_video->framesAnswered() at the last draw
+        quint64 frames = 0;     // draws that showed a newer frame of mpv's
+        quint64 turn = 0;       // turns asked, ever
+        bool turnWaits = false; // the last turn's picture isn't drawn yet
+        quint64 turnAsked = 0;  // m_video->framesAsked() when last looked at
+        QImage turnFrom;        // what the view showed as it was asked (small)
+        bool looking = false;   // in grabFramebuffer(), below
+        QElapsedTimer turnClock;
+    };
+    const auto drawn = std::make_shared<Drawn>();
+    // The picture shown now, small and grey: enough to tell one view from
+    // another, and quick to compare.
+    const auto shownNow = [this] {
+        return m_video->grabFramebuffer()
+            .convertToFormat(QImage::Format_Grayscale8)
+            .scaled(64, 36, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    };
+    const auto answer = [this](const QStringList &args) {
+        QVariantList command{QStringLiteral("script-message")};
+        for (const QString &a : args)
+            command.append(a);
+        m_player->mpvCommand(command);
+    };
+    connect(m_video, &QOpenGLWidget::frameSwapped, this, [this, drawn, answer, shownNow] {
+        // A draw that answered an ask of mpv's made since the one before
+        // showed a frame it hadn't: a new picture (or, rarely, the same
+        // one again at mpv's asking). Qt's own repaints don't count.
+        const quint64 answered = m_video->framesAnswered();
+        if (answered == drawn->answered || drawn->looking)
+            return;
+        drawn->answered = answered;
+        ++drawn->frames;
+        // A frame mpv asked for after the turn, drawn: the turned view once
+        // the picture differs from the one before. mpv also asks to draw
+        // the old picture again as it starts on the new view (seen 0.2 s
+        // after a turn, paused), so the first ask alone says nothing.
+        if (drawn->turnWaits && answered > drawn->turnAsked) {
+            // On screen by now (the look below takes a moment of its own).
+            const double ms = drawn->turnClock.nsecsElapsed() / 1e6;
+            drawn->turnAsked = answered;
+            drawn->looking = true;
+            const QImage now = shownNow();
+            drawn->looking = false;
+            if (now.size() != drawn->turnFrom.size())
+                return;
+            qint64 difference = 0;
+            for (int y = 0; y < now.height(); ++y) {
+                const uchar *a = now.constScanLine(y), *b = drawn->turnFrom.constScanLine(y);
+                for (int x = 0; x < now.width(); ++x)
+                    difference += std::abs(int(a[x]) - int(b[x]));
+            }
+            // The same frame drawn again differs by nothing; a turn of a
+            // third of the view, by far more than this on average.
+            if (difference <= 2 * qint64(now.width()) * now.height())
+                return;
+            drawn->turnWaits = false;
+            answer({QStringLiteral("vp-test-vr-turn-done"), QString::number(ms, 'f', 1)});
+        }
+    });
+    connect(m_player, &MpvPlayer::clientMessage, this, [this, drawn, answer, shownNow](const QStringList &args) {
+        if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-frames")) {
+            // Answered in the order asked, after what came before it.
+            QMetaObject::invokeMethod(this, [drawn, answer] {
+                answer({QStringLiteral("vp-test-frames-done"), QString::number(drawn->frames)});
+            }, Qt::QueuedConnection);
+            return;
+        }
+        if (args.size() == 3 && args.at(0) == QLatin1String("vp-test-vr-turn")) {
+            // As a press of J, L, I or K, `right` and `up` degrees; answers
+            // `vp-test-vr-turn-done <ms>` once a frame that mpv asked to be
+            // drawn after the turn shows another picture than before it
+            // (the turned view, when paused), "edge" when the view turns no
+            // further that way, "off" with the view off, or "timeout" after
+            // 60 s. Measured paused: while it plays, every frame differs.
+            bool okRight = false, okUp = false;
+            const double right = args.at(1).toDouble(&okRight), up = args.at(2).toDouble(&okUp);
+            if (!okRight || !okUp)
+                return;
+            QMetaObject::invokeMethod(this, [this, drawn, answer, shownNow, right, up] {
+                const QString done = QStringLiteral("vp-test-vr-turn-done");
+                if (!m_player->isVrViewOn()) {
+                    answer({done, QStringLiteral("off")});
+                    return;
+                }
+                const vrview::Look before = m_player->vrLook();
+                const quint64 turn = ++drawn->turn;
+                drawn->looking = true;
+                drawn->turnFrom = shownNow();
+                drawn->looking = false;
+                drawn->turnAsked = m_video->framesAsked();
+                drawn->turnClock.start();
+                drawn->turnWaits = true;
+                turnVrView(right, up);
+                if (m_player->vrLook() == before) {
+                    drawn->turnWaits = false;
+                    answer({done, QStringLiteral("edge")});
+                    return;
+                }
+                QTimer::singleShot(60000, this, [drawn, answer, turn, done] {
+                    if (drawn->turnWaits && drawn->turn == turn) {
+                        drawn->turnWaits = false;
+                        answer({done, QStringLiteral("timeout")});
+                    }
+                });
+            }, Qt::QueuedConnection);
+            return;
+        }
         // Later, from the event loop, as a click would come: never inside
         // the player's own handling of mpv's events.
         if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-close")) {
@@ -2567,6 +2759,11 @@ void MainWindow::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
+    if (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad) {
+        m_fitAfterVrSize = true;   // once the view's size is known
+        showControls();
+        return;
+    }
     // The controls and the playlist float over the video, so the video area
     // is the whole client area: Fit counts only the window's frame.
     m_sizer->fit();
@@ -2578,6 +2775,82 @@ void MainWindow::setAutoFit(bool on)
     m_actAutoFit->setChecked(on);
     QSettings().setValue(QLatin1String(kAutoFitKey), on);
     m_sizer->setAutoFit(on);
+}
+
+void MainWindow::toggleVrView()
+{
+    // The menu item has checked itself already: what it shows is the
+    // player's, which says each change (vrViewChanged()).
+    const bool on = !m_player->isVrViewOn();
+    if (!m_player->setVrView(on)) {
+        m_actVrView->setChecked(m_player->isVrViewOn());
+        return;
+    }
+    m_actVrView->setChecked(on);
+    m_vrSizeLoad = m_player->loadSerial();
+    m_vrSizeWait->start();
+    // The window keeps its size, as for any change of picture (rule 1 of
+    // docs/sizing.md); Fit fits it to the view. On, the player says so
+    // (vrViewChanged()), and the window what it shows.
+    if (!on)
+        m_controls->showMessage(tr("VR view off: shown as stored"));
+}
+
+void MainWindow::turnVrView(double right, double up)
+{
+    if (!m_player->isVrViewOn())
+        return;
+    const bool turned = m_player->turnVrView(right, up);
+    const QString where = vrview::describe(m_player->vrLook());
+    m_controls->showMessage(turned ? tr("Looking %1").arg(where)
+                                   : tr("Looking %1: the picture goes no further").arg(where));
+}
+
+void MainWindow::dragVrView(const QMouseEvent *event)
+{
+    // Each event comes twice (the filter on the picture and the one on the
+    // whole app): the second finds nothing left to do.
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+        if (event->button() == Qt::LeftButton) {
+            m_vrHold = {};
+            m_vrHold.held = m_player->isVrViewOn();
+            m_vrHold.at = event->position();
+        }
+        break;
+    case QEvent::MouseMove:
+        if (!m_vrHold.held)
+            break;
+        if (!(event->buttons() & Qt::LeftButton)) {   // let go where nobody said so
+            m_vrHold = {};
+            break;
+        }
+        if (!m_vrHold.dragged) {
+            if ((event->position() - m_vrHold.at).manhattanLength() < QApplication::startDragDistance())
+                break;   // a hand that clicks isn't quite still
+            m_vrHold.dragged = true;
+            m_vrHold.clickDue = false;
+            m_clickTimer->stop();
+        }
+        m_player->dragVrView(m_vrHold.at, event->position(), m_video->size());
+        m_vrHold.at = event->position();
+        break;
+    case QEvent::MouseButtonRelease:
+        if (event->button() == Qt::LeftButton && std::exchange(m_vrHold, {}).clickDue)
+            togglePlayPause();
+        break;
+    default:
+        break;
+    }
+}
+
+void MainWindow::pictureClicked()
+{
+    // Still held on a flat VR view, it may yet become a drag.
+    if (m_vrHold.held)
+        m_vrHold.clickDue = true;
+    else
+        togglePlayPause();
 }
 
 // ---------------------------------------------------------------------------
@@ -2933,10 +3206,13 @@ void MainWindow::updateNowPlaying()
     }
     const QString path = m_playlist->current();
     const QString name = QFileInfo(path).fileName().isEmpty() ? path : QFileInfo(path).fileName();
-    m_controls->setNowPlaying(m_playlist->count() > 1
-                                  ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
-                                  : name,
-                              name);
+    QString text = m_playlist->count() > 1
+                       ? tr("%1 of %2 · %3").arg(m_playlist->currentIndex() + 1).arg(m_playlist->count()).arg(name)
+                       : name;
+    // A VR video shown flat says so, beside its name (V shows it as stored).
+    if (m_player->isVrViewOn() && m_player->currentFile() == path)
+        text = tr("%1 · flat VR view").arg(text);
+    m_controls->setNowPlaying(text, name);
 }
 
 void MainWindow::updateMediaKeys()
@@ -3230,6 +3506,7 @@ void MainWindow::updatePictureState()
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
+    m_actVrView->setEnabled(picture);
     // The black after a batch from outside lasts until a file is asked for
     // (then a file starting keeps it), or until nothing more is to come.
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
@@ -3476,6 +3753,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     case QEvent::HoverMove:
         if (auto *w = qobject_cast<QWidget *>(watched); w && w->window() == this)
             onMouseMoved(QCursor::pos());
+        if (watched == m_video && event->type() == QEvent::MouseMove)
+            dragVrView(static_cast<QMouseEvent *>(event));
+        break;
+    case QEvent::MouseButtonRelease:
+        if (watched == m_video)
+            dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::Resize:
         if (watched == m_area)
@@ -3499,11 +3782,14 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             // Wait to see whether it becomes a double click (fullscreen).
             m_clickTimer->start();
         }
+        if (watched == m_video)
+            dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::MouseButtonDblClick:
         if ((watched == m_video || watched == m_empty)
             && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
             m_clickTimer->stop();
+            m_vrHold = {};
             toggleFullscreen();
             return true;
         }
@@ -3539,6 +3825,7 @@ void MainWindow::changeEvent(QEvent *event)
 void MainWindow::contextMenuEvent(QContextMenuEvent *event)
 {
     m_clickTimer->stop();
+    m_vrHold = {};
     QMenu *menu = buildContextMenu();
     menu->popup(event->globalPos());
     event->accept();

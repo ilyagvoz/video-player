@@ -14,6 +14,9 @@
 // environment (as on CI), a machine where mpv draws nothing fails instead of
 // skipping the pixel checks.
 
+#include "VrScene.h"
+#include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "FitWait.h"
 #include "HoldMpv.h"
 #include "KeysActive.h"
@@ -103,6 +106,14 @@ QString data(const QString &name)
 /// Size, as the user would set it, that matches none of the clips' shapes:
 /// every clip shows bars in it before Fit.
 constexpr QSize kUserSize(820, 380);
+
+/// The flat VR view's size of a VR180 side by side clip of 1024x512
+/// (vrmeta_hemi_sbs.mp4): 388x218 as the filter makes it, the frame in 16:9
+/// where mpv's renderer draws it (VrShader.h).
+QSize vrViewSize()
+{
+    return vrshader::viewSize({vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0}, QSize(1024, 512));
+}
 
 /// The Windows build running under Wine on Linux (scripts/wine), not on
 /// Windows itself.
@@ -1378,6 +1389,292 @@ private slots:
                                                  .arg(qRed(c)).arg(qGreen(c)).arg(qBlue(c))));
             }
         }
+    }
+
+    // A VR video (src/player/VrView.h, docs/vr.md) opens in its flat view,
+    // as a 16:9 camera would have filmed it: Fit sizes the window to the
+    // view, with no bar. V shows the stored frames (two eyes, 2:1): the
+    // window keeps its size (rule 1), the menu item is no longer checked and
+    // the bar no longer says "flat VR view"; Fit then fits the stored
+    // frames. V again: the view.
+    void flatVrViewFitsAndVTurnsItOff()
+    {
+        STEP(openWindow(false, true));
+        STEP(setUserGeometry());
+        STEP(play(QStringLiteral("vrmeta_hemi_sbs.mp4"), vrViewSize()));
+        MpvPlayer *player = m_window->player();
+        QAction *item = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Flat VR View"))
+                item = a;
+        }
+        QVERIFY(item);
+        QTRY_VERIFY(player->isVrViewOn());
+        QVERIFY(item->isEnabled());
+        QVERIFY(item->isChecked());
+        QTRY_VERIFY(m_window->controls()->nowPlaying().endsWith(QStringLiteral(" · flat VR view")));
+        STEP(fitAndCheckNoBars(vrViewSize()));
+        const QRect fitted = m_window->geometry();
+
+        // By the system, else on a Mac in Qt alone (KeysActive.h).
+        if (keysactive::activate(m_window.get()) == keysactive::How::None)
+            VP_SKIP("The window can't be made active here, so window shortcuts don't fire");
+        QTest::keyClick(m_window.get(), Qt::Key_V);
+        QVERIFY(!player->isVrViewOn());
+        QVERIFY(!item->isChecked());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("VR view off: shown as stored"));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 512));
+        QVERIFY(!m_window->controls()->nowPlaying().contains(QLatin1String("VR")));
+        QCOMPARE(m_window->geometry(), fitted);
+        STEP(fitAndCheckNoBars(QSize(1024, 512)));
+        const QRect fittedStored = m_window->geometry();
+
+        // A trim of black bars is the stored picture's: the view is made of
+        // the whole frame, and the trim stays off as the view goes off.
+        QVERIFY(player->setPictureTrim(QRect(0, 64, 1024, 384)));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 384));
+        QVERIFY(player->setVrView(true));
+        QTRY_COMPARE(player->videoSize(), vrViewSize());
+        QVERIFY(player->setVrView(false));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 512));
+        QTest::qWait(300);
+        QCOMPARE(m_window->geometry(), fittedStored);
+
+        // J, L, I and K look around while the view is on, and only then;
+        // the window keeps its size.
+        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QVERIFY(player->vrLook() == vrview::Look{});
+        QTest::keyClick(m_window.get(), Qt::Key_V);
+        QVERIFY(player->isVrViewOn());
+        QVERIFY(item->isChecked());
+        QCOMPARE(m_window->controls()->message(),
+                 QStringLiteral("Flat VR view: VR180 side by side. Drag to look around; V shows it as stored"));
+        // Fit at once, before mpv has said the view's size: it waits for
+        // it, and fits the view, not the picture before.
+        QCOMPARE(player->videoSize(), QSize(1024, 512));
+        STEP(fitAndCheckNoBars(vrViewSize()));
+        QCOMPARE(player->videoSize(), vrViewSize());
+        const QRect fittedView = m_window->geometry();
+        QVERIFY(fittedView != fittedStored);
+        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QVERIFY((player->vrLook() == vrview::Look{30, 0}));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Looking 30\u00b0 right"));
+        // Up as far as the view's corners stay in the picture, and then
+        // no further right.
+        QTest::keyClick(m_window.get(), Qt::Key_I);
+        QVERIFY((player->vrLook() == vrview::Look{30, 21.307}));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Looking 30\u00b0 right, 21\u00b0 up"));
+        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QCOMPARE(m_window->controls()->message(),
+                 QStringLiteral("Looking 30\u00b0 right, 21\u00b0 up: the picture goes no further"));
+        QTest::keyClick(m_window.get(), Qt::Key_J);
+        QTest::keyClick(m_window.get(), Qt::Key_K);
+        QVERIFY((player->vrLook() == vrview::Look{0, -8.693}));
+        QTest::qWait(300);   // mpv draws the turned view
+        QCOMPARE(player->videoSize(), vrViewSize());
+        QCOMPARE(m_window->geometry(), fittedView);
+    }
+
+    // The flat view as the window draws it, by mpv's renderer or the filter
+    // (VrShader.h): the clips' scene as an ordinary camera sees it, straight
+    // squares and the left eye's disc in place, ahead and turned.
+    void flatVrViewIsDrawnStraight_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<vrview::Layout>("layout");
+        using vrview::Projection;
+        using vrview::Stereo;
+        QTest::newRow("VR180 side by side") << "vrmeta_hemi_sbs.mp4"
+                                            << vrview::Layout{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("360 top-bottom") << "vrmeta_sphere_tb.mkv"
+                                        << vrview::Layout{Projection::Equirect, Stereo::TopBottom, 0};
+        QTest::newRow("fisheye 200 side by side") << "vrname_lens_MKX200.mp4"
+                                                  << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        QTest::newRow("360 one eye") << "vrname_walk_360.mp4"
+                                     << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+    }
+    void flatVrViewIsDrawnStraight()
+    {
+        QFETCH(QString, file);
+        QFETCH(vrview::Layout, layout);
+        STEP(openWindow(false, true));
+        MpvPlayer *player = m_window->player();
+        STEP(play(file, vrshader::viewSize(layout, layout.stereo == vrview::Stereo::TopBottom ? QSize(1024, 1024)
+                                                                                              : QSize(1024, 512))));
+        QTRY_VERIFY(player->isVrViewOn());
+        QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
+        player->pause();
+        // A 16:9 view: Fit leaves no bar, so the window is all picture.
+        FitSpy fitted(m_window->sizer());
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        if (!m_rendering)
+            VP_SKIP("No OpenGL picture on this machine: the pixel checks can't run");
+        const auto matches = [&](const vrview::Look &look, VrSceneMatch &match) {
+            return QTest::qWaitFor([&] {
+                const QImage shown = grabPicture();
+                match = matchVrScene(shown.constBits(), shown.width(), shown.height(), shown.bytesPerLine(), look);
+                // VP_VR_SHOTS=<folder>: keep the last picture looked at there.
+                if (qEnvironmentVariableIsSet("VP_VR_SHOTS"))
+                    shown.save(qEnvironmentVariable("VP_VR_SHOTS") + QLatin1Char('/') + file + QStringLiteral(".png"));
+                return match.difference < 8 && match.red > 0.8 && match.blue == 0;
+            }, 5000);
+        };
+        const auto off = [](const VrSceneMatch &match) {
+            return QStringLiteral("off by %1, the disc %2 red, %3 blue").arg(match.difference).arg(match.red).arg(match.blue);
+        };
+        VrSceneMatch match;
+        QVERIFY2(matches({}, match), qPrintable(off(match)));
+        qInfo("ahead: %s", qPrintable(off(match)));
+        QVERIFY(player->turnVrView(20, 10));
+        QVERIFY2(matches(player->vrLook(), match), qPrintable(off(match)));
+        qInfo("turned: %s", qPrintable(off(match)));
+    }
+
+    // The mouse on the flat view: a drag turns it, the picture going with
+    // the hand, and never pauses, however long the button is held; a click
+    // pauses and plays as ever, a slow one as it is let go. On the picture
+    // as stored a drag is what it always was: a click.
+    void aDragLooksRoundTheFlatVrView()
+    {
+        STEP(openWindow(false, true));
+        STEP(play(QStringLiteral("vrmeta_hemi_sbs.mp4"), vrViewSize()));
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        QTRY_VERIFY(player->isVrViewOn());
+        FitSpy fitted(m_window->sizer());
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        if (keysactive::activate(m_window.get()) == keysactive::How::None)
+            VP_SKIP("The window can't be made active here, so a click only brings it forward");
+        QTest::qWait(500);   // past the click that brings a window forward
+        auto *picture = m_window->findChild<MpvVideoWidget *>();
+        QVERIFY(picture);
+        const int clickWait = QApplication::doubleClickInterval() + 300;
+        const QPoint middle = picture->rect().center();
+        const int step = picture->width() / 10;
+        // To the window, as the system says them: Qt finds the widget.
+        QWindow *window = m_window->windowHandle();
+        const auto inWindow = [&](const QPoint &at) { return picture->mapTo(m_window.get(), at); };
+        const auto press = [&](const QPoint &at) { QTest::mousePress(window, Qt::LeftButton, {}, inWindow(at)); };
+        const auto move = [&](const QPoint &at) { QTest::mouseMove(window, inWindow(at)); };
+        const auto release = [&](const QPoint &at) { QTest::mouseRelease(window, Qt::LeftButton, {}, inWindow(at)); };
+
+        // Held for longer than a click waits, before the drag and in it.
+        QVERIFY(!player->isPaused());
+        press(middle);
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "paused while the button was held");
+        for (int i = 1; i <= 100; ++i)   // as fast as a mouse can say it
+            move(middle + QPoint(-step * i / 100, step * i / 200));
+        const vrview::Look look = player->vrLook();
+        QVERIFY2(look.yaw > 10 && look.yaw < 14 && look.pitch > 5 && look.pitch < 8, qPrintable(vrview::describe(look)));
+        QTest::qWait(clickWait);
+        release(middle + QPoint(-step, step / 2));
+        QTest::qWait(clickWait);
+        QVERIFY2(!player->isPaused(), "the drag paused the video");
+        QVERIFY(player->vrLook() == look);
+        // Moves with no button down turn nothing.
+        move(middle);
+        QVERIFY(player->vrLook() == look);
+
+        // A quick click, by a hand that isn't quite still: pauses.
+        press(middle);
+        move(middle + QPoint(2, 1));
+        release(middle + QPoint(2, 1));
+        QTRY_VERIFY(player->isPaused());
+        QVERIFY(player->vrLook() == look);
+        // Paused, a drag turns it as well, and it stays paused.
+        QTest::qWait(clickWait);
+        press(middle);
+        move(middle + QPoint(step, 0));
+        release(middle + QPoint(step, 0));
+        QVERIFY(player->vrLook().yaw < look.yaw - 10);
+        QTest::qWait(clickWait);
+        QVERIFY(player->isPaused());
+        if (m_rendering) {
+            // What is drawn is the last place the hand went.
+            VrSceneMatch match;
+            const bool drawn = QTest::qWaitFor([&] {
+                const QImage shown = grabPicture();
+                match = matchVrScene(shown.constBits(), shown.width(), shown.height(), shown.bytesPerLine(),
+                                     player->vrLook());
+                return match.difference < 8;
+            }, 5000);
+            QVERIFY2(drawn, qPrintable(QStringLiteral("off by %1").arg(match.difference)));
+        }
+        // A slow click plays as it is let go, once.
+        press(middle);
+        QTest::qWait(clickWait);
+        QVERIFY(player->isPaused());
+        release(middle);
+        QTRY_VERIFY(!player->isPaused());
+        QTest::qWait(clickWait);
+        QVERIFY(!player->isPaused());
+
+        // As stored: held, it pauses as every video does, and turns nothing.
+        QVERIFY(player->setVrView(false));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 512));
+        press(middle);
+        move(middle + QPoint(step, 0));
+        QTRY_VERIFY(player->isPaused());
+        release(middle + QPoint(step, 0));
+        QTest::qWait(clickWait);
+        QVERIFY(player->isPaused());
+    }
+
+    // A VR video that says so neither in its container nor in its name is
+    // found by its pictures and shown flat (VrFinder.h); a 2:1 picture that
+    // isn't two eyes' stays as stored.
+    void unlabelledVrIsFoundByItsPictures_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<vrview::Layout>("layout");
+        QTest::newRow("VR180") << "vrmeta_hemi_sbs.mp4"
+                               << vrview::Layout{vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0};
+        QTest::newRow("a lens's") << "vrname_lens_MKX200.mp4"
+                                  << vrview::Layout{vrview::Projection::Fisheye, vrview::Stereo::SideBySide, 190};
+        // Said to be a mesh, which the flat view can't show: left as stored.
+        QTest::newRow("a mesh") << "vrmeta_hemi_sbs.mp4" << vrview::Layout();
+        QTest::newRow("one wide picture") << "vrname_walk_360.mp4" << vrview::Layout();
+    }
+    void unlabelledVrIsFoundByItsPictures()
+    {
+        QFETCH(QString, file);
+        QFETCH(vrview::Layout, layout);
+        // The clip under a plain name, its VR boxes made ones that say nothing.
+        QTemporaryDir dir;
+        QFile clip(data(file));
+        QVERIFY(clip.open(QIODevice::ReadOnly));
+        QByteArray bytes = clip.readAll();
+        const bool mesh = QByteArray(QTest::currentDataTag()) == "a mesh";
+        if (mesh)
+            bytes.replace("equi", "mshp");
+        else
+            bytes.replace("sv3d", "free").replace("st3d", "free");
+        const QString plain = dir.filePath(QStringLiteral("plain.mp4"));
+        QFile copy(plain);
+        QVERIFY(copy.open(QIODevice::WriteOnly) && copy.write(bytes) == bytes.size());
+        copy.close();
+
+        STEP(openWindow(false, true));
+        auto *finder = m_window->findChild<VrFinder *>();
+        QVERIFY(finder);
+        finder->setLeastHeight(512);   // the clips are small
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({plain});
+        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(1024, 512), 10000);
+        if (!layout.isVr()) {
+            if (!mesh)
+                QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
+            QTest::qWait(3000);
+            QVERIFY(!player->isVrViewOn());
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
+        QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
+        QTRY_COMPARE(player->videoSize(), vrshader::viewSize(layout, QSize(1024, 512)));
+        player->stop();   // so the copy can go
     }
 
     // The scaling changed since the window was last closed (Windows' display
@@ -5084,7 +5381,9 @@ private:
     /// `asApp`: with the app's own defaults, as main.cpp starts it (the
     /// automatic Fit as its setting says, off until the person turns it on;
     /// a file opened alone brings its folder's files).
-    void openWindow(bool asApp = false)
+    /// `drawnInFull`: with mpv's whole renderer where there is a graphics
+    /// chip, as the app draws (a VR video's flat view is a shader of it).
+    void openWindow(bool asApp = false, bool drawnInFull = false)
     {
         m_window = std::make_unique<MainWindow>();
         if (asApp)
@@ -5102,6 +5401,8 @@ private:
         signalwait::Until started;
         started.on(m_video, &MpvVideoWidget::ready).on(m_video, &MpvVideoWidget::failed);
         VP_WAIT_VERIFY(started, m_video->isReady() || m_video->hasFailed(), 10000);
+        if (drawnInFull && vrshader::rendererHasIt())
+            player->setMpvProperty(QStringLiteral("gpu-dumb-mode"), QStringLiteral("auto"));
         if (!m_video->isReady()) {
             stop();
             if (pixelsRequired())

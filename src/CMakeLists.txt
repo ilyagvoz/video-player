@@ -67,6 +67,12 @@ add_library(vp_core_parts OBJECT
     player/TiVoClock.h
     player/TsJoins.cpp
     player/TsJoins.h
+    player/VrFinder.cpp
+    player/VrFinder.h
+    player/VrShader.cpp
+    player/VrShader.h
+    player/VrView.cpp
+    player/VrView.h
     player/WavHeaderFix.cpp
     player/WavHeaderFix.h
     player/WindowsPaths.cpp

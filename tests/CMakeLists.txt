@@ -240,6 +240,7 @@ vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no medi
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
+vp_add_test(tst_vr_view)   # VR videos: which are, how laid out, the flat view's size and filter; no display or libmpv
 vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
 vp_add_test(tst_iamf_mix)   # IAMF surround sound joined from its sub-streams: layouts, tracks, the samples; no display or libmpv
 vp_add_test(tst_ts_joins)   # MPEG-TS joined from pieces whose clocks start again, no display or libmpv
@@ -413,6 +414,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME local_build_replace_question
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_replace_question_test.py")
     set_tests_properties(local_build_replace_question PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    # ... and never installs over an open Video Player (Setup would close
+    # it): build-windows.ps1's own smoke test, its put-off run and its
+    # -Install, cut out and run under PowerShell as above, with stand-ins
+    # for the running programs, the smoke test and the installer. Twelve
+    # cases, four at a time, a few seconds.
+    add_test(NAME local_build_open_player
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/packaging/pc_open_player_test.py")
+    set_tests_properties(local_build_open_player PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     # The local build's summary ends on the clipboard and in a file beside
     # the log, also when the run stops early (Ctrl+C, a stop, an error): the
     # Mac script's own code under bash (also as bash 3.2) with stand-ins for
@@ -475,6 +484,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_decoding_verdict
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_decoding_test.py")
     set_tests_properties(measure_decoding_verdict PROPERTIES TIMEOUT 60)
+    # The VR speed check (tests/formats/measure_vr.py): a run that could
+    # make no clip fails as NOT MEASURED; it takes no file but its own; its
+    # summary; and a stand-in app is quit, or ended by its process id, and
+    # gone when it returns (also one that never answers). About 8 s, mostly
+    # waiting.
+    add_test(NAME measure_vr_check
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_vr_test.py")
+    set_tests_properties(measure_vr_check PROPERTIES TIMEOUT 60)
     # The verdict of the format check's sound after a skip
     # (tests/formats/skip_sound.py, compare()): a channel gone silent or
     # missing, and 1.2 dB off, fail; a lossy codec's 0.3 dB passes. Under 1 s.
@@ -1416,7 +1433,7 @@ set(vp_test_seconds
     tst_access_keys_without_system 17
     tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
-    tst_mixed_folder 21 sound_follows_output 10 tst_keep_awake 8
+    tst_mixed_folder 21 sound_follows_output 10 measure_vr_check 9 tst_keep_awake 8
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6
     tst_window_size_short_1.5x 6 tst_window_size_short_1x 5
     local_build_not_tested 5 tst_window_keys_1366x768_1.25x 4
@@ -1426,6 +1443,7 @@ set(vp_test_seconds
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
     local_build_known_failures 7 local_build_replace_question 5
+    local_build_open_player 3
     tst_window_size_small_1.75x 1)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)
@@ -1478,7 +1496,7 @@ set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
     generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
-    local_build_not_tested_pc measure_decoding_verdict pc_kit_line_cut
+    local_build_not_tested_pc measure_decoding_verdict measure_vr_check pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
     mac_build_script_guards silent_drive_release_in_looks local_build_summary_copy)
 get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)

@@ -1,0 +1,849 @@
+// VR videos shown as one flat picture (src/player/VrView.h, docs/vr.md):
+// which files are VR and how they are laid out, from their containers
+// (read with the crop: ContainerCrop.h) and their names; the flat view's
+// size and its filter for mpv. No display or libmpv: tst_player plays the
+// sample clips headless and looks at the pictures.
+
+#include "player/ContainerCrop.h"
+#include "player/VrFinder.h"
+#include "player/VrView.h"
+
+#include <QBuffer>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QTest>
+
+#include <array>
+#include <cmath>
+
+using namespace vrview;
+
+Q_DECLARE_METATYPE(vrview::Layout)
+Q_DECLARE_METATYPE(vrview::Look)
+
+namespace {
+
+const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+
+QByteArray be32(quint32 v)
+{
+    QByteArray b(4, '\0');
+    for (int i = 0; i < 4; ++i)
+        b[i] = char(v >> (24 - 8 * i));
+    return b;
+}
+
+QByteArray box(const char *type, const QByteArray &body)
+{
+    return be32(quint32(8 + body.size())) + QByteArray(type, 4) + body;
+}
+
+QByteArray fullBox(const char *type, const QByteArray &body)
+{
+    return box(type, be32(0) + body);
+}
+
+QByteArray st3d(int mode)
+{
+    return fullBox("st3d", QByteArray(1, char(mode)));
+}
+
+/// Google's "sv3d" with an equirectangular projection cut by `bounds`
+/// (top, bottom, left, right, as fractions), or `projection`'s box.
+QByteArray sv3d(const QByteArray &projection)
+{
+    return box("sv3d", fullBox("svhd", QByteArray("test\0", 5))
+                           + box("proj", fullBox("prhd", QByteArray(12, '\0')) + projection));
+}
+
+QByteArray equi(double top, double bottom, double left, double right)
+{
+    const auto fixed = [](double v) { return be32(quint32(qRound64(v * 4294967296.0))); };
+    return fullBox("equi", fixed(top) + fixed(bottom) + fixed(left) + fixed(right));
+}
+
+/// Apple's "vexu": projection `kind` ("equi", "hequ", "fish", "prim",
+/// "rect"), packed `how` ("side", "over"; none if empty), and a field of
+/// view (in thousandths of a degree; none if 0).
+QByteArray vexu(const char *kind, const char *how, quint32 hfov = 0)
+{
+    QByteArray body = box("proj", fullBox("prji", QByteArray(kind, 4)));
+    if (how[0])
+        body += box("pack", fullBox("pkin", QByteArray(how, 4)));
+    if (hfov)
+        body += box("hfov", be32(hfov));
+    return box("vexu", body);
+}
+
+/// Apple's "vexu" with no projection: rectilinear, as iPhone spatial
+/// video has it (both eyes).
+QByteArray vexuWithoutProjection()
+{
+    return box("vexu", box("eyes", fullBox("stri", QByteArray(1, '\3'))));
+}
+
+QByteArray avcC()
+{
+    return box("avcC", QByteArray(8, '\1'));
+}
+
+/// An MP4 with one video track of `w`x`h`, its sample entry holding
+/// `entryBoxes` and its track box `trackBoxes` too.
+QByteArray mp4(int w, int h, const QByteArray &entryBoxes, const QByteArray &trackBoxes = {})
+{
+    QByteArray fields(78, '\0');
+    fields[7] = 1;   // data reference index
+    fields[24] = char(w >> 8);
+    fields[25] = char(w);
+    fields[26] = char(h >> 8);
+    fields[27] = char(h);
+    const QByteArray stsd = box("stsd", be32(0) + be32(1) + box("avc1", fields + entryBoxes));
+    const QByteArray hdlr = box("hdlr", be32(0) + be32(0) + QByteArray("vide", 4) + QByteArray(12, '\0'));
+    const QByteArray mdia = box("mdia", hdlr + box("minf", box("stbl", stsd)));
+    const QByteArray trak = box("trak", box("tkhd", QByteArray(84, '\0')) + mdia + trackBoxes);
+    return box("ftyp", QByteArray("isom\0\0\0\0isom", 12)) + box("moov", box("mvhd", QByteArray(100, '\0')) + trak);
+}
+
+containercrop::Header mp4Header(QByteArray bytes)
+{
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::ReadOnly);
+    return containercrop::readMp4Header(buffer);
+}
+
+/// Google's first form of spherical video: its XML, equirectangular,
+/// with `extra` elements.
+QByteArray sphericalXml(const QString &extra = QString())
+{
+    return QStringLiteral("<?xml version=\"1.0\"?><rdf:SphericalVideo "
+                          "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" "
+                          "xmlns:GSpherical=\"http://ns.google.com/videos/1.0/spherical/\">"
+                          "<GSpherical:Spherical>true</GSpherical:Spherical>"
+                          "<GSpherical:Stitched>true</GSpherical:Stitched>"
+                          "<GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType>%1"
+                          "</rdf:SphericalVideo>")
+        .arg(extra)
+        .toUtf8();
+}
+
+const Layout kVr180Sbs{Projection::HalfEquirect, Stereo::SideBySide, 0};
+const Layout kVr180Tb{Projection::HalfEquirect, Stereo::TopBottom, 0};
+const Layout k360Mono{Projection::Equirect, Stereo::Mono, 0};
+const Layout k360Tb{Projection::Equirect, Stereo::TopBottom, 0};
+const Layout k360Sbs{Projection::Equirect, Stereo::SideBySide, 0};
+
+} // namespace
+
+class TestVrView : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    // ------------------------------------------------------------- names --
+
+    // A name's tags make a file VR only where the frame's shape fits them:
+    // a projection tag is needed, a bare number only among the tags that
+    // end the name, "fisheye" alone only with a tag for two eyes, and
+    // without a stereo tag the shape must fit closely.
+    void fromFileName_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        QTest::newRow("VR180 side by side") << "trip_180_LR.mp4" << QSize(5760, 2880) << kVr180Sbs;
+        QTest::newRow("upper case, dots") << "Trip.180.SBS.mp4" << QSize(5760, 2880) << kVr180Sbs;
+        QTest::newRow("squeezed into 3840x2160") << "trip_180_LR.mp4" << QSize(3840, 2160) << kVr180Sbs;
+        QTest::newRow("VR180 top-bottom") << "trip_180_TB.mp4" << QSize(2880, 5760) << kVr180Tb;
+        QTest::newRow("360, its shape for mono") << "walk_360.mp4" << QSize(3840, 1920) << k360Mono;
+        QTest::newRow("360 top-bottom by its shape") << "walk 360.mkv" << QSize(3840, 3840) << k360Tb;
+        QTest::newRow("360 top-bottom tag") << "walk_360_TB.mp4" << QSize(4096, 4096) << k360Tb;
+        QTest::newRow("180 without stereo tag, 2:1") << "trip_180.mp4" << QSize(4096, 2048) << kVr180Sbs;
+        QTest::newRow("vr180 anywhere") << "VR180 trip to the sea.mp4" << QSize(4096, 2048) << kVr180Sbs;
+        QTest::newRow("MKX200 alone: two lenses side by side")
+            << "lens_MKX200.mp4" << QSize(4096, 2048) << Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        QTest::newRow("fisheye190") << "lens.fisheye190.sbs.mkv" << QSize(4096, 2048)
+                                    << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("RF52 (Canon dual fisheye)") << "canon_RF52.mp4" << QSize(8192, 4096)
+                                                    << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        // Canon's own frames: eyes 0.95:1, within the close fit.
+        QTest::newRow("RF52 at 8192x4320") << "canon_RF52.mp4" << QSize(8192, 4320)
+                                           << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("RF52 at 4096x2160") << "canon_RF52.mp4" << QSize(4096, 2160)
+                                           << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("fisheye with a tag for two eyes") << "clip_fisheye_LR.mp4" << QSize(3840, 1920)
+                                                         << Layout{Projection::Fisheye, Stereo::SideBySide, 180};
+        QTest::newRow("MKX200 squeezed into 16:9, with its stereo tag")
+            << "lens_MKX200_SBS.mp4" << QSize(3840, 2160) << Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        QTest::newRow("EAC") << "yt_360_EAC.mp4" << QSize(3072, 2048) << Layout{};   // two projections named
+        QTest::newRow("EAC alone") << "yt_EAC.mp4" << QSize(3072, 2048)
+                                   << Layout{Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        // Not VR.
+        QTest::newRow("no tag") << "holiday.mp4" << QSize(3840, 1920) << Layout{};
+        QTest::newRow("stereo tag alone: flat 3D") << "film_LR.mp4" << QSize(3840, 1080) << Layout{};
+        QTest::newRow("180 on a 16:9 film") << "match_180.mp4" << QSize(1920, 1080) << Layout{};
+        QTest::newRow("360 on a 16:9 film") << "walk_360.mp4" << QSize(1920, 1080) << Layout{};
+        QTest::newRow("360 on a 2.39:1 film") << "walk_360.mp4" << QSize(1920, 804) << Layout{};
+        QTest::newRow("number in the title") << "The.360.Show.S01E01.2160p.mkv" << QSize(3840, 1920) << Layout{};
+        QTest::newRow("number in a title, words after") << "Top 180 Moments.mp4" << QSize(4096, 2048) << Layout{};
+        QTest::newRow("a number inside a word") << "VID_20231225_180512.mp4" << QSize(4096, 2048) << Layout{};
+        QTest::newRow("stereo tag the shape doesn't fit") << "trip_180_TB.mp4" << QSize(5760, 2880) << Layout{};
+        QTest::newRow("two projections") << "trip_180_360.mp4" << QSize(4096, 2048) << Layout{};
+        // "fisheye" alone: an action camera's, a dashcam's, a doorbell's.
+        QTest::newRow("fisheye alone, 16:9") << "GoPro_fisheye.mp4" << QSize(1920, 1080) << Layout{};
+        QTest::newRow("fisheye alone, square") << "front_door_fisheye.mp4" << QSize(1536, 1536) << Layout{};
+        QTest::newRow("fisheye, mono tag") << "front_door_fisheye_mono.mp4" << QSize(1536, 1536) << Layout{};
+        // A lens's tag without a stereo tag: 16:9 fits no stereo closely.
+        QTest::newRow("f180 on a 16:9 film") << "f180.mp4" << QSize(1920, 1080) << Layout{};
+        QTest::newRow("MKX200 alone, 16:9") << "lens_MKX200.mp4" << QSize(3840, 2160) << Layout{};
+        QTest::newRow("no frame") << "trip_180_LR.mp4" << QSize() << Layout{};
+    }
+
+    void fromFileName()
+    {
+        QFETCH(QString, name);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        const Layout found = vrview::fromFileName(QStringLiteral("/videos/") + name, frame);
+        QVERIFY2(found == layout, qPrintable(describe(found)));
+    }
+
+    // The V key on a file that isn't VR as it opened: its name's
+    // projection, else a guess from the shape alone.
+    void forFlatView_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        QTest::newRow("2:1: VR180 side by side") << "a.mp4" << QSize(4096, 2048) << kVr180Sbs;
+        QTest::newRow("16:9: VR180 side by side, squeezed") << "a.mp4" << QSize(3840, 2160) << kVr180Sbs;
+        QTest::newRow("1:1: 360 top-bottom") << "a.mp4" << QSize(4096, 4096) << k360Tb;
+        QTest::newRow("1:2: VR180 top-bottom") << "a.mp4" << QSize(2048, 4096) << kVr180Tb;
+        QTest::newRow("4:1: 360 side by side") << "a.mp4" << QSize(8192, 2048) << k360Sbs;
+        QTest::newRow("named 360, 2:1: mono") << "walk_360.mp4" << QSize(4096, 2048) << k360Mono;
+        QTest::newRow("named 360 with a title number: its shape")
+            << "The.360.Show.mkv" << QSize(4096, 2048) << kVr180Sbs;
+        QTest::newRow("no picture") << "a.mp4" << QSize() << Layout{};
+    }
+
+    void forFlatView()
+    {
+        QFETCH(QString, name);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        const Layout found = vrview::forFlatView(QStringLiteral("/videos/") + name, frame);
+        QVERIFY2(found == layout, qPrintable(describe(found)));
+    }
+
+    // ---------------------------------------------------------- metadata --
+
+    void fromSampleEntryBoxes_data()
+    {
+        QTest::addColumn<QByteArray>("boxes");
+        QTest::addColumn<bool>("marked");
+        QTest::addColumn<bool>("flat");
+        QTest::addColumn<Layout>("layout");
+        QTest::newRow("none") << avcC() << false << false << Layout{};
+        QTest::newRow("whole sphere, mono") << avcC() + sv3d(equi(0, 0, 0, 0)) << true << false << k360Mono;
+        QTest::newRow("whole sphere, no bounds") << avcC() + sv3d(fullBox("equi", {})) << true << false << k360Mono;
+        QTest::newRow("whole sphere, top-bottom") << avcC() + st3d(1) + sv3d(equi(0, 0, 0, 0)) << true << false
+                                                  << k360Tb;
+        QTest::newRow("VR180 left-right") << avcC() + st3d(2) + sv3d(equi(0, 0, 0.25, 0.25)) << true << false
+                                          << kVr180Sbs;
+        QTest::newRow("VR180 right-left") << avcC() + sv3d(equi(0, 0, 0.25, 0.25)) + st3d(4) << true << false
+                                          << kVr180Sbs;
+        // A part of the sphere the flat view doesn't show: marked, no layout.
+        QTest::newRow("part of a sphere") << avcC() + st3d(2) + sv3d(equi(0.1, 0.1, 0.25, 0.25)) << true << false
+                                          << Layout{};
+        QTest::newRow("uneven sides") << avcC() + sv3d(equi(0, 0, 0.1, 0.4)) << true << false << Layout{};
+        QTest::newRow("cubemap") << avcC() + sv3d(fullBox("cbmp", be32(0) + be32(0))) << true << false
+                                 << Layout{Projection::Cubemap, Stereo::Mono, 0};
+        QTest::newRow("mesh") << avcC() + sv3d(box("mshp", QByteArray(16, '\0'))) << true << false << Layout{};
+        QTest::newRow("stereo box alone (flat 3D)") << avcC() + st3d(2) << false << false << Layout{};
+        QTest::newRow("Apple half sphere side by side") << avcC() + vexu("hequ", "side") << true << false
+                                                        << kVr180Sbs;
+        QTest::newRow("Apple whole sphere") << avcC() + vexu("equi", "") << true << false << k360Mono;
+        QTest::newRow("Apple fisheye, 190 degrees, over-under")
+            << avcC() + vexu("fish", "over", 190000) << true << false
+            << Layout{Projection::Fisheye, Stereo::TopBottom, 190};
+        QTest::newRow("Apple immersive lens: marked, not shown flat") << avcC() + vexu("prim", "side") << true
+                                                                      << false << Layout{};
+        QTest::newRow("Apple spatial video: flat") << avcC() + vexu("rect", "") << false << true << Layout{};
+        QTest::newRow("Apple, no projection: flat") << avcC() + vexuWithoutProjection() << false << true
+                                                    << Layout{};
+        QTest::newRow("cut short") << avcC() + sv3d(equi(0, 0, 0, 0)).left(30) << false << false << Layout{};
+    }
+
+    void fromSampleEntryBoxes()
+    {
+        QFETCH(QByteArray, boxes);
+        QFETCH(bool, marked);
+        QFETCH(bool, flat);
+        QFETCH(Layout, layout);
+        const Metadata meta = vrview::fromSampleEntryBoxes(boxes);
+        QCOMPARE(meta.marked, marked);
+        QCOMPARE(meta.flat, flat);
+        QVERIFY2(meta.layout == layout, qPrintable(describe(meta.layout) + QStringLiteral(": ") + meta.what));
+    }
+
+    // Google's first form: XML in a "uuid" box of the track.
+    void fromSphericalXml()
+    {
+        const auto xml = [](const QString &extra) { return sphericalXml(extra); };
+        Metadata meta = vrview::fromSphericalXml(xml(QString()));
+        QVERIFY(meta.marked);
+        QVERIFY(meta.layout == k360Mono);
+        meta = vrview::fromSphericalXml(xml(QStringLiteral("<GSpherical:StereoMode>top-bottom</GSpherical:StereoMode>")));
+        QVERIFY(meta.layout == k360Tb);
+        // VR180 as a part of the panorama: half its width, in the middle.
+        meta = vrview::fromSphericalXml(
+            xml(QStringLiteral("<GSpherical:StereoMode>left-right</GSpherical:StereoMode>"
+                               "<GSpherical:CroppedAreaImageWidthPixels>2048</GSpherical:CroppedAreaImageWidthPixels>"
+                               "<GSpherical:CroppedAreaImageHeightPixels>2048</GSpherical:CroppedAreaImageHeightPixels>"
+                               "<GSpherical:FullPanoWidthPixels>4096</GSpherical:FullPanoWidthPixels>"
+                               "<GSpherical:FullPanoHeightPixels>2048</GSpherical:FullPanoHeightPixels>"
+                               "<GSpherical:CroppedAreaLeftPixels>1024</GSpherical:CroppedAreaLeftPixels>"
+                               "<GSpherical:CroppedAreaTopPixels>0</GSpherical:CroppedAreaTopPixels>")));
+        QVERIFY2(meta.layout == kVr180Sbs, qPrintable(describe(meta.layout)));
+        QVERIFY(!vrview::fromSphericalXml(QByteArray("<GSpherical:Spherical>false</GSpherical:Spherical>")).marked);
+        QVERIFY(!vrview::fromSphericalXml(QByteArray("nothing")).marked);
+    }
+
+    void fromMatroska()
+    {
+        // ProjectionPrivate of an equirectangular projection: the "equi"
+        // box's body.
+        const QByteArray whole = be32(0) + be32(0) + be32(0) + be32(0) + be32(0);
+        const QByteArray half = be32(0) + be32(0) + be32(0) + be32(0x40000000) + be32(0x40000000);
+        QVERIFY(vrview::fromMatroska(1, whole, std::nullopt).layout == k360Mono);
+        QVERIFY(vrview::fromMatroska(1, {}, 3).layout == k360Tb);   // top-bottom, left eye first
+        QVERIFY(vrview::fromMatroska(1, {}, 2).layout == k360Tb);   // the right eye first
+        QVERIFY(vrview::fromMatroska(1, half, 1).layout == kVr180Sbs);
+        QVERIFY(vrview::fromMatroska(1, half, 11).layout == kVr180Sbs);
+        QVERIFY((vrview::fromMatroska(2, be32(0) + be32(0) + be32(0), std::nullopt).layout
+                 == Layout{Projection::Cubemap, Stereo::Mono, 0}));
+        const Metadata mesh = vrview::fromMatroska(3, {}, 1);
+        QVERIFY(mesh.marked && !mesh.layout.isVr());
+        const Metadata rectangular = vrview::fromMatroska(0, {}, 1);
+        QVERIFY(!rectangular.marked && rectangular.flat);
+        QVERIFY(!vrview::fromMatroska(std::nullopt, {}, 1).marked);
+    }
+
+    // What the container says wins; a form the flat view can't show falls
+    // back to the name; a container that says flat keeps it flat.
+    void decide()
+    {
+        const QString named = QStringLiteral("/v/trip_360.mp4");
+        Metadata meta;
+        meta.marked = true;
+        meta.layout = kVr180Sbs;
+        QVERIFY(vrview::decide(meta, named, QSize(4096, 2048)) == kVr180Sbs);
+        meta.layout = Layout();   // a mesh
+        QVERIFY(vrview::decide(meta, named, QSize(4096, 2048)) == k360Mono);
+        meta = Metadata();
+        meta.flat = true;
+        QVERIFY(!vrview::decide(meta, named, QSize(4096, 2048)).isVr());
+        QVERIFY(vrview::decide(Metadata(), named, QSize(4096, 2048)) == k360Mono);
+    }
+
+    // An MP4 whose sample entry says the picture is flat stays flat,
+    // whatever its name and shape say, with or without Google's first form
+    // (XML in the track) to look for; that XML still makes one VR.
+    void flatInAnMp4()
+    {
+        const QString named = QStringLiteral("/v/trip_180_LR.mp4");
+        const QSize frame(5760, 2880);
+        const containercrop::Header plain = mp4Header(mp4(frame.width(), frame.height(), avcC()));
+        QCOMPARE(plain.frame, frame);
+        QVERIFY(vrview::decide(plain.vr, named, frame) == kVr180Sbs);   // by its name
+        for (const QByteArray &apple : {vexu("rect", ""), vexuWithoutProjection()}) {
+            const containercrop::Header header = mp4Header(mp4(frame.width(), frame.height(), avcC() + apple));
+            QVERIFY2(header.vr.flat && !header.vr.marked, qPrintable(header.vr.what));
+            QVERIFY(!vrview::decide(header.vr, named, frame).isVr());
+        }
+        const QByteArray google = box("uuid", vrview::sphericalUuid() + sphericalXml());
+        const containercrop::Header xml = mp4Header(mp4(frame.width(), frame.height(), avcC(), google));
+        QVERIFY2(xml.vr.marked && xml.vr.layout == k360Mono, qPrintable(xml.vr.what));
+    }
+
+    // The sample clips, read as the player reads them as they open: by
+    // their containers or by their names.
+    void sampleClips_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("marked");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        QTest::addColumn<QSize>("flat");
+        QTest::newRow("MP4, Google's boxes, VR180") << "vrmeta_hemi_sbs.mp4" << true << QSize(1024, 512)
+                                                    << kVr180Sbs << QSize(388, 218);
+        QTest::newRow("Matroska, its Projection, 360") << "vrmeta_sphere_tb.mkv" << true << QSize(1024, 1024)
+                                                       << k360Tb << QSize(388, 218);
+        QTest::newRow("named MKX200") << "vrname_lens_MKX200.mp4" << false << QSize(1024, 512)
+                                      << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(350, 196);
+        QTest::newRow("named 360") << "vrname_walk_360.mp4" << false << QSize(1024, 512) << k360Mono
+                                   << QSize(388, 218);
+        QTest::newRow("named 180, 16:9: not VR") << "notvr_match_180.mp4" << false << QSize(640, 360) << Layout{}
+                                                 << QSize();
+        QTest::newRow("ordinary clip") << "clip_160x90.mp4" << false << QSize(160, 90) << Layout{} << QSize();
+    }
+
+    void sampleClips()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, marked);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        QFETCH(QSize, flat);
+        const QString path = kData + QLatin1Char('/') + file;
+        const containercrop::Header header = containercrop::headerOf(path);
+        QCOMPARE(header.vr.marked, marked);
+        QCOMPARE(header.shown(), frame);
+        const Layout found = vrview::decide(header.vr, path, header.shown());
+        QVERIFY2(found == layout, qPrintable(describe(found) + QStringLiteral(": ") + header.vr.what));
+        QCOMPARE(vrview::flatSize(found, frame), flat);
+    }
+
+    // ------------------------------------------------------- the view --
+
+    // As many pixels per degree in the view's middle as the file has
+    // there, 100 degrees across, 16:9; at most 3840 across.
+    // A VR180 whose container says it is a whole sphere, which eyes as
+    // high as they are wide can't be, and whose name says what it is.
+    void nameCorrectsAnImpossibleContainer()
+    {
+        Metadata sphere;
+        sphere.marked = true;
+        sphere.layout = {Projection::Equirect, Stereo::SideBySide, 0};
+        const Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QVERIFY(vrview::decide(sphere, QStringLiteral("clip 180 180x180 3dh LR.mp4"), QSize(3840, 1920)) == vr180);
+        // Nothing better said, or a shape the container's word fits: that.
+        QVERIFY(vrview::decide(sphere, QStringLiteral("clip.mp4"), QSize(3840, 1920)) == sphere.layout);
+        QVERIFY(vrview::decide(sphere, QStringLiteral("clip_180_LR.mp4"), QSize(7680, 1920)) == sphere.layout);
+    }
+
+    // Two eyes' pictures side by side, told by the pictures alone
+    // (VrFinder.h): the same detail in both halves, moved by its depth.
+    void twoEyesAreSeenInThePictures_data()
+    {
+        QTest::addColumn<bool>("sameScene");
+        QTest::addColumn<bool>("round");
+        QTest::addColumn<int>("moved");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        const Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("two eyes") << true << false << 0 << QSize(6144, 3072) << vr180;
+        QTest::newRow("two eyes, things near") << true << false << 6 << QSize(4096, 2048) << vr180;
+        QTest::newRow("two lenses") << true << true << 3 << QSize(4096, 2048)
+                                    << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
+        QTest::newRow("two lenses of 200 degrees") << true << true << 3 << QSize(5800, 2900)
+                                                   << Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        // A film: a sky over a ground, in both halves alike, and all else not.
+        QTest::newRow("a wide film") << false << false << 0 << QSize(3840, 1920) << Layout();
+    }
+    void twoEyesAreSeenInThePictures()
+    {
+        QFETCH(bool, sameScene);
+        QFETCH(bool, round);
+        QFETCH(int, moved);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        constexpr int half = 128;
+        QRandomGenerator random(7);
+        QVector<EyesSeen> seen;
+        for (int picture = 0; picture < 3; ++picture) {
+            // Soft blobs over a gradient from top to bottom; `noise` a grain.
+            const auto scene = [&] {
+                std::vector<double> s(size_t(half) * half);
+                for (int y = 0; y < half; ++y) {
+                    for (int x = 0; x < half; ++x)
+                        s[size_t(y) * half + x] = 190 - y;
+                }
+                for (int blob = 0; blob < 150; ++blob) {
+                    const double cx = random.bounded(half), cy = random.bounded(half), r = 3 + random.bounded(9);
+                    const double level = random.bounded(120) - 60;
+                    for (int y = 0; y < half; ++y) {
+                        for (int x = 0; x < half; ++x)
+                            s[size_t(y) * half + x] += level * std::exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r));
+                    }
+                }
+                return s;
+            };
+            const std::vector<double> left = scene(), right = sameScene ? left : scene();
+            QByteArray bgr0(half * 2 * half * 4, '\0');
+            for (int y = 0; y < half; ++y) {
+                for (int x = 0; x < 2 * half; ++x) {
+                    const bool second = x >= half;
+                    const int ex = x % half;
+                    const double u = (ex + 0.5) * 2 / half - 1, v = (y + 0.5) * 2 / half - 1;
+                    double level = second ? right[size_t(y) * half + std::min(half - 1, ex + moved)]
+                                          : left[size_t(y) * half + ex];
+                    level = std::clamp(level + random.bounded(7) - 3, 30.0, 255.0);
+                    if (round && std::hypot(u, v) > 1)
+                        level = 2;
+                    for (int c = 0; c < 3; ++c)
+                        bgr0[(y * 2 * half + x) * 4 + c] = char(int(level));
+                }
+            }
+            seen.append(eyesIn(reinterpret_cast<const uchar *>(bgr0.constData()), half, half * 2 * 4));
+            const EyesSeen &s = seen.last();
+            qInfo("alike %.2f, detail %d, corners %d, rim %d", s.alike, s.detail, s.darkCorners, s.litRim);
+        }
+        QVERIFY2(layoutSeen(seen, frame) == layout, qPrintable(describe(layoutSeen(seen, frame))));
+        // Two pictures are too few to say, and plain ones say nothing.
+        QVERIFY(!layoutSeen(seen.mid(1), frame).isVr());
+        const QByteArray plain(half * 2 * half * 4, '\x60');
+        const EyesSeen nothing = eyesIn(reinterpret_cast<const uchar *>(plain.constData()), half, half * 2 * 4);
+        QVERIFY(!nothing.informative());
+        QVERIFY(!layoutSeen({nothing, nothing, nothing, nothing}, frame).isVr());
+    }
+
+    void flatSize_data()
+    {
+        QTest::addColumn<Layout>("layout");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<QSize>("size");
+        // 4096 per eye over 180 degrees: 1303.8 a radian; 2 tan 50 of them.
+        // An eye squeezed across keeps the detail it has down.
+        QTest::newRow("8K VR180") << kVr180Sbs << QSize(8192, 4096) << QSize(3108, 1748);
+        // The height rounded down: never taller than 16:9.
+        QTest::newRow("5.7K VR180") << kVr180Sbs << QSize(5760, 2880) << QSize(2186, 1228);
+        QTest::newRow("VR180 squeezed into 4K") << kVr180Sbs << QSize(3840, 2160) << QSize(1638, 920);
+        QTest::newRow("4K 360 mono") << k360Mono << QSize(3840, 1920) << QSize(1456, 818);
+        QTest::newRow("12K VR180: at most 3840") << kVr180Sbs << QSize(16384, 8192) << QSize(3840, 2160);
+        QTest::newRow("fisheye 200") << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(8192, 4096)
+                                     << QSize(2796, 1572);
+        QTest::newRow("not VR") << Layout{} << QSize(1920, 1080) << QSize();
+        QTest::newRow("no frame") << kVr180Sbs << QSize() << QSize();
+    }
+
+    void flatSize()
+    {
+        QFETCH(Layout, layout);
+        QFETCH(QSize, frame);
+        QFETCH(QSize, size);
+        QCOMPARE(vrview::flatSize(layout, frame), size);
+    }
+
+    // The filter mpv gets, and the layout read back from mpv's list.
+    void filters()
+    {
+        const QSize frame(8192, 4096);
+        QCOMPARE(filterFor(kVr180Sbs, frame),
+                 QStringLiteral("@vr:lavfi=[v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:"
+                                "h_fov=100.000:v_fov=67.665:w=3108:h=1748:interp=spline16,setsar=1]"));
+        QCOMPARE(videoCropFor(kVr180Sbs, frame), QStringLiteral("3108x1748+0+0"));
+        const Layout fisheye{Projection::Fisheye, Stereo::TopBottom, 190};
+        QVERIFY(filterFor(fisheye, frame).contains(QLatin1String("input=fisheye:ih_fov=190.000:iv_fov=190.000:")));
+        QVERIFY(filterFor(fisheye, frame).contains(QLatin1String("in_stereo=tb")));
+        QVERIFY(filterFor(Layout{}, frame).isEmpty());
+        QVERIFY(filterEntryFor(Layout{}, frame).isEmpty());
+        for (const Layout &layout : {kVr180Sbs, kVr180Tb, k360Mono, k360Tb, k360Sbs, fisheye,
+                                     Layout{Projection::Cubemap, Stereo::Mono, 0},
+                                     Layout{Projection::EquiAngularCubemap, Stereo::SideBySide, 0}}) {
+            const QVariantMap entry = filterEntryFor(layout, frame);
+            QVERIFY(isFlatViewEntry(entry));
+            // Among other filters, as mpv lists them (the crop first).
+            const QVariantList list{QVariantMap{{QStringLiteral("name"), QStringLiteral("lavfi-crop")}}, entry};
+            QVERIFY2(layoutOfFilters(list) == layout, qPrintable(describe(layout)));
+            QCOMPARE(vrview::videoCropForFilters(list), videoCropFor(layout, frame));
+        }
+        QVERIFY(!layoutOfFilters({}).isVr());
+        QVERIFY(vrview::videoCropForFilters({}).isEmpty());
+    }
+
+    // J, L, I and K turn the view, as far as the picture goes: round and
+    // round a whole sphere, up to straight up or down; a half sphere's and
+    // a lens's view stop where their edges would come into view. The view
+    // is 100 degrees across, and about 67.7 down (16:9).
+    void turning_data()
+    {
+        QTest::addColumn<Layout>("layout");
+        QTest::addColumn<Look>("from");
+        QTest::addColumn<double>("right");
+        QTest::addColumn<double>("up");
+        QTest::addColumn<Look>("to");
+        // Where the view's top or bottom edge meets the picture's: 90 (a
+        // half sphere's edge) less the view's half height, atan(tan 50 x
+        // 9/16) = 33.836 degrees, to the thousandth inside.
+        QTest::newRow("VR180 right") << kVr180Sbs << Look{} << 30.0 << 0.0 << Look{30, 0};
+        QTest::newRow("VR180 right to its edge") << kVr180Sbs << Look{30, 0} << 30.0 << 0.0 << Look{40, 0};
+        QTest::newRow("VR180 at its edge") << kVr180Sbs << Look{40, 0} << 30.0 << 0.0 << Look{40, 0};
+        QTest::newRow("VR180 left") << kVr180Sbs << Look{} << -30.0 << 0.0 << Look{-30, 0};
+        QTest::newRow("VR180 up") << kVr180Sbs << Look{} << 0.0 << 30.0 << Look{0, 30};
+        QTest::newRow("VR180 up to the top") << kVr180Tb << Look{0, 30} << 0.0 << 30.0 << Look{0, 56.163};
+        QTest::newRow("VR180 down to the bottom") << kVr180Sbs << Look{0, -50} << 0.0 << -30.0 << Look{0, -56.163};
+        // Turned and tilted: as far as the view's corners stay in.
+        QTest::newRow("VR180 at its side edge: not up") << kVr180Sbs << Look{40, 0} << 0.0 << 30.0 << Look{40, 0};
+        QTest::newRow("VR180 turned right, then up") << kVr180Sbs << Look{30, 0} << 0.0 << 30.0 << Look{30, 21.307};
+        QTest::newRow("VR180 turned left, then down") << kVr180Sbs << Look{-30, 0} << 0.0 << -30.0
+                                                      << Look{-30, -21.307};
+        QTest::newRow("VR180 tilted up, then right") << kVr180Sbs << Look{0, 30} << 30.0 << 0.0 << Look{24.009, 30};
+        QTest::newRow("VR180 high up, then right") << kVr180Sbs << Look{0, 56.163} << 30.0 << 0.0 << Look{0, 56.163};
+        QTest::newRow("360 right") << k360Mono << Look{150, 0} << 30.0 << 0.0 << Look{180, 0};
+        QTest::newRow("360 right, round past the back") << k360Mono << Look{180, 0} << 30.0 << 0.0 << Look{-150, 0};
+        QTest::newRow("360 left, round past the back") << k360Tb << Look{-150, 0} << -30.0 << 0.0 << Look{180, 0};
+        QTest::newRow("360 straight up") << k360Sbs << Look{0, 60} << 0.0 << 30.0 << Look{0, 90};
+        QTest::newRow("360 no further up") << k360Sbs << Look{0, 90} << 0.0 << 30.0 << Look{0, 90};
+        QTest::newRow("cubes round") << Layout{Projection::EquiAngularCubemap, Stereo::Mono, 0} << Look{-180 + 1, 0}
+                                     << -31.0 << 0.0 << Look{150, 0};
+        const Layout lens200{Projection::Fisheye, Stereo::SideBySide, 200};
+        QTest::newRow("fisheye 200 right") << lens200 << Look{30, 0} << 30.0 << 0.0 << Look{50, 0};
+        QTest::newRow("fisheye 200 up") << lens200 << Look{0, 60} << 0.0 << 30.0 << Look{0, 66.163};
+        QTest::newRow("fisheye 200 turned right, then up") << lens200 << Look{40, 0} << 0.0 << 30.0
+                                                           << Look{40, 25.388};
+        // A lens narrower than the view's corners: as it is.
+        const Layout lens100{Projection::Fisheye, Stereo::Mono, 100};
+        QTest::newRow("fisheye 100 across") << lens100 << Look{} << 30.0 << 0.0 << Look{};
+        QTest::newRow("fisheye 100 up") << lens100 << Look{} << 0.0 << 30.0 << Look{};
+        QTest::newRow("not VR") << Layout{} << Look{} << 30.0 << 30.0 << Look{};
+    }
+
+    void turning()
+    {
+        QFETCH(Layout, layout);
+        QFETCH(Look, from);
+        QFETCH(double, right);
+        QFETCH(double, up);
+        QFETCH(Look, to);
+        const Look got = turned(layout, from, right, up);
+        QVERIFY2(std::abs(got.yaw - to.yaw) < 1e-4 && std::abs(got.pitch - to.pitch) < 1e-4,
+                 qPrintable(QStringLiteral("%1, %2").arg(got.yaw).arg(got.pitch)));
+        // Never -0, which v360 would be told.
+        QVERIFY(!std::signbit(got.yaw) || got.yaw != 0);
+        QVERIFY(!std::signbit(got.pitch) || got.pitch != 0);
+    }
+
+    // A drag of the picture: what was under the hand stays under it, in a
+    // view with bars beside it or above it too; at the picture's edge the
+    // view slides along it, always all in the picture.
+    void dragging()
+    {
+        const QSizeF wide(1600, 900);
+        const double f = 800 / std::tan(50.0 * M_PI / 180.0);
+        const auto degrees = [f](double x) { return std::atan(x / f) * 180.0 / M_PI; };
+        const auto isNear = [](const Look &a, double yaw, double pitch) {
+            return std::abs(a.yaw - yaw) < 0.002 && std::abs(a.pitch - pitch) < 0.002;
+        };
+        // From the middle, 200 to the left: looks right, by what those 200 show.
+        QVERIFY(isNear(dragged(k360Mono, {}, {800, 450}, {600, 450}, wide), degrees(200), 0));
+        QVERIFY(isNear(dragged(k360Mono, {}, {800, 450}, {1000, 450}, wide), -degrees(200), 0));
+        QVERIFY(isNear(dragged(k360Mono, {}, {800, 450}, {800, 600}, wide), 0, degrees(150)));
+        QVERIFY(isNear(dragged(k360Mono, {}, {800, 450}, {800, 300}, wide), 0, -degrees(150)));
+        // Bars above and below, or beside: the same picture, elsewhere.
+        const Look plain = dragged(k360Mono, {}, {800, 450}, {600, 600}, wide);
+        QVERIFY2(plain.yaw > 10 && plain.pitch > 8, qPrintable(describe(plain)));
+        QVERIFY(isNear(dragged(k360Mono, {}, {800, 850}, {600, 1000}, {1600, 1700}), plain.yaw, plain.pitch));
+        QVERIFY(isNear(dragged(k360Mono, {}, {1300, 450}, {1100, 600}, {2600, 900}), plain.yaw, plain.pitch));
+        // Tilted or turned already, and held anywhere: what was held is where
+        // the hand went, in one move or many.
+        const auto direction = [f](const Look &l, const QPointF &p) {   // in the picture, as the view looks
+            const double x = (p.x() - 800) / f, y = (450 - p.y()) / f, n = std::sqrt(x * x + y * y + 1);
+            const double tilt = l.pitch * M_PI / 180.0, turn = l.yaw * M_PI / 180.0;
+            const double up = y * std::cos(tilt) + std::sin(tilt), ahead = std::cos(tilt) - y * std::sin(tilt);
+            return std::array<double, 3>{(x * std::cos(turn) + ahead * std::sin(turn)) / n, up / n,
+                                         (ahead * std::cos(turn) - x * std::sin(turn)) / n};
+        };
+        for (const Look &start : {Look{}, Look{70, 20}, Look{-100, -45}, Look{170, 45}}) {
+            for (const QPointF &from : {QPointF(800, 450), QPointF(500, 300), QPointF(1200, 700)}) {
+                for (const QPointF &by : {QPointF(-150, 0), QPointF(150, 0), QPointF(0, 60), QPointF(90, -60)}) {
+                    Look now = start;
+                    for (int i = 0; i < 20; ++i)
+                        now = dragged(k360Mono, now, from + by * i / 20, from + by * (i + 1) / 20, wide);
+                    for (const Look &end : {now, dragged(k360Mono, start, from, from + by, wide)}) {
+                        const auto held = direction(start, from), there = direction(end, from + by);
+                        const double off = std::hypot(held[0] - there[0], held[1] - there[1], held[2] - there[2]);
+                        QVERIFY2(off < 0.002, qPrintable(QStringLiteral("from %1, held at %2,%3, by %4,%5: off by %6")
+                                                             .arg(describe(start)).arg(from.x()).arg(from.y())
+                                                             .arg(by.x()).arg(by.y()).arg(off)));
+                    }
+                }
+            }
+        }
+        // Straight up, where a level view can't hold what is there: round,
+        // and by no leaps.
+        const Look round = dragged(k360Mono, {0, 90}, {800, 450}, {600, 450}, wide);
+        QVERIFY2(round.yaw > 5 && round.yaw < 60, qPrintable(describe(round)));
+        for (int px = -40; px <= 40; ++px) {
+            const Look a = dragged(k360Mono, {0, 88}, {800.0 + px, 430}, {801.0 + px, 431}, wide);
+            QVERIFY2(std::abs(a.yaw) < 2, qPrintable(describe(a)));
+        }
+        // In a hundred small moves as in one.
+        Look look;
+        for (int i = 0; i < 100; ++i)
+            look = dragged(k360Mono, look, {800.0 - 2 * i, 450}, {798.0 - 2 * i, 450}, wide);
+        QVERIFY2(std::abs(look.yaw - degrees(200)) < 0.06, qPrintable(QString::number(look.yaw)));
+        // A whole sphere goes round, and up to straight up.
+        QVERIFY(isNear(dragged(k360Mono, {179, 0}, {800, 450}, {600, 450}, wide), 179 + degrees(200) - 360, 0));
+        QCOMPARE(dragged(k360Mono, {0, 85}, {800, 450}, {800, 600}, wide).pitch, 90.0);
+        // VR180, at the edge on the right, where turned() goes no way up:
+        // the drag does, a little back to the middle as it goes.
+        look = {40, 0};
+        double last = 0;
+        for (int i = 0; i < 60; ++i) {
+            const Look next = dragged(kVr180Sbs, look, {800, 450}, {800, 455}, wide);
+            QVERIFY2(next.pitch > last, qPrintable(describe(next)));
+            QVERIFY(next.yaw <= look.yaw);
+            // In the picture: turned() goes from there, and stops at once.
+            const Look out = turned(kVr180Sbs, next, 0, 30);
+            QVERIFY(out.pitch >= next.pitch);
+            last = next.pitch;
+            look = next;
+        }
+        QVERIFY2(look.pitch > 15 && look.yaw > 20, qPrintable(describe(look)));
+        // Past the edge and back: turns back at once.
+        look = dragged(kVr180Sbs, {40, 0}, {800, 450}, {300, 450}, wide);
+        QVERIFY(isNear(look, 40, 0));
+        QVERIFY(dragged(kVr180Sbs, look, {300, 450}, {320, 450}, wide).yaw < 39.8);
+        // Nothing to turn, or nowhere to drag.
+        QVERIFY(dragged({}, {}, {800, 450}, {600, 450}, wide) == Look());
+        QVERIFY(dragged(k360Mono, {}, {0, 0}, {5, 5}, {}) == Look());
+    }
+
+    // The views the keys reach from straight ahead, on a half sphere and
+    // on lenses of each width: all of each view's edge is in the picture
+    // as the filter draws it (at most 90 degrees from straight ahead on a
+    // half sphere, half the lens's angle on a lens; past that FFmpeg
+    // stretches the picture's edge pixels), and each key that went less
+    // than a full turn stopped at the edge: a tenth of a degree more would
+    // pass it. Eight presses: turns cut short at an edge start new ways
+    // round, with no end of them (thousands in a dozen presses); each is
+    // turned()'s, from a view in the picture.
+    void turnsStayInThePicture_data()
+    {
+        QTest::addColumn<Layout>("layout");
+        QTest::addColumn<QSize>("frame");
+        QTest::newRow("VR180") << kVr180Sbs << QSize(3840, 1920);
+        QTest::newRow("VR180 top-bottom") << kVr180Tb << QSize(2880, 5760);
+        QTest::newRow("fisheye 180, Canon's frame") << Layout{Projection::Fisheye, Stereo::SideBySide, 180}
+                                                    << QSize(8192, 4320);
+        QTest::newRow("fisheye 190") << Layout{Projection::Fisheye, Stereo::SideBySide, 190} << QSize(8192, 4096);
+        QTest::newRow("fisheye 200") << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(4096, 2048);
+        QTest::newRow("fisheye 220") << Layout{Projection::Fisheye, Stereo::TopBottom, 220} << QSize(2880, 5760);
+    }
+
+    void turnsStayInThePicture()
+    {
+        QFETCH(Layout, layout);
+        QFETCH(QSize, frame);
+        const double edge = layout.projection == Projection::HalfEquirect ? 90 : layout.fov / 2;
+        const auto tangent = [](double degrees) { return std::tan(degrees / 2 * M_PI / 180); };
+        // The view as the filter draws it, and the 16:9 one turned() keeps
+        // in the picture (the drawn one is never taller: flatSize()).
+        static const QRegularExpression kFov(QStringLiteral(":h_fov=([0-9.]+):v_fov=([0-9.]+):"));
+        const QRegularExpressionMatch fov = kFov.match(graphFor(layout, frame));
+        QVERIFY(fov.hasMatch());
+        const double across = tangent(fov.captured(1).toDouble()), drawnDown = tangent(fov.captured(2).toDouble());
+        const double down = across * 9 / 16;
+        QVERIFY(drawnDown <= down);
+        // How far from straight ahead in the picture the edge of a view
+        // `down` high reaches, looking `look`, in degrees: 256 points a
+        // side, corners included, tilted up then turned right (v360's
+        // pitch, then yaw about the up axis).
+        const auto reach = [&](const Look &look, double down) {
+            const double yaw = look.yaw * M_PI / 180, pitch = look.pitch * M_PI / 180;
+            const double sinYaw = std::sin(yaw), cosYaw = std::cos(yaw);
+            const double sinPitch = std::sin(pitch), cosPitch = std::cos(pitch);
+            constexpr int kSteps = 256;
+            double leastAhead = 1;
+            for (int i = 0; i < 4 * kSteps; ++i) {
+                const double t = double(i % kSteps) / kSteps * 2 - 1;
+                const int side = i / kSteps;   // bottom, right, top, left
+                const double x = side == 0 ? t * across : side == 1 ? across : side == 2 ? -t * across : -across;
+                const double y = side == 0 ? -down : side == 1 ? t * down : side == 2 ? down : -t * down;
+                const double tilted = -y * sinPitch + cosPitch;
+                leastAhead = std::min(leastAhead, (-x * sinYaw + tilted * cosYaw) / std::sqrt(x * x + y * y + 1));
+            }
+            return std::acos(std::clamp(leastAhead, -1.0, 1.0)) * 180 / M_PI;
+        };
+        const Look keys[] = {{kTurnDegrees, 0}, {-kTurnDegrees, 0}, {0, kTurnDegrees}, {0, -kTurnDegrees}};
+        QList<Look> reached{Look{}}, last{Look{}};
+        int cutShort = 0;
+        for (int press = 0; press < 8; ++press) {
+            QList<Look> next;
+            for (const Look &from : last) {
+                for (const Look &key : keys) {
+                    const Look to = turned(layout, from, key.yaw, key.pitch);
+                    const double went = std::abs(to.yaw - from.yaw) + std::abs(to.pitch - from.pitch);
+                    if (went < kTurnDegrees - 1e-9) {
+                        ++cutShort;
+                        const Look further{to.yaw + key.yaw / kTurnDegrees * 0.1, to.pitch + key.pitch / kTurnDegrees * 0.1};
+                        QVERIFY2(reach(further, down) > edge,
+                                 qPrintable(QStringLiteral("from %1, stopped at %2 short of the edge")
+                                                .arg(describe(from), describe(to))));
+                    }
+                    if (!reached.contains(to)) {
+                        reached << to;
+                        next << to;
+                    }
+                }
+            }
+            last = next;
+        }
+        for (const Look &look : reached) {
+            const double drawn = reach(look, drawnDown);
+            QVERIFY2(drawn <= edge + 1e-5, qPrintable(QStringLiteral("looking %1 (%2, %3): %4 degrees from straight ahead")
+                                                          .arg(describe(look))
+                                                          .arg(look.yaw)
+                                                          .arg(look.pitch)
+                                                          .arg(drawn)));
+        }
+        // Many views, many of them at an edge; as far as the edge across,
+        // and up and down, as each goes alone.
+        QVERIFY2(reached.size() > 100 && cutShort > 100, qPrintable(QString::number(reached.size())));
+        QVERIFY(reached.contains(Look{edge - 50, 0}));
+        QVERIFY(reached.contains(Look{-(edge - 50), 0}));
+        const double top = std::floor((edge - std::atan(down) * 180 / M_PI) * 1000) / 1000;
+        QVERIFY(reached.contains(Look{0, top}));
+        QVERIFY(reached.contains(Look{0, -top}));
+    }
+
+    // Where the view looks is in v360's options, read back from mpv's
+    // list; straight ahead says nothing, as before any turn.
+    void lookInTheFilter()
+    {
+        const QSize frame(8192, 4096);
+        QCOMPARE(filterFor(kVr180Sbs, frame, Look{30, -20}),
+                 QStringLiteral("@vr:lavfi=[v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:"
+                                "h_fov=100.000:v_fov=67.665:w=3108:h=1748:interp=spline16:yaw=30.000:pitch=-20.000,"
+                                "setsar=1]"));
+        const QVariantMap ahead = filterEntryFor(kVr180Sbs, frame);
+        const QVariantMap turnedOnce = entryLooking(ahead, Look{-30, 0});
+        QCOMPARE(turnedOnce, filterEntryFor(kVr180Sbs, frame, Look{-30, 0}));
+        const QVariantMap turnedTwice = entryLooking(turnedOnce, Look{40, 56.5});
+        QCOMPARE(turnedTwice, filterEntryFor(kVr180Sbs, frame, Look{40, 56.5}));
+        QCOMPARE(entryLooking(turnedTwice, Look{}), ahead);
+        const QVariantList list{QVariantMap{{QStringLiteral("name"), QStringLiteral("format")}}, turnedTwice};
+        QVERIFY(lookOfFilters(list) == (Look{40, 56.5}));
+        QVERIFY(lookOfFilters({ahead}) == Look{});
+        QVERIFY(lookOfFilters({}) == Look{});
+        // The rest as it was.
+        QVERIFY(layoutOfFilters(list) == kVr180Sbs);
+        QCOMPARE(vrview::videoCropForFilters(list), QStringLiteral("3108x1748+0+0"));
+        // An entry of mpv's own, with what mpv adds, keeps it.
+        QVariantMap fromMpv = ahead;
+        fromMpv.insert(QStringLiteral("enabled"), true);
+        QCOMPARE(entryLooking(fromMpv, Look{30, 0}).value(QStringLiteral("enabled")), QVariant(true));
+        QVERIFY(entryLooking(QVariantMap(), Look{30, 0}).isEmpty());
+
+        QCOMPARE(describe(Look{}), QStringLiteral("straight ahead"));
+        QCOMPARE(describe(Look{30, 0}), QStringLiteral("30\u00b0 right"));
+        QCOMPARE(describe(Look{-40, 56.16}), QStringLiteral("40\u00b0 left, 56\u00b0 up"));
+        QCOMPARE(describe(Look{0, -30}), QStringLiteral("30\u00b0 down"));
+    }
+
+    // As the view goes off, video-crop goes back to the container's crop's
+    // (its frames whole), or none.
+    void videoCropWithoutTheView()
+    {
+        const QVariantMap crop{{QStringLiteral("name"), QStringLiteral("lavfi-crop")},
+                               {QStringLiteral("params"),
+                                QVariantMap{{QStringLiteral("w"), QStringLiteral("[min(640,iw)]")},
+                                            {QStringLiteral("h"), QStringLiteral("min(360,ih)")}}}};
+        QCOMPARE(containercrop::videoCropForFilters({crop}), QStringLiteral("640x360+0+0"));
+        QVERIFY(containercrop::videoCropForFilters({filterEntryFor(kVr180Sbs, QSize(1024, 512))}).isEmpty());
+        QVERIFY(containercrop::videoCropForFilters({}).isEmpty());
+    }
+};
+
+QTEST_GUILESS_MAIN(TestVrView)
+#include "tst_vr_view.moc"

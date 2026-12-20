@@ -3,6 +3,7 @@
 // plays MIDI through the app's synthesizer, and reports what the UI and the
 // window-size logic rely on.
 
+#include "VrScene.h"
 #include "HoldMpv.h"
 #include "Skip.h"
 #include "player/AmigaSound.h"
@@ -70,6 +71,8 @@
 
 #include <atomic>
 #include <mutex>
+
+Q_DECLARE_METATYPE(vrview::Layout)
 
 namespace {
 QString media(const char *name)
@@ -665,6 +668,15 @@ void untaggedHdrAnswerAfter(MpvPlayer &player, const std::function<void()> &mean
     QVERIFY(pastIt());
     player.passReadAnswersForTests();
     player.holdReadAnswersForTests(false);
+}
+
+/// matchVrScene() (VrScene.h) of a picture taken from mpv.
+VrSceneMatch matchVrScene(const Picture &picture, const vrview::Look &look = {})
+{
+    if (picture.bgr0.isEmpty())
+        return {};
+    return ::matchVrScene(reinterpret_cast<const uchar *>(picture.bgr0.constData()), picture.width, picture.height,
+                        qsizetype(picture.width) * 4, look);
 }
 
 // mpv shows no picture track (vid=no): mpv gives "no" back as false.
@@ -2029,6 +2041,217 @@ private slots:
         QCOMPARE(player.videoSourceHeight(), sourceHeight);
     }
 
+    // A VR video shows one eye's view, flat (VrView.h, docs/vr.md): known
+    // by its container (Google's boxes in MP4, Matroska's Projection) or by
+    // its name, at the size that keeps its detail, as an ordinary camera 100
+    // degrees across would have filmed it: straight squares, the left eye's
+    // red disc where it should be.
+    void vrVideoShowsItsFlatView_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("shown");
+        QTest::addColumn<vrview::Layout>("layout");
+        using vrview::Projection;
+        using vrview::Stereo;
+        QTest::newRow("MP4 VR180 side by side, by its boxes")
+            << "vrmeta_hemi_sbs.mp4" << QSize(388, 218)
+            << vrview::Layout{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("Matroska 360 top-bottom, by its Projection")
+            << "vrmeta_sphere_tb.mkv" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::TopBottom, 0};
+        QTest::newRow("fisheye 200 side by side, by its name")
+            << "vrname_lens_MKX200.mp4" << QSize(350, 196)
+            << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        QTest::newRow("360 one eye, by its name")
+            << "vrname_walk_360.mp4" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+    }
+
+    void vrVideoShowsItsFlatView()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, shown);
+        QFETCH(vrview::Layout, layout);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media(qPrintable(file)));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), shown, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
+        QVERIFY2(player.vrLayout() == layout, qPrintable(vrview::describe(player.vrLayout())));
+        QCOMPARE(player.videoFrameSize(), shown);
+        QVERIFY(player.isVideoCropSetForFile());   // no trim of bars in the view
+        const VrSceneMatch match = matchVrScene(shownPicture(player.handle()));
+        qInfo("the scene: off by %.1f, the disc %.2f red, %.2f blue", match.difference, match.red, match.blue);
+        QVERIFY2(match.difference < 8 && match.red > 0.8 && match.blue == 0,
+                 qPrintable(QStringLiteral("off by %1, the disc %2 red, %3 blue")
+                                .arg(match.difference)
+                                .arg(match.red)
+                                .arg(match.blue)));
+    }
+
+    // V turns the view off, the picture as stored, and on again, paused:
+    // mpv shows the new picture and says its size. The next file starts
+    // with it off again; one that isn't VR shows as stored.
+    void flatVrViewTurnsOffAndOnAgain()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy changed(&player, &MpvPlayer::vrViewChanged);
+        player.pause();
+        QVERIFY(!player.setVrView(true));   // nothing playing
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(!player.setPictureTrim(QRect(0, 10, 388, 200)));   // the view's video-crop stays
+        QVERIFY(player.setVrView(false));
+        QVERIFY(!player.isVrViewOn());
+        QCOMPARE(changed.count(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1024, 512), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownPicture(player.handle()).width, 1024, kTimeoutMs);
+        QCOMPARE(videoFilters(player), QString());
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-crop")).toString(), QString());
+        QVERIFY(!player.isVideoCropSetForFile());
+        QVERIFY(player.setVrView(true));
+        QVERIFY(player.isVrViewOn());
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QVERIFY((player.vrLayout() == vrview::Layout{vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0}));
+        QTRY_COMPARE_WITH_TIMEOUT(shownPicture(player.handle()).width, 388, kTimeoutMs);
+        const VrSceneMatch match = matchVrScene(shownPicture(player.handle()));
+        QVERIFY2(match.difference < 8 && match.red > 0.8, qPrintable(QString::number(match.difference)));
+        QCOMPARE(changed.count(), 3);
+        player.load(media("clip_160x90.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        QVERIFY(!player.isVrViewOn());
+        QCOMPARE(changed.count(), 4);
+        QCOMPARE(videoFilters(player), QString());
+        player.load(media("notvr_match_180.mp4"));   // "180" on a 16:9 picture
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(640, 360), kTimeoutMs);
+        QTest::qWait(200);   // its filters, had it any, would be read by now
+        QVERIFY(!player.isVrViewOn());
+        QCOMPARE(changed.count(), 4);
+    }
+
+    // J, L, I and K turn the view, paused too: mpv shows the scene turned
+    // that way, at the same size, as far as the picture goes, and the view
+    // comes back straight ahead with V off and on, and with the next file.
+    // A quick run of turns ends where the last one asked.
+    void flatVrViewTurns()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        QVERIFY(!player.turnVrView(30, 0));   // nothing playing
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QVERIFY(player.vrLook() == vrview::Look{});
+        QSignalSpy sized(&player, &MpvPlayer::videoSizeChanged);
+        const auto shows = [&](const vrview::Look &look) {
+            VrSceneMatch match;
+            QTest::qWaitFor([&] {
+                match = matchVrScene(shownPicture(player.handle()), look);
+                return match.difference < 8 && match.red > 0.8;
+            }, kTimeoutMs);
+            qInfo("looking %s: off by %.1f, the disc %.2f red", qPrintable(vrview::describe(look)), match.difference,
+                  match.red);
+            return match.difference < 8 && match.red > 0.8;
+        };
+        QVERIFY(shows({}));
+        // Not the same picture turned the other way: the check tells them
+        // apart.
+        QVERIFY(matchVrScene(shownPicture(player.handle()), vrview::Look{30, 0}).difference > 30);
+        QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{30, 0}));
+        QVERIFY(shows({30, 0}));
+        QVERIFY(matchVrScene(shownPicture(player.handle()), vrview::Look{-30, 0}).difference > 30);
+        // A VR180's view goes as far as its edge: 40 degrees right, where
+        // its right side is on the edge, and it can't tilt: its corners
+        // would go past.
+        QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{40, 0}));
+        QVERIFY(!player.turnVrView(30, 0));
+        QVERIFY(!player.turnVrView(0, 30));
+        QVERIFY(!player.turnVrView(0, -30));
+        QVERIFY((player.vrLook() == vrview::Look{40, 0}));
+        QVERIFY(shows({40, 0}));
+        // Three turns at once: the last one's view.
+        QVERIFY(player.turnVrView(-30, 0));
+        QVERIFY(player.turnVrView(-30, 0));
+        QVERIFY(player.turnVrView(0, 30));
+        QVERIFY((player.vrLook() == vrview::Look{-20, 30}));
+        QVERIFY(shows({-20, 30}));
+        // Up as far as its corners stay in the picture.
+        QVERIFY(player.turnVrView(0, 30));
+        QVERIFY((player.vrLook() == vrview::Look{-20, 35.045}));
+        QVERIFY(shows({-20, 35.045}));
+        QCOMPARE(player.videoSize(), QSize(388, 218));
+        QCOMPARE(sized.count(), 0);
+        // Off and on again: straight ahead.
+        QVERIFY(player.setVrView(false));
+        QVERIFY(!player.turnVrView(30, 0));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1024, 512), kTimeoutMs);
+        QVERIFY(player.setVrView(true));
+        QVERIFY(player.vrLook() == vrview::Look{});
+        QTRY_COMPARE_WITH_TIMEOUT(shownPicture(player.handle()).width, 388, kTimeoutMs);
+        QVERIFY(shows({}));
+        // The next file: straight ahead, as it opens.
+        QVERIFY(player.turnVrView(-30, 0));
+        player.load(media("vrname_walk_360.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == media("vrname_walk_360.mp4") && player.isVrViewOn(),
+                                 kTimeoutMs);
+        QVERIFY(player.vrLook() == vrview::Look{});
+        // A whole sphere's view goes round: 180 right is behind.
+        for (int i = 0; i < 6; ++i)
+            QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{180, 0}));
+        QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{-150, 0}));
+        QVERIFY(player.turnVrView(150, 0));
+        QVERIFY(shows({}));
+    }
+
+    // A file that isn't VR as it opens, shown flat by V as its shape
+    // suggests (vrview::forFlatView()), and as it was again: a crop its
+    // container names comes back as it was (a Matroska crop, which mpv
+    // also marks on the frames, cut once). The Fit button's trim comes off.
+    void flatVrViewOfAFileThatIsNotMarked_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("stored");
+        QTest::newRow("16:9, named 180") << "notvr_match_180.mp4" << QSize(640, 360);
+        QTest::newRow("MP4 clean aperture") << "crop_mp4_clap.mp4" << QSize(640, 360);
+        QTest::newRow("Matroska PixelCrop") << "crop_mkv_pixelcrop.mkv" << QSize(640, 360);
+    }
+
+    void flatVrViewOfAFileThatIsNotMarked()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, stored);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        const QString path = media(qPrintable(file));
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), stored, kTimeoutMs);
+        QTest::qWait(200);   // its filters, had it any, would be read by now
+        QVERIFY(!player.isVrViewOn());
+        const bool cropped = player.isVideoCropSetForFile();
+        if (!cropped) {
+            QVERIFY(player.setPictureTrim(QRect(0, 20, 640, 320)));
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(640, 320), kTimeoutMs);
+        }
+        const QSize flat = vrview::flatSize(vrview::forFlatView(path, stored), stored);
+        QVERIFY(flat.isValid());
+        QVERIFY(player.setVrView(true));
+        QVERIFY(!player.isPictureTrimmed());
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), flat, kTimeoutMs);
+        QVERIFY(player.isVideoCropSetForFile());
+        QVERIFY(player.setVrView(false));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), stored, kTimeoutMs);
+        QCOMPARE(player.videoCrop(), QRect(QPoint(0, 0), stored));
+        QCOMPARE(player.isVideoCropSetForFile(), cropped);
+    }
+
     // From load() until the new file's first picture shows, videoSize() is
     // still the last file's; isVideoSizeSettled() says when it is the new
     // one's (Fit waits for that). Also for a file of the same size, for
@@ -3188,14 +3411,19 @@ private slots:
     // while playing; then each skip, its sound written to a file (mpv's
     // ao=pcm), as fast as mpv decodes: from the target to the end, all of
     // it and no more. (The lowest bitrate is noise shaped like speech, so
-    // its length is the measure, not its tones.)
+    // its length is the measure, not its tones.) The last row's skip is made
+    // with the answer on the file's format held back, as on a busy computer
+    // (oggFlacSkipLandsWhereTheClockSays()): it waits for it.
     void oggSpeexSkipLandsWhereTheClockSays_data()
     {
         QTest::addColumn<QString>("file");
         QTest::addColumn<double>("seconds");
         QTest::addColumn<QList<double>>("targets");
-        QTest::newRow("10.2 s pages") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{17.0, 21.5};
-        QTest::newRow("15.2 s pages") << QStringLiteral("steps_32s.spx") << 32.0 << QList<double>{28.0};
+        QTest::addColumn<bool>("held");
+        QTest::newRow("10.2 s pages") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{17.0, 21.5} << false;
+        QTest::newRow("15.2 s pages") << QStringLiteral("steps_32s.spx") << 32.0 << QList<double>{28.0} << false;
+        QTest::newRow("10.2 s pages, format held") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{21.5}
+                                                    << true;
     }
 
     void oggSpeexSkipLandsWhereTheClockSays()
@@ -3203,6 +3431,7 @@ private slots:
         QFETCH(QString, file);
         QFETCH(double, seconds);
         QFETCH(QList<double>, targets);
+        QFETCH(bool, held);
         const QString song = media(file.toUtf8().constData());
         for (const double target : targets) {
             QTemporaryDir dir;
@@ -3221,6 +3450,7 @@ private slots:
             QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
             QSignalSpy ended(&player, &MpvPlayer::endOfFile);
             QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            mpvtesthooks::holdFormatAnswer(player, held);
             player.setHoldAtEnd(true);
             player.pause();
             player.load(song);
@@ -3234,7 +3464,14 @@ private slots:
                                          .value(QStringLiteral("eof"))
                                          .toBool(),
                                      kTimeoutMs);
+            if (held)
+                QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
             player.seek(target);
+            if (held) {
+                QTest::qWait(100);
+                QVERIFY(player.isSeeking());
+                mpvtesthooks::holdFormatAnswer(player, false);
+            }
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY2(std::abs(player.position() - target) < 0.05,
                      qPrintable(QStringLiteral("skipped to %1 s, the clock reads %2 s").arg(target).arg(player.position())));
@@ -3509,11 +3746,16 @@ private slots:
     // played from 2.04 s, one to 5.7 s from 5.05 s. mpv reads the whole
     // song ahead first, as it reads a stretch ahead while playing; then
     // each skip, its sound written to a file (mpv's ao=pcm), as fast as mpv
-    // decodes: every second's tone must be where the clock says.
+    // decodes: every second's tone must be where the clock says. That mpv
+    // reads FLAC in Ogg the player learns from its answers on the file's
+    // tracks and format; on a busy computer mpv had read the whole song
+    // before they came, and a skip made then played from 5.05 s again (1 run
+    // in 5 with 24 at once on 4 cores). The last skip is made with the
+    // format's answer held back: it waits for it (MpvPlayer::seekTo()).
     void oggFlacSkipLandsWhereTheClockSays()
     {
         const QString song = media("steps_8s.oga");
-        for (const double target : {2.9, 5.7}) {
+        for (const auto &[target, held] : {std::pair{2.9, false}, {5.7, false}, {5.7, true}}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
             const QString out = dir.filePath(QStringLiteral("heard.raw"));
@@ -3530,6 +3772,7 @@ private slots:
             QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
             QSignalSpy ended(&player, &MpvPlayer::endOfFile);
             QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            mpvtesthooks::holdFormatAnswer(player, held);
             player.setHoldAtEnd(true);
             player.pause();
             player.load(song);
@@ -3542,7 +3785,14 @@ private slots:
                                          .value(QStringLiteral("eof"))
                                          .toBool(),
                                      kTimeoutMs);
+            if (held)
+                QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
             player.seek(target);
+            if (held) {
+                QTest::qWait(100);
+                QVERIFY(player.isSeeking());
+                mpvtesthooks::holdFormatAnswer(player, false);
+            }
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY2(std::abs(player.position() - target) < 0.05, qPrintable(QString::number(player.position())));
             player.setHoldAtEnd(false);
@@ -3563,23 +3813,24 @@ private slots:
                 return heard.size() / 8000.0;
             };
             const double left = 8.0 - target;
+            const QString skip = QStringLiteral("skipped to %1 s%2").arg(target).arg(held ? " (format held)" : "");
             QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - left) < 0.05,
-                                      qPrintable(QStringLiteral("skipped to %1 s, heard %2 s, not %3")
-                                                     .arg(target).arg(heard.size() / 8000.0).arg(left)),
+                                      qPrintable(QStringLiteral("%1, heard %2 s, not %3")
+                                                     .arg(skip).arg(heard.size() / 8000.0).arg(left)),
                                       3000);
             // Each second's tone where the clock says it is, judged in its
             // middle (0.2 s from 0.1 s after the turn of a second), and the
             // tone of the second skipped into, from the target on.
             const double first = toneAt(heard, 0.0, std::ceil(target) - target - 0.02);
             QVERIFY2(std::abs(first - stepTone(int(target))) < 40,
-                     qPrintable(QStringLiteral("skipped to %1 s: %2 Hz at once; second %3 has %4 Hz")
-                                    .arg(target).arg(first).arg(int(target)).arg(stepTone(int(target)))));
+                     qPrintable(QStringLiteral("%1: %2 Hz at once; second %3 has %4 Hz")
+                                    .arg(skip).arg(first).arg(int(target)).arg(stepTone(int(target)))));
             for (int second = int(target) + 1; second < 8; ++second) {
                 const double from = second + 0.1 - target;
                 const double tone = toneAt(heard, from, 0.2);
                 QVERIFY2(std::abs(tone - stepTone(second)) < 30,
-                         qPrintable(QStringLiteral("skipped to %1 s: %2 s after it, %3 Hz; second %4 has %5 Hz")
-                                        .arg(target).arg(from).arg(tone).arg(second).arg(stepTone(second))));
+                         qPrintable(QStringLiteral("%1: %2 s after it, %3 Hz; second %4 has %5 Hz")
+                                        .arg(skip).arg(from).arg(tone).arg(second).arg(stepTone(second))));
             }
         }
     }
@@ -6101,7 +6352,11 @@ private slots:
             QList<double> sentTo;   // what the bar was told after the seek
             connect(&player, &MpvPlayer::fileLoaded, this, [&] {
                 firstPicture = holdmpv::untilSeeking(player, false);
-                player.seek(19.5);   // 195 frames from the keyframe: mpv takes a while
+                // 195 frames from the keyframe, at most 100 a second: a fast
+                // computer was done before this thread looked.
+                player.setMpvProperty(QStringLiteral("hr-seek-framedrop"), false);
+                player.setMpvProperty(QStringLiteral("vf"), QStringLiteral("lavfi=[realtime=speed=10]"));
+                player.seek(19.5);
                 sent = true;
                 seekRuns = holdmpv::untilSeeking(player, true);
             });
@@ -13610,22 +13865,29 @@ private slots:
     // many runs). The skip waits for the format, then goes as any skip
     // does: here as far as asked in a 5-minute song (1:00, and Right after
     // it, 1:05), and to its end in a 2 s FLAC, held there. A skip within
-    // the length heard waits for nothing.
+    // the length heard waits for nothing, but in a file named as Ogg, where
+    // the format says whether it is FLAC or Speex in Ogg, whose exact skips
+    // start earlier (oggFlacSkipLandsWhereTheClockSays()): 1 s, then 6 s,
+    // in an 8 s FLAC in Ogg.
     void aSkipAsAFileOpensWaitsForItsFormat_data()
     {
         QTest::addColumn<QString>("piece");    // a second joined 300 times over, or the file itself
         QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("past");        // the target past the length mpv has said
         QTest::addColumn<double>("lands");
         QTest::addColumn<bool>("waits");
-        QTest::newRow("TrueHD, past what is read") << QStringLiteral("silence_1s.thd") << 60.0 << 65.0 << true;
-        QTest::newRow("FLAC, past its end") << QStringLiteral("tone.flac") << 5.0 << 2.0 << true;
-        QTest::newRow("FLAC, within its length") << QStringLiteral("tone.flac") << 1.0 << 1.0 << false;
+        QTest::newRow("TrueHD, past what is read") << QStringLiteral("silence_1s.thd") << 60.0 << true << 65.0 << true;
+        QTest::newRow("FLAC, past its end") << QStringLiteral("tone.flac") << 5.0 << true << 2.0 << true;
+        QTest::newRow("FLAC, within its length") << QStringLiteral("tone.flac") << 1.0 << false << 1.0 << false;
+        QTest::newRow("FLAC in Ogg, within its length")
+            << QStringLiteral("steps_8s.oga") << 1.0 << false << 6.0 << true;
     }
 
     void aSkipAsAFileOpensWaitsForItsFormat()
     {
         QFETCH(QString, piece);
         QFETCH(double, target);
+        QFETCH(bool, past);
         QFETCH(double, lands);
         QFETCH(bool, waits);
         QString path = media(qPrintable(piece));
@@ -13647,7 +13909,7 @@ private slots:
         // mpv's length heard, its format not yet.
         QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
         const double heard = player.duration();
-        if (waits)
+        if (past)
             QVERIFY2(heard < target, qPrintable(QString::number(heard)));
         else
             QVERIFY2(heard > target, qPrintable(QString::number(heard)));
@@ -13668,6 +13930,33 @@ private slots:
         if (!waits)
             QVERIFY(mpvtesthooks::formatAnswerHeld(player));   // it went without the format
         mpvtesthooks::holdFormatAnswer(player, false);
+    }
+
+    // The way back after Undo of a cleared list, or a move back, is an exact
+    // skip made as the window hears that the file has loaded
+    // (MainWindow::onFileLoaded()). The answers on the file's tracks and
+    // format are asked for before that, so in a file named as Ogg the skip
+    // waits for them too (aSkipAsAFileOpensWaitsForItsFormat()): in FLAC or
+    // Speex in Ogg they say how much earlier it must start
+    // (oggFlacSkipLandsWhereTheClockSays()). (In a film it goes at once:
+    // seekAsAFileOpensLandsThere().)
+    void theWayBackAsAFileLoadsWaitsForItsFormat()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        connect(&player, &MpvPlayer::fileLoaded, &player, [&player] { player.seek(1.0); });
+        mpvtesthooks::holdFormatAnswer(player, true);
+        player.setHoldAtEnd(true);
+        player.pause();
+        player.load(media("steps_8s.oga"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
+        QTest::qWait(100);
+        QVERIFY(player.isSeeking());
+        mpvtesthooks::holdFormatAnswer(player, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 1.0) < 0.05, qPrintable(QString::number(player.shownPosition())));
     }
 
     // Adobe's Filmstrip (.flm): raw RGBA pictures, each followed by its
@@ -16279,6 +16568,29 @@ private slots:
                        player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt()),
                  shown);
         QCOMPARE(player.videoSize(), shown);
+    }
+
+    /// An untagged HDR10 file shown as a flat VR view (by its name: a copy
+    /// named "_180_LR") gets its colours before the view, from the frames
+    /// it is made of: the view still shows, at its size.
+    void untaggedHdrColoursComeBeforeTheFlatVrView()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("hdr_180_LR.mkv"));
+        QVERIFY(QFile::copy(media("hdr_pq_untagged.mkv"), path));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
+        player.pause();
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
+        QTest::qWait(300);   // a late size report would be in by now
+        QCOMPARE(videoFilters(player), QStringLiteral("format,lavfi"));
+        const QSize flat = vrview::flatSize(vrview::fromFileName(path, QSize(320, 180)), QSize(320, 180));
+        QVERIFY(flat.isValid());
+        QVERIFY(player.isVrViewOn());
+        QCOMPARE(player.videoSize(), flat);
     }
 
     /// libmpv before 0.41 refuses the colour filter of an untagged HDR10

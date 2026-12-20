@@ -130,11 +130,18 @@ public:
         QLocalServer::removeServer(key);
         m_server = new QLocalServer(this);
         m_server->setSocketOptions(QLocalServer::UserAccessOption);
+        // Connected before listen(): on Windows, listen() makes the pipe's
+        // instances one by one and, before it returns, takes up the starts
+        // that connected meanwhile, telling of them (newConnection) then.
+        // Connected after, nothing answered those starts until another one
+        // came; if none did, each waited 5 s and opened a window of its own
+        // (under Wine, where listen() can take 0.1-0.4 s on a busy machine,
+        // about 1 run in 20 of racingStartsEndUpInOneWindow).
+        connect(m_server, &QLocalServer::newConnection, this, [this] { onNewConnection(); });
         if (!m_server->listen(key)) {
             *error = m_server->errorString();
             return false;
         }
-        connect(m_server, &QLocalServer::newConnection, this, [this] { onNewConnection(); });
         return true;
     }
 
@@ -464,16 +471,22 @@ SingleInstance::Send SingleInstance::sendTo(const QStringList &files)
         m_error = QStringLiteral("the running Video Player did not take the files (%1)").arg(socket.errorString());
         return Send::NoAnswer;
     }
-    QByteArray answer;
+    // The answer may be here already. On Windows the running one can answer
+    // before this start learns that its files were written (Qt hears of the
+    // write on a thread-pool thread, late on a busy PC), and
+    // waitForBytesWritten() then takes the answer in while it waits.
+    // waitForReadyRead() waits only for more, so the answer is read first:
+    // waited for, an answer that had come cost the whole m_answerMs (5 s),
+    // and the file joined the window that much later.
+    QByteArray answer = socket.readAll();
     QElapsedTimer timer;
     timer.start();
     while (!answer.contains('\n')) {
         const int left = m_answerMs - int(timer.elapsed());
-        if (left <= 0 || !socket.waitForReadyRead(left)) {
-            answer += socket.readAll();
-            break;
-        }
+        const bool more = left > 0 && socket.waitForReadyRead(left);
         answer += socket.readAll();
+        if (!more)
+            break;
     }
     // No answer in time: give up, and send no confirmation, so the primary
     // drops these files when it gets round to them (this start opens them).

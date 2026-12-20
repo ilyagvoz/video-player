@@ -32,6 +32,7 @@ class QMenu;
 class QMenuBar;
 class QPropertyAnimation;
 class QTimer;
+class VrFinder;
 class WindowSizer;
 class KeepAwake;
 class MediaKeys;
@@ -157,7 +158,14 @@ public:
     /// ok|failed`. Lets a test check the picture the user actually sees.
     /// `script-message vp-test-close` closes the window, as its close button
     /// does, and `script-message vp-test-quit` quits, as the Quit menu item
-    /// does (tests/tools/close_with_drive_silent.py).
+    /// does (tests/tools/close_with_drive_silent.py). For the flat VR
+    /// view's speed (tests/formats/measure_vr.py): `script-message
+    /// vp-test-frames` answers `vp-test-frames-done <n>`, the frames of
+    /// mpv's drawn so far, and `script-message vp-test-vr-turn <right>
+    /// <up>` turns the view as J, L, I and K do, answering
+    /// `vp-test-vr-turn-done <ms>` once a frame mpv asked for after the
+    /// turn shows another picture (the turned view, when paused), or
+    /// "edge", "off", "timeout".
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file
@@ -253,6 +261,16 @@ public slots:
     /// Fit every video by itself as it starts; remembered. The menu item
     /// is the only caller, so the setting holds only the person's choice.
     void setAutoFit(bool on);
+    /// V: the video playing now shown as a VR video's flat view, or as
+    /// stored (MpvPlayer::setVrView(), docs/vr.md).
+    void toggleVrView();
+    /// Turns the flat VR view (J, L, I, K) and says where it looks.
+    void turnVrView(double right, double up);
+    /// The mouse on the flat VR view, pressed, moved or let go: a drag
+    /// looks around (MpvPlayer::dragVrView()).
+    void dragVrView(const QMouseEvent *event);
+    /// The picture was clicked once, and no second click came in time.
+    void pictureClicked();
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
     /// Empties the playlist and stops; Undo (button or Ctrl+Z) brings the
@@ -587,8 +605,22 @@ private:
 
     QTimer *m_hideTimer;        // controls fade after this much stillness
     QTimer *m_clickTimer;       // tells a single click from a double click
+    // The left button is held on a flat VR view: a drag turns the view, and
+    // only a press let go without one is a click (dragVrView()).
+    struct {
+        bool held = false;
+        bool dragged = false;    // it moved far enough to be a drag
+        bool clickDue = false;   // m_clickTimer ended meanwhile
+        QPointF at;              // on the picture, where the view was last turned from
+    } m_vrHold;
     QElapsedTimer m_activatedAt;  // since the window became the active one
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
+    // V asked for the other picture, whose size mpv hasn't said yet: a Fit
+    // meanwhile waits for it (toggleVrView(), fitWindowToVideo()).
+    VrFinder *m_vrFinder = nullptr;
+    QTimer *m_vrSizeWait = nullptr;
+    quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
+    bool m_fitAfterVrSize = false;   // Fit was pressed while waiting
     QTimer *m_idleTimer;        // grace period before "stopped" shows
     QTimer *m_listChangedTimer = nullptr;  // the list changed: once, what shows with nothing loaded
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
@@ -607,6 +639,8 @@ private:
 
     QAction *m_actFit = nullptr;
     QAction *m_actAutoFit = nullptr;
+    QAction *m_actVrView = nullptr;
+    QList<QAction *> m_vrTurnActions;   // look left, right, up, down
     QAction *m_actFullscreen = nullptr;
     QAction *m_actPlaylist = nullptr;
     QAction *m_actNext = nullptr;
