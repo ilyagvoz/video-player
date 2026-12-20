@@ -380,6 +380,13 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   time each page's first packet themselves, and plain .flac files don't go
   through Ogg: they are left as they were. Measured on the Linux, Mac and
   Windows engines alike (`tst_player oggFlacSkipLandsWhereTheClockSays`).
+  The player learns that a file is FLAC in Ogg from mpv's answers on its
+  tracks and format, a moment after the file opens (more on a busy
+  computer), so an exact skip made before then in a file named as Ogg
+  waits for them (below, at "Which of these a file is"). Before, on a busy
+  computer mpv had read a whole song before the answers came, and a skip
+  to 5.7 s in that moment played from 5.05 s. Such sound under another
+  name still can.
 - **RealMedia with RealAudio 14.4 sound, as FFmpeg writes it** (videos,
   and sound alone, .rm or .ra by FFmpeg's name; .rmvb, and .rv, .rvx and
   .rax, the names freedesktop.org's MIME database gives RealMedia, go the
@@ -750,7 +757,11 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   for the answer, and then goes as any skip does: cut to the length only
   where it is one to cut to. Before, a skip to 1 s in raw TrueHD in that
   moment was cut to the 0.1 s mpv had read (once on CI; `tst_player`
-  `aSkipAsAFileOpensWaitsForItsFormat`).
+  `aSkipAsAFileOpensWaitsForItsFormat`). In a file named as Ogg an exact
+  skip within the length waits too, the way back after Undo included (it
+  is made as the window hears of the file, after the answers are asked
+  for), since the answer says whether it is FLAC or Speex in Ogg (above).
+  Other skips within the length go at once.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 - **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator

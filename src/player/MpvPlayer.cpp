@@ -390,7 +390,9 @@ constexpr double kUnknownGapOffset = 12.0;
 // page's own time (tst_player oggFlacSkipLandsWhereTheClockSays). Ogg
 // Vorbis and Opus time a page's first packet themselves, and FLAC files
 // aren't read through Ogg: neither needs it. Decoding 2 s more of FLAC
-// takes about a millisecond.
+// takes about a millisecond. An exact seek asked before mpv has said the
+// file's format waits for it in a file named as Ogg (seekTo()), so it
+// starts earlier too.
 constexpr double kOggFlacOffset = 2.0;
 
 // Speex in Ogg (.spx, and .ogg or .oga holding Speex): the same as FLAC
@@ -425,6 +427,15 @@ bool hasTsName(const QString &path)
 {
     static const QStringList kTsSuffixes{"ts", "m2t", "m2ts", "mts", "tp", "trp", "tod", "tts"};
     return kTsSuffixes.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
+}
+
+// Named as an Ogg file, sound or film: FLAC or Speex in it needs an earlier
+// start to its exact seeks (useOggPageOffset()), which the file's format
+// and tracks tell, a moment after it opens (seekTo()).
+bool hasOggName(const QString &path)
+{
+    static const QStringList kOggSuffixes{"ogg", "oga", "ogv", "ogx", "ogm", "opus", "spx", "axa", "axv"};
+    return kOggSuffixes.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
 }
 
 // An exact seek that shows a picture more than this after its target landed
@@ -1897,9 +1908,24 @@ void MpvPlayer::seekTo(double seconds, bool exact)
     // second of a song as it opens, and a skip to 1 s made in that moment
     // was cut to 0.1 s (tst_player rawTrueHdSkipsPastWhatIsRead, once on
     // CI). The seek waits for the answer, then goes as any seek does
-    // (applyFileFormat()); one within the length goes now.
-    const bool waitsForFormat = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty() && m_duration > 0
-                                && !m_durationEstimated && seconds > m_duration;
+    // (applyFileFormat()).
+    //
+    // So does an exact seek anywhere in a file named as Ogg: the format and
+    // the tracks (asked just before it, so known by then) say whether it
+    // is FLAC or Speex in Ogg, whose exact seeks must start earlier
+    // (useOggPageOffset()). Sent before, one into what mpv had already
+    // read played from up to a page before the place asked for while the
+    // clock showed that place: on a busy computer mpv had read a whole
+    // song before the answer came, and a skip to 5.7 s played from 5.05 s
+    // (tst_player oggFlacSkipLandsWhereTheClockSays, 1 run in 5 with 24 at
+    // once on 4 cores). Other seeks within the length go now: a keyframe
+    // seek doesn't use that offset, and a film's way back after Undo goes
+    // as it did (tst_player seekAsAFileOpensLandsThere). Such sound under
+    // another name keeps the race.
+    const bool waitsForFormat
+        = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty()
+          && ((exact && hasOggName(m_currentFile))
+              || (m_duration > 0 && !m_durationEstimated && seconds > m_duration));
     // An exact seek asked before the look at an MPEG-TS file's HEVC
     // keyframes has answered, or, in a file named as MPEG-TS, before mpv
     // has said what it holds: it waits (kKeyframeLookWaitMs), so it starts
@@ -2018,8 +2044,9 @@ void MpvPlayer::seekTo(double seconds, bool exact)
         m_reach.landing = false;   // a seek sent in a reach is replaced too
         if (waitsForFormat) {
             m_seekWaitsForFormat = true;
-            qCDebug(lcSeek, "[%05lld] past the %.3f s mpv has said: waits for the file's format", seekLogClock(),
-                    m_duration);
+            qCDebug(lcSeek, "[%05lld] %s: waits for the file's format", seekLogClock(),
+                    seconds > m_duration ? qPrintable(QStringLiteral("past the %1 s mpv has said").arg(m_duration, 0, 'f', 3))
+                                         : "exact, in a file named as Ogg");
             emit positionChanged(position());
             return;
         }
@@ -5548,16 +5575,19 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // did before that look.
         if (hasTsName(m_currentFile) && !m_currentFile.contains(QLatin1String("://")))
             m_keyframeLookFor = m_fileGeneration;
-        emit fileLoaded(m_currentFile);
-        readVrView();
         // Its length, asked for without waiting (see checkLength()). mpv
         // reports only changes: a file as long as the one before, whose
         // report of no length in between came too late to be seen, would
         // get no report at all and keep the length of none set above.
         mpv_get_property_async(m_mpv, kLengthReplyTag | m_fileGeneration, "duration", MPV_FORMAT_DOUBLE);
         // Asked before the format (checkLength()), so its answer comes first:
-        // a RealMedia file can be seeked in only if it has a length.
+        // a RealMedia file can be seeked in only if it has a length. Both
+        // before the window hears of the file, so that the way back's exact
+        // seek in a file named as Ogg waits for the format (seekTo()): FLAC
+        // or Speex in Ogg.
         checkLength();
+        emit fileLoaded(m_currentFile);
+        readVrView();
         break;
 
     case MPV_EVENT_END_FILE: {

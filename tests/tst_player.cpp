@@ -3474,14 +3474,19 @@ private slots:
     // while playing; then each skip, its sound written to a file (mpv's
     // ao=pcm), as fast as mpv decodes: from the target to the end, all of
     // it and no more. (The lowest bitrate is noise shaped like speech, so
-    // its length is the measure, not its tones.)
+    // its length is the measure, not its tones.) The last row's skip is made
+    // with the answer on the file's format held back, as on a busy computer
+    // (oggFlacSkipLandsWhereTheClockSays()): it waits for it.
     void oggSpeexSkipLandsWhereTheClockSays_data()
     {
         QTest::addColumn<QString>("file");
         QTest::addColumn<double>("seconds");
         QTest::addColumn<QList<double>>("targets");
-        QTest::newRow("10.2 s pages") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{17.0, 21.5};
-        QTest::newRow("15.2 s pages") << QStringLiteral("steps_32s.spx") << 32.0 << QList<double>{28.0};
+        QTest::addColumn<bool>("held");
+        QTest::newRow("10.2 s pages") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{17.0, 21.5} << false;
+        QTest::newRow("15.2 s pages") << QStringLiteral("steps_32s.spx") << 32.0 << QList<double>{28.0} << false;
+        QTest::newRow("10.2 s pages, format held") << QStringLiteral("steps_24s.spx") << 24.0 << QList<double>{21.5}
+                                                    << true;
     }
 
     void oggSpeexSkipLandsWhereTheClockSays()
@@ -3489,6 +3494,7 @@ private slots:
         QFETCH(QString, file);
         QFETCH(double, seconds);
         QFETCH(QList<double>, targets);
+        QFETCH(bool, held);
         const QString song = media(file.toUtf8().constData());
         for (const double target : targets) {
             QTemporaryDir dir;
@@ -3507,6 +3513,7 @@ private slots:
             QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
             QSignalSpy ended(&player, &MpvPlayer::endOfFile);
             QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            mpvtesthooks::holdFormatAnswer(player, held);
             player.setHoldAtEnd(true);
             player.pause();
             player.load(song);
@@ -3520,7 +3527,14 @@ private slots:
                                          .value(QStringLiteral("eof"))
                                          .toBool(),
                                      kTimeoutMs);
+            if (held)
+                QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
             player.seek(target);
+            if (held) {
+                QTest::qWait(100);
+                QVERIFY(player.isSeeking());
+                mpvtesthooks::holdFormatAnswer(player, false);
+            }
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY2(std::abs(player.position() - target) < 0.05,
                      qPrintable(QStringLiteral("skipped to %1 s, the clock reads %2 s").arg(target).arg(player.position())));
@@ -3795,11 +3809,16 @@ private slots:
     // played from 2.04 s, one to 5.7 s from 5.05 s. mpv reads the whole
     // song ahead first, as it reads a stretch ahead while playing; then
     // each skip, its sound written to a file (mpv's ao=pcm), as fast as mpv
-    // decodes: every second's tone must be where the clock says.
+    // decodes: every second's tone must be where the clock says. That mpv
+    // reads FLAC in Ogg the player learns from its answers on the file's
+    // tracks and format; on a busy computer mpv had read the whole song
+    // before they came, and a skip made then played from 5.05 s again (1 run
+    // in 5 with 24 at once on 4 cores). The last skip is made with the
+    // format's answer held back: it waits for it (MpvPlayer::seekTo()).
     void oggFlacSkipLandsWhereTheClockSays()
     {
         const QString song = media("steps_8s.oga");
-        for (const double target : {2.9, 5.7}) {
+        for (const auto &[target, held] : {std::pair{2.9, false}, {5.7, false}, {5.7, true}}) {
             QTemporaryDir dir;
             QVERIFY(dir.isValid());
             const QString out = dir.filePath(QStringLiteral("heard.raw"));
@@ -3816,6 +3835,7 @@ private slots:
             QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
             QSignalSpy ended(&player, &MpvPlayer::endOfFile);
             QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+            mpvtesthooks::holdFormatAnswer(player, held);
             player.setHoldAtEnd(true);
             player.pause();
             player.load(song);
@@ -3828,7 +3848,14 @@ private slots:
                                          .value(QStringLiteral("eof"))
                                          .toBool(),
                                      kTimeoutMs);
+            if (held)
+                QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
             player.seek(target);
+            if (held) {
+                QTest::qWait(100);
+                QVERIFY(player.isSeeking());
+                mpvtesthooks::holdFormatAnswer(player, false);
+            }
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY2(std::abs(player.position() - target) < 0.05, qPrintable(QString::number(player.position())));
             player.setHoldAtEnd(false);
@@ -3849,23 +3876,24 @@ private slots:
                 return heard.size() / 8000.0;
             };
             const double left = 8.0 - target;
+            const QString skip = QStringLiteral("skipped to %1 s%2").arg(target).arg(held ? " (format held)" : "");
             QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - left) < 0.05,
-                                      qPrintable(QStringLiteral("skipped to %1 s, heard %2 s, not %3")
-                                                     .arg(target).arg(heard.size() / 8000.0).arg(left)),
+                                      qPrintable(QStringLiteral("%1, heard %2 s, not %3")
+                                                     .arg(skip).arg(heard.size() / 8000.0).arg(left)),
                                       3000);
             // Each second's tone where the clock says it is, judged in its
             // middle (0.2 s from 0.1 s after the turn of a second), and the
             // tone of the second skipped into, from the target on.
             const double first = toneAt(heard, 0.0, std::ceil(target) - target - 0.02);
             QVERIFY2(std::abs(first - stepTone(int(target))) < 40,
-                     qPrintable(QStringLiteral("skipped to %1 s: %2 Hz at once; second %3 has %4 Hz")
-                                    .arg(target).arg(first).arg(int(target)).arg(stepTone(int(target)))));
+                     qPrintable(QStringLiteral("%1: %2 Hz at once; second %3 has %4 Hz")
+                                    .arg(skip).arg(first).arg(int(target)).arg(stepTone(int(target)))));
             for (int second = int(target) + 1; second < 8; ++second) {
                 const double from = second + 0.1 - target;
                 const double tone = toneAt(heard, from, 0.2);
                 QVERIFY2(std::abs(tone - stepTone(second)) < 30,
-                         qPrintable(QStringLiteral("skipped to %1 s: %2 s after it, %3 Hz; second %4 has %5 Hz")
-                                        .arg(target).arg(from).arg(tone).arg(second).arg(stepTone(second))));
+                         qPrintable(QStringLiteral("%1: %2 s after it, %3 Hz; second %4 has %5 Hz")
+                                        .arg(skip).arg(from).arg(tone).arg(second).arg(stepTone(second))));
             }
         }
     }
@@ -13896,22 +13924,29 @@ private slots:
     // many runs). The skip waits for the format, then goes as any skip
     // does: here as far as asked in a 5-minute song (1:00, and Right after
     // it, 1:05), and to its end in a 2 s FLAC, held there. A skip within
-    // the length heard waits for nothing.
+    // the length heard waits for nothing, but in a file named as Ogg, where
+    // the format says whether it is FLAC or Speex in Ogg, whose exact skips
+    // start earlier (oggFlacSkipLandsWhereTheClockSays()): 1 s, then 6 s,
+    // in an 8 s FLAC in Ogg.
     void aSkipAsAFileOpensWaitsForItsFormat_data()
     {
         QTest::addColumn<QString>("piece");    // a second joined 300 times over, or the file itself
         QTest::addColumn<double>("target");
+        QTest::addColumn<bool>("past");        // the target past the length mpv has said
         QTest::addColumn<double>("lands");
         QTest::addColumn<bool>("waits");
-        QTest::newRow("TrueHD, past what is read") << QStringLiteral("silence_1s.thd") << 60.0 << 65.0 << true;
-        QTest::newRow("FLAC, past its end") << QStringLiteral("tone.flac") << 5.0 << 2.0 << true;
-        QTest::newRow("FLAC, within its length") << QStringLiteral("tone.flac") << 1.0 << 1.0 << false;
+        QTest::newRow("TrueHD, past what is read") << QStringLiteral("silence_1s.thd") << 60.0 << true << 65.0 << true;
+        QTest::newRow("FLAC, past its end") << QStringLiteral("tone.flac") << 5.0 << true << 2.0 << true;
+        QTest::newRow("FLAC, within its length") << QStringLiteral("tone.flac") << 1.0 << false << 1.0 << false;
+        QTest::newRow("FLAC in Ogg, within its length")
+            << QStringLiteral("steps_8s.oga") << 1.0 << false << 6.0 << true;
     }
 
     void aSkipAsAFileOpensWaitsForItsFormat()
     {
         QFETCH(QString, piece);
         QFETCH(double, target);
+        QFETCH(bool, past);
         QFETCH(double, lands);
         QFETCH(bool, waits);
         QString path = media(qPrintable(piece));
@@ -13933,7 +13968,7 @@ private slots:
         // mpv's length heard, its format not yet.
         QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
         const double heard = player.duration();
-        if (waits)
+        if (past)
             QVERIFY2(heard < target, qPrintable(QString::number(heard)));
         else
             QVERIFY2(heard > target, qPrintable(QString::number(heard)));
@@ -13954,6 +13989,33 @@ private slots:
         if (!waits)
             QVERIFY(mpvtesthooks::formatAnswerHeld(player));   // it went without the format
         mpvtesthooks::holdFormatAnswer(player, false);
+    }
+
+    // The way back after Undo of a cleared list, or a move back, is an exact
+    // skip made as the window hears that the file has loaded
+    // (MainWindow::onFileLoaded()). The answers on the file's tracks and
+    // format are asked for before that, so in a file named as Ogg the skip
+    // waits for them too (aSkipAsAFileOpensWaitsForItsFormat()): in FLAC or
+    // Speex in Ogg they say how much earlier it must start
+    // (oggFlacSkipLandsWhereTheClockSays()). (In a film it goes at once:
+    // seekAsAFileOpensLandsThere().)
+    void theWayBackAsAFileLoadsWaitsForItsFormat()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        connect(&player, &MpvPlayer::fileLoaded, &player, [&player] { player.seek(1.0); });
+        mpvtesthooks::holdFormatAnswer(player, true);
+        player.setHoldAtEnd(true);
+        player.pause();
+        player.load(media("steps_8s.oga"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(mpvtesthooks::formatAnswerHeld(player), kTimeoutMs);
+        QTest::qWait(100);
+        QVERIFY(player.isSeeking());
+        mpvtesthooks::holdFormatAnswer(player, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.shownPosition() - 1.0) < 0.05, qPrintable(QString::number(player.shownPosition())));
     }
 
     // Adobe's Filmstrip (.flm): raw RGBA pictures, each followed by its
