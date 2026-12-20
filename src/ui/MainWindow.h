@@ -157,7 +157,14 @@ public:
     /// ok|failed`. Lets a test check the picture the user actually sees.
     /// `script-message vp-test-close` closes the window, as its close button
     /// does, and `script-message vp-test-quit` quits, as the Quit menu item
-    /// does (tests/tools/close_with_drive_silent.py).
+    /// does (tests/tools/close_with_drive_silent.py). For the flat VR
+    /// view's speed (tests/formats/measure_vr.py): `script-message
+    /// vp-test-frames` answers `vp-test-frames-done <n>`, the frames of
+    /// mpv's drawn so far, and `script-message vp-test-vr-turn <right>
+    /// <up>` turns the view as J, L, I and K do, answering
+    /// `vp-test-vr-turn-done <ms>` once a frame mpv asked for after the
+    /// turn shows another picture (the turned view, when paused), or
+    /// "edge", "off", "timeout".
     void enableTestHooks();
 
     /// As openFiles() and addFiles(), for what one drop, one pick in a file

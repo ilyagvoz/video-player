@@ -19,6 +19,8 @@ must not make it VR.
 
 Needs Python 3 with numpy and Pillow, and ffmpeg. Run in tests/data:
     python3 make_vr_clips.py
+The boxes alone (spherical_boxes(), add_to_sample_entry()) need neither:
+tests/formats/measure_vr.py puts them into a clip of its own.
 """
 import math
 import os
@@ -27,15 +29,13 @@ import subprocess
 import sys
 import tempfile
 
-import numpy as np
-from PIL import Image
-
 
 # ------------------------------------------------------------- the scene --
 
 def directions(kind, w, h, fov_deg=180.0):
     """Unit view directions (x right, y up, z forward) of each pixel's
     middle, for one eye's picture of `kind`."""
+    import numpy as np
     j, i = np.meshgrid(np.arange(h) + 0.5, np.arange(w) + 0.5, indexing="ij")
     if kind in ("equirect360", "equirect180"):
         span = 2 * math.pi if kind == "equirect360" else math.pi
@@ -73,6 +73,7 @@ def directions(kind, w, h, fov_deg=180.0):
 
 
 def eye(kind, w, h, right_eye, fov_deg=180.0):
+    import numpy as np
     x, y, z, valid = directions(kind, w, h, fov_deg)
     img = np.zeros((h, w, 3), dtype=np.float32)
     img[..., 0] = 0.35 + 0.25 * x
@@ -95,6 +96,7 @@ def eye(kind, w, h, right_eye, fov_deg=180.0):
 
 
 def frame(kind, stereo, eye_w, eye_h, fov_deg=180.0):
+    import numpy as np
     left = eye(kind, eye_w, eye_h, False, fov_deg)
     if stereo == "mono":
         return left
@@ -185,6 +187,7 @@ def add_to_sample_entry(path, extra):
 # ---------------------------------------------------------------- clips --
 
 def encode(picture, out, seconds=2, rate=5):
+    from PIL import Image
     with tempfile.TemporaryDirectory() as tmp:
         png = os.path.join(tmp, "frame.png")
         Image.fromarray(picture).save(png)

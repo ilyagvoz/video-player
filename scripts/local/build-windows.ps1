@@ -38,6 +38,12 @@
        for drawing, 4K at 60 frames a second (HEVC 10-bit) and 1080p at 120
        (H.264), 10 s each, played once with the app's settings: their
        dropped frames out of all their frames, and the decoding path.
+   11b. VR flat view: speed (when the code has it and FFmpeg is installed):
+       makes an 8K VR180 clip of the project's own (once, a few minutes),
+       plays it in the app with the flat VR view on, and reports the layout
+       the app found, the decoder, the frames drawn a second of the clip's
+       60, the dropped frames, and how long a turn of the view (J, L, I, K)
+       takes, paused and while playing (tests\formats\measure_vr.py).
    12. The format test (when the code has it and FFmpeg is installed): makes
        ~100 short clips in many video and audio formats and plays each one
        in the app. The clips need an FFmpeg with every encoder they ask for
@@ -1280,6 +1286,42 @@ if (-not (Test-Path $decTool)) {
     $decSummary = Join-Path $decOut 'summary.txt'
     if (Test-Path $decSummary) {
         $Results[$decName] += ": $((Get-Content $decSummary | Select-Object -First 1)) (details: dist\decoding-4k\decoding.md)"
+    }
+}
+
+# --- 11b. VR flat view: speed ------------------------------------------------------
+# The flat VR view (docs\vr.md) makes each frame again in the processor, and
+# each turn (J, L, I, K) builds its tables again. The heaviest VR film there
+# is, the project's own clip (8K VR180 side by side, 60 fps HEVC 10-bit,
+# made once and kept in build\vr-clips), played with the view on: the layout
+# the app found, the decoder, frames drawn a second, dropped frames, and the
+# time a turn takes. Reported, not judged, unless the app can't play it in
+# its flat view. The tool plays only its own clip: never one of your videos.
+# Its player has quit, or been ended by its process id, and is gone before
+# the tool exits, so no Video Player of this step is left open.
+$vrName = 'VR flat view: speed'
+$vrTool = Join-Path $Src 'tests\formats\measure_vr.py'
+$vrOut = Join-Path $Dist 'vr-speed'
+if (Test-Path $vrOut) { Remove-Item -Recurse -Force $vrOut }
+if (-not (Test-Path $vrTool)) {
+    Skip $vrName 'not in this code yet: the VR speed pull request'
+} elseif (-not $HaveFfmpeg) {
+    Skip $vrName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
+} else {
+    Step $vrName -Check {
+        # Its clip needs libx265, which an FFmpeg with every clip encoder
+        # has; else the first one found.
+        $ff = (Get-ClipFfmpeg).Path
+        if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
+        Write-Host 'A video window opens and plays an 8K VR clip for about a minute (making the clip first takes a few minutes, once).' -ForegroundColor Yellow
+        Native 'measure_vr.py' {
+            & $VenvPy $vrTool --app $AppExe --work (Join-Path $Build 'vr-clips') `
+                --out $vrOut --label 'Windows (this PC)' --ffmpeg $ff
+        }
+    }
+    $vrSummary = Join-Path $vrOut 'summary.txt'
+    if (Test-Path $vrSummary) {
+        $Results[$vrName] += ": $((Get-Content $vrSummary | Select-Object -First 1)) (details: dist\vr-speed\vr-speed.md)"
     }
 }
 

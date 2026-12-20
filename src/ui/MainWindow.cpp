@@ -60,6 +60,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -1114,7 +1116,116 @@ QMenu *MainWindow::buildContextMenu()
 
 void MainWindow::enableTestHooks()
 {
-    connect(m_player, &MpvPlayer::clientMessage, this, [this](const QStringList &args) {
+    // The flat VR view's speed (tests/formats/measure_vr.py): the frames of
+    // mpv's this window has drawn, and how long a turn takes to show.
+    struct Drawn {
+        quint64 answered = 0;   // m_video->framesAnswered() at the last draw
+        quint64 frames = 0;     // draws that showed a newer frame of mpv's
+        quint64 turn = 0;       // turns asked, ever
+        bool turnWaits = false; // the last turn's picture isn't drawn yet
+        quint64 turnAsked = 0;  // m_video->framesAsked() when last looked at
+        QImage turnFrom;        // what the view showed as it was asked (small)
+        bool looking = false;   // in grabFramebuffer(), below
+        QElapsedTimer turnClock;
+    };
+    const auto drawn = std::make_shared<Drawn>();
+    // The picture shown now, small and grey: enough to tell one view from
+    // another, and quick to compare.
+    const auto shownNow = [this] {
+        return m_video->grabFramebuffer()
+            .convertToFormat(QImage::Format_Grayscale8)
+            .scaled(64, 36, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    };
+    const auto answer = [this](const QStringList &args) {
+        QVariantList command{QStringLiteral("script-message")};
+        for (const QString &a : args)
+            command.append(a);
+        m_player->mpvCommand(command);
+    };
+    connect(m_video, &QOpenGLWidget::frameSwapped, this, [this, drawn, answer, shownNow] {
+        // A draw that answered an ask of mpv's made since the one before
+        // showed a frame it hadn't: a new picture (or, rarely, the same
+        // one again at mpv's asking). Qt's own repaints don't count.
+        const quint64 answered = m_video->framesAnswered();
+        if (answered == drawn->answered || drawn->looking)
+            return;
+        drawn->answered = answered;
+        ++drawn->frames;
+        // A frame mpv asked for after the turn, drawn: the turned view once
+        // the picture differs from the one before. mpv also asks to draw
+        // the old picture again as it starts on the new view (seen 0.2 s
+        // after a turn, paused), so the first ask alone says nothing.
+        if (drawn->turnWaits && answered > drawn->turnAsked) {
+            // On screen by now (the look below takes a moment of its own).
+            const double ms = drawn->turnClock.nsecsElapsed() / 1e6;
+            drawn->turnAsked = answered;
+            drawn->looking = true;
+            const QImage now = shownNow();
+            drawn->looking = false;
+            if (now.size() != drawn->turnFrom.size())
+                return;
+            qint64 difference = 0;
+            for (int y = 0; y < now.height(); ++y) {
+                const uchar *a = now.constScanLine(y), *b = drawn->turnFrom.constScanLine(y);
+                for (int x = 0; x < now.width(); ++x)
+                    difference += std::abs(int(a[x]) - int(b[x]));
+            }
+            // The same frame drawn again differs by nothing; a turn of a
+            // third of the view, by far more than this on average.
+            if (difference <= 2 * qint64(now.width()) * now.height())
+                return;
+            drawn->turnWaits = false;
+            answer({QStringLiteral("vp-test-vr-turn-done"), QString::number(ms, 'f', 1)});
+        }
+    });
+    connect(m_player, &MpvPlayer::clientMessage, this, [this, drawn, answer, shownNow](const QStringList &args) {
+        if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-frames")) {
+            // Answered in the order asked, after what came before it.
+            QMetaObject::invokeMethod(this, [drawn, answer] {
+                answer({QStringLiteral("vp-test-frames-done"), QString::number(drawn->frames)});
+            }, Qt::QueuedConnection);
+            return;
+        }
+        if (args.size() == 3 && args.at(0) == QLatin1String("vp-test-vr-turn")) {
+            // As a press of J, L, I or K, `right` and `up` degrees; answers
+            // `vp-test-vr-turn-done <ms>` once a frame that mpv asked to be
+            // drawn after the turn shows another picture than before it
+            // (the turned view, when paused), "edge" when the view turns no
+            // further that way, "off" with the view off, or "timeout" after
+            // 60 s. Measured paused: while it plays, every frame differs.
+            bool okRight = false, okUp = false;
+            const double right = args.at(1).toDouble(&okRight), up = args.at(2).toDouble(&okUp);
+            if (!okRight || !okUp)
+                return;
+            QMetaObject::invokeMethod(this, [this, drawn, answer, shownNow, right, up] {
+                const QString done = QStringLiteral("vp-test-vr-turn-done");
+                if (!m_player->isVrViewOn()) {
+                    answer({done, QStringLiteral("off")});
+                    return;
+                }
+                const vrview::Look before = m_player->vrLook();
+                const quint64 turn = ++drawn->turn;
+                drawn->looking = true;
+                drawn->turnFrom = shownNow();
+                drawn->looking = false;
+                drawn->turnAsked = m_video->framesAsked();
+                drawn->turnClock.start();
+                drawn->turnWaits = true;
+                turnVrView(right, up);
+                if (m_player->vrLook() == before) {
+                    drawn->turnWaits = false;
+                    answer({done, QStringLiteral("edge")});
+                    return;
+                }
+                QTimer::singleShot(60000, this, [drawn, answer, turn, done] {
+                    if (drawn->turnWaits && drawn->turn == turn) {
+                        drawn->turnWaits = false;
+                        answer({done, QStringLiteral("timeout")});
+                    }
+                });
+            }, Qt::QueuedConnection);
+            return;
+        }
         // Later, from the event loop, as a click would come: never inside
         // the player's own handling of mpv's events.
         if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-close")) {
