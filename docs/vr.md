@@ -10,6 +10,7 @@ video's content and quality on a computer screen, without a headset.
 
 - **V** turns the flat view on and off (**Flat VR View** in the View menu
   and the right-click menu). A file the player knows is VR opens in it.
+- **Drag the picture** with the mouse to look around; a click still pauses.
 - **J, L, I, K** turn it left, right, up and down, 30 degrees a press, to
   see the rest of the picture.
 
@@ -179,10 +180,27 @@ two rebuilds, not one each. The arrow keys seek and change
 the file, so the turns use J, L, I and K, which sit together under the
 right hand.
 
-A turn with the mouse (drag to look) would be quicker to use; it is not
-there yet, as a drag on the picture moves nothing now and would need its
-own rules beside a click (play and pause) and a double click (full
-screen).
+**Dragging the picture** with the left button turns the view too, playing or
+paused (`vrview::dragged()`): the picture goes with the hand, so what was
+grabbed stays under the pointer, and a drag to the left looks right. At the
+edge of a VR180 or a lens's picture the view slides along it, a little back
+towards straight ahead, where a key would go no further: a hand at the side
+can still look up. It says no message, as the picture says it all.
+
+A click is still play and pause, a double click full screen
+(`MainWindow::dragVrView()`):
+
+- Moved less than the system's drag distance, it is a click.
+- Once it has moved further it is a drag, and never pauses.
+- A click pauses after the double-click time, as on any video, but not while
+  the button is still down: held longer than that, it pauses as it is let go,
+  if it didn't become a drag.
+- With the view off, and on any other video, a drag does what it always did:
+  it counts as a click.
+
+The renderer's shader is told of one turn at a time, and always of the last
+(`MpvPlayer::writeVrLook()`), as a mouse can move a thousand times a second.
+With the filter a drag follows slowly, a step each time its tables are built.
 
 ## Measured
 
@@ -254,4 +272,7 @@ grey level of 255 on average (tests below).
 - `tst_window_size` (`flatVrViewFitsAndVTurnsItOff`): in the window, Fit
   gives a 16:9 window with no bars, V keeps the window's size, and J, L, I
   and K turn the view only while it is on.
+- `tst_vr_view` (`dragging`): how far a drag turns each kind of picture, and
+  along its edge. `tst_window_size` (`aDragLooksRoundTheFlatVrView`): drags
+  and clicks in the window, quick and slow, playing and paused.
 - `tst_open_size`: the size read ahead is the view's.

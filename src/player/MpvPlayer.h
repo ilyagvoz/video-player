@@ -244,6 +244,10 @@ public:
     /// size stays. False, and nothing changed, with the view off or turned
     /// as far as it goes that way already.
     bool turnVrView(double right, double up);
+    /// Turns the flat view with a hand that drags the picture from `from`
+    /// to `to` in the `area` it is drawn in (vrview::dragged()). False if it
+    /// changed nothing.
+    bool dragVrView(const QPointF &from, const QPointF &to, const QSizeF &area);
     /// videoSize() is the size of the file playing now. False from load(),
     /// and from the start of each next file, until that file's first picture
     /// is shown (or it turns out to have none), when videoSizeSettled()
@@ -526,6 +530,10 @@ private:
     /// The flat view set to `m_vrLayout`, or off, in mpv's renderer
     /// (VrShader.h), for the file playing now.
     void writeVrShader(bool on);
+    /// The flat view looks `look` from now on.
+    bool lookVrView(const vrview::Look &look);
+    /// m_vrLook, to the renderer's shader.
+    void writeVrLook();
     void readVideoParams();
     void checkPictureTrim();
     /// What describeLoadError() needs to know of a local file, from the disk.
@@ -1192,7 +1200,7 @@ private:
     vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off
     QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
     vrview::Look m_vrLook;             // vrLook()
-    bool m_vrTurnAsked = false;        // turnVrView()'s write is on its way to mpv
+    bool m_vrTurnAsked = false;        // lookVrView()'s write is on its way to mpv
     quint64 m_vrAsks = 0;              // setVrView() calls, ever
     bool m_pictureTrimmed = false;     // setPictureTrim() is in force
     QString m_videoCropOption;         // mpv's video-crop, as last reported

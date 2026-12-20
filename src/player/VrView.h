@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QPointF>
 #include <QSize>
 #include <QString>
 #include <QVariantList>
@@ -148,6 +149,14 @@ constexpr double kTurnDegrees = 30.0;
 /// stretches the edge's pixels), to a thousandth of a degree. The same
 /// `look` if it can turn no further that way.
 Look turned(const Layout &layout, const Look &look, double right, double up);
+
+/// `look` after a drag of the picture from `from` to `to`, places in the
+/// `area` the view is drawn in (the largest kShapeW:kShapeH in its middle):
+/// the picture goes with the hand, so a drag to the left looks right. Where
+/// the picture ends the view slides along its edge, a little nearer straight
+/// ahead, in place of stopping as turned() does: a hand never moves quite
+/// straight, and one at the side can still look up.
+Look dragged(const Layout &layout, const Look &look, const QPointF &from, const QPointF &to, const QSizeF &area);
 
 /// The label of the flat view's entry in mpv's filter list.
 inline constexpr char kFilterLabel[] = "vr";

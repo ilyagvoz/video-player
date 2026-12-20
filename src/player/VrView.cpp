@@ -703,6 +703,20 @@ Look turned(const Layout &layout, const Look &look, double right, double up)
     return to;
 }
 
+Look dragged(const Layout &layout, const Look &look, const QPointF &from, const QPointF &to, const QSizeF &area)
+{
+    if (!layout.isVr() || area.isEmpty())
+        return look;
+    const double width = std::min(area.width(), area.height() * kShapeW / kShapeH);
+    const double away = width / 2 / std::tan(kAcrossDegrees / 2 * kRadian);   // the eye from the screen
+    const auto degrees = [away](double fromMiddle) { return std::atan(fromMiddle / away) / kRadian; };
+    const double middleX = area.width() / 2, middleY = area.height() / 2;
+    const double right = degrees(from.x() - middleX) - degrees(to.x() - middleX);
+    const double up = degrees(to.y() - middleY) - degrees(from.y() - middleY);
+    // From straight ahead towards where the hand asks, as far as that goes.
+    return turned(layout, Look{}, look.yaw + right, look.pitch + up);
+}
+
 QString graphFor(const Layout &layout, const QSize &frame, const Look &look)
 {
     const QSize size = flatSize(layout, frame);

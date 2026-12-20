@@ -135,6 +135,8 @@ Linux) keep the system's colours, so they read in light and dark mode.
 
 - Single click: play/pause. Double click: fullscreen on/off (delay the single
   click by the double-click interval so a double click doesn't also pause).
+- A drag on a VR video's flat view looks around, and doesn't pause
+  (`docs/vr.md`).
 - A click that brings the window forward (another app's window was the
   active one) only does that, as in most apps: it neither pauses nor plays
   (`MainWindow::pressBringsWindowForward()`). The system may say the window

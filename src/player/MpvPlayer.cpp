@@ -6254,20 +6254,51 @@ void MpvPlayer::writeVrShader(bool on)
 
 bool MpvPlayer::turnVrView(double right, double up)
 {
+    if (!lookVrView(vrview::turned(m_vrLayout, m_vrLook, right, up)))
+        return false;
+    if (m_vrShaderLayout.isVr())   // the filter's write says so itself
+        emit logMessage(QStringLiteral("info"),
+                        QStringLiteral("[player] VR: the flat view looks %1").arg(vrview::describe(m_vrLook)));
+    return true;
+}
+
+bool MpvPlayer::dragVrView(const QPointF &from, const QPointF &to, const QSizeF &area)
+{
+    return lookVrView(vrview::dragged(m_vrLayout, m_vrLook, from, to, area));
+}
+
+void MpvPlayer::writeVrLook()
+{
+    // One write on its way at a time: a mouse can move a thousand times a
+    // second, and each write has mpv draw again. The last look always goes.
+    if (m_vrTurnAsked)
+        return;
+    m_vrTurnAsked = true;
+    const vrview::Look written = m_vrLook;
+    const quint64 generation = m_fileGeneration;
+    setMpvProperty(QStringLiteral("file-local-options/glsl-shader-opts"),
+                   vrshader::options(m_vrLayout, m_videoFrameSize, written));
+    // Answered after the write, in turn.
+    readMpvProperty(QStringLiteral("glsl-shader-opts"), this, [this, generation, written](const QVariant &) {
+        m_vrTurnAsked = false;
+        if (generation == m_fileGeneration && !m_starting && isVrViewOn() && m_vrShaderLayout.isVr()
+            && m_vrLook != written)
+            writeVrLook();
+    });
+}
+
+bool MpvPlayer::lookVrView(const vrview::Look &look)
+{
     const bool byShader = m_vrShaderLayout.isVr();
     if (!isVrViewOn() || (!byShader && m_vrEntry.isEmpty()) || (byShader && !m_videoFrameSize.isValid()))
         return false;
-    const vrview::Look look = vrview::turned(m_vrLayout, m_vrLook, right, up);
     if (look == m_vrLook)
         return false;
     m_vrLook = look;
     if (byShader) {
         // Two numbers of the shader's: the next drawing has them.
-        emit logMessage(QStringLiteral("info"),
-                        QStringLiteral("[player] VR: the flat view looks %1").arg(vrview::describe(m_vrLook)));
         if (!m_starting)
-            setMpvProperty(QStringLiteral("file-local-options/glsl-shader-opts"),
-                           vrshader::options(m_vrLayout, m_videoFrameSize, m_vrLook));
+            writeVrLook();
         return true;
     }
     m_vrEntry = vrview::entryLooking(m_vrEntry, look);

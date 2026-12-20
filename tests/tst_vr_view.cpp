@@ -612,6 +612,57 @@ private slots:
         QVERIFY(!std::signbit(got.pitch) || got.pitch != 0);
     }
 
+    // A drag of the picture: what was under the hand stays under it, in a
+    // view with bars beside it or above it too; at the picture's edge the
+    // view slides along it, always all in the picture.
+    void dragging()
+    {
+        const QSizeF wide(1600, 900);
+        const double f = 800 / std::tan(50.0 * M_PI / 180.0);
+        const auto degrees = [f](double x) { return std::atan(x / f) * 180.0 / M_PI; };
+        const auto near = [](const Look &a, double yaw, double pitch) {
+            return std::abs(a.yaw - yaw) < 0.002 && std::abs(a.pitch - pitch) < 0.002;
+        };
+        // From the middle, 200 to the left: looks right, by what those 200 show.
+        QVERIFY(near(dragged(k360Mono, {}, {800, 450}, {600, 450}, wide), degrees(200), 0));
+        QVERIFY(near(dragged(k360Mono, {}, {800, 450}, {1000, 450}, wide), -degrees(200), 0));
+        QVERIFY(near(dragged(k360Mono, {}, {800, 450}, {800, 600}, wide), 0, degrees(150)));
+        QVERIFY(near(dragged(k360Mono, {}, {800, 450}, {800, 300}, wide), 0, -degrees(150)));
+        // Bars above and below, or beside: the same picture, elsewhere.
+        QVERIFY(near(dragged(k360Mono, {}, {800, 850}, {600, 1000}, {1600, 1700}), degrees(200), degrees(150)));
+        QVERIFY(near(dragged(k360Mono, {}, {1300, 450}, {1100, 600}, {2600, 900}), degrees(200), degrees(150)));
+        // In a hundred small moves as in one.
+        Look look;
+        for (int i = 0; i < 100; ++i)
+            look = dragged(k360Mono, look, {800.0 - 2 * i, 450}, {798.0 - 2 * i, 450}, wide);
+        QVERIFY2(std::abs(look.yaw - degrees(200)) < 0.06, qPrintable(QString::number(look.yaw)));
+        // A whole sphere goes round, and up to straight up.
+        QVERIFY(near(dragged(k360Mono, {179, 0}, {800, 450}, {600, 450}, wide), 179 + degrees(200) - 360, 0));
+        QCOMPARE(dragged(k360Mono, {0, 85}, {800, 450}, {800, 600}, wide).pitch, 90.0);
+        // VR180, at the edge on the right, where turned() goes no way up:
+        // the drag does, a little back to the middle as it goes.
+        look = {40, 0};
+        double last = 0;
+        for (int i = 0; i < 60; ++i) {
+            const Look next = dragged(kVr180Sbs, look, {800, 450}, {800, 455}, wide);
+            QVERIFY2(next.pitch > last, qPrintable(describe(next)));
+            QVERIFY(next.yaw <= look.yaw);
+            // In the picture: turned() goes from there, and stops at once.
+            const Look out = turned(kVr180Sbs, next, 0, 30);
+            QVERIFY(out.pitch >= next.pitch);
+            last = next.pitch;
+            look = next;
+        }
+        QVERIFY2(look.pitch > 15 && look.yaw > 20, qPrintable(describe(look)));
+        // Past the edge and back: turns back at once.
+        look = dragged(kVr180Sbs, {40, 0}, {800, 450}, {300, 450}, wide);
+        QVERIFY(near(look, 40, 0));
+        QVERIFY(dragged(kVr180Sbs, look, {300, 450}, {320, 450}, wide).yaw < 39.8);
+        // Nothing to turn, or nowhere to drag.
+        QVERIFY(dragged({}, {}, {800, 450}, {600, 450}, wide) == Look());
+        QVERIFY(dragged(k360Mono, {}, {0, 0}, {5, 5}, {}) == Look());
+    }
+
     // The views the keys reach from straight ahead, on a half sphere and
     // on lenses of each width: all of each view's edge is in the picture
     // as the filter draws it (at most 90 degrees from straight ahead on a
