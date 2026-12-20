@@ -129,7 +129,7 @@ clips once). Later runs take about 15–25 minutes (an estimate: the checks
 play every clip each time).
 
 **Where the installer ends up:**
-`video-player\dist\VideoPlayer-0.5.0-windows-x64-setup.exe` (the number is
+`video-player\dist\VideoPlayer-0.6.0-windows-x64-setup.exe` (the number is
 the version). Double-click it to install the player for yourself. To have the
 script install it for you at the end, add `-Install` to the last command.
 
@@ -200,7 +200,7 @@ engine, from source for macOS 13 and later
 (5–10 minutes, once), and downloads Qt (about 1 GB). Later runs take about
 5–10 minutes.
 
-**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.5.0-macos.dmg`.
+**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.6.0-macos.dmg`.
 Open it and drag **Video Player** to **Applications**. The script itself only
 installs a test copy in a temporary folder, which it deletes.
 
