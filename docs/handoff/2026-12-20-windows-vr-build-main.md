@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 18ff2331664e5b55e5a6bb7c4c8c051a9eb98631
 
 The owner asked for the PC to try release 0.5.0 and the flat VR view in the
