@@ -100,6 +100,7 @@ What to name for the area:
 |---|---|
 | `src/playlist` | `tst_playlist` (in lite already), `tst_big_folder`, `tst_odd_names`, `tst_shipped` |
 | `src/player` | `tst_player`, `tst_seek`, `tst_startup_trace`, `tst_cloud_files`, `tst_open_size`, `tst_no_opengl` (the last four in lite already) |
+| `src/player/VrView`, the flat VR view | `tst_vr_view` (in lite already), `tst_player` (`vrVideoShowsItsFlatView`, `flatVrViewTurnsOffAndOnAgain`, `flatVrViewTurns`, `flatVrViewOfAFileThatIsNotMarked`, `untaggedHdrColoursComeBeforeTheFlatVrView`), `tst_window_size` (`flatVrViewFitsAndVTurnsItOff`) |
 | `src/ui/WindowSizer`, `src/sizing` | `tst_window_size`, `tst_screens`, `tst_shipped` |
 | `src/ui/MainWindow`, keys, playlist panel | `tst_window`, `tst_access` (name functions where you can) |
 | `src/ui/MediaKeys*` (the system's media keys and panel) | `tst_media_keys` (in lite already), `tst_window` (`systemMediaKeys*`, `aMediaKeyThatAlsoComesFromTheSystemCountsOnce`) |

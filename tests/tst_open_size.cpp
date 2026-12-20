@@ -61,6 +61,8 @@ private slots:
         QTest::newRow("Matroska, wide pixels, turned 270") << data("color_720x480_widepixels_rotated270.mkv") << QSize(568, 720);
         QTest::newRow("WebM") << data("color_640x360.webm") << QSize(640, 360);
         QTest::newRow("Matroska, wide pixels, cropped") << data("hdr_pq_untagged_wide_pixelcrop.mkv") << QSize(480, 140);
+        // A VR video: its flat view (VrView.h), not its stored frames.
+        QTest::newRow("Matroska, VR 360 top-bottom") << data("vrmeta_sphere_tb.mkv") << QSize(388, 218);
         // QuickTime and MP4: macOS only (AVFoundation).
         QTest::newRow("plain") << data("clip_160x90.mp4") << QSize(160, 90);
         QTest::newRow("turned 270") << data("color_1280x720_rotated270.mp4") << QSize(720, 1280);
@@ -76,6 +78,8 @@ private slots:
         QTest::newRow("QuickTime") << data("hdr_hlg.mov") << QSize(320, 180);
         QTest::newRow("ProRes") << data("prores_1s.mov") << QSize(160, 90);
         QTest::newRow("4K") << data("color_3840x2160.mp4") << QSize(3840, 2160);
+        QTest::newRow("VR180 side by side") << data("vrmeta_hemi_sbs.mp4") << QSize(388, 218);
+        QTest::newRow("VR by its name") << data("vrname_lens_MKX200.mp4") << QSize(350, 196);
     }
     void headerSizeIsMpvs()
     {

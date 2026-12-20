@@ -1380,6 +1380,79 @@ private slots:
         }
     }
 
+    // A VR video (src/player/VrView.h, docs/vr.md) opens in its flat view,
+    // as a 16:9 camera would have filmed it: Fit sizes the window to the
+    // view, with no bar. V shows the stored frames (two eyes, 2:1): the
+    // window keeps its size (rule 1), the menu item is no longer checked and
+    // the bar no longer says "flat VR view"; Fit then fits the stored
+    // frames. V again: the view.
+    void flatVrViewFitsAndVTurnsItOff()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play(QStringLiteral("vrmeta_hemi_sbs.mp4"), QSize(388, 218)));
+        MpvPlayer *player = m_window->player();
+        QAction *item = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Flat VR View"))
+                item = a;
+        }
+        QVERIFY(item);
+        QTRY_VERIFY(player->isVrViewOn());
+        QVERIFY(item->isEnabled());
+        QVERIFY(item->isChecked());
+        QTRY_VERIFY(m_window->controls()->nowPlaying().endsWith(QStringLiteral(" · flat VR view")));
+        STEP(fitAndCheckNoBars(QSize(388, 218)));
+        const QRect fitted = m_window->geometry();
+
+        // By the system, else on a Mac in Qt alone (KeysActive.h).
+        if (keysactive::activate(m_window.get()) == keysactive::How::None)
+            VP_SKIP("The window can't be made active here, so window shortcuts don't fire");
+        QTest::keyClick(m_window.get(), Qt::Key_V);
+        QVERIFY(!player->isVrViewOn());
+        QVERIFY(!item->isChecked());
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("VR view off: shown as stored"));
+        QTRY_COMPARE(player->videoSize(), QSize(1024, 512));
+        QVERIFY(!m_window->controls()->nowPlaying().contains(QLatin1String("VR")));
+        QCOMPARE(m_window->geometry(), fitted);
+        STEP(fitAndCheckNoBars(QSize(1024, 512)));
+        const QRect fittedStored = m_window->geometry();
+
+        // J, L, I and K look around while the view is on, and only then;
+        // the window keeps its size.
+        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QVERIFY(player->vrLook() == vrview::Look{});
+        QTest::keyClick(m_window.get(), Qt::Key_V);
+        QVERIFY(player->isVrViewOn());
+        QVERIFY(item->isChecked());
+        QCOMPARE(m_window->controls()->message(),
+                 QStringLiteral("Flat VR view: VR180 side by side. J, L, I, K look around; V shows it as stored"));
+        // Fit at once, before mpv has said the view's size: it waits for
+        // it, and fits the view, not the picture before.
+        QCOMPARE(player->videoSize(), QSize(1024, 512));
+        STEP(fitAndCheckNoBars(QSize(388, 218)));
+        QCOMPARE(player->videoSize(), QSize(388, 218));
+        const QRect fittedView = m_window->geometry();
+        QVERIFY(fittedView != fittedStored);
+        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QVERIFY((player->vrLook() == vrview::Look{30, 0}));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Looking 30\u00b0 right"));
+        // Up as far as the view's corners stay in the picture, and then
+        // no further right.
+        QTest::keyClick(m_window.get(), Qt::Key_I);
+        QVERIFY((player->vrLook() == vrview::Look{30, 21.307}));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Looking 30\u00b0 right, 21\u00b0 up"));
+        QTest::keyClick(m_window.get(), Qt::Key_L);
+        QCOMPARE(m_window->controls()->message(),
+                 QStringLiteral("Looking 30\u00b0 right, 21\u00b0 up: the picture goes no further"));
+        QTest::keyClick(m_window.get(), Qt::Key_J);
+        QTest::keyClick(m_window.get(), Qt::Key_K);
+        QVERIFY((player->vrLook() == vrview::Look{0, -8.693}));
+        QTest::qWait(300);   // mpv draws the turned view
+        QCOMPARE(player->videoSize(), QSize(388, 218));
+        QCOMPARE(m_window->geometry(), fittedView);
+    }
+
     // The scaling changed since the window was last closed (Windows' display
     // settings, a Mac's other screen mode): it comes back at the same
     // physical size and place, not a logical size that is now larger or

@@ -253,6 +253,11 @@ public slots:
     /// Fit every video by itself as it starts; remembered. The menu item
     /// is the only caller, so the setting holds only the person's choice.
     void setAutoFit(bool on);
+    /// V: the video playing now shown as a VR video's flat view, or as
+    /// stored (MpvPlayer::setVrView(), docs/vr.md).
+    void toggleVrView();
+    /// Turns the flat VR view (J, L, I, K) and says where it looks.
+    void turnVrView(double right, double up);
     /// Shows the controls now; they fade again after 2 s without movement.
     void showControls();
     /// Empties the playlist and stops; Undo (button or Ctrl+Z) brings the
@@ -589,6 +594,11 @@ private:
     QTimer *m_clickTimer;       // tells a single click from a double click
     QElapsedTimer m_activatedAt;  // since the window became the active one
     QTimer *m_pictureTimer;     // grace period before "audio only" shows
+    // V asked for the other picture, whose size mpv hasn't said yet: a Fit
+    // meanwhile waits for it (toggleVrView(), fitWindowToVideo()).
+    QTimer *m_vrSizeWait = nullptr;
+    quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
+    bool m_fitAfterVrSize = false;   // Fit was pressed while waiting
     QTimer *m_idleTimer;        // grace period before "stopped" shows
     QTimer *m_listChangedTimer = nullptr;  // the list changed: once, what shows with nothing loaded
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
@@ -607,6 +617,8 @@ private:
 
     QAction *m_actFit = nullptr;
     QAction *m_actAutoFit = nullptr;
+    QAction *m_actVrView = nullptr;
+    QList<QAction *> m_vrTurnActions;   // look left, right, up, down
     QAction *m_actFullscreen = nullptr;
     QAction *m_actPlaylist = nullptr;
     QAction *m_actNext = nullptr;

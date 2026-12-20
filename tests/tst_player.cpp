@@ -71,6 +71,8 @@
 #include <atomic>
 #include <mutex>
 
+Q_DECLARE_METATYPE(vrview::Layout)
+
 namespace {
 QString media(const char *name)
 {
@@ -665,6 +667,79 @@ void untaggedHdrAnswerAfter(MpvPlayer &player, const std::function<void()> &mean
     QVERIFY(pastIt());
     player.passReadAnswersForTests();
     player.holdReadAnswersForTests(false);
+}
+
+// How a picture matches the flat view of the VR sample clips' scene
+// (tests/data/make_vr_clips.py), as an ordinary camera 100 degrees across
+// sees it, looking `look` (turned right about the up axis, then tilted up:
+// v360's yaw and pitch, as checked against FFmpeg): a wall of squares 0.25
+// wide at 1 ahead, light and mid-grey, and a disc of radius 0.1 at (0.5,
+// 0.25) on it, red for the left eye and blue for the right. `difference`:
+// the mean difference of the grey of the picture's pixels from the wall's,
+// off the squares' edges and the disc (0 to 255; a picture still bent, of
+// the wrong part, or turned the wrong way, is far off); `red` and `blue`:
+// the share of the disc's pixels of each colour.
+struct VrSceneMatch {
+    double difference = 255;
+    double red = 0;
+    double blue = 0;
+};
+
+VrSceneMatch matchVrScene(const Picture &picture, const vrview::Look &look = {})
+{
+    VrSceneMatch match;
+    if (picture.bgr0.isEmpty())
+        return match;
+    const double f = picture.width / 2.0 / std::tan(50.0 * M_PI / 180.0);   // pixels per unit at 1 ahead
+    const double yaw = look.yaw * M_PI / 180.0, pitch = look.pitch * M_PI / 180.0;
+    // Where on the wall a point of the picture is (false: not on it).
+    const auto onWall = [&](double x, double y, double &wx, double &wy) {
+        const double cx = (x - picture.width / 2.0) / f, cy = (picture.height / 2.0 - y) / f, cz = 1;
+        const double py = cy * std::cos(pitch) + cz * std::sin(pitch);
+        const double pz = -cy * std::sin(pitch) + cz * std::cos(pitch);
+        const double rx = cx * std::cos(yaw) + pz * std::sin(yaw);
+        const double rz = -cx * std::sin(yaw) + pz * std::cos(yaw);
+        if (rz <= 0.05)
+            return false;
+        wx = rx / rz;
+        wy = py / rz;
+        return std::abs(wx) < 2.9 && std::abs(wy) < 2.9;
+    };
+    const auto *pixels = reinterpret_cast<const uchar *>(picture.bgr0.constData());
+    qint64 sum = 0;
+    int counted = 0, disc = 0, red = 0, blue = 0;
+    for (int y = 0; y < picture.height; ++y) {
+        for (int x = 0; x < picture.width; ++x) {
+            double wx = 0, wy = 0, ax = 0, ay = 0, bx = 0, by = 0;
+            if (!onWall(x + 0.5, y + 0.5, wx, wy) || !onWall(x + 1.5, y + 0.5, ax, ay)
+                || !onWall(x + 0.5, y + 1.5, bx, by))
+                continue;
+            // How far on the wall a pixel goes here.
+            const double pixel = std::max(std::hypot(ax - wx, ay - wy), std::hypot(bx - wx, by - wy));
+            const uchar *bgr = pixels + (qint64(y) * picture.width + x) * 4;
+            const double fromDisc = std::hypot(wx - 0.5, wy - 0.25);
+            if (fromDisc < 0.1 - 2 * pixel) {
+                ++disc;
+                red += bgr[2] > 150 && bgr[0] < 110;
+                blue += bgr[0] > 150 && bgr[2] < 110;
+                continue;
+            }
+            const double cx = wx / 0.25, cy = wy / 0.25;
+            const double toEdge = std::min(std::abs(cx - std::round(cx)), std::abs(cy - std::round(cy))) * 0.25;
+            if (fromDisc < 0.1 + 2 * pixel || toEdge < 2 * pixel)
+                continue;
+            const int cell = ((int(std::floor(cx)) + int(std::floor(cy))) % 2 + 2) % 2;
+            const int grey = (bgr[0] + bgr[1] + bgr[2]) / 3;
+            sum += std::abs(grey - (cell == 0 ? 235 : 77));
+            ++counted;
+        }
+    }
+    if (counted == 0 || disc == 0)
+        return match;
+    match.difference = double(sum) / counted;
+    match.red = double(red) / disc;
+    match.blue = double(blue) / disc;
+    return match;
 }
 
 // mpv shows no picture track (vid=no): mpv gives "no" back as false.
@@ -2027,6 +2102,217 @@ private slots:
         player.load(media(qPrintable(file)));
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), shown, kTimeoutMs);
         QCOMPARE(player.videoSourceHeight(), sourceHeight);
+    }
+
+    // A VR video shows one eye's view, flat (VrView.h, docs/vr.md): known
+    // by its container (Google's boxes in MP4, Matroska's Projection) or by
+    // its name, at the size that keeps its detail, as an ordinary camera 100
+    // degrees across would have filmed it: straight squares, the left eye's
+    // red disc where it should be.
+    void vrVideoShowsItsFlatView_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("shown");
+        QTest::addColumn<vrview::Layout>("layout");
+        using vrview::Projection;
+        using vrview::Stereo;
+        QTest::newRow("MP4 VR180 side by side, by its boxes")
+            << "vrmeta_hemi_sbs.mp4" << QSize(388, 218)
+            << vrview::Layout{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("Matroska 360 top-bottom, by its Projection")
+            << "vrmeta_sphere_tb.mkv" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::TopBottom, 0};
+        QTest::newRow("fisheye 200 side by side, by its name")
+            << "vrname_lens_MKX200.mp4" << QSize(350, 196)
+            << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
+        QTest::newRow("360 one eye, by its name")
+            << "vrname_walk_360.mp4" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+    }
+
+    void vrVideoShowsItsFlatView()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, shown);
+        QFETCH(vrview::Layout, layout);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(media(qPrintable(file)));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), shown, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
+        QVERIFY2(player.vrLayout() == layout, qPrintable(vrview::describe(player.vrLayout())));
+        QCOMPARE(player.videoFrameSize(), shown);
+        QVERIFY(player.isVideoCropSetForFile());   // no trim of bars in the view
+        const VrSceneMatch match = matchVrScene(shownPicture(player.handle()));
+        qInfo("the scene: off by %.1f, the disc %.2f red, %.2f blue", match.difference, match.red, match.blue);
+        QVERIFY2(match.difference < 8 && match.red > 0.8 && match.blue == 0,
+                 qPrintable(QStringLiteral("off by %1, the disc %2 red, %3 blue")
+                                .arg(match.difference)
+                                .arg(match.red)
+                                .arg(match.blue)));
+    }
+
+    // V turns the view off, the picture as stored, and on again, paused:
+    // mpv shows the new picture and says its size. The next file starts
+    // with it off again; one that isn't VR shows as stored.
+    void flatVrViewTurnsOffAndOnAgain()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy changed(&player, &MpvPlayer::vrViewChanged);
+        player.pause();
+        QVERIFY(!player.setVrView(true));   // nothing playing
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(!player.setPictureTrim(QRect(0, 10, 388, 200)));   // the view's video-crop stays
+        QVERIFY(player.setVrView(false));
+        QVERIFY(!player.isVrViewOn());
+        QCOMPARE(changed.count(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1024, 512), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(shownPicture(player.handle()).width, 1024, kTimeoutMs);
+        QCOMPARE(videoFilters(player), QString());
+        QCOMPARE(player.getMpvProperty(QStringLiteral("video-crop")).toString(), QString());
+        QVERIFY(!player.isVideoCropSetForFile());
+        QVERIFY(player.setVrView(true));
+        QVERIFY(player.isVrViewOn());
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QVERIFY((player.vrLayout() == vrview::Layout{vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0}));
+        QTRY_COMPARE_WITH_TIMEOUT(shownPicture(player.handle()).width, 388, kTimeoutMs);
+        const VrSceneMatch match = matchVrScene(shownPicture(player.handle()));
+        QVERIFY2(match.difference < 8 && match.red > 0.8, qPrintable(QString::number(match.difference)));
+        QCOMPARE(changed.count(), 3);
+        player.load(media("clip_160x90.mp4"));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(160, 90), kTimeoutMs);
+        QVERIFY(!player.isVrViewOn());
+        QCOMPARE(changed.count(), 4);
+        QCOMPARE(videoFilters(player), QString());
+        player.load(media("notvr_match_180.mp4"));   // "180" on a 16:9 picture
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(640, 360), kTimeoutMs);
+        QTest::qWait(200);   // its filters, had it any, would be read by now
+        QVERIFY(!player.isVrViewOn());
+        QCOMPARE(changed.count(), 4);
+    }
+
+    // J, L, I and K turn the view, paused too: mpv shows the scene turned
+    // that way, at the same size, as far as the picture goes, and the view
+    // comes back straight ahead with V off and on, and with the next file.
+    // A quick run of turns ends where the last one asked.
+    void flatVrViewTurns()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        QVERIFY(!player.turnVrView(30, 0));   // nothing playing
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QVERIFY(player.vrLook() == vrview::Look{});
+        QSignalSpy sized(&player, &MpvPlayer::videoSizeChanged);
+        const auto shows = [&](const vrview::Look &look) {
+            VrSceneMatch match;
+            QTest::qWaitFor([&] {
+                match = matchVrScene(shownPicture(player.handle()), look);
+                return match.difference < 8 && match.red > 0.8;
+            }, kTimeoutMs);
+            qInfo("looking %s: off by %.1f, the disc %.2f red", qPrintable(vrview::describe(look)), match.difference,
+                  match.red);
+            return match.difference < 8 && match.red > 0.8;
+        };
+        QVERIFY(shows({}));
+        // Not the same picture turned the other way: the check tells them
+        // apart.
+        QVERIFY(matchVrScene(shownPicture(player.handle()), vrview::Look{30, 0}).difference > 30);
+        QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{30, 0}));
+        QVERIFY(shows({30, 0}));
+        QVERIFY(matchVrScene(shownPicture(player.handle()), vrview::Look{-30, 0}).difference > 30);
+        // A VR180's view goes as far as its edge: 40 degrees right, where
+        // its right side is on the edge, and it can't tilt: its corners
+        // would go past.
+        QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{40, 0}));
+        QVERIFY(!player.turnVrView(30, 0));
+        QVERIFY(!player.turnVrView(0, 30));
+        QVERIFY(!player.turnVrView(0, -30));
+        QVERIFY((player.vrLook() == vrview::Look{40, 0}));
+        QVERIFY(shows({40, 0}));
+        // Three turns at once: the last one's view.
+        QVERIFY(player.turnVrView(-30, 0));
+        QVERIFY(player.turnVrView(-30, 0));
+        QVERIFY(player.turnVrView(0, 30));
+        QVERIFY((player.vrLook() == vrview::Look{-20, 30}));
+        QVERIFY(shows({-20, 30}));
+        // Up as far as its corners stay in the picture.
+        QVERIFY(player.turnVrView(0, 30));
+        QVERIFY((player.vrLook() == vrview::Look{-20, 35.045}));
+        QVERIFY(shows({-20, 35.045}));
+        QCOMPARE(player.videoSize(), QSize(388, 218));
+        QCOMPARE(sized.count(), 0);
+        // Off and on again: straight ahead.
+        QVERIFY(player.setVrView(false));
+        QVERIFY(!player.turnVrView(30, 0));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1024, 512), kTimeoutMs);
+        QVERIFY(player.setVrView(true));
+        QVERIFY(player.vrLook() == vrview::Look{});
+        QTRY_COMPARE_WITH_TIMEOUT(shownPicture(player.handle()).width, 388, kTimeoutMs);
+        QVERIFY(shows({}));
+        // The next file: straight ahead, as it opens.
+        QVERIFY(player.turnVrView(-30, 0));
+        player.load(media("vrname_walk_360.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == media("vrname_walk_360.mp4") && player.isVrViewOn(),
+                                 kTimeoutMs);
+        QVERIFY(player.vrLook() == vrview::Look{});
+        // A whole sphere's view goes round: 180 right is behind.
+        for (int i = 0; i < 6; ++i)
+            QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{180, 0}));
+        QVERIFY(player.turnVrView(30, 0));
+        QVERIFY((player.vrLook() == vrview::Look{-150, 0}));
+        QVERIFY(player.turnVrView(150, 0));
+        QVERIFY(shows({}));
+    }
+
+    // A file that isn't VR as it opens, shown flat by V as its shape
+    // suggests (vrview::forFlatView()), and as it was again: a crop its
+    // container names comes back as it was (a Matroska crop, which mpv
+    // also marks on the frames, cut once). The Fit button's trim comes off.
+    void flatVrViewOfAFileThatIsNotMarked_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QSize>("stored");
+        QTest::newRow("16:9, named 180") << "notvr_match_180.mp4" << QSize(640, 360);
+        QTest::newRow("MP4 clean aperture") << "crop_mp4_clap.mp4" << QSize(640, 360);
+        QTest::newRow("Matroska PixelCrop") << "crop_mkv_pixelcrop.mkv" << QSize(640, 360);
+    }
+
+    void flatVrViewOfAFileThatIsNotMarked()
+    {
+        QFETCH(QString, file);
+        QFETCH(QSize, stored);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        const QString path = media(qPrintable(file));
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), stored, kTimeoutMs);
+        QTest::qWait(200);   // its filters, had it any, would be read by now
+        QVERIFY(!player.isVrViewOn());
+        const bool cropped = player.isVideoCropSetForFile();
+        if (!cropped) {
+            QVERIFY(player.setPictureTrim(QRect(0, 20, 640, 320)));
+            QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(640, 320), kTimeoutMs);
+        }
+        const QSize flat = vrview::flatSize(vrview::forFlatView(path, stored), stored);
+        QVERIFY(flat.isValid());
+        QVERIFY(player.setVrView(true));
+        QVERIFY(!player.isPictureTrimmed());
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), flat, kTimeoutMs);
+        QVERIFY(player.isVideoCropSetForFile());
+        QVERIFY(player.setVrView(false));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), stored, kTimeoutMs);
+        QCOMPARE(player.videoCrop(), QRect(QPoint(0, 0), stored));
+        QCOMPARE(player.isVideoCropSetForFile(), cropped);
     }
 
     // From load() until the new file's first picture shows, videoSize() is
@@ -16341,6 +16627,29 @@ private slots:
                        player.getMpvProperty(QStringLiteral("video-out-params/dh")).toInt()),
                  shown);
         QCOMPARE(player.videoSize(), shown);
+    }
+
+    /// An untagged HDR10 file shown as a flat VR view (by its name: a copy
+    /// named "_180_LR") gets its colours before the view, from the frames
+    /// it is made of: the view still shows, at its size.
+    void untaggedHdrColoursComeBeforeTheFlatVrView()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("hdr_180_LR.mkv"));
+        QVERIFY(QFile::copy(media("hdr_pq_untagged.mkv"), path));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        VP_NEEDS_HDR_DATA_FILTER(player);
+        player.pause();
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(shownTransfer(player), QStringLiteral("pq"), kTimeoutMs);
+        QTest::qWait(300);   // a late size report would be in by now
+        QCOMPARE(videoFilters(player), QStringLiteral("format,lavfi"));
+        const QSize flat = vrview::flatSize(vrview::fromFileName(path, QSize(320, 180)), QSize(320, 180));
+        QVERIFY(flat.isValid());
+        QVERIFY(player.isVrViewOn());
+        QCOMPARE(player.videoSize(), flat);
     }
 
     /// libmpv before 0.41 refuses the colour filter of an untagged HDR10

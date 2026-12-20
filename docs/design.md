@@ -636,6 +636,8 @@ disabled. The window size does not change.
 | M | Mute on/off; at 0 % it brings the sound back, as the volume button does |
 | F, F11, Enter (Return) | Fullscreen on/off; also Alt+Enter on Windows and Linux, Ctrl+Cmd+F on macOS |
 | W | Fit window to video ("window"; F is fullscreen, as in most players) |
+| V | A VR video's flat view on/off: one eye's forward view, undistorted, or the picture as stored (docs/vr.md) |
+| J / L, I / K | In the flat VR view: look left / right, up / down, 30 degrees a press, as far as the picture goes |
 | Esc | Leave fullscreen |
 | N / B | Next / previous item (B: restart it if more than 3 s in) |
 | P | Show / hide playlist |
