@@ -14,6 +14,9 @@ this runs on any machine without either, in a few seconds:
   reads its HEVC, size, bit depth and frames, and rejects it as not the
   8K clip;
 - the tool takes no file to measure: only its own clip, in --work;
+- the PC's build step (read as text): without FFmpeg, only shinchiro's
+  engine hands its libmpv to the tool, and the summary line is cleaned of
+  the home folder;
 - the summary and the report, from what a run measured (main() with the
   clip and the measuring stood in);
 - a stand-in app that serves the player's connection as the app does
@@ -159,13 +162,18 @@ def real_libmpv(work, mv):
     if not lib:
         print("skip a real libmpv's clip: no libmpv found here")
         return
-    out = os.path.join(work, "small.mp4")
     seconds = 0.5
+
+    def make(name, options):
+        out = os.path.join(work, name)
+        p = subprocess.run([sys.executable, "-I", mv.LIBMPV_ENCODE, "--libmpv", lib, "--out", out,
+                            "--source", mv.LIBMPV_SOURCE.format(w=128, h=64, fps=mv.FPS, dur=seconds),
+                            *[a for o in options for a in ("--option", o)]],
+                           capture_output=True, text=True, timeout=60)
+        return out, p
+
     t0 = time.monotonic()
-    p = subprocess.run([sys.executable, "-I", mv.LIBMPV_ENCODE, "--libmpv", lib, "--out", out,
-                        "--source", mv.LIBMPV_SOURCE.format(w=128, h=64, fps=mv.FPS, dur=seconds),
-                        *[a for o in mv.LIBMPV_OPTIONS for a in ("--option", o)]],
-                       capture_output=True, text=True, timeout=60)
+    out, p = make("small.mp4", mv.LIBMPV_OPTIONS)
     took = time.monotonic() - t0
     expect("a real libmpv (%s) makes a clip with the tool's settings (%.1f s)" % (lib, took),
            p.returncode == 0 and os.path.exists(out), "exit %s\n%s%s" % (p.returncode, p.stdout, p.stderr))
@@ -175,12 +183,57 @@ def real_libmpv(work, mv):
     frames = round(mv.FPS * seconds)
     expect("its clip: HEVC (hev1), 128x64, 10-bit, all %d frames" % frames,
            v == {"kind": "hev1", "width": 128, "height": 64, "depth": 10, "frames": frames}, v)
+    short = "%d of its %d frames" % (frames, mv.FPS * mv.SECONDS)
     expect("the tool's check: not the 8K clip, and says how",
-           mv.check_clip(out) == "128x64, %d of its %d frames" % (frames, mv.FPS * mv.SECONDS),
-           mv.check_clip(out))
+           mv.check_clip(out) == "128x64, " + short, mv.check_clip(out))
+
+    # The check's other guards, each on a real clip that differs from the
+    # tool's own in that one way: 8-bit, and not HEVC.
+    eight, p = make("small-8bit.mp4", [o.replace("yuv420p10le", "yuv420p") for o in mv.LIBMPV_OPTIONS])
+    expect("an 8-bit clip: the check says 8-bit",
+           p.returncode == 0 and mv.check_clip(eight) == "128x64, 8-bit, " + short,
+           (p.returncode, p.stdout, mv.check_clip(eight) if os.path.exists(eight) else "no file"))
+    h264, p = make("small-h264.mp4", [o.replace("libx265", "libx264").replace("x265-params", "x264-params")
+                                      for o in mv.LIBMPV_OPTIONS if not o.startswith("vf=")])
+    got = mv.check_clip(h264) if p.returncode == 0 else None
+    expect("an H.264 clip: the check says it isn't HEVC",
+           got is not None and got.startswith("avc1, not HEVC, 128x64, "), (p.returncode, p.stdout, got))
+
+    # make_clip checks what it made: a stand-in FFmpeg that "makes" the
+    # small clip leaves no clip, and says why.
+    if os.name != "nt":
+        fake = os.path.join(work, "ffmpeg-small-clip")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nfor last; do :; done\ncp "%s" "$last"\n' % out)
+        os.chmod(fake, os.stat(fake).st_mode | stat.S_IXUSR)
+        clips = os.path.join(work, "checked-clips")
+        got = mv.make_clip(fake, clips)
+        expect("make_clip checks the clip made, keeps none that is wrong, and says why",
+               got == (None, "FFmpeg made a clip that is not the one asked for: 128x64, " + short)
+               and not os.listdir(clips), (got, os.listdir(clips)))
+
+
+def pc_step():
+    """The PC's build step (build-windows.ps1, 11b), read as text (no
+    PowerShell here): without FFmpeg it hands the tool the libmpv only for
+    shinchiro's engine, whose libmpv has libx265 (the own engine's has
+    none: it skips, saying why), and the tool's summary line goes through
+    Format-CauseLine (a reason may name a file in the home folder)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(HERE)), "scripts", "local", "build-windows.ps1")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    a, b = text.find("$vrName = 'VR flat view: speed'"), text.find("# --- 12. format test")
+    step = text[a:b] if 0 <= a < b else ""
+    gate = step.find("} elseif (-not $HaveFfmpeg -and $Engine -ne 'shinchiro') {\n    Skip $vrName ")
+    route = step.find("$makeArg = @('--libmpv', $vrMpv)")
+    expect("PC step: without FFmpeg, the own engine skips (saying why) before the libmpv route",
+           0 <= gate < route and "has no HEVC encoder (libx265)" in step[gate:gate + 300], step)
+    expect("PC step: its summary line goes through Format-CauseLine",
+           "Format-CauseLine ([string](Get-Content $vrSummary | Select-Object -First 1))" in step, step)
 
 
 def main():
+    pc_step()
     work = tempfile.mkdtemp(prefix="vp-measure-vr-")
     try:
         # --- nothing measured ---------------------------------------------------

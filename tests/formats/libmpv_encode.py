@@ -35,6 +35,7 @@ MPV_EVENT_SHUTDOWN = 1
 MPV_EVENT_LOG_MESSAGE = 2
 MPV_EVENT_END_FILE = 7
 MPV_END_FILE_REASON_EOF = 0
+MPV_ERROR_OPTION_NOT_FOUND = -5
 END_REASONS = {0: "end of file", 2: "stopped", 3: "quit", 4: "error", 5: "redirect"}
 # Each wait for an event, in seconds; the caller's time limit ends a run
 # that never ends.
@@ -83,10 +84,14 @@ def encode(lib, source, out, options):
     errors = []   # libmpv's own error lines, for the reason
     try:
         # Nothing of a person's own mpv set-up, and nothing but the source.
-        for name, value in [("config", "no"), ("terminal", "no"), ("load-scripts", "no"),
-                            ("ytdl", "no"), ("input-default-bindings", "no"),
-                            *options, ("o", out)]:
+        # A libmpv built without scripts (no Lua) has no "ytdl" option, and
+        # nothing to turn off there.
+        quiet = [("config", "no"), ("terminal", "no"), ("load-scripts", "no"),
+                 ("ytdl", "no"), ("input-default-bindings", "no")]
+        for name, value in quiet + [*options, ("o", out)]:
             r = lib.mpv_set_option_string(mpv, name.encode(), value.encode())
+            if r == MPV_ERROR_OPTION_NOT_FOUND and (name, value) in quiet:
+                continue
             if r < 0:
                 return f"libmpv refused the option {name}={value}: {err(r)}"
         lib.mpv_request_log_messages(mpv, b"error")

@@ -141,7 +141,9 @@ def make_clip(ffmpeg, work, libmpv=None):
     # after the media, so the boxes put into it move nothing that a chunk
     # offset points at (add_to_sample_entry).
     if libmpv and not shutil.which(ffmpeg):
-        maker = f"libmpv ({libmpv})"
+        # The library's file name only: its folder may be in the home folder,
+        # and the reason goes into the summary.
+        maker = f"libmpv ({os.path.basename(libmpv)})"
         cmd = [sys.executable, "-I", LIBMPV_ENCODE, "--libmpv", libmpv, "--out", tmp,
                "--source", LIBMPV_SOURCE.format(w=W, h=H, fps=FPS, dur=SECONDS),
                *[a for o in LIBMPV_OPTIONS for a in ("--option", o)]]
@@ -161,17 +163,21 @@ def make_clip(ffmpeg, work, libmpv=None):
         return None, f"{maker} took over {FFMPEG_LIMIT} s"
     except OSError as e:   # no FFmpeg there at all
         return None, f"could not run {cmd[0]}: {e.strerror or e}"
+    # FFmpeg says why on its error output; libmpv_encode.py, on the last line
+    # of its own (x265 itself may write to the error output).
+    said = (p.stderr if maker == "FFmpeg" else p.stdout.strip() or p.stderr).strip().splitlines()
     if p.returncode != 0:
         if os.path.exists(tmp):
             os.remove(tmp)
-        # FFmpeg says why on its error output; libmpv_encode.py, on the last
-        # line of its own (x265 itself may write to the error output).
-        said = (p.stderr if maker == "FFmpeg" else p.stdout.strip() or p.stderr).strip().splitlines()
         return None, (said or [f"{maker} failed"])[-1]
     why = check_clip(tmp)
     if why:
         os.remove(tmp)
-        return None, f"{maker} made a clip that is not the one asked for: {why}"
+        # Its first error, if it gave one, which is the cause: a libmpv
+        # without libx265 says "codec 'libx265' not found", then plays on
+        # without the picture.
+        return None, f"{maker} made a clip that is not the one asked for: {why}" + \
+            (f" ({said[0]})" if said else "")
     try:
         # VR180 (the front half of the sphere), left eye beside the right.
         add_to_sample_entry(tmp, spherical_boxes("half", 2))

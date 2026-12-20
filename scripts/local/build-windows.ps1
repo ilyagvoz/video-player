@@ -1305,13 +1305,17 @@ $vrName = 'VR flat view: speed'
 $vrTool = Join-Path $Src 'tests\formats\measure_vr.py'
 $vrOut = Join-Path $Dist 'vr-speed'
 if (Test-Path $vrOut) { Remove-Item -Recurse -Force $vrOut }
-# With no FFmpeg, the clip is made by the libmpv beside the app (shinchiro's,
-# which has libx265 and mpv's encoding mode: tests\formats\libmpv_encode.py),
-# so nothing more is installed for this step; code from before that skips.
+# With no FFmpeg, the clip is made by the libmpv beside the app, so nothing
+# more is installed for this step: shinchiro's has libx265 and mpv's encoding
+# mode (tests\formats\libmpv_encode.py). The own engine (-Engine own) has
+# no libx265, and code from before the tool's --libmpv can't use one: both
+# skip, as before.
 $vrMpv = Join-Path (Split-Path $AppExe) 'libmpv-2.dll'
 if (-not (Test-Path $vrMpv)) { $vrMpv = Join-Path $MpvDir 'libmpv-2.dll' }
 if (-not (Test-Path $vrTool)) {
     Skip $vrName 'not in this code yet: the VR speed pull request'
+} elseif (-not $HaveFfmpeg -and $Engine -ne 'shinchiro') {
+    Skip $vrName "FFmpeg not installed, and the $Engine engine's libmpv has no HEVC encoder (libx265) to make the clip with: winget install --id Gyan.FFmpeg $WingetFlags"
 } elseif (-not $HaveFfmpeg -and -not (Test-ScriptOption $vrTool '--libmpv')) {
     Skip $vrName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
@@ -1334,7 +1338,8 @@ if (-not (Test-Path $vrTool)) {
     }
     $vrSummary = Join-Path $vrOut 'summary.txt'
     if (Test-Path $vrSummary) {
-        $Results[$vrName] += ": $((Get-Content $vrSummary | Select-Object -First 1)) (details: dist\vr-speed\vr-speed.md)"
+        # Format-CauseLine: a failure's reason may name a file in the home folder.
+        $Results[$vrName] += ": $(Format-CauseLine ([string](Get-Content $vrSummary | Select-Object -First 1))) (details: dist\vr-speed\vr-speed.md)"
     }
 }
 
