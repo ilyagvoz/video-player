@@ -34,6 +34,46 @@
 
 using Role = SingleInstance::Role;
 
+// A stand-in for a running player that answers a start as soon as it
+// connects, and takes in what the start sent only `holdMs` later. Until then
+// it reads at most a few bytes, set before it takes up the connection: on
+// Windows, where a local socket is a pipe with no buffer of its own, the
+// start's write stays unfinished for that long, so the answer comes first.
+class AnswersFirst : public QLocalServer
+{
+public:
+    explicit AnswersFirst(int holdMs)
+        : m_holdMs(holdMs)
+    {
+    }
+    QByteArray got;   // what the start sent, its confirmation too
+
+protected:
+    void incomingConnection(quintptr descriptor) override
+    {
+        auto *socket = new QLocalSocket(this);
+        socket->setReadBufferSize(4);
+        socket->setSocketDescriptor(descriptor);
+        socket->write("OK\n");
+        socket->flush();
+        QTimer::singleShot(m_holdMs, socket, [this, socket] {
+            socket->setReadBufferSize(0);
+            connect(socket, &QLocalSocket::readyRead, socket, [this, socket] { take(socket); });
+            take(socket);
+        });
+    }
+
+private:
+    void take(QLocalSocket *socket)
+    {
+        got += socket->readAll();
+        if (got.endsWith("ACK\n"))
+            socket->disconnectFromServer();
+    }
+
+    int m_holdMs;
+};
+
 class TestSingleInstance : public QObject
 {
     Q_OBJECT
@@ -117,7 +157,9 @@ private slots:
                 socket.connectToServer(key);
                 if (!socket.waitForConnected(2000) || socket.write(message) < 0 || !socket.waitForBytesWritten(2000))
                     return QByteArray("no connection");
-                QByteArray answer;
+                // Read what is here first: on Windows the answer can come in
+                // while the message is still being written (sendTo()).
+                QByteArray answer = socket.readAll();
                 while (!answer.contains('\n') && socket.waitForReadyRead(2000))
                     answer += socket.readAll();
                 if (confirm) {
@@ -262,6 +304,58 @@ private slots:
         QVERIFY2(primaryReport.contains("received " + QByteArray::number(kStarts - 1)), primaryReport.constData());
     }
 
+    // A start that comes while the first one is still setting up to listen
+    // must be answered too. On Windows QLocalServer::listen() makes the
+    // pipe's instances one by one and takes up the starts that connect
+    // meanwhile before it returns; those went unanswered, and when no other
+    // start came after them, each waited 5 s and opened a window of its own
+    // (under Wine, about 1 run in 20 of racingStartsEndUpInOneWindow on a
+    // busy machine). Here a start tries to connect over and over from before
+    // the first one listens, so on Windows it can come in that moment (under
+    // Wine it did in 20 runs of 20). On Linux and macOS listening is one
+    // step.
+    void startThatComesAsTheFirstBeginsToListenIsAnswered()
+    {
+        const QString key = freshKey();
+        auto early = std::async(std::launch::async, [key] {
+            QLocalSocket socket;
+            QElapsedTimer timer;
+            timer.start();
+            for (;;) {
+                socket.connectToServer(key);
+                if (socket.waitForConnected(1000))
+                    break;
+                socket.abort();
+                if (timer.elapsed() > 10000)
+                    return QByteArray("never connected");
+            }
+            if (socket.write(SingleInstance::encode({QStringLiteral("/early.mp4")})) < 0
+                || !socket.waitForBytesWritten(3000))
+                return QByteArray("not written");
+            QByteArray answer = socket.readAll();   // as sendTo() reads it
+            timer.restart();
+            while (!answer.contains('\n') && timer.elapsed() < 3000
+                   && socket.waitForReadyRead(int(3000 - timer.elapsed())))
+                answer += socket.readAll();
+            if (answer == "OK\n") {
+                socket.write("ACK\n");
+                socket.waitForBytesWritten(3000);
+                if (socket.state() == QLocalSocket::ConnectedState)
+                    socket.waitForDisconnected(3000);
+            }
+            return answer;
+        });
+        QThread::msleep(20);   // it is trying
+        SingleInstance first(key);
+        QCOMPARE(first.start({}), Role::Primary);
+        QSignalSpy received(&first, &SingleInstance::filesReceived);
+        while (early.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            QTest::qWait(5);
+        QCOMPARE(early.get(), QByteArray("OK\n"));
+        QTRY_COMPARE(received.size(), 1);
+        QCOMPARE(received.at(0).at(0).toStringList(), QStringList{QStringLiteral("/early.mp4")});
+    }
+
     // Explorer starts the app once per selected file. The first one may take
     // seconds to build its window (a cold start on a slow PC) before its
     // event loop runs: the others must still reach it, at once, and not
@@ -302,6 +396,31 @@ private slots:
         QCOMPARE(got, (QStringList{QStringLiteral("/second.mp4"), QStringLiteral("/third.mp4")}));
         QTest::qWait(100);
         QCOMPARE(received.size(), 2);
+    }
+
+    // On Windows a start can hear the running player's answer before it hears
+    // that its files were written: Qt learns of the write on a thread-pool
+    // thread, which can run late on a busy PC, and takes in the answer while
+    // it waits for it (QLocalSocket::waitForBytesWritten()). The start must
+    // take that answer at once, not wait for another until it gives up
+    // (5 s): of several files opened together, one then joined the window
+    // that much later (the PC's run of 20 December 2026, 2 in 30 of
+    // slowStartingPrimaryStillGetsEveryFile). The stand-in answers at once
+    // and takes the files 200 ms later, which on Windows (and under Wine)
+    // makes this order every time. On Linux and macOS a write is done as it
+    // is made, so it is the plain hand-off there.
+    void answerThatCameFirstIsTakenAtOnce()
+    {
+        const QString key = freshKey();
+        AnswersFirst standIn(200);
+        QVERIFY2(standIn.listen(key), qPrintable(standIn.errorString()));
+        const QStringList files{QStringLiteral("/answered-first.mp4")};
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(startOther(key, files), Role::Sent);
+        const qint64 took = timer.elapsed();
+        QTRY_COMPARE(standIn.got, SingleInstance::encode(files) + "ACK\n");
+        QVERIFY2(took < 3000, qPrintable(QStringLiteral("the start took %1 ms: the answer had come").arg(took)));
     }
 
     // A first start stuck before its window (a driver that never returns,
