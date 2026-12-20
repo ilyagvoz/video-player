@@ -715,3 +715,19 @@ Not through `build-windows.ps1`: its window steps can't pass on a locked PC. The
 
 **For the Mac, when it next builds `main`:** the shader, the look for unlabelled
 files and `flatVrViewIsDrawnStraight` have not run on a Mac.
+
+### Windows, 2026-12-20, later: nothing left on the PC
+
+On 46a2d33c2e3c5714078080cd4ba7bf5069464416, the screen unlocked.
+
+- The six pointer tests pass. `controlsStayTheWholeWaitAfterEachMove` needed a
+  fix in the test (#626): Windows loses one mouse move as mpv's own window comes
+  up under the pointer, and the test sent only one.
+- A full run (`test.ps1 -Full`, 1121 s): no new failures. `tst_seek
+  singlePressIsExact` and `tst_window seekBarTimeTipFollowsANewLength` failed
+  once in it and passed in its repeat, then 20 of 20 each alone.
+- `tst_window` took 296 s of the 300 s `test.ps1` gave it; it has 600 s now.
+- New since: dragging the picture looks around the flat view (#626, asked for by
+  the owner; `docs/vr.md`). Installed on the PC. A real mouse drag there turned
+  the view with no pause, and the 8K60 clip still plays with no frame dropped.
+- For the Mac, with the rest: `aDragLooksRoundTheFlatVrView` has not run there.
