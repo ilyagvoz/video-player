@@ -6969,6 +6969,11 @@ private slots:
         QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
         double furthest = 0;
         connect(&player, &MpvPlayer::positionChanged, &player, [&](double at) { furthest = std::max(furthest, at); });
+        // Its length as it ends: the player lets go of an ended file's length
+        // as mpv reports it gone, which a busy computer may have read by the
+        // time the wait for the end returns.
+        double lengthAtEnd = -1;
+        connect(&player, &MpvPlayer::endOfFile, &player, [&] { lengthAtEnd = player.duration(); });
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
@@ -7008,7 +7013,7 @@ private slots:
         QVERIFY(ended.wait(kTimeoutMs));
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         QVERIFY2(furthest > kStated - 0.5, qPrintable(QString::number(furthest)));
-        QVERIFY2(std::abs(player.duration() - kStated) < 0.15, qPrintable(QString::number(player.duration())));
+        QVERIFY2(std::abs(lengthAtEnd - kStated) < 0.15, qPrintable(QString::number(lengthAtEnd)));
         QCOMPARE(incomplete.count(), 0);
         QVERIFY(readOns > 0);
     }
@@ -8783,6 +8788,16 @@ private slots:
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        // Where it ended, and its length, read as it ends: the player lets
+        // go of an ended file's time and length as mpv reports them gone,
+        // and on a busy computer that has come by the time a wait for the
+        // end returns (0 s of 0 s, on GitHub's runners).
+        double endedAt = -1;
+        double length = -1;
+        connect(&player, &MpvPlayer::endOfFile, &player, [&] {
+            endedAt = player.position();
+            length = player.duration();
+        });
         player.load(path);
         QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
         player.seek(24);
@@ -8811,11 +8826,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
         const double tookS = sinceWhole.elapsed() / 1000.0;
         // What was left to play, at four times the speed.
-        const double playS = (player.duration() - lastAt) / 4;
+        const double playS = (length - lastAt) / 4;
         qInfo("whole at %.2f s; ended %.2f s later (%.2f s to play), at %.2f s of %.2f s", lastAt, tookS, playS,
-              player.position(), player.duration());
+              endedAt, length);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         QVERIFY(incomplete.isEmpty());
+        // Whole, it has the 30 s it states.
+        QVERIFY2(std::abs(length - 30.0) < 0.15, qPrintable(QString::number(length)));
         // As long as that, give or take a tenth of a second; 2-2.5 s more
         // if the read waits for more (mpv plays a little meanwhile).
         QVERIFY2(tookS - playS < 1.2,
