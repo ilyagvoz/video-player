@@ -52,8 +52,8 @@ and current Windows 10).
    Python 3.12 is the version the script looks for first, even if you have
    others. Inno Setup must be version 6 (Inno Setup 7 is a separate
    program; 6 installs beside it). FFmpeg is only for the format test
-   (about 100 kinds of video and audio file) and the 4K decoding check;
-   without it, those two are skipped and everything else still runs. The
+   (about 100 kinds of video and audio file), the 4K decoding check and the
+   VR speed check; without it, those three are skipped and everything else still runs. The
    format test needs an FFmpeg with every encoder its clips ask for (among
    them Vorbis, Theora and Speex), which winget's Gyan.FFmpeg has. The
    script uses the first FFmpeg that has them all (the one in the
@@ -284,6 +284,16 @@ installs a test copy in a temporary folder, which it deletes.
   the line names the others as "not measured" and the check still passes.
   **FAIL: NOT MEASURED** means FFmpeg could make no clip, so nothing was
   checked; the line gives FFmpeg's reason: please paste the summary.
+- The line **VR flat view: speed** plays an 8K VR180 clip the script makes
+  itself (once, a few minutes; never one of your videos) with the flat VR
+  view on, and says which layout the app found ("VR180 side by side"), the
+  decoder, how many of the clip's 60 frames a second the window drew and
+  how many were dropped, and how long a turn of the view (J, L, I, K)
+  takes: paused, from the key press to the turned picture on screen (the
+  middle and the slowest of 8), and the frames drawn and dropped while
+  turning as it plays. These are reported, not judged; the full report is
+  in `dist/vr-speed/vr-speed.md`. It fails only if the app couldn't play the
+  clip in its flat view, or if no clip could be made ("NOT MEASURED").
 - If the window-size test crashes on the Mac, the script saves the crash
   report and a second run's backtrace in `dist/`; attach those files too. For
   that second run macOS may ask for your password (to let the debugger
@@ -334,7 +344,8 @@ installers' smoke tests (`packaging/windows/smoke-test.ps1`,
 `packaging/macos/smoke-test.sh`). They add the window-size test on the real
 desktop (`tst_window_size` with `VP_REQUIRE_PIXELS=1`), the format test
 (`tests/formats/`) when present, the 4K decoding check
-(`tests/formats/measure_decoding.py`) when present, and on the Mac the ProRes start-up timing
+(`tests/formats/measure_decoding.py`) and the VR speed check
+(`tests/formats/measure_vr.py`) when present, and on the Mac the ProRes start-up timing
 (`tests/data/prores_1s.mov`). Each script's header lists its steps; `--help`
 (Mac) or `Get-Help scripts\local\build-windows.ps1 -Detailed` (Windows) shows
 it. See [packaging/README.md](packaging/README.md) for what the installers

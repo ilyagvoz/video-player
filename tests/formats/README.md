@@ -598,12 +598,17 @@ QT_QPA_PLATFORM=offscreen python3 tests/formats/skip_sound.py --app build/bin/Vi
 
 ## The app's test hook
 
-`--test-hooks` (hidden from `--help`) makes the app answer two mpv
+`--test-hooks` (hidden from `--help`) makes the app answer mpv
 `script-message`s: `vp-test-grab <file.png>` saves
 `QOpenGLWidget::grabFramebuffer()` of the video widget to that file, then the
 app replies `vp-test-grab-done <file> ok|failed`; `vp-test-skip <seconds>`
-skips by that much, as Right or Left does (`skip_sound.py`). Without the
-flag the app ignores both. It only matters when something can talk to mpv, which
+skips by that much, as Right or Left does (`skip_sound.py`). For the flat VR
+view's speed (`measure_vr.py`): `vp-test-frames` answers
+`vp-test-frames-done <n>`, the frames of mpv's the window has drawn so far;
+`vp-test-vr-turn <right> <up>` turns the view as J, L, I and K do and
+answers `vp-test-vr-turn-done <ms>` once the window draws another picture
+than before the turn (or `edge`, `off`, `timeout`). Without the flag the app
+ignores them all. It only matters when something can talk to mpv, which
 the app allows only when started with `--mpv-option input-ipc-server=…`.
 
 ## What is covered

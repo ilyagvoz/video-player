@@ -147,6 +147,13 @@ On the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
   the four cores. 8K VR180 at 30 or 60 frames a second needs more cores
   than this: the owner's PC and Mac have more, but the view hasn't been
   timed on them yet.
+- **The local builds' "VR flat view: speed" step** (`tests/formats/measure_vr.py`)
+  times it on the PC and the Mac, in real time, on an 8K VR180 clip of the
+  project's own (60 frames a second, HEVC 10-bit). Here, under Xvfb with
+  software drawing, as a dry run: about 8 of its 60 frames a second drawn,
+  and a turn, paused, about 2.7 s from the press to the turned view drawn
+  (paused, mpv also decodes the frame again from a key frame before it,
+  here up to 30 frames of 8K in software).
 
 The sample clips' views match an exact render of their scene to about one
 grey level of 255 on average (tests below).
