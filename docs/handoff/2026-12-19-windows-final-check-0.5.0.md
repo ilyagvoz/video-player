@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 84ede878a42700ddcd441e30ba86e770af26d0b3
 
 The PC's recheck of 32f6045 passed (its handoff, with the PC's reply, is in
