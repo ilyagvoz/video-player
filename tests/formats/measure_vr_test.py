@@ -7,6 +7,12 @@ this runs on any machine without either, in a few seconds:
 
 - FFmpeg that fails, and FFmpeg that isn't there: nothing was measured, so
   the run fails and its summary says NOT MEASURED;
+- no FFmpeg, and --libmpv: the clip is made with that libmpv (a library
+  that won't load: NOT MEASURED, naming it), and an FFmpeg that is there
+  is used first; a real libmpv (the system's, on Linux: CI has it) makes a
+  small clip with the tool's own encoding settings, and the tool's check
+  reads its HEVC, size, bit depth and frames, and rejects it as not the
+  8K clip;
 - the tool takes no file to measure: only its own clip, in --work;
 - the summary and the report, from what a run measured (main() with the
   clip and the measuring stood in);
@@ -25,6 +31,7 @@ The real app's hooks (vp-test-vr-turn, vp-test-frames) are not run here: an
 Usage: measure_vr_test.py     (exit 0 when every case holds)
 """
 
+import ctypes.util
 import importlib.util
 import os
 import shutil
@@ -140,6 +147,39 @@ def gone(pid):
     return False
 
 
+def real_libmpv(work, mv):
+    """A small clip made by a real libmpv (libmpv_encode.py) with the tool's
+    own source and settings: HEVC (hev1), 10-bit, every frame, and the
+    tool's check says it isn't the 8K clip. The system's libmpv: on Linux
+    it must be there (CI installs libmpv-dev); elsewhere a run without one
+    says so and goes on."""
+    lib = ctypes.util.find_library("mpv")
+    if not lib and sys.platform.startswith("linux"):
+        lib = "libmpv.so.2"   # the system's loader finds it, with or without ldconfig's list
+    if not lib:
+        print("skip a real libmpv's clip: no libmpv found here")
+        return
+    out = os.path.join(work, "small.mp4")
+    seconds = 0.5
+    t0 = time.monotonic()
+    p = subprocess.run([sys.executable, "-I", mv.LIBMPV_ENCODE, "--libmpv", lib, "--out", out,
+                        "--source", mv.LIBMPV_SOURCE.format(w=128, h=64, fps=mv.FPS, dur=seconds),
+                        *[a for o in mv.LIBMPV_OPTIONS for a in ("--option", o)]],
+                       capture_output=True, text=True, timeout=60)
+    took = time.monotonic() - t0
+    expect("a real libmpv (%s) makes a clip with the tool's settings (%.1f s)" % (lib, took),
+           p.returncode == 0 and os.path.exists(out), "exit %s\n%s%s" % (p.returncode, p.stdout, p.stderr))
+    if p.returncode != 0 or not os.path.exists(out):
+        return
+    v = mv.video_track(out)
+    frames = round(mv.FPS * seconds)
+    expect("its clip: HEVC (hev1), 128x64, 10-bit, all %d frames" % frames,
+           v == {"kind": "hev1", "width": 128, "height": 64, "depth": 10, "frames": frames}, v)
+    expect("the tool's check: not the 8K clip, and says how",
+           mv.check_clip(out) == "128x64, %d of its %d frames" % (frames, mv.FPS * mv.SECONDS),
+           mv.check_clip(out))
+
+
 def main():
     work = tempfile.mkdtemp(prefix="vp-measure-vr-")
     try:
@@ -152,7 +192,7 @@ def main():
             rc, summary, log = run_tool(work, "--ffmpeg", bad)
             expect("no clip made: the run fails (exit code 1)", rc == 1, "exit %s\n%s" % (rc, log))
             expect("no clip made: the summary says NOT MEASURED, with FFmpeg's reason",
-                   summary.startswith("NOT MEASURED: FFmpeg could not make the 8K VR180")
+                   summary.startswith("NOT MEASURED: the 8K VR180")
                    and "Unknown encoder 'libx265'" in summary and summary.count("\n") == 1, summary)
             expect("no clip made: no half-made clip is kept",
                    not os.listdir(os.path.join(work, "clips")), os.listdir(os.path.join(work, "clips")))
@@ -161,6 +201,21 @@ def main():
                rc == 1 and "Traceback" not in log, "exit %s\n%s" % (rc, log))
         expect("no FFmpeg there: the summary says NOT MEASURED and names it",
                summary.startswith("NOT MEASURED") and "no-such-ffmpeg" in summary, summary)
+
+        # --- no FFmpeg: the clip from a libmpv ------------------------------------
+        notlib = os.path.join(work, "not-a-libmpv.dll")
+        with open(notlib, "w") as f:
+            f.write("not a library\n")
+        rc, summary, log = run_tool(work, "--ffmpeg", os.path.join(work, "no-such-ffmpeg"), "--libmpv", notlib)
+        expect("no FFmpeg, a libmpv that won't load: NOT MEASURED, naming the libmpv",
+               rc == 1 and summary.startswith("NOT MEASURED") and "could not load" in summary
+               and "not-a-libmpv.dll" in summary and "Traceback" not in log, "exit %s\n%s\n%s" % (rc, summary, log))
+        expect("no FFmpeg, a libmpv that won't load: no half-made clip is kept",
+               not os.listdir(os.path.join(work, "clips")), os.listdir(os.path.join(work, "clips")))
+        if os.name != "nt":
+            rc, summary, log = run_tool(work, "--ffmpeg", bad, "--libmpv", notlib)
+            expect("an FFmpeg that is there is used, not the libmpv",
+                   rc == 1 and "Unknown encoder 'libx265'" in summary and "not-a-libmpv" not in summary, summary)
 
         # --- only its own clip -------------------------------------------------
         other = os.path.join(work, "someone's video_180_LR.mp4")
@@ -174,6 +229,7 @@ def main():
         mv = importlib.util.module_from_spec(spec)
         sys.path.insert(0, HERE)
         spec.loader.exec_module(mv)
+        real_libmpv(work, mv)
         real_measure = mv.measure
         clips = os.path.join(work, "clips")
         expect("the clip: its own name in --work, with the VR tags at its end",
@@ -194,7 +250,7 @@ def main():
             "problems": [], "exit_code": 0}
 
         def run_main(result):
-            mv.make_clip = lambda ff, w: (os.path.join(w, "clip_180_LR.mp4"), None)
+            mv.make_clip = lambda ff, w, libmpv=None: (os.path.join(w, "clip_180_LR.mp4"), None)
             mv.measure = lambda app, clip: dict(result)
             out = os.path.join(work, "main-out")
             shutil.rmtree(out, ignore_errors=True)

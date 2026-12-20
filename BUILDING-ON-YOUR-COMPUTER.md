@@ -285,8 +285,9 @@ installs a test copy in a temporary folder, which it deletes.
   **FAIL: NOT MEASURED** means FFmpeg could make no clip, so nothing was
   checked; the line gives FFmpeg's reason: please paste the summary.
 - The line **VR flat view: speed** plays an 8K VR180 clip the script makes
-  itself (once, a few minutes; never one of your videos) with the flat VR
-  view on, and says which layout the app found ("VR180 side by side"), the
+  itself (once, a few minutes; never one of your videos; on Windows without
+  FFmpeg, with the app's own libmpv, so nothing more is installed) with the
+  flat VR view on, and says which layout the app found ("VR180 side by side"), the
   decoder, how many of the clip's 60 frames a second the window drew and
   how many were dropped, and how long a turn of the view (J, L, I, K)
   takes: paused, from the key press to the turned picture on screen (the

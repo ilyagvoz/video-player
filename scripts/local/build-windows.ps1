@@ -38,9 +38,11 @@
        for drawing, 4K at 60 frames a second (HEVC 10-bit) and 1080p at 120
        (H.264), 10 s each, played once with the app's settings: their
        dropped frames out of all their frames, and the decoding path.
-   11b. VR flat view: speed (when the code has it and FFmpeg is installed):
-       makes an 8K VR180 clip of the project's own (once, a few minutes),
-       plays it in the app with the flat VR view on, and reports the layout
+   11b. VR flat view: speed (when the code has it): makes an 8K VR180 clip
+       of the project's own (once, a few minutes) with FFmpeg, or, where
+       FFmpeg isn't installed, with the app's own libmpv (its encoding mode,
+       nothing installed), plays it in the app with the flat VR view on,
+       and reports the layout
        the app found, the decoder, the frames drawn a second of the clip's
        60, the dropped frames, and how long a turn of the view (J, L, I, K)
        takes, paused and while playing (tests\formats\measure_vr.py).
@@ -1303,20 +1305,31 @@ $vrName = 'VR flat view: speed'
 $vrTool = Join-Path $Src 'tests\formats\measure_vr.py'
 $vrOut = Join-Path $Dist 'vr-speed'
 if (Test-Path $vrOut) { Remove-Item -Recurse -Force $vrOut }
+# With no FFmpeg, the clip is made by the libmpv beside the app (shinchiro's,
+# which has libx265 and mpv's encoding mode: tests\formats\libmpv_encode.py),
+# so nothing more is installed for this step; code from before that skips.
+$vrMpv = Join-Path (Split-Path $AppExe) 'libmpv-2.dll'
+if (-not (Test-Path $vrMpv)) { $vrMpv = Join-Path $MpvDir 'libmpv-2.dll' }
 if (-not (Test-Path $vrTool)) {
     Skip $vrName 'not in this code yet: the VR speed pull request'
-} elseif (-not $HaveFfmpeg) {
+} elseif (-not $HaveFfmpeg -and -not (Test-ScriptOption $vrTool '--libmpv')) {
     Skip $vrName "FFmpeg not installed: winget install --id Gyan.FFmpeg $WingetFlags"
 } else {
     Step $vrName -Check {
-        # Its clip needs libx265, which an FFmpeg with every clip encoder
-        # has; else the first one found.
-        $ff = (Get-ClipFfmpeg).Path
-        if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
+        if ($HaveFfmpeg) {
+            # Its clip needs libx265, which an FFmpeg with every clip encoder
+            # has; else the first one found.
+            $ff = (Get-ClipFfmpeg).Path
+            if (-not $ff) { $ff = @(Get-FfmpegCandidates)[0] }
+            $makeArg = @('--ffmpeg', $ff)
+        } else {
+            Write-Host "No FFmpeg: the clip is made with the app's own libmpv ($vrMpv)."
+            $makeArg = @('--libmpv', $vrMpv)
+        }
         Write-Host 'A video window opens and plays an 8K VR clip for about a minute (making the clip first takes a few minutes, once).' -ForegroundColor Yellow
         Native 'measure_vr.py' {
             & $VenvPy $vrTool --app $AppExe --work (Join-Path $Build 'vr-clips') `
-                --out $vrOut --label 'Windows (this PC)' --ffmpeg $ff
+                --out $vrOut --label 'Windows (this PC)' @makeArg
         }
     }
     $vrSummary = Join-Path $vrOut 'summary.txt'
