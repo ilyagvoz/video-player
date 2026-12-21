@@ -32,7 +32,7 @@
   for it).
 
 .EXAMPLE
-  pwsh packaging/windows/smoke-test.ps1 -Installer dist/VideoPlayer-0.6.0-windows-x64-setup.exe -Media tests/data/clip_160x90.mp4,tests/data/tone.opus
+  pwsh packaging/windows/smoke-test.ps1 -Installer dist/VideoPlayer-0.7.0-windows-x64-setup.exe -Media tests/data/clip_160x90.mp4,tests/data/tone.opus
 #>
 param(
     [Parameter(Mandatory)] [string]$Installer,

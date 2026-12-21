@@ -106,7 +106,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURE
       -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
 cmake --build build
 cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
-packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.6.0-macos.dmg --min-macos 13.0
+packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.7.0-macos.dmg --min-macos 13.0
 ```
 
 `make-dmg.sh` names the app "Video Player.app", drops the Intel code from
@@ -177,16 +177,16 @@ it), with their SHA-256 in the notes. Each release's notes are written
 ahead in `docs/release-notes/<version>.md`, for example:
 
 ```sh
-cp docs/release-notes/0.6.0.md notes.md
-(cd dist && shasum -a 256 VideoPlayer-0.6.0-macos.dmg) >> notes.md
-gh release create v0.6.0 dist/VideoPlayer-0.6.0-macos.dmg \
-    --title "Video Player 0.6.0" --notes-file notes.md
+cp docs/release-notes/0.7.0.md notes.md
+(cd dist && shasum -a 256 VideoPlayer-0.7.0-macos.dmg) >> notes.md
+gh release create v0.7.0 dist/VideoPlayer-0.7.0-macos.dmg \
+    --title "Video Player 0.7.0" --notes-file notes.md
 ```
 
 A Windows installer made later from the same tag joins it with
-`gh release upload v0.6.0 dist/VideoPlayer-0.6.0-windows-x64-setup.exe`.
+`gh release upload v0.7.0 dist/VideoPlayer-0.7.0-windows-x64-setup.exe`.
 Publishing a draft through the API needs its tag said again
-(`-f tag_name=v0.6.0 -F draft=false`): without it, GitHub published 0.6.0
+(`-f tag_name=v0.7.0 -F draft=false`): without it, GitHub published 0.6.0
 under the draft's stand-in tag, `untagged-...`.
 The next release raises the version first (`project(VERSION)`; the
 installers, the app's About box, the Mac's Info.plist and the build
