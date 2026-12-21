@@ -2,6 +2,7 @@
 
 #include <mpv/client.h>
 
+#include <QDir>
 #include <QFile>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -183,20 +184,28 @@ bool knows(vrview::Projection projection)
 
 QString file()
 {
+    // Looked for at each use, and written again if it has gone: a cleaner
+    // can empty the temporary folder while the player stays open for days,
+    // as macOS's and Windows' own do with files left there that long. mpv
+    // would then show the frame in the view's shape, squashed, with the view
+    // said to be on. mpv's renderer keeps each shader it read, by its path,
+    // while it lives, and one it found missing too: so it is there before
+    // each use.
     static std::mutex mutex;
     static std::unique_ptr<QTemporaryDir> dir;
-    static QString path;
     const std::lock_guard<std::mutex> lock(mutex);
-    if (dir)
-        return path;
-    dir = std::make_unique<QTemporaryDir>();
-    const QByteArray text = shader();
+    if (!dir)
+        dir = std::make_unique<QTemporaryDir>();
     QFile out(dir->filePath(QStringLiteral("flat-vr-view.glsl")));
-    if (dir->isValid() && out.open(QIODevice::WriteOnly) && out.write(text) == text.size())
-        path = out.fileName();
-    else
-        qWarning("VR: could not write the flat view's shader (%s): drawn by the filter", qPrintable(out.errorString()));
-    return path;
+    if (dir->isValid() && out.exists())
+        return out.fileName();
+    const QByteArray text = shader();
+    if (dir->isValid() && QDir().mkpath(dir->path()) && out.open(QIODevice::WriteOnly) && out.write(text) == text.size()
+        && out.flush())
+        return out.fileName();
+    qWarning("VR: could not write the flat view's shader (%s): drawn by the filter", qPrintable(out.errorString()));
+    out.remove();   // not a part of it, for mpv to read
+    return {};
 }
 
 QString options(const vrview::Layout &layout, const QSize &frame, const vrview::Look &look)

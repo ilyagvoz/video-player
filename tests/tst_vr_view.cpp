@@ -6,9 +6,13 @@
 
 #include "player/ContainerCrop.h"
 #include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "player/VrView.h"
 
 #include <QBuffer>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTest>
@@ -931,6 +935,34 @@ private slots:
         QCOMPARE(containercrop::videoCropForFilters({crop}), QStringLiteral("640x360+0+0"));
         QVERIFY(containercrop::videoCropForFilters({filterEntryFor(kVr180Sbs, QSize(1024, 512))}).isEmpty());
         QVERIFY(containercrop::videoCropForFilters({}).isEmpty());
+    }
+
+    // The shader's file for mpv's renderer (VrShader.h) lives in a
+    // temporary folder, which a cleaner may empty while the player stays
+    // open: each use finds it there again, the same, at the same place (mpv
+    // keeps a shader by its path). Linux's libmpv draws the view with the
+    // filter, but the file is the same everywhere.
+    void shaderFileComesBackOnceCleanedAway()
+    {
+        const QString path = vrshader::file();
+        QVERIFY(!path.isEmpty());
+        QFile first(path);
+        QVERIFY(first.open(QIODevice::ReadOnly));
+        const QByteArray text = first.readAll();
+        first.close();
+        QVERIFY(text.startsWith("//!PARAM vr_projection"));
+        QVERIFY(text.contains("//!HOOK MAIN"));
+
+        const auto same = [&] {
+            const QString again = vrshader::file();
+            QFile file(again);
+            return again == path && file.open(QIODevice::ReadOnly) && file.readAll() == text;
+        };
+        QVERIFY(same());
+        QVERIFY(QFile::remove(path));   // the file alone
+        QVERIFY(same());
+        QVERIFY(QDir(QFileInfo(path).path()).removeRecursively());   // its folder too
+        QVERIFY(same());
     }
 };
 
