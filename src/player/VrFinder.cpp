@@ -163,7 +163,11 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
 namespace {
 QMutex g_spokenMutex;
 QSet<QString> g_spoken;   // files whose container says what the picture is
-QHash<QString, Layout> g_chosen;   // noteViewersChoice(), under g_spokenMutex too
+struct Choice {
+    QSize stored;
+    Layout shown;
+};
+QHash<QString, Choice> g_chosen;   // noteViewersChoice(), under g_spokenMutex too
 
 // One spelling of a path: mpv is given another than the window has (Windows'
 // own separators, a prefix for long ones).
@@ -193,26 +197,32 @@ bool containerSpoke(const QString &path)
     return g_spoken.contains(spelled(path));
 }
 
-void noteViewersChoice(const QString &path, const Layout &shown)
+void noteViewersChoice(const QString &path, const QSize &stored, const Layout &shown)
 {
     const QMutexLocker lock(&g_spokenMutex);
-    g_chosen.insert(spelled(path), shown);
+    g_chosen.insert(spelled(path), {stored, shown});
 }
 
-bool viewersChoice(const QString &path, Layout *shown)
+bool viewerChose(const QString &path)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    return g_chosen.contains(spelled(path));
+}
+
+bool viewersChoice(const QString &path, const QSize &stored, Layout *shown)
 {
     const QMutexLocker lock(&g_spokenMutex);
     const auto chosen = g_chosen.constFind(spelled(path));
-    if (chosen == g_chosen.cend())
+    if (chosen == g_chosen.cend() || stored.isEmpty() || chosen->stored != stored)
         return false;
-    *shown = *chosen;
+    *shown = chosen->shown;
     return true;
 }
 
-Layout opensWith(const Metadata &metadata, const QString &path, const QSize &frame)
+Layout opensWith(const Metadata &metadata, const QString &path, const QSize &stored, const QSize &frame)
 {
     Layout chosen;
-    return viewersChoice(path, &chosen) ? chosen : decide(metadata, path, frame);
+    return viewersChoice(path, stored, &chosen) ? chosen : decide(metadata, path, frame);
 }
 
 void forgetViewersChoices()
@@ -297,6 +307,7 @@ VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
     connect(&m_timer, &QTimer::timeout, this, [this] { finish("it took too long"); });
     connect(player, &MpvPlayer::videoSizeChanged, this, &VrFinder::consider);
     connect(player, &MpvPlayer::videoSizeSettled, this, &VrFinder::consider);
+    connect(player, &MpvPlayer::storedFrameSizeKnown, this, &VrFinder::consider);
     // Asked for, or known after all: nothing to look for.
     connect(player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
         if (on)
@@ -317,13 +328,19 @@ void VrFinder::consider()
     const QSize frame = m_player->videoFrameSize();
     if (!frame.isValid())
         return;
+    const QString path = m_player->currentFile();
+    // The viewer chose how to see this file before (V): that stands, if its
+    // frames are still that size (else it is another file, put in its
+    // place). Until mpv has said that size, nothing is decided: this comes
+    // again once it has (storedFrameSizeKnown()).
+    const bool chose = !path.isEmpty() && vrview::viewerChose(path);
+    if (chose && m_player->storedFrameSize().isEmpty())
+        return;
     m_generation = m_player->fileGeneration();
     close();
-    const QString path = m_player->currentFile();
-    // The viewer chose how to see this file before (V): that stands. A file
-    // to see flat that didn't open so is shown so now (one the flat view
-    // opens with is: LocalStreams.cpp).
-    if (vrview::Layout chosen; !path.isEmpty() && vrview::viewersChoice(path, &chosen)) {
+    // A file to see flat that didn't open so is shown so now (one the flat
+    // view opens with is: LocalStreams.cpp).
+    if (vrview::Layout chosen; chose && vrview::viewersChoice(path, m_player->storedFrameSize(), &chosen)) {
         if (chosen.isVr() && !m_player->isVrViewOn())
             emit found(chosen);
         return;
@@ -336,9 +353,9 @@ void VrFinder::consider()
         return;
     m_frame = frame;
     m_path = path;
-    if (const auto known = m_known.constFind(path); known != m_known.cend()) {
-        if (known->isVr()) {
-            const vrview::Layout layout = *known;
+    if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {
+        if (known->layout.isVr()) {
+            const vrview::Layout layout = known->layout;
             emit found(layout);
         }
         return;
@@ -493,7 +510,7 @@ void VrFinder::finish(const char *why)
           m_frame.height(), layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
           qPrintable(pictures.join(QStringLiteral(", "))), int(QDateTime::currentMSecsSinceEpoch() - m_startedMs), why);
     if (m_seen.size() >= 3)
-        m_known.insert(m_path, layout);
+        m_known.insert(m_path, {m_frame, layout});
     if (layout.isVr() && m_player->fileGeneration() == m_generation && !m_player->isVrViewOn())
         emit found(layout);
 }

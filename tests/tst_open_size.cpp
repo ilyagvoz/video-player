@@ -109,12 +109,17 @@ private slots:
     void viewersChoiceForAVrVideo()
     {
         const QString file = data("vrmeta_sphere_tb.mkv");
-        vrview::noteViewersChoice(file, {});
+        vrview::noteViewersChoice(file, QSize(1024, 1024), {});
         const QSize size = videoprobe::displaySize(file, 2000);
+        // Chosen for frames of another size: for a file once at that path,
+        // not this one.
+        vrview::noteViewersChoice(file, QSize(640, 360), {});
+        const QSize another = videoprobe::displaySize(file, 2000);
         vrview::forgetViewersChoices();
         QCOMPARE(size, QSize(2048, 1024));
-        QCOMPARE(videoprobe::displaySize(file, 2000),
-                 vrshader::viewSize({vrview::Projection::Equirect, vrview::Stereo::TopBottom, 0}, kVrTb));
+        const QSize flat = vrshader::viewSize({vrview::Projection::Equirect, vrview::Stereo::TopBottom, 0}, kVrTb);
+        QCOMPARE(another, flat);
+        QCOMPARE(videoprobe::displaySize(file, 2000), flat);
     }
 
     // Formats it doesn't read, sound alone, no file: no size, so the
