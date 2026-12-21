@@ -3,7 +3,7 @@
 - For: Mac
 - From: Cloud
 - Status: open
-- Commit: d6da4fc4f5a691a8e67dc74e82cd8909ae01b76e
+- Commit: 87fbaa4065cc0c867d537ba71ab23952a382c505
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #616 and #617 (a Fit press dropped while it looks for bars, or
@@ -19,8 +19,9 @@ last picture after V or a turn of the view near its end), #640 (the flat VR
 view survives a cleaner emptying the temporary folder, and the window no
 longer stops for up to 0.2 s as a file loads), #641 (#636's end check asks
 mpv itself whether it was paused; a file opened again no longer takes the
-last file's picture size), #638, #639 and #642 (tests only). No release: this
-is a check of `main`. No go is needed, and nothing here is for the owner.
+last file's picture size), #645 (files opened together stay one list when
+the window is busy for a moment), #638, #639 and #642 (tests only). No
+release: this is a check of `main`. No go is needed, and nothing here is for the owner.
 
 ## What to do
 
