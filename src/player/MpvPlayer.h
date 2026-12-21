@@ -1232,6 +1232,7 @@ private:
     QTimer *m_pictureTrimCheck = nullptr;
     bool m_videoSizeSettled = false;   // isVideoSizeSettled()
     bool m_startedSinceLoad = false;   // a START_FILE came after the last load()
+    bool m_shownSinceStart = false;    // and a playback-restart after it: the file's first picture
     int m_videoParamsReads = 0;        // reads of the size since this file's first picture
     quint64 m_colourCheckedGeneration = 0;   // file whose colour tags were checked (checkUntaggedHdr())
     bool m_formatFilterTakesHdrData = true;   // playback::formatFilterTakesHdrData() of this mpv

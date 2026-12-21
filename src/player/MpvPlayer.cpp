@@ -1182,6 +1182,8 @@ void MpvPlayer::onPlaybackRestart()
     // set up for it: read its size now, without waiting for mpv's
     // report of a change, which comes late (after all its other
     // events), or never when the file has the last one's size.
+    if (m_startedSinceLoad && !m_starting)
+        m_shownSinceStart = true;
     if (!m_videoSizeSettled && !m_starting) {
         m_videoParamsReads = 0;
         readVideoParams();
@@ -1537,6 +1539,7 @@ void MpvPlayer::load(const QString &path)
             m_starting = true;
             m_videoSizeSettled = false;
             m_startedSinceLoad = false;
+            m_shownSinceStart = false;
             startuptrace::mark("file asked of mpv (opened ahead)", path);
             endPreloadHold(true);
             return;
@@ -1561,6 +1564,7 @@ void MpvPlayer::load(const QString &path)
     m_starting = true;
     m_videoSizeSettled = false;   // the size known is the last file's
     m_startedSinceLoad = false;
+    m_shownSinceStart = false;
     const QString target = targetForMpv(path);
     startuptrace::mark("file asked of mpv", path);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
@@ -5535,6 +5539,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // its video output for this one (isVideoSizeSettled()).
         m_videoSizeSettled = false;
         m_startedSinceLoad = true;
+        m_shownSinceStart = false;
         // The new file's length and place are not known yet. mpv reports
         // them as gone and then as the new file's, but on a busy computer
         // only once all its other events are read, well after "file
@@ -5927,12 +5932,21 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
     }
     case PropVideoParams:
         applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
-        // A picture size reported after the file started, with no newer
-        // file asked for, is this file's: the last file's never comes back
-        // once mpv has started the next. (A file of the same size, or one
-        // without video, gets no such report; the read after its first
-        // picture settles it.)
-        if (!m_videoSizeSettled && !m_starting && m_videoSize.isValid() && m_startedSinceLoad) {
+        // A picture size reported once the file has shown its first
+        // picture, with no newer file asked for, is this file's. Not one
+        // reported after it started but before that: mpv sends a change
+        // only once its other events are read (player/client.c), so the
+        // last file's final size, drawn just before the next file was
+        // asked for, can come after the next file's start (a flat VR view
+        // whose filter's first picture came as the file was left:
+        // tst_window_size's theViewersChoiceStandsWhenTheFileOpensAgain on
+        // GitHub's Linux check, 21 December 2026: the view then made for
+        // the next file was cut from those frames).
+        // Once this file's first picture shows, its video output is set
+        // up, and a report of the last file's is stale to mpv and never
+        // sent. (A file of the same size, or one without video, gets no
+        // such report; the read after its first picture settles it.)
+        if (!m_videoSizeSettled && !m_starting && m_videoSize.isValid() && m_shownSinceStart) {
             m_videoSizeSettled = true;
             m_storedFrameReads = 0;
             readStoredFrame();
@@ -6394,10 +6408,16 @@ void MpvPlayer::writeVrFilters(const QVariantList &filters)
     // for the next frame, which never comes. So that seek here, once mpv
     // has read the file to its end: its decoder can send the end only
     // after. Asked after the write: an end not read by then was not sent
-    // before it.
+    // before it. Whether mpv was paused is asked of mpv too, after the
+    // write and in turn with it: the window's own pause (m_paused) is what
+    // mpv last reported, later than it answers a read (mpv sends a
+    // change only once nothing else waits: player/client.c), so just
+    // after a press of play it can still say paused while mpv plays.
     const quint64 generation = m_fileGeneration;
-    readMpvProperty(QStringLiteral("demuxer-cache-state"), this, [this, generation](const QVariant &state) {
-        if (generation == m_fileGeneration && !m_starting && !m_paused && !m_seeking
+    const auto paused = std::make_shared<bool>(false);
+    readMpvProperty(QStringLiteral("pause"), this, [paused](const QVariant &value) { *paused = value.toBool(); });
+    readMpvProperty(QStringLiteral("demuxer-cache-state"), this, [this, generation, paused](const QVariant &state) {
+        if (generation == m_fileGeneration && !m_starting && !*paused && !m_seeking
             && state.toMap().value(QStringLiteral("eof")).toBool())
             showFrameAgain();
     });
