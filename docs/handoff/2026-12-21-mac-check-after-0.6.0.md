@@ -3,7 +3,7 @@
 - For: Mac
 - From: Cloud
 - Status: open
-- Commit: 3da4d8490a0843aeae1c1869f2ef6c7367d44142
+- Commit: aa806dd5b4cceeea029ef3d852558a07745b82c7
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #616 and #617 (a Fit press dropped while it looks for bars, or
@@ -11,7 +11,10 @@ while it waits up to 2 s for a normal window after full screen, is over and
 says so), #627 (ordinary wide films no longer open in the flat VR view; V's
 choice stands per file), #630 (mpv's log, for tests, is written by the app,
 `src/player/MpvLogFile`), #618 (test timing), and PC-only build script changes
-(#615, #629). No release: this is a check of `main`. No go is needed, and
+(#615, #629). Added since: #633 (an unlabelled VR180 film of close-ups opens
+flat), #634 (tests only), #632 (V's choice is kept with the file's frame size,
+so another video put in the same file's place opens as stored, not in the
+remembered view). No release: this is a check of `main`. No go is needed, and
 nothing here is for the owner.
 
 ## What to do
@@ -58,9 +61,10 @@ of this run's disk image.
      output, and the "not tested" lines;
    - from `~/video-player/deps/.local-build/window-size-output.txt`, the
      `Totals` line and the lines of `aFitDroppedInItsLookIsOver`,
-     `aFitDroppedInItsWaitForANormalWindowIsOver` and
-     `theViewersChoiceStandsWhenTheFileOpensAgain` (PASS, FAIL or SKIP with
-     its reason);
+     `aFitDroppedInItsWaitForANormalWindowIsOver`,
+     `theViewersChoiceStandsWhenTheFileOpensAgain` and
+     `theViewersChoiceIsNotForAnotherFilePutInItsPlace` (#632) (PASS, FAIL or
+     SKIP with its reason);
    - from `~/video-player/deps/.local-build/ctest-output.txt`, the lines of
      `tst_vr_view`, `tst_open_size` and `tst_odd_names` (the last one has the
      app write mpv's log, #630);
@@ -70,8 +74,9 @@ of this run's disk image.
    answer is pushed: `git -C ~/video-player worktree remove <worktree>`,
    then `git -C ~/video-player worktree prune`.
 
-Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`
-and `theViewersChoiceStandsWhenTheFileOpensAgain` pass in real windows
+Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`,
+`theViewersChoiceStandsWhenTheFileOpensAgain` and
+`theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
 stand-in that only Linux has); the three ctest lines say Passed, and F and V pass.
 
