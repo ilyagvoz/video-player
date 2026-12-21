@@ -6141,8 +6141,11 @@ void MpvPlayer::readVrView()
     // among them, if any. mpv answers after it has set them, as it does
     // before the file loads.
     const quint64 generation = m_fileGeneration, asks = m_vrAsks;
-    // Drawn by mpv's renderer, it is among the shader's parameters.
-    if (vrshader::usedBy(m_mpv)) {
+    // Drawn by mpv's renderer, it is among the shader's parameters, set
+    // only where it is (LocalStreams.cpp, applyPicture()). Not asked of
+    // vrshader::usedBy(): its reads would wait here, on the window's
+    // thread, for mpv's core, busy starting the file.
+    if (vrshader::rendererHasIt()) {
         readMpvProperty(QStringLiteral("glsl-shader-opts"), this, [this, generation, asks](const QVariant &value) {
             const vrview::Layout layout = vrshader::layoutOf(value.toMap());
             if (generation != m_fileGeneration || asks != m_vrAsks || !layout.isVr())

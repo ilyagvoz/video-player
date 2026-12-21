@@ -37,8 +37,9 @@ bool usedBy(mpv_handle *client);
 /// Whether the shader knows `projection` (the cube maps are the filter's).
 bool knows(vrview::Projection projection);
 
-/// The shader's file, for mpv's glsl-shaders: written once a run to a
-/// temporary folder that goes as the app ends. Empty if it couldn't be.
+/// The shader's file, for mpv's glsl-shaders, in a temporary folder that
+/// goes as the app ends: written there again whenever it has gone (a
+/// cleaner emptied the folder). Empty if it couldn't be.
 QString file();
 /// Its parameters for `layout` from frames of `frame`, looking `look`: mpv's
 /// glsl-shader-opts, whole.

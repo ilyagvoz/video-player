@@ -158,6 +158,21 @@ used there. The frame keeps its stored size for mpv, shown at 16:9
 (`video-aspect-override`); `vrshader::viewSize()` gives the size the window
 rules see.
 
+The shader is a file in a temporary folder, which a cleaner may empty
+while the player stays open for days. Each use looks for it and writes it
+again if it has gone: without it, mpv would show the frame squashed into
+16:9 with the view said to be on. (mpv's renderer keeps each shader it
+read by its path while it lives, a missing one too, so the file has to be
+there before the use, not after.)
+
+As a file loads, the window's thread asks mpv nothing that waits: whether
+the file opened in the view drawn here is read back without waiting
+(`glsl-shader-opts`). A read that waits for mpv's core then can hold the
+window for up to 200 ms, since the core may itself be waiting for the
+window to draw the first frame (mpv's `vo_libmpv.c`, "not being called or
+stuck"), and the frame is dropped. Measured on Linux in a window: 89 of
+215 loads held for over 50 ms, most of them near 200 ms.
+
 ### On the processor
 
 `src/player/VrView.cpp` makes an FFmpeg `v360` filter for mpv's filter
