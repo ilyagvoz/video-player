@@ -3,7 +3,7 @@
 - For: Windows
 - From: Cloud
 - Status: open
-- Commit: aa806dd5b4cceeea029ef3d852558a07745b82c7
+- Commit: 01b10918bb9093b018e1e0d369a975688181c70c
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #615 and #629 (the build script never installs over an open
@@ -15,8 +15,9 @@ the app), #618 (test timing). Added since: #633 (an unlabelled VR180 film of
 close-ups opens flat), tested and installed on this PC on 21 December; #634
 (tests only); #632 (V's choice is kept with the file's frame size, so another
 video put in the same file's place opens as stored, not in the remembered
-view). Build this commit or a newer `main`: an older one would take #633 off
-the owner's copy. No release: this is a check of `main`.
+view); #636 (a playing VR file no longer stands still on its last picture
+after V or a turn of the view near its end). Build this commit or a newer
+`main`: an older one would take #633 off the owner's copy. No release: this is a check of `main`.
 
 Two things only this PC can show: that real Inno Setup stops with exit code 5
 and leaves an open player alone, and that the new script code runs under
@@ -67,6 +68,9 @@ nothing here is for the owner.
      `theViewersChoiceStandsWhenTheFileOpensAgain` and
      `theViewersChoiceIsNotForAnotherFilePutInItsPlace` (#632) (PASS, FAIL or
      SKIP with its reason);
+   - the `tst_player` line of `build\ctest-output.txt`: step 2 runs #636's
+     test, `aTurnedViewStillEnds`, in it, with no skip on Windows (the
+     window-size step writes over ctest's own log, so its line isn't kept);
    - the PowerShell version line;
    - step 3: the exit code, the smoke test's last 30 lines (they hold Setup's
      log), whether your player kept running, and the second run's result. If
@@ -81,7 +85,7 @@ Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`
 `theViewersChoiceStandsWhenTheFileOpensAgain` and
 `theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
-stand-in that only Linux has); PowerShell is 5.1; and step 3 shows exit
-code 5, the player still open, and a clean second run.
+stand-in that only Linux has); `tst_player` passed; PowerShell is 5.1; and
+step 3 shows exit code 5, the player still open, and a clean second run.
 
 ## Replies

@@ -3,7 +3,7 @@
 - For: Mac
 - From: Cloud
 - Status: open
-- Commit: aa806dd5b4cceeea029ef3d852558a07745b82c7
+- Commit: 01b10918bb9093b018e1e0d369a975688181c70c
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #616 and #617 (a Fit press dropped while it looks for bars, or
@@ -14,8 +14,9 @@ choice stands per file), #630 (mpv's log, for tests, is written by the app,
 (#615, #629). Added since: #633 (an unlabelled VR180 film of close-ups opens
 flat), #634 (tests only), #632 (V's choice is kept with the file's frame size,
 so another video put in the same file's place opens as stored, not in the
-remembered view). No release: this is a check of `main`. No go is needed, and
-nothing here is for the owner.
+remembered view), #636 (a playing VR file no longer stands still on its
+last picture after V or a turn of the view near its end). No release: this
+is a check of `main`. No go is needed, and nothing here is for the owner.
 
 ## What to do
 
@@ -68,6 +69,8 @@ of this run's disk image.
    - from `~/video-player/deps/.local-build/ctest-output.txt`, the lines of
      `tst_vr_view`, `tst_open_size` and `tst_odd_names` (the last one has the
      app write mpv's log, #630);
+   - `grep -h "aTurnedViewStillEnds" ~/video-player/build/Testing/Temporary/LastTest.log`
+     (#636's test, run in step 3 with the rest of `tst_player`);
    - F and V: PASS, FAIL or NOT CHECKED, with what you saw;
    - "Folder put back: yes, on <branch or commit>".
 7. **Remove the temporary worktrees** you took and answered from, once the
@@ -78,6 +81,7 @@ Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`
 `theViewersChoiceStandsWhenTheFileOpensAgain` and
 `theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
-stand-in that only Linux has); the three ctest lines say Passed, and F and V pass.
+stand-in that only Linux has); the three ctest lines say Passed,
+`aTurnedViewStillEnds` says PASS, and F and V pass.
 
 ## Replies
