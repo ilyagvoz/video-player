@@ -12,6 +12,7 @@
 #include "player/StartupTrace.h"
 #include "player/MediaLength.h"
 #include "player/MidiStream.h"
+#include "player/MpvLogFile.h"
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/SoundChoice.h"
@@ -1181,6 +1182,12 @@ void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
         m_volumeAskedKnown = false;
     else if (name == QLatin1String("mute"))
         m_muteAskedKnown = false;
+    // mpv's own log file can stop the app for good (MpvLogFile.h): the
+    // app writes it.
+    if (name == QLatin1String("log-file")) {
+        mpvlogfile::start(m_mpv, value.toString());
+        return;
+    }
     NodeBuilder node(value);
     mpv_set_property_async(m_mpv, kOtherReply, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
 }

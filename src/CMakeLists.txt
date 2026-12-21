@@ -51,6 +51,8 @@ add_library(vp_core_parts OBJECT
     player/MediaLengthTypes.h
     player/MidiStream.cpp
     player/MidiStream.h
+    player/MpvLogFile.cpp
+    player/MpvLogFile.h
     player/PlaybackPolicy.cpp
     player/PlaybackPolicy.h
     player/Ra144TimeFix.cpp

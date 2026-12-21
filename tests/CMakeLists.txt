@@ -100,6 +100,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
              COMMAND $<TARGET_FILE:silent_release_probe> "${CMAKE_CURRENT_BINARY_DIR}/silent-release-probe")
     set_tests_properties(silent_drive_release_in_looks PROPERTIES TIMEOUT 30
         ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:vp_silent_drive>")
+
+    # Brings about, each time, the moment at which mpv 0.37's own log file
+    # stops the app for good (tools/mpv_log_race.cpp; app_mpv_log_race).
+    add_library(vp_mpv_log_race MODULE tools/mpv_log_race.cpp)
+    target_link_libraries(vp_mpv_log_race PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 # A crash report that shows the thread that crashed (tests/CrashReport.cpp):
@@ -617,6 +622,20 @@ if(VP_APP_QUIT_TEST)
                          --app $<TARGET_FILE:VideoPlayer> --song "${VP_TEST_DATA_DIR}/tone.flac"
                          --mpv-option gpu-dumb-mode=yes)
         set_tests_properties(app_others_files_folder PROPERTIES TIMEOUT 120)
+    endif()
+
+    # The whole app with mpv's log asked for (--mpv-option log-file=), at the
+    # moment mpv 0.37's own log file would stop it for good, which
+    # tools/mpv_log_race.cpp brings about each time: it must play its clip
+    # and exit 0, with the clip's load and end in the log
+    # (src/player/MpvLogFile.h). Linux only (LD_PRELOAD). About 2 s.
+    if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME app_mpv_log_race
+                 COMMAND ${VP_DISPLAY_LAUNCHER} "${Python3_EXECUTABLE}" -I
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tools/mpv_log_race.py"
+                         --app $<TARGET_FILE:VideoPlayer> --shim $<TARGET_FILE:vp_mpv_log_race>
+                         --file "${VP_TEST_DATA_DIR}/clip_160x90.mp4" --mpv-option gpu-dumb-mode=yes)
+        set_tests_properties(app_mpv_log_race PROPERTIES TIMEOUT 120)
     endif()
 
     # The whole app on a session bus of its own (Linux): unset, as shipped,
