@@ -36,6 +36,9 @@ of this run's disk image.
 4. **Window checks, by you with computer use**, if this session has it (else
    NOT CHECKED, with why). With the build's app and settings of its own:
    `open -n --env "VP_SETTINGS_DIR=<home>/video-player/dist/hands-on-settings" --env "VP_INSTANCE_KEY=vp-hands-on" -a ~/video-player/build/bin/VideoPlayer.app ~/video-player/tests/data/vrmeta_hemi_sbs.mp4 ~/video-player/tests/data/color_640x360.mkv`
+   Right after it, note your player's process id:
+   `pgrep -n -f "<home>/video-player/build/bin/VideoPlayer.app"` (the owner's
+   player runs from elsewhere, so this one is yours). Act only on its window.
    - **F. Fit from full screen.** On the plain video (N and the Up arrow move
      between the two files): green button, wait, show the controls, click Fit.
      Good: it leaves full screen and fits the video, no black bars, title bar
@@ -44,7 +47,8 @@ of this run's disk image.
      V: two pictures side by side. N, then the Up arrow back to it. Good: still
      side by side. V again: flat.
    - Quit the player you started (its title bar, then Cmd+Q), and check with
-     `pgrep -x VideoPlayer` that it ended.
+     `ps -p <its id>` that it ended. Never use `pgrep -x VideoPlayer` for
+     this: it can't tell yours from the owner's.
 5. **Put the folder back** as step 2 found it (`git checkout <branch>` or
    `--detach <commit>`; nothing forced), then `git status --short --branch`.
 6. **Answer below**, from a temporary worktree of `origin/main`, with
@@ -62,8 +66,13 @@ of this run's disk image.
      app write mpv's log, #630);
    - F and V: PASS, FAIL or NOT CHECKED, with what you saw;
    - "Folder put back: yes, on <branch or commit>".
+7. **Remove the temporary worktrees** you took and answered from, once the
+   answer is pushed: `git -C ~/video-player worktree remove <worktree>`,
+   then `git -C ~/video-player worktree prune`.
 
-Good result: the summary says PASS, the Fit and VR functions above pass in
-real windows, the three ctest lines say Passed, and F and V pass.
+Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`
+and `theViewersChoiceStandsWhenTheFileOpensAgain` pass in real windows
+(`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
+stand-in that only Linux has); the three ctest lines say Passed, and F and V pass.
 
 ## Replies

@@ -35,20 +35,25 @@ nothing here is for the owner.
      looks like chance, run that function alone 20 times and write the numbers.
    - Leave `~\VideoPlayer-0.6.0\` (the release's installer) as it is.
 3. **Setup with a player open** (the exit code 5 check), only if step 2
-   installed this build over the owner's copy (its smoke test line says PASS
-   and names the folder; below, `<folder>`), and no Video Player you didn't
-   start is open now (if one is: leave this step out and say so):
+   installed this build over the owner's copy: the summary's line that starts
+   `Install this build for you` says
+   `PASS (the smoke test installed it over your copy, in <folder>)`, and names
+   the folder (below, `<folder>`). Also only if no Video Player you
+   didn't start is open now. Otherwise leave this step out and say why.
    1. Start one yourself, from that folder, with settings of its own:
       `$env:VP_SETTINGS_DIR = "$env:TEMP\vp-open-check"; Start-Process -PassThru "<folder>\VideoPlayer.exe" -ArgumentList '--new-instance', '"<worktree>\tests\data\clip_30s.mp4"'`
       and note its process id.
-   2. Run the smoke test over the owner's copy, as the build script does:
+   2. Check that your player is still running, from that folder:
+      `Get-Process -Id <id> | Select-Object Id, Path`. If it isn't, stop
+      step 3 here and write that: Setup must not run without it.
+   3. Run the smoke test over the owner's copy, as the build script does:
       `powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.6.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4 -Upgrade "<folder>"`
       Good: it fails with `Setup stopped, and did not close the Video Player
       ... (installer exit code 5)`, and your player is still running, same
       process id (`Get-Process -Id <id>`).
-   3. Close your player (`(Get-Process -Id <id>).CloseMainWindow()`; if it is
+   4. Close your player (`(Get-Process -Id <id>).CloseMainWindow()`; if it is
       still there 10 s later, `Stop-Process -Id <id>`). Close only that one.
-   4. Run step 2's smoke test command again. Good: PASS, the copy is whole.
+   5. Run step 3.3's smoke test command again. Good: PASS, the copy is whole.
 4. **Answer below**, with `For: Cloud` and `Status: open`:
    - the summary's text as it is (`~` for the home folder), each failure with
      its function's output and what came of it, and the "not tested" lines;
@@ -61,9 +66,15 @@ nothing here is for the owner.
      log), whether your player kept running, and the second run's result. If
      the exit code isn't 5, or the player was closed, say so first: that is
      the finding, and Cloud fixes it. Don't change the scripts here.
+5. **Remove the temporary worktrees**, once the answer is pushed: step 2's
+   (it holds a whole `deps\` with Qt and libmpv, and its build) with
+   `git -C <your clone> worktree remove --force <worktree>`, and the one you
+   answered from. Then `git -C <your clone> worktree prune`.
 
-Good result: the summary says PASS, the three Fit and VR functions pass in
-real windows, PowerShell is 5.1, and step 3 shows exit code 5, the player
-still open, and a clean second run.
+Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`
+and `theViewersChoiceStandsWhenTheFileOpensAgain` pass in real windows
+(`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
+stand-in that only Linux has); PowerShell is 5.1; and step 3 shows exit
+code 5, the player still open, and a clean second run.
 
 ## Replies
