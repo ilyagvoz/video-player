@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 
@@ -79,6 +80,14 @@ public:
     /// window is up (default 30 s). Set before start(). For tests.
     void setEarlyAnswerWindow(int ms) { m_earlyAnswerMs = ms; }
 
+    /// Primary only: whether another start's files are on their way: read
+    /// from it, but not yet given out by filesReceived(), nor dropped (that
+    /// start gave up or left). The window holds a batch of files from outside
+    /// open meanwhile (ExternalOpen): the hand-off still needs the window's
+    /// thread twice, and a busy window would otherwise end the batch first.
+    /// Any thread.
+    bool handOffsUnderWay() const { return m_handOffs.load() > 0; }
+
     QString key() const { return m_key; }
     QString lockFilePath() const;
     /// Why start() returned Standalone.
@@ -123,4 +132,5 @@ private:
     QThread *m_thread = nullptr;
     SingleInstanceDetail::Server *m_server = nullptr;   // lives on m_thread
     QList<QStringList> m_pending;   // received before anything listened
+    std::atomic<int> m_handOffs{0};  // handOffsUnderWay()
 };

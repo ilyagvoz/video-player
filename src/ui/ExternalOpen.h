@@ -5,6 +5,8 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <functional>
+
 class MainWindow;
 
 /// Files handed to the app from outside the window, played as people expect:
@@ -48,6 +50,14 @@ class MainWindow;
 /// and empty (started with nothing, or its list cleared). A window with a
 /// list keeps it as it is, playing or not, while the batch waits.
 ///
+/// A batch also stays open past its moment while another start's files are
+/// still on their way (setHandOffsUnderWay(): SingleInstance has read them
+/// but the window hasn't got them yet), up to kHandOffWaitMs. Handing them
+/// over needs the window's thread twice (SingleInstance), and a window that
+/// is busy for a moment, as on a loaded PC, would otherwise end the batch
+/// first: of the files opened together, the first would play and those
+/// still on their way would cut in as a second batch, a moment later.
+///
 /// Into an empty window the batch becomes the playlist. Into a window that
 /// already has one it plays at once, as "Play now" does: right after the
 /// current file, the rest of the list staying.
@@ -75,6 +85,15 @@ public:
     void setStartClock(const QElapsedTimer &sinceStart) { m_sinceStart = sinceStart; }
     static constexpr int kStartPhaseMs = 10000;
 
+    /// Whether another start's files are on their way to the window
+    /// (SingleInstance::handOffsUnderWay()). Unset: never.
+    void setHandOffsUnderWay(std::function<bool()> underWay) { m_handOffsUnderWay = std::move(underWay); }
+    /// The most a batch waits past its moment for files on their way: a
+    /// start that is that slow to finish handing over is stuck or gone. A
+    /// start gives up after 5 s (SingleInstance::start()); this is less, so a
+    /// stuck one holds the batch less.
+    static constexpr int kHandOffWaitMs = 2000;
+
     /// How long the batch still waits, in ms (-1: none waits). For tests.
     int remainingMs() const { return m_timer.isActive() ? m_timer.remainingTime() : -1; }
     /// add(), and brings the window to the front (a later start of the app:
@@ -96,6 +115,9 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    /// How often a batch held for files on their way looks again.
+    static constexpr int kHandOffLookMs = 20;
+
     void flush();
     void waitAtLeast(int ms);
     /// Shows the window held by holdWindowForFinder(), for `firstFile`.
@@ -108,4 +130,6 @@ private:
     QElapsedTimer m_sinceStart;   // since main() began (invalid: unknown)
     bool m_opened = false;        // a batch was opened
     bool m_holdingWindow = false; // holdWindowForFinder()
+    std::function<bool()> m_handOffsUnderWay;
+    QElapsedTimer m_heldForHandOffs; // since the batch's moment ended with files on their way
 };

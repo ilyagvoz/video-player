@@ -127,6 +127,19 @@ wait counts from the window again, if a start's file cuts another start's
 wait short, or if Finder's files stop counting from the start. `tst_launch`
 passed 20 times in a row on 2 cores beside two CPU hogs.
 
+A batch also waits, up to 2 s more, while another start's files are on
+their way (`SingleInstance::handOffsUnderWay()`: read, not yet in the
+window). Handing them over needs the window's thread twice, once to answer
+the start and once to take its files, while the batch's own timer needs it
+only once. So a window busy for a few tenths of a second ended the batch
+with the late files still on their way, and they cut in a moment later as
+a batch of their own: the first file started, then another took over, the
+list out of name order. Under heavy load on Linux (`tst_launch`'s
+`severalFilesOpenedTogetherJoinOneList`, 8 copies beside a 10-job build on
+4 cores) that happened in 12 of 400 runs before, and 0 of 400 after
+(21 December 2026). A file double-clicked alone isn't held: its own
+hand-off ends as it arrives.
+
 ## Opening the file while the wait runs
 
 The wait for other selected files (0.1 s once the window is up, more on a

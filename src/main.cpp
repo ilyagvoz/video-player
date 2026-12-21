@@ -293,6 +293,8 @@ int main(int argc, char *argv[])
         if (instance) {
             QObject::connect(instance.get(), &SingleInstance::filesReceived,
                              external, &ExternalOpen::addFromOtherStart);
+            // It outlives the window, and so `external`.
+            external->setHandOffsUnderWay([single = instance.get()] { return single->handOffsUnderWay(); });
             // With the files of starts that come right after this one: Explorer
             // starts the app once per selected file, all with this one, so
             // the wait for theirs counts from this start (ExternalOpen.h).

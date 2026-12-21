@@ -32,6 +32,7 @@ void ExternalOpen::add(const QStringList &files)
     m_messages.append(files);
     // Restarts: the batch ends a moment after its last file.
     m_timer.start(m_batchMs);
+    m_heldForHandOffs.invalidate();
     startuptrace::mark("files from outside wait for the rest of their batch",
                        QString::number(m_batchMs) + QStringLiteral(" ms"));
     m_window->setFilesOnTheWay(true);
@@ -111,9 +112,21 @@ bool ExternalOpen::eventFilter(QObject *watched, QEvent *event)
 
 void ExternalOpen::flush()
 {
-    const QList<QStringList> messages = std::exchange(m_messages, {});
-    if (messages.isEmpty())
+    if (m_messages.isEmpty())
         return;
+    // Another start's files are on their way: they belong to this batch
+    // (ExternalOpen.h). Looked at again shortly; their arrival (add())
+    // gives the batch its whole moment again.
+    if (m_handOffsUnderWay && m_handOffsUnderWay()) {
+        if (!m_heldForHandOffs.isValid())
+            m_heldForHandOffs.start();
+        if (m_heldForHandOffs.elapsed() < kHandOffWaitMs) {
+            m_timer.start(kHandOffLookMs);
+            return;
+        }
+    }
+    m_heldForHandOffs.invalidate();
+    const QList<QStringList> messages = std::exchange(m_messages, {});
     m_opened = true;
     startuptrace::mark("batch complete");
     QStringList files;

@@ -143,16 +143,23 @@ private slots:
     // The files of a start count only once it confirms that it got the
     // answer: one that reads "OK" too late has already opened its own
     // window, and leaves without confirming. A start of an older version
-    // never confirms: its files count on the answer.
+    // never confirms: its files count on the answer. From the moment they
+    // are read until they are given out (or the start leaves), they are on
+    // their way (handOffsUnderWay(): the window's batch waits for them), and
+    // not a moment longer.
     void filesCountOnlyOnceConfirmed()
     {
         const QString key = freshKey();
         SingleInstance first(key);
         QCOMPARE(first.start({}), Role::Primary);
         QSignalSpy received(&first, &SingleInstance::filesReceived);
+        QList<bool> underWayAsGiven;
+        connect(&first, &SingleInstance::filesReceived, this,
+                [&] { underWayAsGiven.append(first.handOffsUnderWay()); });
+        QVERIFY(!first.handOffsUnderWay());
 
-        auto talk = [key](const QByteArray &message, bool confirm) {
-            return std::async(std::launch::async, [key, message, confirm] {
+        auto talk = [key](const QByteArray &message, bool confirm, int confirmAfterMs = 0) {
+            return std::async(std::launch::async, [key, message, confirm, confirmAfterMs] {
                 QLocalSocket socket;
                 socket.connectToServer(key);
                 if (!socket.waitForConnected(2000) || socket.write(message) < 0 || !socket.waitForBytesWritten(2000))
@@ -163,6 +170,7 @@ private slots:
                 while (!answer.contains('\n') && socket.waitForReadyRead(2000))
                     answer += socket.readAll();
                 if (confirm) {
+                    QThread::msleep(confirmAfterMs);
                     socket.write("ACK\n");
                     socket.waitForBytesWritten(2000);
                     socket.waitForDisconnected(2000);
@@ -178,18 +186,25 @@ private slots:
 
         auto gaveUp = talk(SingleInstance::encode({QStringLiteral("/gave-up.mp4")}), false);
         QCOMPARE(wait(gaveUp), QByteArray("OK\n"));
+        QTRY_VERIFY2(!first.handOffsUnderWay(), "a start that left without confirming brings nothing");
         QTest::qWait(100);
         QCOMPARE(received.size(), 0);
 
-        auto confirmed = talk(SingleInstance::encode({QStringLiteral("/confirmed.mp4")}), true);
+        // Slow to confirm: on its way meanwhile.
+        auto confirmed = talk(SingleInstance::encode({QStringLiteral("/confirmed.mp4")}), true, 300);
+        QTRY_VERIFY(first.handOffsUnderWay());
+        QCOMPARE(received.size(), 0);
         QCOMPARE(wait(confirmed), QByteArray("OK\n"));
         QTRY_COMPARE(received.size(), 1);
         QCOMPARE(received.at(0).at(0).toStringList(), QStringList{QStringLiteral("/confirmed.mp4")});
+        QCOMPARE(underWayAsGiven, QList<bool>{false});
 
         auto older = talk("VP1\n[\"/older.mp4\"]\n", false);
         QCOMPARE(wait(older), QByteArray("OK\n"));
         QTRY_COMPARE(received.size(), 2);
         QCOMPARE(received.at(1).at(0).toStringList(), QStringList{QStringLiteral("/older.mp4")});
+        QCOMPARE(underWayAsGiven, (QList<bool>{false, false}));
+        QTRY_VERIFY(!first.handOffsUnderWay());
     }
 
     // The first start owns the window; a second one hands over its files,

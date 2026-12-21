@@ -152,6 +152,7 @@ private:
         QByteArray buffer;
         QStringList files;
         bool confirms = false;
+        bool underWay = false;   // counted in handOffsUnderWay(): its files are read
         State state = State::Reading;
     };
 
@@ -168,6 +169,9 @@ private:
                 const auto it = m_connections.find(id);
                 if (it == m_connections.end())
                     return;
+                // Gone before its files were given out: none are coming.
+                if (it->underWay && it->state != State::Done)
+                    --m_owner->m_handOffs;
                 it->socket->deleteLater();
                 m_connections.erase(it);
             });
@@ -212,6 +216,10 @@ private:
             c.buffer.clear();
             c.files = *files;
             c.confirms = confirms;
+            // From here until the main thread has them (deliver()) or the
+            // start leaves, the window keeps its batch of files open.
+            c.underWay = true;
+            ++m_owner->m_handOffs;
             if (!mainLoopRunning && m_sinceListen.elapsed() < m_earlyAnswerMs) {
                 answer(id);   // still starting: the files wait for the window
                 return;
@@ -281,10 +289,18 @@ private:
     }
 
     // To the main thread, in order; it gets them once its event loop runs.
+    // They stop counting as under way only there, as they are given out, so
+    // the window never sees a moment with neither.
     void deliver(const QStringList &files)
     {
         SingleInstance *owner = m_owner;
-        QMetaObject::invokeMethod(owner, [owner, files] { owner->received(files); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(
+            owner,
+            [owner, files] {
+                --owner->m_handOffs;
+                owner->received(files);
+            },
+            Qt::QueuedConnection);
     }
 
     SingleInstance *m_owner;
