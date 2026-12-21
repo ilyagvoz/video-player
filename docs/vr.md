@@ -228,9 +228,13 @@ a 150-degree flat view stretches what is at its sides up to 15 times. The
 stored picture (V off) shows all of it, bent. Steps keep each view
 undistorted and sharp. mpv draws the new view paused too. With the filter,
 each turn rebuilds v360's tables, and a quick run of presses makes one or
-two rebuilds, not one each. The arrow keys seek and change
-the file, so the turns use J, L, I and K, which sit together under the
-right hand.
+two rebuilds, not one each. Playing, in a file's last stretch (once mpv has
+read it to its end: about its last second on a local disk, more from a
+network drive), a turn or V also decodes the frame again from a key frame
+before it, as paused: there mpv can lose the file's end with the filter it
+replaces, and the file stood still for good, never ending
+(`MpvPlayer::writeVrFilters()`). The arrow keys seek and change the file,
+so the turns use J, L, I and K, which sit together under the right hand.
 
 **Dragging the picture** with the left button turns the view too, playing or
 paused (`vrview::dragged()`): the picture goes with the hand, so what was

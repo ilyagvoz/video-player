@@ -2210,6 +2210,49 @@ private slots:
         QVERIFY(shows({}));
     }
 
+    // The flat view turned twice as a file that plays comes to its end:
+    // the file still ends (MpvPlayer::writeVrFilters()). Each turn is a new
+    // v360 in mpv's filters (the filter path: Linux, cube maps, software
+    // OpenGL), which takes the decoder's next output at once. Two frames
+    // before the end, the decoder has sent all the frames, so that is the
+    // file's end; the second turn freed it with the filter, and the file
+    // stood still for good, "playing". So did V on and off now and then on
+    // GitHub's Linux check (tst_window_size's flatVrViewFitsAndVTurnsItOff,
+    // whose 2 s clip loops); this stood still every time.
+    void aTurnedViewStillEnds()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        int writes = 0;
+        QObject::connect(&player, &MpvPlayer::logMessage, &player, [&](const QString &, const QString &text) {
+            if (text.contains(QLatin1String("the flat view looks")))
+                ++writes;
+        });
+        // Each frame (0.2 s at 5 fps) shows 0.44 s: long enough for the
+        // turns, and under the 0.5 s from which mpv itself makes the frame
+        // again after a change of its filters (mp_force_video_refresh()).
+        player.setMpvProperty(QStringLiteral("speed"), 0.45);
+        player.pause();
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn() && player.duration() > 1.9, kTimeoutMs);
+        // The last frame but two (of ten). Playing, mpv takes the last one
+        // at once, and asks for nothing more until the next one shows: the
+        // turns come in that while.
+        player.seekTo(1.4, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY(qAbs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - 1.4) < 0.01);
+        player.play();
+        QTest::qWait(150);
+        QVERIFY(player.turnVrView(10, 0));
+        QTRY_COMPARE_WITH_TIMEOUT(writes, 1, kTimeoutMs);
+        QVERIFY(player.turnVrView(-10, 0));
+        QTRY_COMPARE_WITH_TIMEOUT(writes, 2, kTimeoutMs);
+        QVERIFY2(QTest::qWaitFor([&] { return !ended.isEmpty(); }, 3000),
+                 qPrintable(QStringLiteral("playing, it stands at %1 s").arg(player.position())));
+        QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+    }
+
     // A file that isn't VR as it opens, shown flat by V as its shape
     // suggests (vrview::forFlatView()), and as it was again: a crop its
     // container names comes back as it was (a Matroska crop, which mpv

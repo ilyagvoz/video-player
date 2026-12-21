@@ -6239,7 +6239,7 @@ bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)
         emit logMessage(QStringLiteral("info"),
                         on ? QStringLiteral("[player] VR: flat view on (%1)").arg(vrview::describe(m_vrLayout))
                            : QStringLiteral("[player] VR: flat view off, shown as stored"));
-        setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+        writeVrFilters(filters);
         setMpvProperty(QStringLiteral("file-local-options/video-crop"), videoCrop);
     };
     readMpvProperty(QStringLiteral("vf"), this, [answers, write](const QVariant &v) {
@@ -6344,9 +6344,38 @@ bool MpvPlayer::lookVrView(const vrview::Look &look)
         *entry = m_vrEntry;
         emit logMessage(QStringLiteral("info"),
                         QStringLiteral("[player] VR: the flat view looks %1").arg(vrview::describe(m_vrLook)));
-        setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+        writeVrFilters(filters);
     });
     return true;
+}
+
+void MpvPlayer::writeVrFilters(const QVariantList &filters)
+{
+    setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
+    // mpv makes a new filter for each entry that changed (a turned view is
+    // a new v360) and frees the one it replaces or takes away, with what it
+    // held (filters/f_output_chain.c, in mpv 0.37 and in the Windows and
+    // Mac builds' mpv alike). A new v360 takes the decoder's next output at
+    // once, before anything asks for it: a frame, which playing skips, or,
+    // once the decoder has sent all the file's frames, the file's end. A
+    // second write before the player asks again frees that end, and the
+    // file stands still for good, "playing": it never ends or goes on to
+    // the next, and shows what it showed then (the flat view after V had
+    // turned it off: tst_window_size's flatVrViewFitsAndVTurnsItOff on
+    // GitHub's Linux check, 21 December 2026; tst_player's
+    // aTurnedViewStillEnds). Paused, or with the next frame half a second
+    // or more away, mpv shows the frame again itself, with a seek that
+    // starts the decoder over (mp_force_video_refresh()); playing, it waits
+    // for the next frame, which never comes. So that seek here, once mpv
+    // has read the file to its end: its decoder can send the end only
+    // after. Asked after the write: an end not read by then was not sent
+    // before it.
+    const quint64 generation = m_fileGeneration;
+    readMpvProperty(QStringLiteral("demuxer-cache-state"), this, [this, generation](const QVariant &state) {
+        if (generation == m_fileGeneration && !m_starting && !m_paused && !m_seeking
+            && state.toMap().value(QStringLiteral("eof")).toBool())
+            showFrameAgain();
+    });
 }
 
 void MpvPlayer::noteStoredFrame(const QVariantMap &decoderParams, quint64 generation)
@@ -6478,10 +6507,16 @@ void MpvPlayer::checkPictureTrim()
         qInfo("mpv shows %dx%d+%d+%d of the frames, not the %dx%d+%d+%d asked for: showing the frame again",
               m_videoCrop.width(), m_videoCrop.height(), m_videoCrop.x(), m_videoCrop.y(), wanted.width(),
               wanted.height(), wanted.x(), wanted.y());
-        growingmkv::wake(m_mpv);   // as for any seek (sendSeek())
-        mpvCommand({QStringLiteral("seek"), QStringLiteral("0"), QStringLiteral("relative+exact")});
+        showFrameAgain();
     }
     m_pictureTrimCheck->start();
+}
+
+void MpvPlayer::showFrameAgain()
+{
+    m_ownSeekWatch = false;    // the player's seek, not mpv's own (checkOwnSeek())
+    growingmkv::wake(m_mpv);   // as for any seek (sendSeek())
+    mpvCommand({QStringLiteral("seek"), QStringLiteral("0"), QStringLiteral("relative+exact")});
 }
 
 void MpvPlayer::updateVideoSize(const QSize &size)
