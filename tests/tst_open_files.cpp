@@ -715,29 +715,38 @@ private slots:
 
     // ... and the file that plays goes on playing while that batch waits:
     // a window with a list opens nothing ahead (that is for an empty
-    // window, below), and plays the file handed over once its batch is
-    // complete.
+    // window, below), and plays the files handed over once their batch is
+    // complete. Here it waits past its moment, as another start's files are
+    // still on their way (read by SingleInstance, not yet in the window: a
+    // busy window, under load, took that long). They join the same batch,
+    // in name order, and its first plays: not one file and then, cutting
+    // in, the late one.
     void laterStartWhilePlayingLetsItPlayOnMeanwhile()
     {
         m_external->add({file("a-first.mp4"), file("b-second.mp4")});
         waitPlaying(file("a-first.mp4"));
         MpvPlayer *player = m_window->player();
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.1, 10000);
-        auto *external = new ExternalOpen(m_window.get(), 1500);
+        auto *external = new ExternalOpen(m_window.get(), 300);
+        // Shared: the batch may still look after a failed check returns.
+        const auto onTheirWay = std::make_shared<bool>(true);
+        external->setHandOffsUnderWay([onTheirWay] { return *onTheirWay; });
         external->addFromOtherStart({file("d-fourth.mp4")});
         QVERIFY(external->hasPending());
         QVERIFY2(!player->hasPreload(), "a window with a list must open nothing ahead");
         const double from = player->position();
-        QTest::qWait(600);
-        QVERIFY(external->hasPending());
+        QTest::qWait(600);   // twice the batch's moment
+        QVERIFY2(external->hasPending(), "a batch must wait for files still on their way");
         QCOMPARE(player->currentFile(), file("a-first.mp4"));
         QCOMPARE(QFileInfo(player->getMpvProperty(QStringLiteral("path")).toString()).fileName(),
                  QStringLiteral("a-first.mp4"));
         QVERIFY(!player->isPaused());
         QVERIFY(player->position() > from);
-        waitPlaying(file("d-fourth.mp4"));
+        external->addFromOtherStart({file("c-third.mp4")});
+        *onTheirWay = false;
+        waitPlaying(file("c-third.mp4"));
         QCOMPARE(m_window->playlist()->files(),
-                 (QStringList{file("a-first.mp4"), file("d-fourth.mp4"), file("b-second.mp4")}));
+                 (QStringList{file("a-first.mp4"), file("c-third.mp4"), file("d-fourth.mp4"), file("b-second.mp4")}));
         delete external;
     }
 
