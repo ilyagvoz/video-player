@@ -59,14 +59,21 @@ says nothing of its picture: neither flat nor a kind of VR not shown), the playe
 (`src/player/VrFinder.cpp`): a small second mpv decodes seven key frames
 spread over the file, 256 x 128 each, and each is asked whether its left
 half shows again in its right half, moved a little, as two eyes' pictures
-do. Three pictures with something to compare, alike by 0.72 at the median,
+do. Three pictures with something to compare, alike by 0.70 at the median,
 make it two eyes side by side. Black corners round lit rims make them a
 lens's circles (190 degrees; 200 in a frame 2900 high, as such cameras
 write them); anything else is VR180.
 
-Each picture's left half is compared in 64 blocks, and only a block that
-can be found in one place counts. A block that is found beside itself in
-its own half (half a block to ten pixels away, alike by 0.8 or more) is
+Each picture's left half is compared in 64 blocks, each looked for up to 18
+of the half's 128 columns away: 25 degrees, what the two eyes' views of a
+thing 14 cm off differ by. All that is near moves the same way from one eye
+to the other, so each way is looked along on its own, and the picture counts
+by the better one. (A look 10 columns to both sides at once missed a film of
+close-ups: at the edge of its reach what is close isn't found.)
+
+Only a block that can be found in one place counts, and a picture says
+something with 12 of them. A block that is found beside itself in
+its own half (half a block to 18 pixels away, alike by 0.8 or more) is
 the same all along its row there: a plain gradient, the edge of a sky, a
 horizon, soft focus. It is found wherever it is looked for, in any
 picture's other half, so it says nothing of two eyes. When such blocks
@@ -82,11 +89,20 @@ the player runs. V pressed meanwhile wins.
 This has been checked on made-up pictures, the project's clips, a wide
 single picture among them, and one bought VR180 file with nothing in its
 name or container (its pictures alike by 0.85 to 0.91, measured before
-blocks found beside themselves were left out). With them left out, on
-1,980 made-up 2:1 film frames (22 photos cropped three ways at two zooms,
-sharp and blurred, with and without a plain sky over half or more of the
-frame), no frame that isn't a repeating pattern scores 0.72 or more with
-enough detail to count; 399 did before (and 43 regular patterns, from
+blocks found beside themselves were left out). A second such film, 7680 x
+3840 and mostly close-ups, scored 0.70 with the look 10 columns to both
+sides and a limit of 0.72, and played as stored; now it scores 0.73. Of
+seven pictures drawn at random from 63 places in it, the old rule found two
+eyes in 77 % of the draws, this one in all 4,000. Of 4,350 made-up film
+frames (29 photos that come with Windows, cropped at five zooms, sharp and
+blurred), 2,031 have enough detail to count, and 5 of those score 0.70 or
+more, four of them with 12 to 14 blocks that count (the old rule at 0.72
+took 3); a film needs most of its pictures to.
+
+With the older look 10 columns to both sides, on 1,980 made-up 2:1 film
+frames (22 photos cropped three ways at two zooms, sharp and blurred, with
+and without a plain sky over half or more of the frame), no frame that isn't
+a repeating pattern scores 0.72 or more with enough detail to count; 399 did before (and 43 regular patterns, from
 177). A real stereo pair (scikit-image's motorcycle) scores 0.81 (it
 was 0.82). Still taken for VR: a film with the same picture twice side by
 side (some music videos), and a frame filled by a regular pattern (a brick

@@ -31,7 +31,7 @@ constexpr int kAcross = 8;           // blocks a side: kAcross * kAcross = EyesS
 constexpr double kLeastSpread = 4;   // grey levels a block must vary by to have detail
 
 // Two eyes' halves: the median picture's detail found again.
-constexpr double kAlike = 0.72;
+constexpr double kAlike = 0.70;
 constexpr double kNotAlike = 0.55;
 // A block found this well beside itself, in its own half, is the same all
 // along its row there, and doesn't count (eyesIn()).
@@ -72,10 +72,14 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
     seen.litRim = lit > 0.4 * rim;
 
     // Each block of the left half, looked for in the right one: at the same
-    // height (give or take a row or two: a lens a little off), moved to
-    // either side by what depth moves it. As a share of what the two have in
-    // common (the normalised correlation), so brightness doesn't count, nor
-    // a plain sky or wall, which has no detail to find.
+    // height (give or take a row or two: a lens a little off), moved by what
+    // depth moves it. Two eyes see a near thing moved one way only, the same
+    // way all over the picture (which way, the order of the eyes says), and
+    // far: 25 degrees for one 14 cm away. So each way is looked along on its
+    // own, that far, and the picture counts by the better way. As a share of
+    // what the two have in common (the normalised correlation), so
+    // brightness doesn't count, nor a plain sky or wall, which has no detail
+    // to find.
     //
     // Only a block that can be found in one place only counts. One that is
     // found beside itself, in its own half, half a block to the search's
@@ -87,7 +91,7 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
     // docs/vr.md, "By its pictures"). Whether it is found in the other half
     // doesn't decide this, so a film's blocks that are not found there still
     // count, against two eyes.
-    const int size = half / kAcross, reach = std::max(2, half / 12);
+    const int size = half / kAcross, reach = half * 18 / 128, slack = std::max(1, half / 64);
     const auto stats = [&](int eye, int left, int top, double &mean, double &spread) {
         double s = 0, ss = 0;
         for (int y = 0; y < size; ++y) {
@@ -102,13 +106,17 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
         spread = std::sqrt(std::max(0.0, ss / n - mean * mean));
     };
     // How well the left half's block at (x0, y0), its `mean` and `spread`
-    // given, is found best in `eye`'s half, moved `nearest` to `furthest`
-    // columns to either side, and a row up or down: -1 where it has nothing
-    // with detail to be compared with.
-    const auto bestFound = [&](int x0, int y0, double mean, double spread, int eye, int nearest, int furthest) {
-        double best = -1;
+    // given, is found best in `eye`'s half, moved `nearest` to `reach`
+    // columns to the left (first) and to the right (second), and a row up or
+    // down: -1 where it has nothing with detail to be compared with. Either
+    // way takes in `slack` columns of the other: eyes a little out of line.
+    struct Found {
+        double left = -1, right = -1;
+    };
+    const auto bestFound = [&](int x0, int y0, double mean, double spread, int eye, int nearest) {
+        Found best;
         for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -furthest; dx <= furthest; ++dx) {
+            for (int dx = -reach; dx <= reach; ++dx) {
                 const int left = x0 + dx, top = y0 + dy;
                 if (std::abs(dx) < nearest || left < 0 || top < 0 || left + size > half || top + size > half)
                     continue;
@@ -121,12 +129,16 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
                     for (int x = 0; x < size; ++x)
                         common += (at(0, x0 + x, y0 + y) - mean) * (at(eye, left + x, top + y) - otherMean);
                 }
-                best = std::max(best, common / (double(size) * size * spread * otherSpread));
+                const double alike = common / (double(size) * size * spread * otherSpread);
+                if (dx <= slack)
+                    best.left = std::max(best.left, alike);
+                if (dx >= -slack)
+                    best.right = std::max(best.right, alike);
             }
         }
         return best;
     };
-    double sum = 0;
+    double sumLeft = 0, sumRight = 0;
     for (int by = 0; by < kAcross; ++by) {
         for (int bx = 0; bx < kAcross; ++bx) {
             const int x0 = bx * size, y0 = by * size;
@@ -134,14 +146,17 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
             stats(0, x0, y0, mean, spread);
             if (spread < kLeastSpread)
                 continue;
-            if (bestFound(x0, y0, mean, spread, 0, size / 2, reach) >= kSameBeside)
+            const Found beside = bestFound(x0, y0, mean, spread, 0, size / 2);
+            if (std::max(beside.left, beside.right) >= kSameBeside)
                 continue;
+            const Found other = bestFound(x0, y0, mean, spread, 1, 0);
             ++seen.detail;
-            sum += std::max(0.0, bestFound(x0, y0, mean, spread, 1, 0, reach));
+            sumLeft += std::max(0.0, other.left);
+            sumRight += std::max(0.0, other.right);
         }
     }
     if (seen.detail > 0)
-        seen.alike = sum / seen.detail;
+        seen.alike = std::max(sumLeft, sumRight) / seen.detail;
     return seen;
 }
 

@@ -428,23 +428,29 @@ private slots:
         QTest::addColumn<bool>("sameScene");
         QTest::addColumn<bool>("round");
         QTest::addColumn<int>("moved");
+        QTest::addColumn<int>("movedBelow");   // the lower two thirds: somebody close
         QTest::addColumn<QSize>("frame");
         QTest::addColumn<Layout>("layout");
         const Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
-        QTest::newRow("two eyes") << true << false << 0 << QSize(6144, 3072) << vr180;
-        QTest::newRow("two eyes, things near") << true << false << 6 << QSize(4096, 2048) << vr180;
-        QTest::newRow("two lenses") << true << true << 3 << QSize(4096, 2048)
+        QTest::newRow("two eyes") << true << false << 0 << 0 << QSize(6144, 3072) << vr180;
+        QTest::newRow("two eyes, things near") << true << false << 6 << 6 << QSize(4096, 2048) << vr180;
+        // Moved further than any distant scene is (15 columns are 21 degrees,
+        // a thing 17 cm away), whichever eye comes first.
+        QTest::newRow("two eyes, a close-up") << true << false << 1 << 15 << QSize(7680, 3840) << vr180;
+        QTest::newRow("two eyes, a close-up, right eye first") << true << false << -1 << -15 << QSize(7680, 3840) << vr180;
+        QTest::newRow("two lenses") << true << true << 3 << 3 << QSize(4096, 2048)
                                     << Layout{Projection::Fisheye, Stereo::SideBySide, 190};
-        QTest::newRow("two lenses of 200 degrees") << true << true << 3 << QSize(5800, 2900)
+        QTest::newRow("two lenses of 200 degrees") << true << true << 3 << 3 << QSize(5800, 2900)
                                                    << Layout{Projection::Fisheye, Stereo::SideBySide, 200};
         // A film: a sky over a ground, in both halves alike, and all else not.
-        QTest::newRow("a wide film") << false << false << 0 << QSize(3840, 1920) << Layout();
+        QTest::newRow("a wide film") << false << false << 0 << 0 << QSize(3840, 1920) << Layout();
     }
     void twoEyesAreSeenInThePictures()
     {
         QFETCH(bool, sameScene);
         QFETCH(bool, round);
         QFETCH(int, moved);
+        QFETCH(int, movedBelow);
         QFETCH(QSize, frame);
         QFETCH(Layout, layout);
         constexpr int half = 128;
@@ -475,7 +481,7 @@ private slots:
                     const bool second = x >= half;
                     const int ex = x % half;
                     const double u = (ex + 0.5) * 2 / half - 1, v = (y + 0.5) * 2 / half - 1;
-                    double level = second ? right[size_t(y) * half + std::min(half - 1, ex + moved)]
+                    double level = second ? right[size_t(y) * half + std::clamp(ex + (y < half / 3 ? moved : movedBelow), 0, half - 1)]
                                           : left[size_t(y) * half + ex];
                     level = std::clamp(level + random.bounded(7) - 3, 30.0, 255.0);
                     if (round && std::hypot(u, v) > 1)
