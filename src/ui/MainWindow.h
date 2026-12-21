@@ -557,6 +557,9 @@ private:
     void updateTitle();
     void updateNavigation();
     void updatePictureState();
+    /// V's choice (toggleVrView()) noted for the file, once mpv has said
+    /// the size of its frames (MpvPlayer::storedFrameSizeKnown()).
+    void noteVrChoice();
     /// Nothing plays but the list still has files (its last file couldn't
     /// be played, say): what happened, in place of the start screen.
     void showStoppedList();
@@ -621,6 +624,10 @@ private:
     QTimer *m_vrSizeWait = nullptr;
     quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
     bool m_fitAfterVrSize = false;   // Fit was pressed while waiting
+    // V's choice, noted once mpv has said the size of the file's frames
+    // (noteVrChoice()).
+    vrview::Layout m_vrChoice;
+    quint64 m_vrChoiceFile = 0;      // fileGeneration() it waits for; 0 if none
     QTimer *m_idleTimer;        // grace period before "stopped" shows
     QTimer *m_listChangedTimer = nullptr;  // the list changed: once, what shows with nothing loaded
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles

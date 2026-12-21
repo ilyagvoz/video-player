@@ -1755,14 +1755,34 @@ private slots:
         QTRY_COMPARE(player->videoSize(), shown);
 
         // Again, as from the playlist: a file of its own, as the next one is.
+        // Never waiting for mpv, as its first picture settles (the size of
+        // its frames is what mpv has reported: MpvPlayer::storedFrameSize()):
+        // with each plain read of mpv made 2 s slow, the window never stops
+        // that long.
+        MpvPlayer::setReadDelayForTests(2000);
+        auto quick = qScopeGuard([] { MpvPlayer::setReadDelayForTests(0); });
+        QElapsedTimer sinceTick;
+        qint64 longest = 0;
+        QTimer tick;
+        tick.setInterval(10);
+        connect(&tick, &QTimer::timeout, this, [&] { longest = std::max(longest, sinceTick.restart()); });
+        sinceTick.start();
+        tick.start();
         const quint64 generation = player->fileGeneration();
         m_window->playRow(0);
         QTRY_VERIFY_WITH_TIMEOUT(player->fileGeneration() != generation && player->isVideoSizeSettled(), 10000);
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), shown, 10000);
-        QVERIFY2(player->vrLayout() == chosen, qPrintable(vrview::describe(player->vrLayout())));
+        // The view opened with is read from mpv's filters as the file loads
+        // (MpvPlayer::readVrView()): on a busy computer its answer can come
+        // after the picture's size.
+        QTRY_VERIFY2(player->vrLayout() == chosen, qPrintable(vrview::describe(player->vrLayout())));
         // Nothing turns it back: not the container's word as mpv sets it
         // up, nor a look at its pictures.
         QTest::qWait(1000);
+        tick.stop();
+        quick.dismiss();
+        MpvPlayer::setReadDelayForTests(0);
+        QVERIFY2(longest < 1500, qPrintable(QStringLiteral("the window waited %1 ms").arg(longest)));
         QVERIFY2(player->vrLayout() == chosen, qPrintable(vrview::describe(player->vrLayout())));
         QCOMPARE(player->videoSize(), shown);
         QCOMPARE(item->isChecked(), chosen.isVr());

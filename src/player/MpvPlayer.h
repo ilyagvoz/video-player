@@ -186,10 +186,10 @@ public:
     /// not turned (mpv's video-out-params w x h); invalid without video.
     QSize videoFrameSize() const { return m_videoFrameSize; }
     /// The file's frames as it keeps them: before any video filter (its
-    /// crop, the flat VR view's), not turned (mpv's video-dec-params w x h);
-    /// invalid without video. Asked of mpv, waiting for its core as
-    /// getMpvProperty() does.
-    QSize storedFrameSize() const;
+    /// crop, the flat VR view's), not turned (mpv's video-dec-params w x h).
+    /// Invalid until mpv has said it for the file playing now (then
+    /// storedFrameSizeKnown()), and without video. Never waits for mpv.
+    QSize storedFrameSize() const { return m_storedFrameFile == m_fileGeneration ? m_storedFrameSize : QSize(); }
     /// The part of those frames shown, in their pixels: a crop the file
     /// asks for (an MKV's PixelCrop), or the Fit button's trim
     /// (setPictureTrim()); all of the frame if none. Null without video.
@@ -481,6 +481,8 @@ signals:
     void vrViewChanged(bool on);
     /// isVideoSizeSettled() has become true: videoSize() is the new file's.
     void videoSizeSettled();
+    /// storedFrameSize() is known for the file playing now, or changed.
+    void storedFrameSizeKnown();
     void durationChanged(double seconds);
     void positionChanged(double seconds);
     void pausedChanged(bool paused);
@@ -540,6 +542,8 @@ private:
     /// m_vrLook, to the renderer's shader.
     void writeVrLook();
     void readVideoParams();
+    void readStoredFrame();
+    void noteStoredFrame(const QVariantMap &decoderParams, quint64 generation);
     void checkPictureTrim();
     /// What describeLoadError() needs to know of a local file, from the disk.
     struct FileLook
@@ -1200,6 +1204,9 @@ private:
     QSize m_videoSize;
     int m_videoSourceHeight = 0;
     QSize m_videoFrameSize;            // videoFrameSize()
+    QSize m_storedFrameSize;           // storedFrameSize(), of the file m_storedFrameFile
+    quint64 m_storedFrameFile = 0;
+    int m_storedFrameReads = 0;        // readStoredFrame() for this file
     QRect m_videoCrop;                 // videoCrop()
     vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
     vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off

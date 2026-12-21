@@ -213,7 +213,7 @@ bool viewersChoice(const QString &path, const QSize &stored, Layout *shown)
 {
     const QMutexLocker lock(&g_spokenMutex);
     const auto chosen = g_chosen.constFind(spelled(path));
-    if (chosen == g_chosen.cend() || !stored.isValid() || chosen->stored != stored)
+    if (chosen == g_chosen.cend() || stored.isEmpty() || chosen->stored != stored)
         return false;
     *shown = chosen->shown;
     return true;
@@ -307,6 +307,7 @@ VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
     connect(&m_timer, &QTimer::timeout, this, [this] { finish("it took too long"); });
     connect(player, &MpvPlayer::videoSizeChanged, this, &VrFinder::consider);
     connect(player, &MpvPlayer::videoSizeSettled, this, &VrFinder::consider);
+    connect(player, &MpvPlayer::storedFrameSizeKnown, this, &VrFinder::consider);
     // Asked for, or known after all: nothing to look for.
     connect(player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
         if (on)
@@ -327,16 +328,19 @@ void VrFinder::consider()
     const QSize frame = m_player->videoFrameSize();
     if (!frame.isValid())
         return;
-    m_generation = m_player->fileGeneration();
-    close();
     const QString path = m_player->currentFile();
     // The viewer chose how to see this file before (V): that stands, if its
     // frames are still that size (else it is another file, put in its
-    // place). A file to see flat that didn't open so is shown so now (one
-    // the flat view opens with is: LocalStreams.cpp). The frames' size is
-    // asked of mpv only then: that waits for its core.
-    if (vrview::Layout chosen; !path.isEmpty() && vrview::viewerChose(path)
-                               && vrview::viewersChoice(path, m_player->storedFrameSize(), &chosen)) {
+    // place). Until mpv has said that size, nothing is decided: this comes
+    // again once it has (storedFrameSizeKnown()).
+    const bool chose = !path.isEmpty() && vrview::viewerChose(path);
+    if (chose && m_player->storedFrameSize().isEmpty())
+        return;
+    m_generation = m_player->fileGeneration();
+    close();
+    // A file to see flat that didn't open so is shown so now (one the flat
+    // view opens with is: LocalStreams.cpp).
+    if (vrview::Layout chosen; chose && vrview::viewersChoice(path, m_player->storedFrameSize(), &chosen)) {
         if (chosen.isVr() && !m_player->isVrViewOn())
             emit found(chosen);
         return;

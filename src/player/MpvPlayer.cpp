@@ -956,13 +956,6 @@ QVariant MpvPlayer::getMpvProperty(const QString &name) const
     return v;
 }
 
-QSize MpvPlayer::storedFrameSize() const
-{
-    const QVariantMap params = getMpvProperty(QStringLiteral("video-dec-params")).toMap();
-    const QSize stored(params.value(QStringLiteral("w")).toInt(), params.value(QStringLiteral("h")).toInt());
-    return stored.isValid() ? stored : QSize();
-}
-
 void MpvPlayer::readMpvProperty(const QString &name, QObject *context, std::function<void(const QVariant &)> done)
 {
     const quint64 id = ++m_lastRead;
@@ -5304,6 +5297,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
             }
             applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
             m_videoSizeSettled = true;
+            m_storedFrameReads = 0;
+            readStoredFrame();
             emit videoSizeSettled();
         } else if ((event.reply_userdata & kOpenedAsReplyTag)
                    && (event.reply_userdata & ~kOpenedAsReplyTag) == m_fileGeneration) {
@@ -5917,13 +5912,20 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
         // picture settles it.)
         if (!m_videoSizeSettled && !m_starting && m_videoSize.isValid() && m_startedSinceLoad) {
             m_videoSizeSettled = true;
+            m_storedFrameReads = 0;
+            readStoredFrame();
             emit videoSizeSettled();
         }
         break;
-    case PropVideoDecParams:
+    case PropVideoDecParams: {
+        const QVariantMap params = has ? nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap() : QVariantMap();
+        // Once the file has started: before, it is the last file's.
+        if (!m_starting)
+            noteStoredFrame(params, m_fileGeneration);
         if (has && m_colourCheckedGeneration != m_fileGeneration)
-            checkUntaggedHdr(nodeToVariant(static_cast<mpv_node *>(prop->data)).toMap());
+            checkUntaggedHdr(params);
         break;
+    }
     case PropEofReached: {
         applyEndReached(has && *static_cast<int *>(prop->data));
         break;
@@ -6345,6 +6347,39 @@ bool MpvPlayer::lookVrView(const vrview::Look &look)
         setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
     });
     return true;
+}
+
+void MpvPlayer::noteStoredFrame(const QVariantMap &decoderParams, quint64 generation)
+{
+    const QSize stored(decoderParams.value(QStringLiteral("w")).toInt(), decoderParams.value(QStringLiteral("h")).toInt());
+    // None (the decoder between two setups) changes nothing: what it had
+    // stays the file's.
+    if (stored.isEmpty() || generation != m_fileGeneration || storedFrameSize() == stored)
+        return;
+    m_storedFrameSize = stored;
+    m_storedFrameFile = generation;
+    emit storedFrameSizeKnown();
+}
+
+void MpvPlayer::readStoredFrame()
+{
+    // mpv reports video-dec-params only when it changes: a file whose
+    // frames are the last one's size gets no report. So it is read once the
+    // file's picture has settled, without waiting, and again shortly while
+    // the decoder has none to give.
+    if (!storedFrameSize().isEmpty())
+        return;
+    const quint64 generation = m_fileGeneration;
+    readMpvProperty(QStringLiteral("video-dec-params"), this, [this, generation](const QVariant &value) {
+        if (generation != m_fileGeneration)
+            return;
+        noteStoredFrame(value.toMap(), generation);
+        if (storedFrameSize().isEmpty() && ++m_storedFrameReads < kVideoParamsReads)
+            QTimer::singleShot(kVideoParamsRetryMs, this, [this, generation] {
+                if (generation == m_fileGeneration)
+                    readStoredFrame();
+            });
+    });
 }
 
 void MpvPlayer::readVideoParams()

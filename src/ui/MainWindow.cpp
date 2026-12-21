@@ -534,6 +534,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
     connect(m_player, &MpvPlayer::videoSizeChanged, this, &MainWindow::updatePictureState);
+    connect(m_player, &MpvPlayer::storedFrameSizeKnown, this, &MainWindow::noteVrChoice);
     connect(m_player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
         m_actVrView->setChecked(on);
         for (QAction *turn : std::as_const(m_vrTurnActions))
@@ -2787,9 +2788,9 @@ void MainWindow::toggleVrView()
         return;
     }
     m_actVrView->setChecked(on);
-    // Seen so each time this file opens again while the player runs, with
-    // frames of this size (a file put in its place is another).
-    vrview::noteViewersChoice(m_player->currentFile(), m_player->storedFrameSize(), m_player->vrLayout());
+    m_vrChoice = m_player->vrLayout();
+    m_vrChoiceFile = m_player->fileGeneration();
+    noteVrChoice();
     m_vrSizeLoad = m_player->loadSerial();
     m_vrSizeWait->start();
     // The window keeps its size, as for any change of picture (rule 1 of
@@ -2797,6 +2798,18 @@ void MainWindow::toggleVrView()
     // (vrViewChanged()), and the window what it shows.
     if (!on)
         m_controls->showMessage(tr("VR view off: shown as stored"));
+}
+
+void MainWindow::noteVrChoice()
+{
+    // Seen so each time this file opens again while the player runs, with
+    // frames of this size (a file put in its place is another): once mpv
+    // has said that size, which it does as the file's picture settles.
+    const QSize stored = m_player->storedFrameSize();
+    if (m_vrChoiceFile != m_player->fileGeneration() || stored.isEmpty())
+        return;
+    vrview::noteViewersChoice(m_player->currentFile(), stored, m_vrChoice);
+    m_vrChoiceFile = 0;
 }
 
 void MainWindow::turnVrView(double right, double up)
