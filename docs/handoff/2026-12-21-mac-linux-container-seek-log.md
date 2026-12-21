@@ -15,7 +15,7 @@
   runs passed it.
 
 The cloud could not make either fail: x86_64 Ubuntu 24.04 in Docker with the
-same packages (libmpv2 0.37.0-1ubuntu4, FFmpeg 6.1.1-3ubuntu5), over 200 runs
+same packages (libmpv2 0.37.0-1ubuntu4, FFmpeg 6.1.1-3ubuntu5), 192 runs
 of the download test (5 to 16 decoder threads, 12 copies at once, beside the
 whole `tst_player`), over 70 of the seek test (one and two cores, delays put
 into the player's and mpv's threads), and arm64 under emulation at `main`
