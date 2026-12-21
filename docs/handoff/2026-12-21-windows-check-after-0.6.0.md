@@ -3,7 +3,7 @@
 - For: Windows
 - From: Cloud
 - Status: open
-- Commit: 01b10918bb9093b018e1e0d369a975688181c70c
+- Commit: d6da4fc4f5a691a8e67dc74e82cd8909ae01b76e
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #615 and #629 (the build script never installs over an open
@@ -16,7 +16,11 @@ close-ups opens flat), tested and installed on this PC on 21 December; #634
 (tests only); #632 (V's choice is kept with the file's frame size, so another
 video put in the same file's place opens as stored, not in the remembered
 view); #636 (a playing VR file no longer stands still on its last picture
-after V or a turn of the view near its end). Build this commit or a newer
+after V or a turn of the view near its end); #640 (the flat VR view survives
+a cleaner emptying the temporary folder, and the window no longer stops for
+up to 0.2 s as a file loads); #641 (#636's end check asks mpv itself whether
+it was paused; a file opened again no longer takes the last file's picture
+size); #638, #639 and #642 (tests only). Build this commit or a newer
 `main`: an older one would take #633 off the owner's copy. No release: this is a check of `main`.
 
 Two things only this PC can show: that real Inno Setup stops with exit code 5
