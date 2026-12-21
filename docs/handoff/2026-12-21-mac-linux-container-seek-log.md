@@ -30,6 +30,12 @@ Rules: change no code and install nothing; push nothing but this file. Never
 type a password, use `sudo` or `osascript`, or change a setting. Nothing here
 opens a window or touches a Video Player.
 
+Run this after the check of `main` at d6da4fc, never beside it: if
+`2026-12-21-mac-check-after-0.6.0.md` is still open, do it first, to its
+reply. Don't start this one while that one's build or tests are running:
+both run timing tests, and this one checks out another commit in the same
+folder.
+
 1. **Take it** (`Status: taken by Mac`, pushed from a temporary worktree of
    `origin/main`). If `main` has a newer handoff for the Mac, read that first.
 2. **The code.** In `~/video-player`: `git status --porcelain
@@ -63,9 +69,10 @@ opens a window or touches a Video Player.
       (from `~/video-player/dist/linux-full.txt`), or "all passed";
     - step 6: from `~/video-player/dist/exact-seek-log.txt`, the `Totals`
       line, every `PASS`, `FAIL!` and `Loc:` line, and then, in a block of
-      its own, every line of the first row that failed (from its first
-      `vp.seek` line to its `FAIL!`), as they are. If none failed, the lines
-      of the row `open, paused, 24.5 s` instead;
+      its own, every line of the first row that failed, as they are: each
+      line Qt Test prints with that row's name in it, from the file's
+      opening (mpv's lines included) to its `FAIL!` and `Loc:`. If none
+      failed, every line of the row `open, paused, 24.5 s` instead;
     - step 7: the five runs' lines.
     The log holds no names of people or private folders (the test's file is
     the project's own), but look before you push, and put `<user>` for a
