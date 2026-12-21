@@ -285,8 +285,11 @@ signals:
     /// dropped before it resized the window, for `why` (also in the log as
     /// "Fit: dropped, ..."): the video changed, another file was opened, or
     /// the person resized, moved or maximised the window (or made it full
-    /// screen, or minimised it) while it looked for bars. It will not come. Tests that wait for a Fit hook it, to fail there and
-    /// then rather than wait out their time.
+    /// screen, or minimised it) while it looked for bars, or maximised it
+    /// (or made it full screen, or minimised it) again while it waited for
+    /// the window to leave that state. It will not come. Tests that wait
+    /// for a Fit hook it, to fail there and then rather than wait out their
+    /// time.
     void fitDropped(const QString &why);
     /// A Fit by the button was applied, and can be undone (canUndoFit()).
     void fittedByButton();
@@ -307,7 +310,8 @@ private:
     sizing::FitRequest fitRequest(const QSize &video, int sourceHeight) const;
     /// True if it fitted the window, or left a Fit on its way (waiting for
     /// a normal window's frame, or for the look for bars); false if there
-    /// was nothing to fit (another video, not a normal window, no fit).
+    /// was nothing to fit (another video, no fit), or the window isn't
+    /// normal (the Fit is dropped: cancelFit()).
     bool applyFit(bool afterStateChange);
     void onTrimReady();
     void cancelFit(const char *why);

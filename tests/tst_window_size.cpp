@@ -3118,6 +3118,73 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->normalGeometry(), theirs, 5000);
     }
 
+    // Fit pressed in full screen or maximised waits for the window to be
+    // normal again (up to 2 s on a Mac). Made full screen or maximised
+    // again in that wait, the window keeps that state, the person's, and
+    // the Fit is dropped and says so; it was lost without a word, and the
+    // next press's way back (Undo) was the window from before this one
+    // (the review of pull request 616, 19 December 2026). The file was
+    // looked at for bars by a first Fit, so the second has no look to wait
+    // for: only the window state.
+    void aFitDroppedInItsWaitForANormalWindowIsOver_data() { stateRows(); }
+    void aFitDroppedInItsWaitForANormalWindowIsOver()
+    {
+        QFETCH(bool, fullScreen);
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 2000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        m_window->undoFit();
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->canUndoFit() && !sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        QVERIFY(!sizer->trim()->isPreparing());
+
+        STEP(enterState(fullScreen));
+        m_window->fitWindowToVideo();
+        QVERIFY(sizer->fitPending());
+        QVERIFY(!sizer->fitWaitsForTrim());
+        if (fullScreen)
+            m_window->toggleFullscreen();
+        else
+            m_window->showMaximized();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.drops().size(), 1, WindowSizer::kStateChangeTimeoutMs + 2000);
+        const QString dropped = QStringLiteral("the window was %1 while waiting for it to be a normal window")
+                                    .arg(QLatin1String(fullScreen ? "made full screen" : "maximised"));
+        QCOMPARE(fitted.drops().constFirst(), dropped);
+        QVERIFY(!sizer->fitPending());
+        QTest::qWait(300);   // a Fit would have come by now
+        QCOMPARE(fitted.count(), 1);
+        QVERIFY(fullScreen ? m_window->isFullScreen() : m_window->isMaximized());
+
+        // The person makes the window normal and gives it a size of their
+        // own, then presses Fit: Undo goes back to that window.
+        fitted.forgetDrops();
+        if (fullScreen)
+            m_window->toggleFullscreen();
+        else
+            m_window->showNormal();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isFullScreen() && !m_window->isMaximized() && !sizer->stateChangePending(),
+                                 WindowSizer::kStateChangeTimeoutMs + 2000);
+        const QSize mine =
+            sizing::alignedSize(QSize(700, 450), m_window->baseSize(), m_window->devicePixelRatioF(), sizeStep());
+        m_window->resize(mine);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), mine, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->savePending(), WindowSizer::kSaveDelayMs + 2000);
+        const QRect theirs = m_window->geometry();
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 2, fitwait::kButtonMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+        QTRY_VERIFY(sizer->canUndoFit());
+        m_window->undoFit();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), theirs, 5000);
+        QVERIFY(!m_window->isMaximized() && !m_window->isFullScreen());
+    }
+
     // ---------------------------------------------------------------------
     // The automatic Fit as the app starts: off, so a new video keeps the
     // window's size, until the person turns it on in the menu, which is

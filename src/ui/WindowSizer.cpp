@@ -1312,7 +1312,7 @@ void WindowSizer::onTrimReady()
     // The person maximised the window (or made it full screen, or
     // minimised it) while the look ran: that state is theirs, as it is for
     // the automatic Fit (onVideoSizeSettled()). The Fit is dropped, and
-    // says so: applyFit() left it without a word.
+    // says so.
     if (m_window->windowState() & kNotNormal) {
         cancelFit(m_window->isFullScreen()  ? "the window was made full screen while looking for bars in the picture"
                   : m_window->isMinimized() ? "the window was minimised while looking for bars in the picture"
@@ -1361,16 +1361,29 @@ sizing::FitRequest WindowSizer::fitRequest(const QSize &video, int sourceHeight)
 
 bool WindowSizer::applyFit(bool afterStateChange)
 {
+    if (!isNormal()) {
+        // Here only from a Fit that waited for the window to leave full
+        // screen or maximised (up to 2 s on a Mac), or for a normal window's
+        // frame: the other callers look first. The person made the window
+        // full screen, maximised or minimised again meanwhile: that state is
+        // theirs, as during the look for bars (onTrimReady()). The Fit is
+        // dropped, and says so.
+        cancelFit(m_window->isFullScreen()
+                      ? "the window was made full screen while waiting for it to be a normal window"
+                      : m_window->isMinimized() ? "the window was minimised while waiting for it to be a normal window"
+                                                : "the window was maximised while waiting for it to be a normal window");
+        return false;
+    }
     m_fitPending = false;
     if (m_trim->isPreparing()) {
         // Still looking for bars in the picture: fit once that is done,
         // unless the person resizes or moves the window meanwhile.
         m_fitAfterTrim = true;
         m_fitAfterTrimState = afterStateChange;
-        m_geometryAtLook = isNormal() && !m_stateUnconfirmed ? m_window->geometry() : QRect();
+        m_geometryAtLook = !m_stateUnconfirmed ? m_window->geometry() : QRect();
         return true;
     }
-    if (!isNormal() || m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
+    if (m_player->videoSize() != m_fitVideo || !m_fitVideo.isValid())
         return false;
     if (afterStateChange && !m_frameWaitOver && m_window->isVisible() && isFrameOfStateLeft(measuredMargins())) {
         // Normal again, but the window still has the frame of the state it
