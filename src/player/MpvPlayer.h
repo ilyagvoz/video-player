@@ -541,10 +541,17 @@ private:
     bool lookVrView(const vrview::Look &look);
     /// m_vrLook, to the renderer's shader.
     void writeVrLook();
+    /// The flat view's filters, to mpv's for this file (setVrView(),
+    /// lookVrView()), with the file's end kept where mpv may lose it with
+    /// the filter it replaces.
+    void writeVrFilters(const QVariantList &filters);
     void readVideoParams();
     void readStoredFrame();
     void noteStoredFrame(const QVariantMap &decoderParams, quint64 generation);
     void checkPictureTrim();
+    /// The frame shown now again, as mpv shows it after a change of its
+    /// settings while paused: an exact seek to where it is.
+    void showFrameAgain();
     /// What describeLoadError() needs to know of a local file, from the disk.
     struct FileLook
     {
