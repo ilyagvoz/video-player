@@ -24,6 +24,12 @@
   settings and the "Open with" entries stay), checks and plays the same way,
   and leaves the new build installed: it doesn't uninstall. If it fails
   after installing, the new build stays installed in place of the old copy.
+  Setup is told not to close any app there (/NOCLOSEAPPLICATIONS): if a
+  Video Player is open from that folder, Setup stops before it changes a
+  file (the installer replaces VideoPlayer.exe first), the copy stays as it
+  was, and this script fails with a message that starts "Setup stopped, and
+  did not close the Video Player" (scripts/local/build-windows.ps1 looks
+  for it).
 
 .EXAMPLE
   pwsh packaging/windows/smoke-test.ps1 -Installer dist/VideoPlayer-0.6.0-windows-x64-setup.exe -Media tests/data/clip_160x90.mp4,tests/data/tone.opus
@@ -118,9 +124,10 @@ if ($Upgrade) { $wantOpenWith = Test-Path 'HKCU:\Software\Classes\VideoPlayer.me
 
 if ($Upgrade) {
     # As a double-click on a newer installer: Setup itself keeps the folder
-    # and the choices (such as "Open with") of the installed copy.
+    # and the choices (such as "Open with") of the installed copy. But a
+    # Video Player open from there is not closed: Setup stops instead.
     Write-Host "== installing over the installed copy in $dir"
-    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=`"$work\install.log`"")
+    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/CURRENTUSER', "/LOG=`"$work\install.log`"")
 } else {
     Write-Host "== installing to $dir"
     $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER',
@@ -129,7 +136,24 @@ if ($Upgrade) {
 $p = Start-Process -FilePath $Installer -PassThru -ArgumentList $setupArgs
 $null = $p.Handle   # keeps the exit code readable after the process ends
 $rc = Wait-Exit $p 300 'The installer'
-if ($rc -ne 0) { Get-Content "$work\install.log" -ErrorAction SilentlyContinue; throw "installer exit code $rc" }
+if ($rc -ne 0) {
+    Get-Content "$work\install.log" -ErrorAction SilentlyContinue
+    if ($Upgrade) {
+        # Why it stopped, when it stopped (exit code 5: a file in use that it
+        # couldn't replace, with message boxes suppressed) and a Video
+        # Player is open from the copy's folder. Any other failure stays as
+        # it was.
+        $open = @(Get-Process -Name 'VideoPlayer' -ErrorAction SilentlyContinue | Where-Object {
+            $exe = $null
+            try { $exe = $_.Path } catch { }
+            $exe -and $exe.StartsWith($dir + '\', 'OrdinalIgnoreCase')
+        } | ForEach-Object { "process $($_.Id), $($_.Path)" })
+        if ($rc -eq 5 -and $open.Count -gt 0) {
+            throw "Setup stopped, and did not close the Video Player that is open from $dir ($($open -join '; ')): the installed copy is as it was (installer exit code $rc)"
+        }
+    }
+    throw "installer exit code $rc"
+}
 $exe = Join-Path $dir 'VideoPlayer.exe'
 if (-not (Test-Path $exe)) { throw "no VideoPlayer.exe after install" }
 Get-ChildItem $dir | Format-Table Name, Length -AutoSize | Out-String | Write-Host

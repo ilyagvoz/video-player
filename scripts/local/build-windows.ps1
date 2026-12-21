@@ -31,8 +31,13 @@
        Installing over your copy would close a Video Player that is open
        (the installer closes the apps that use its files), so it never
        does while one is: it looks first, and if one is open, the other
-       checks run first and it looks again at the end. Still open then:
-       your copy stays as it was, and the summary says so.
+       checks run first and it looks again at the end, every 5 seconds for
+       up to 2 minutes. Still open then: your copy stays as it was, and
+       the summary says so. Setup is also told not to close one
+       (/NOCLOSEAPPLICATIONS): a Video Player opened just as Setup starts
+       makes it stop, with your copy as it was, and the summary says that
+       too. One running from the build's own folders or a test install
+       isn't yours and isn't waited for; the summary notes it.
    10. The window-size test (when the code has it) in real windows on this
        PC's desktop.
    11. 4K decoding (when the code has it and FFmpeg is installed): makes a
@@ -91,7 +96,8 @@
 .PARAMETER Install
   At the end, also install the new build for you (current user, with the
   "Open with" entries), so it is in the Start menu. Not while a Video
-  Player is open: then it is left out, and the summary says so.
+  Player is open: it waits up to 2 minutes for it to close, then leaves
+  the install out, and the summary says so.
 
 .PARAMETER Engine
   Which libmpv (the playback engine) to build with: shinchiro, the
@@ -252,15 +258,50 @@ function Update-PathFromRegistry {
 # (the program where Windows tells it). The build's own runs of the app have
 # all ended by the time it looks. Any open one counts, wherever it runs from
 # (another account's too, whose program Windows doesn't tell): when unsure,
-# the install waits rather than close someone's player.
-function Get-OpenPlayers {
+# the install waits rather than close someone's player. Except one run from
+# this build's own folders (build\, stage\) or from a test install
+# (vp-smoke-..., vp-check-... in the temporary folder): that is not your
+# copy, Setup can't close it (it uses none of your copy's files), and it is
+# most likely a leftover of the build's own tests. It doesn't hold up the
+# install, but it isn't passed over in silence either: it is said on screen
+# and under the step $For in the summary.
+function Get-OpenPlayers([string]$For) {
     $lines = @()
+    $ours = @($Build, $Stage | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\', '/') })
     foreach ($p in @(Get-Process -Name 'VideoPlayer' -ErrorAction SilentlyContinue)) {
         $exe = $null
         try { $exe = $p.Path } catch { }
-        $lines += $(if ($exe) { "process $($p.Id), $exe" } else { "process $($p.Id)" })
+        $line = $(if ($exe) { "process $($p.Id), $exe" } else { "process $($p.Id)" })
+        $own = $exe -and (($exe -match "[\\/]$TestCopyPattern") -or
+            @($ours | Where-Object { $exe.StartsWith($_ + '\', 'OrdinalIgnoreCase') -or $exe.StartsWith($_ + '/', 'OrdinalIgnoreCase') }).Count -gt 0)
+        if (-not $own) { $lines += $line; continue }
+        if (-not $script:LeftoverPlayers.ContainsKey($p.Id)) {
+            $script:LeftoverPlayers[$p.Id] = $line
+            $say = "a Video Player is running from this build's own folders or a test install ($line): not your copy, so Setup can't close it and the install doesn't wait for it; if the build's tests left it running, that is a fault in the tests"
+            Write-Host "Note: $say." -ForegroundColor Yellow
+            if ($For) { $script:Notes[$For] = @($script:Notes[$For]) + @("note: $say") }
+        }
     }
     return $lines
+}
+$script:LeftoverPlayers = @{}
+
+# The Video Players open now, as Get-OpenPlayers; if one is, it looks again
+# every 5 seconds, for up to $Seconds, saying so on screen, so there is time
+# to close it at the end of a run without running it all again. Returns the
+# ones still open then (none: go ahead).
+function Wait-PlayersClosed([string]$For, [int]$Seconds = 120) {
+    $open = @(Get-OpenPlayers $For)
+    if ($open.Count -eq 0) { return @() }
+    Write-Host ''
+    Write-Host "Video Player is open ($($open -join '; '))." -ForegroundColor Yellow
+    Write-Host "Installing this build would close it. Close Video Player now to have it installed: this looks again every 5 seconds, for up to $([int]($Seconds / 60)) minutes." -ForegroundColor Yellow
+    for ($waited = 0; $waited -lt $Seconds -and $open.Count -gt 0; $waited += 5) {
+        Start-Sleep -Seconds 5
+        $open = @(Get-OpenPlayers $For)
+    }
+    if ($open.Count -eq 0) { Write-Host 'Video Player is closed now.' }
+    return $open
 }
 
 # Your own installed Video Player's folder, or $null (none, or a test copy).
@@ -844,6 +885,25 @@ function Skip($name, $why) {
     $script:Results[$name] = if ($script:Blocked) { 'NOT RUN' } else { "SKIPPED ($why)" }
 }
 
+# A step that runs Setup over a copy that Video Player may be open from.
+# Setup is told not to close any app (/NOCLOSEAPPLICATIONS): a player opened
+# in the seconds between the last look and Setup's own check then makes
+# Setup stop, before it changes a file (the installer replaces
+# VideoPlayer.exe first), and leaves the copy as it was. The step's body
+# sets $script:StoppedByPlayer to the reason when that is why it failed:
+# then the step is SKIPPED with that reason, not a failure of the build, as
+# when the player was open at the last look.
+function Step-Install($name, [scriptblock]$body) {
+    $failedBefore = $script:Failed
+    $script:StoppedByPlayer = ''
+    Step $name -Check $body
+    if ($script:StoppedByPlayer -and "$($script:Results[$name])" -eq 'FAIL') {
+        $script:Failed = $failedBefore
+        $script:Causes.Remove($name)
+        $script:Results[$name] = "SKIPPED ($script:StoppedByPlayer)"
+    }
+}
+
 function Exec($what) {   # throw if the last native command failed
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" }
 }
@@ -1177,7 +1237,7 @@ $script:Setup = $null
 
 # The smoke test: installs this build (over your copy, with one) and checks it.
 function Invoke-SmokeTest {
-    Step $SmokeName -Check {
+    Step-Install $SmokeName {
         if ($script:PreviousDir) {
             Write-Host "Note: Video Player is installed for you in $script:PreviousDir; this build is installed over it there, as you chose." -ForegroundColor Yellow
         }
@@ -1186,6 +1246,16 @@ function Invoke-SmokeTest {
             # With your installed copy: install over it, in its folder, and keep it.
             if ($script:PreviousDir) { $smokeArgs['Upgrade'] = $script:PreviousDir }
             & (Join-Path $Src 'packaging\windows\smoke-test.ps1') @smokeArgs
+        } catch {
+            # Over your copy, Setup doesn't close an open Video Player: it
+            # stops, and the smoke test says so (smoke-test.ps1).
+            if ($script:PreviousDir -and "$($_.Exception.Message)" -like 'Setup stopped, and did not close the Video Player*') {
+                $script:StoppedByPlayer = 'a Video Player was opened from your copy just as Setup started, so Setup stopped without closing it and your copy stays as it was: close Video Player and run this again'
+                $script:SmokeLeftOut = $true
+                Write-Host ''
+                Write-Host "$($_.Exception.Message)" -ForegroundColor Yellow
+            }
+            throw
         } finally {
             # The smoke test forces Qt's software OpenGL (CI machines have no
             # GPU). This PC has one: the checks below use it, as people will.
@@ -1226,14 +1296,14 @@ if (Test-Path (Join-Path $Src 'packaging\windows\VideoPlayer.iss.in')) {
         # A first install goes to a new folder and can close nothing, and
         # after a failed build step there is nothing to install.
         $open = @()
-        if ($script:PreviousDir -and -not $script:Blocked) { $open = @(Get-OpenPlayers) }
+        if ($script:PreviousDir -and -not $script:Blocked) { $open = @(Get-OpenPlayers $SmokeName) }
         if ($open.Count -gt 0) {
             $script:SmokeWaits = $true
             $Results[$SmokeName] = 'NOT RUN (Video Player was open: put off to the end of the run)'
             Write-Host ''
             Write-Host "Video Player is open ($($open -join '; '))." -ForegroundColor Yellow
             Write-Host 'Installing this build over your copy now would close it, so the smoke test waits: the other checks run first, then it looks again.' -ForegroundColor Yellow
-            Write-Host 'To have this build installed, close Video Player once the window-size test has ended (until then, leave the mouse and keyboard alone); if it is still open at the end, your copy stays as it is.' -ForegroundColor Yellow
+            Write-Host 'To have this build installed, close Video Player once the window-size test has ended (until then, leave the mouse and keyboard alone); at the end the script waits up to 2 minutes for it to close, and if it is still open then, your copy stays as it is.' -ForegroundColor Yellow
         } else {
             Invoke-SmokeTest
         }
@@ -1448,13 +1518,14 @@ if ($SkipFormats) {
 
 # --- 9, put off: the smoke test over your copy -------------------------------------
 # It waited because a Video Player was open (step 9). Now, after the other
-# checks: closed, it runs; still open, it is left out and your copy stays
-# as it was. Not a failure: nothing was wrong with the build.
+# checks: closed, or closed within 2 minutes, it runs; still open, it is
+# left out and your copy stays as it was. Not a failure: nothing was wrong
+# with the build.
 if ($script:SmokeWaits) {
-    $open = @(Get-OpenPlayers)
+    $open = @(Wait-PlayersClosed $SmokeName)
     if ($open.Count -eq 0) {
         Write-Host ''
-        Write-Host 'Video Player is closed now: the smoke test installs this build over your copy.'
+        Write-Host 'Video Player is closed: the smoke test installs this build over your copy.'
         Invoke-SmokeTest
     } else {
         $script:SmokeLeftOut = $true
@@ -1495,17 +1566,37 @@ if ($script:PreviousDir -and -not $script:KeepInstalled) {
         $Failed = $true
     }
 } elseif ($Install -and $script:Setup -and $smokeOk) {
-    $open = @(Get-OpenPlayers)
+    $open = @(Wait-PlayersClosed 'Install this build for you')
     if ($open.Count -gt 0) {
         Skip 'Install this build for you' 'Video Player was open, and installing would close it: close Video Player and run this again'
         Write-Host ''
         Write-Host "Video Player is open ($($open -join '; ')): this build was not installed, so that it was not closed. Close Video Player and run this again to install it." -ForegroundColor Yellow
     } else {
-        Step 'Install this build for you' {
-            $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS="openwith"')
+        Step-Install 'Install this build for you' {
+            # /NOCLOSEAPPLICATIONS: a Video Player opened since the look
+            # above makes Setup stop, rather than be closed (Step-Install).
+            $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', '/CURRENTUSER', '/TASKS="openwith"')
             if ($script:PreviousDir) { $installArgs += "/DIR=`"$script:PreviousDir`"" }
             $p = Start-Process -FilePath $script:Setup -ArgumentList $installArgs -PassThru -Wait
-            if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+            if ($p.ExitCode -ne 0) {
+                # Setup stopped for an open player only if it stopped (exit
+                # code 5: an install that couldn't replace a file in use,
+                # with message boxes suppressed) and a Video Player is open
+                # from the very folder it installs into. Any other failure,
+                # or a player open from anywhere else, stays a FAIL.
+                $into = $(if ($script:PreviousDir) { $script:PreviousDir } else { "$("$env:LOCALAPPDATA".TrimEnd('\'))\Programs\Video Player" }).TrimEnd('\')
+                $all = @(Get-OpenPlayers 'Install this build for you')
+                $open = @($all | Where-Object { $_ -match '^process \d+, (.+)$' -and $Matches[1].StartsWith($into + '\', 'OrdinalIgnoreCase') })
+                if ($p.ExitCode -eq 5 -and $open.Count -gt 0) {
+                    $script:StoppedByPlayer = 'a Video Player was opened just as Setup started, so Setup stopped without closing it: close Video Player and run this again'
+                    Write-Host ''
+                    Write-Host "Setup stopped (exit code $($p.ExitCode)), and did not close the Video Player that is open ($($open -join '; ')). Close Video Player and run this again to install this build." -ForegroundColor Yellow
+                } elseif ($all.Count -gt 0) {
+                    Write-Host ''
+                    Write-Host "Video Player is open ($($all -join '; ')), but Setup did not stop for it (exit code $($p.ExitCode); it installs into $into): this stays a failure." -ForegroundColor Yellow
+                }
+                throw "installer exit code $($p.ExitCode)"
+            }
             Write-Host 'Installed: Start menu > Video Player'
         }
     }
