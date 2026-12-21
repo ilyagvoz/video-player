@@ -6394,10 +6394,16 @@ void MpvPlayer::writeVrFilters(const QVariantList &filters)
     // for the next frame, which never comes. So that seek here, once mpv
     // has read the file to its end: its decoder can send the end only
     // after. Asked after the write: an end not read by then was not sent
-    // before it.
+    // before it. Whether mpv was paused is asked of mpv too, after the
+    // write and in turn with it: the window's own pause (m_paused) is what
+    // mpv last reported, later than it answers a read (mpv sends a
+    // change only once nothing else waits: player/client.c), so just
+    // after a press of play it can still say paused while mpv plays.
     const quint64 generation = m_fileGeneration;
-    readMpvProperty(QStringLiteral("demuxer-cache-state"), this, [this, generation](const QVariant &state) {
-        if (generation == m_fileGeneration && !m_starting && !m_paused && !m_seeking
+    const auto paused = std::make_shared<bool>(false);
+    readMpvProperty(QStringLiteral("pause"), this, [paused](const QVariant &value) { *paused = value.toBool(); });
+    readMpvProperty(QStringLiteral("demuxer-cache-state"), this, [this, generation, paused](const QVariant &state) {
+        if (generation == m_fileGeneration && !m_starting && !*paused && !m_seeking
             && state.toMap().value(QStringLiteral("eof")).toBool())
             showFrameAgain();
     });

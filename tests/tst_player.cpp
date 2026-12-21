@@ -2254,6 +2254,45 @@ private slots:
         QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
     }
 
+    // The same check goes by whether mpv itself was paused as it took the
+    // write, not by the window's pause, which mpv reports later than it
+    // answers reads: just after a press of play the window can still
+    // believe it paused while mpv plays, and the file's end would go
+    // unguarded (mpv makes no new picture itself then). Here the check's
+    // answer is held back while a pause is reported instead, which leaves
+    // the window believing the same at the answer while mpv played as it
+    // took the write: the player shows the frame again (a restart).
+    void aTurnJustAfterPlayIsStillChecked()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        int writes = 0;
+        QObject::connect(&player, &MpvPlayer::logMessage, &player, [&](const QString &, const QString &text) {
+            if (text.contains(QLatin1String("the flat view looks")))
+                ++writes;
+        });
+        player.pause();
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn() && player.duration() > 1.9, kTimeoutMs);
+        player.seekTo(1.4, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.setMpvProperty(QStringLiteral("speed"), 0.1);   // the end 6 s away
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isPaused(), kTimeoutMs);
+        const auto undo = qScopeGuard([&] { player.holdReadAnswersForTests(false); });
+        player.holdReadAnswersForTests(true);
+        QVERIFY(player.turnVrView(10, 0));
+        QTRY_COMPARE_WITH_TIMEOUT(player.heldReadAnswersForTests(), 1, kTimeoutMs);
+        player.passReadAnswersForTests();   // the filters: written, and the check asked
+        QCOMPARE(writes, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(player.heldReadAnswersForTests() >= 1, kTimeoutMs);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.holdReadAnswersForTests(false);
+        QTRY_VERIFY2_WITH_TIMEOUT(!restarted.isEmpty(), "the frame was not shown again", 3000);
+    }
+
     // A file that isn't VR as it opens, shown flat by V as its shape
     // suggests (vrview::forFlatView()), and as it was again: a crop its
     // container names comes back as it was (a Matroska crop, which mpv

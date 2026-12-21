@@ -244,12 +244,24 @@ stored picture (V off) shows all of it, bent. Steps keep each view
 undistorted and sharp. mpv draws the new view paused too. With the filter,
 each turn rebuilds v360's tables, and a quick run of presses makes one or
 two rebuilds, not one each. Playing, in a file's last stretch (once mpv has
-read it to its end: about its last second on a local disk, more from a
-network drive), a turn or V also decodes the frame again from a key frame
-before it, as paused: there mpv can lose the file's end with the filter it
-replaces, and the file stood still for good, never ending
-(`MpvPlayer::writeVrFilters()`). The arrow keys seek and change the file,
-so the turns use J, L, I and K, which sit together under the right hand.
+read it to its end), a turn or V also decodes the frame again from a key
+frame before it, as paused: there mpv can lose the file's end with the
+filter it replaces, and the file stood still for good, never ending
+(`MpvPlayer::writeVrFilters()`; whether mpv was paused as it took the turn
+is asked of mpv itself, as the window's own pause is told it later). On a
+local disk that stretch is about the last second. From a network drive
+(SMB, NFS, AFP, WebDAV, and on Linux and a Mac any FUSE drive, such as
+NTFS through ntfs-3g) mpv reads ahead as far as 150 MB
+(`demuxer-max-bytes`): the last 12-25 s of a 50-100 Mbit/s VR film, and
+the whole of a smaller file. There each turn, and each step of a drag,
+holds the picture longer: on Linux's mpv 0.37 with software decoding, a
+turn of a 4K 360 (key frames 2 s apart) held it for about 0.5 s against
+0.1 s, an 8K one for about 0.6 s against 0.3 s. Ending is worth it.
+(Turning v360 by its runtime commands, `vf-command`, would rebuild no
+filter, but mpv makes the filter again from its "vf" entry at each seek,
+so a turn made that way is lost at the next one.) The arrow keys seek and
+change the file, so the turns use J, L, I and K, which sit together under
+the right hand.
 
 **Dragging the picture** with the left button turns the view too, playing or
 paused (`vrview::dragged()`): the picture goes with the hand, so what was
