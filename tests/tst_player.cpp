@@ -2989,6 +2989,13 @@ private slots:
     // has the seek start kUnknownGapOffset (12 s) back until it answers.
     // Asked as the file opens (as Undo does), before mpv has said what the
     // file holds and the look has started, it waits for both.
+    //
+    // The look is held (mpvtesthooks::holdKeyframeLook()) until the seek
+    // has been asked, or, where it is slower than the wait, until the test
+    // has read the seek's offset: not held back for a fixed time, which a
+    // busy machine's seek outlasted (decoding 11.2 s from the start took
+    // over a second on a CI runner, and the look's 3 s took the 12 s's
+    // place before it was read).
     void hevcTsSeekBeforeTheKeyframeLookShowsTheFilm_data()
     {
         QTest::addColumn<double>("target");
@@ -3007,11 +3014,10 @@ private slots:
         QFETCH(bool, playing);
         QFETCH(int, waitLimitMs);
         QFETCH(bool, asItOpens);
-        constexpr int kLookMs = 1000;
-        MpvPlayer::setFileLookDelayForTests(kLookMs);
+        mpvtesthooks::holdKeyframeLook(true);
         mpvtesthooks::setKeyframeLookWaitLimit(waitLimitMs);
         const auto undo = qScopeGuard([] {
-            MpvPlayer::setFileLookDelayForTests(0);
+            mpvtesthooks::holdKeyframeLook(false);
             mpvtesthooks::setKeyframeLookWaitLimit(-1);
         });
         const QString path = media("seek_hevc_opengop2s.ts");
@@ -3044,6 +3050,15 @@ private slots:
                 player.play();
             player.seekTo(target, true);
         }
+        if (waitLimitMs <= 0) {
+            // While the look is held, the seek waits for it: 300 ms on, far
+            // less than the app's 3 s wait, it has gone neither from where
+            // it is nor from 12 s back.
+            QTest::qWait(300);
+            QVERIFY2(player.isSeeking() && ended.isEmpty(), "the seek didn't wait for the look at the keyframes");
+            QCOMPARE(offset(), 0.0);
+            mpvtesthooks::holdKeyframeLook(false);
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
         const QVariant at = player.getMpvProperty(QStringLiteral("time-pos"));
         qInfo("to %.1f s: at %s, offset %.1f s, %s", target, qPrintable(at.toString()), offset(),
@@ -3064,6 +3079,7 @@ private slots:
             // It went before the look answered, from 12 s back; the look's
             // own offset takes its place once it answers.
             QCOMPARE(offset(), 12.0);
+            mpvtesthooks::holdKeyframeLook(false);
             QVERIFY2(disklooks::waitForAll(kTimeoutMs), "the look never ended");
             QTRY_COMPARE_WITH_TIMEOUT(offset(), 3.0, kTimeoutMs);
         } else {

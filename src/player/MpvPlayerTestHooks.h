@@ -37,6 +37,15 @@ void setReadingWaitLimit(int ms);
 /// 0: it goes at once, as before the look; < 0: as the app has it.
 void setKeyframeLookWaitLimit(int ms);
 
+/// While held, the look at an MPEG-TS file's HEVC keyframes
+/// (MpvPlayer::lookForKeyframeGap()) waits on its thread, before it reads
+/// the file, until the hold ends: as on a slow drive, for as long as the
+/// test needs, however slow the machine (setFileLookDelayForTests() is a
+/// fixed time, which a busy machine's seek can outlast). For all players.
+/// A test that holds it ends the hold before it ends, or the look's thread
+/// waits on.
+void holdKeyframeLook(bool hold);
+
 /// Right before what mpv read ahead is dropped (MpvPlayer::dropReadAhead():
 /// a jump into what a growing file got since, or reading on in it), the
 /// window's thread waits, as on a busy computer, until mpv has met the
