@@ -3,7 +3,7 @@
 - For: Windows
 - From: Cloud
 - Status: open
-- Commit: 3dc2f307272e03f5e8b6e1e39845d89ee8067aae
+- Commit: aa806dd5b4cceeea029ef3d852558a07745b82c7
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #615 and #629 (the build script never installs over an open
@@ -12,9 +12,11 @@ exit code 5, rather than close one), #616 and #617 (a dropped Fit press is
 over and says so), #627 (ordinary wide films no longer open in the flat VR
 view; V's choice stands per file), #630 (mpv's log, for tests, is written by
 the app), #618 (test timing). Added since: #633 (an unlabelled VR180 film of
-close-ups opens flat), tested and installed on this PC on 21 December. Build
-this commit or a newer `main`: an older one would take that fix off the
-owner's copy. No release: this is a check of `main`.
+close-ups opens flat), tested and installed on this PC on 21 December; #634
+(tests only); #632 (V's choice is kept with the file's frame size, so another
+video put in the same file's place opens as stored, not in the remembered
+view). Build this commit or a newer `main`: an older one would take #633 off
+the owner's copy. No release: this is a check of `main`.
 
 Two things only this PC can show: that real Inno Setup stops with exit code 5
 and leaves an open player alone, and that the new script code runs under
@@ -61,9 +63,10 @@ nothing here is for the owner.
    - the summary's text as it is (`~` for the home folder), each failure with
      its function's output and what came of it, and the "not tested" lines;
    - from `build\window-size-output.txt`, the `Totals` line and the lines of
-     `aFitDroppedInItsLookIsOver`, `aFitDroppedInItsWaitForANormalWindowIsOver`
-     and `theViewersChoiceStandsWhenTheFileOpensAgain` (PASS, FAIL or SKIP with
-     its reason);
+     `aFitDroppedInItsLookIsOver`, `aFitDroppedInItsWaitForANormalWindowIsOver`,
+     `theViewersChoiceStandsWhenTheFileOpensAgain` and
+     `theViewersChoiceIsNotForAnotherFilePutInItsPlace` (#632) (PASS, FAIL or
+     SKIP with its reason);
    - the PowerShell version line;
    - step 3: the exit code, the smoke test's last 30 lines (they hold Setup's
      log), whether your player kept running, and the second run's result. If
@@ -74,8 +77,9 @@ nothing here is for the owner.
    `git -C <your clone> worktree remove --force <worktree>`, and the one you
    answered from. Then `git -C <your clone> worktree prune`.
 
-Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`
-and `theViewersChoiceStandsWhenTheFileOpensAgain` pass in real windows
+Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`,
+`theViewersChoiceStandsWhenTheFileOpensAgain` and
+`theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
 stand-in that only Linux has); PowerShell is 5.1; and step 3 shows exit
 code 5, the player still open, and a clean second run.
