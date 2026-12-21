@@ -22,7 +22,7 @@ namespace vrview {
 /// What one picture of a file says: two square halves, `half` pixels a side.
 struct EyesSeen {
     double alike = 0;       ///< how well the left half's detail is found again in the right (0 to 1)
-    int detail = 0;         ///< the blocks of the left half with detail to look for (of kBlocks)
+    int detail = 0;         ///< the blocks of the left half with detail found in one place only (of kBlocks)
     bool darkCorners = false;   ///< black outside each half's circle, as around a lens's picture
     bool litRim = false;    ///< picture just inside that circle, near the corners
     bool informative() const { return detail >= kEnoughDetail; }
@@ -41,6 +41,20 @@ Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure 
 /// kind, a mesh the flat view can't show among them.
 void noteContainersWord(const QString &path, bool spoke);
 bool containerSpoke(const QString &path);
+
+/// The viewer chose how to see `path` (the V key): its flat view as
+/// `shown`, or as stored (None). That stands each time the file opens again
+/// while the player runs, over what its container, its name or its pictures
+/// say (LocalStreams.cpp, VrFinder). Not kept once the player quits, as
+/// nothing else is kept of a file.
+void noteViewersChoice(const QString &path, const Layout &shown);
+/// What the viewer chose for `path`, in `shown`; false if nothing.
+bool viewersChoice(const QString &path, Layout *shown);
+/// The flat view `path` opens with: the viewer's choice for it, if any,
+/// else what its container and name say (decide()).
+Layout opensWith(const Metadata &metadata, const QString &path, const QSize &frame);
+/// For tests: every choice forgotten, as when the player starts.
+void forgetViewersChoices();
 
 } // namespace vrview
 
@@ -68,6 +82,8 @@ public:
 
     /// For tests, whose sample clips are small.
     void setLeastHeight(int height) { m_leastHeight = height; }
+    /// For tests: a file's pictures are being looked at now.
+    bool isLooking() const { return m_mpv; }
 
 signals:
     /// The file playing now is VR, laid out so.

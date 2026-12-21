@@ -33,6 +33,9 @@ constexpr double kLeastSpread = 4;   // grey levels a block must vary by to have
 // Two eyes' halves: the median picture's detail found again.
 constexpr double kAlike = 0.72;
 constexpr double kNotAlike = 0.55;
+// A block found this well beside itself, in its own half, is the same all
+// along its row there, and doesn't count (eyesIn()).
+constexpr double kSameBeside = 0.8;
 
 } // namespace
 
@@ -73,48 +76,68 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
     // either side by what depth moves it. As a share of what the two have in
     // common (the normalised correlation), so brightness doesn't count, nor
     // a plain sky or wall, which has no detail to find.
+    //
+    // Only a block that can be found in one place only counts. One that is
+    // found beside itself, in its own half, half a block to the search's
+    // reach away (alike by kSameBeside or more), is the same all along its
+    // row there: a gradient, the edge of a sky, a horizon, soft focus. It is
+    // found wherever it is looked for, in any picture's other half, so
+    // finding it says nothing of two eyes (a film's sky over a blurred
+    // ground scored 0.73 to 0.79 as alike when such blocks counted:
+    // docs/vr.md, "By its pictures"). Whether it is found in the other half
+    // doesn't decide this, so a film's blocks that are not found there still
+    // count, against two eyes.
     const int size = half / kAcross, reach = std::max(2, half / 12);
+    const auto stats = [&](int eye, int left, int top, double &mean, double &spread) {
+        double s = 0, ss = 0;
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const double g = at(eye, left + x, top + y);
+                s += g;
+                ss += g * g;
+            }
+        }
+        const double n = double(size) * size;
+        mean = s / n;
+        spread = std::sqrt(std::max(0.0, ss / n - mean * mean));
+    };
+    // How well the left half's block at (x0, y0), its `mean` and `spread`
+    // given, is found best in `eye`'s half, moved `nearest` to `furthest`
+    // columns to either side, and a row up or down: -1 where it has nothing
+    // with detail to be compared with.
+    const auto bestFound = [&](int x0, int y0, double mean, double spread, int eye, int nearest, int furthest) {
+        double best = -1;
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -furthest; dx <= furthest; ++dx) {
+                const int left = x0 + dx, top = y0 + dy;
+                if (std::abs(dx) < nearest || left < 0 || top < 0 || left + size > half || top + size > half)
+                    continue;
+                double otherMean = 0, otherSpread = 0;
+                stats(eye, left, top, otherMean, otherSpread);
+                if (otherSpread < kLeastSpread / 2)
+                    continue;
+                double common = 0;
+                for (int y = 0; y < size; ++y) {
+                    for (int x = 0; x < size; ++x)
+                        common += (at(0, x0 + x, y0 + y) - mean) * (at(eye, left + x, top + y) - otherMean);
+                }
+                best = std::max(best, common / (double(size) * size * spread * otherSpread));
+            }
+        }
+        return best;
+    };
     double sum = 0;
     for (int by = 0; by < kAcross; ++by) {
         for (int bx = 0; bx < kAcross; ++bx) {
             const int x0 = bx * size, y0 = by * size;
-            const auto stats = [&](int eye, int left, int top, double &mean, double &spread) {
-                double s = 0, ss = 0;
-                for (int y = 0; y < size; ++y) {
-                    for (int x = 0; x < size; ++x) {
-                        const double g = at(eye, left + x, top + y);
-                        s += g;
-                        ss += g * g;
-                    }
-                }
-                const double n = double(size) * size;
-                mean = s / n;
-                spread = std::sqrt(std::max(0.0, ss / n - mean * mean));
-            };
             double mean = 0, spread = 0;
             stats(0, x0, y0, mean, spread);
             if (spread < kLeastSpread)
                 continue;
-            double best = 0;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -reach; dx <= reach; ++dx) {
-                    const int left = x0 + dx, top = y0 + dy;
-                    if (left < 0 || top < 0 || left + size > half || top + size > half)
-                        continue;
-                    double otherMean = 0, otherSpread = 0;
-                    stats(1, left, top, otherMean, otherSpread);
-                    if (otherSpread < kLeastSpread / 2)
-                        continue;
-                    double common = 0;
-                    for (int y = 0; y < size; ++y) {
-                        for (int x = 0; x < size; ++x)
-                            common += (at(0, x0 + x, y0 + y) - mean) * (at(1, left + x, top + y) - otherMean);
-                    }
-                    best = std::max(best, common / (double(size) * size * spread * otherSpread));
-                }
-            }
+            if (bestFound(x0, y0, mean, spread, 0, size / 2, reach) >= kSameBeside)
+                continue;
             ++seen.detail;
-            sum += best;
+            sum += std::max(0.0, bestFound(x0, y0, mean, spread, 1, 0, reach));
         }
     }
     if (seen.detail > 0)
@@ -125,6 +148,7 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
 namespace {
 QMutex g_spokenMutex;
 QSet<QString> g_spoken;   // files whose container says what the picture is
+QHash<QString, Layout> g_chosen;   // noteViewersChoice(), under g_spokenMutex too
 
 // One spelling of a path: mpv is given another than the window has (Windows'
 // own separators, a prefix for long ones).
@@ -152,6 +176,34 @@ bool containerSpoke(const QString &path)
 {
     const QMutexLocker lock(&g_spokenMutex);
     return g_spoken.contains(spelled(path));
+}
+
+void noteViewersChoice(const QString &path, const Layout &shown)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    g_chosen.insert(spelled(path), shown);
+}
+
+bool viewersChoice(const QString &path, Layout *shown)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    const auto chosen = g_chosen.constFind(spelled(path));
+    if (chosen == g_chosen.cend())
+        return false;
+    *shown = *chosen;
+    return true;
+}
+
+Layout opensWith(const Metadata &metadata, const QString &path, const QSize &frame)
+{
+    Layout chosen;
+    return viewersChoice(path, &chosen) ? chosen : decide(metadata, path, frame);
+}
+
+void forgetViewersChoices()
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    g_chosen.clear();
 }
 
 Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure)
@@ -253,6 +305,14 @@ void VrFinder::consider()
     m_generation = m_player->fileGeneration();
     close();
     const QString path = m_player->currentFile();
+    // The viewer chose how to see this file before (V): that stands. A file
+    // to see flat that didn't open so is shown so now (one the flat view
+    // opens with is: LocalStreams.cpp).
+    if (vrview::Layout chosen; !path.isEmpty() && vrview::viewersChoice(path, &chosen)) {
+        if (chosen.isVr() && !m_player->isVrViewOn())
+            emit found(chosen);
+        return;
+    }
     // Two square pictures side by side, give or take 2 %; from a disk; and
     // all of it here (a look at a file still in the cloud would fetch it).
     if (m_player->isVrViewOn() || frame.height() < m_leastHeight

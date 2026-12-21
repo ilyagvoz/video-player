@@ -10,6 +10,7 @@
 #include "HoldMpv.h"
 #include "OwnSettings.h"
 #include "player/VideoProbe.h"
+#include "player/VrFinder.h"
 #include "player/VrShader.h"
 #include "sizing/WindowSizing.h"
 #include "player/MpvPlayer.h"
@@ -100,6 +101,20 @@ private slots:
         videoprobe::displaySizeLater(file, &context, [&later](const QSize &s) { later = s.isValid() ? s : QSize(0, 0); });
         QTRY_VERIFY(!later.isEmpty() || later == QSize(0, 0));
         QCOMPARE(later, size);
+    }
+
+    // A VR video the viewer chose to see as stored (V, VrFinder.h): the
+    // size of its stored frames as mpv shows them, which is what it opens
+    // with (the container's display size, one eye's shape, makes them 2:1).
+    void viewersChoiceForAVrVideo()
+    {
+        const QString file = data("vrmeta_sphere_tb.mkv");
+        vrview::noteViewersChoice(file, {});
+        const QSize size = videoprobe::displaySize(file, 2000);
+        vrview::forgetViewersChoices();
+        QCOMPARE(size, QSize(2048, 1024));
+        QCOMPARE(videoprobe::displaySize(file, 2000),
+                 vrshader::viewSize({vrview::Projection::Equirect, vrview::Stereo::TopBottom, 0}, kVrTb));
     }
 
     // Formats it doesn't read, sound alone, no file: no size, so the

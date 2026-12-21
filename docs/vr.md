@@ -64,6 +64,15 @@ make it two eyes side by side. Black corners round lit rims make them a
 lens's circles (190 degrees; 200 in a frame 2900 high, as such cameras
 write them); anything else is VR180.
 
+Each picture's left half is compared in 64 blocks, and only a block that
+can be found in one place counts. A block that is found beside itself in
+its own half (half a block to ten pixels away, alike by 0.8 or more) is
+the same all along its row there: a plain gradient, the edge of a sky, a
+horizon, soft focus. It is found wherever it is looked for, in any
+picture's other half, so it says nothing of two eyes. When such blocks
+counted, an ordinary 2:1 film with a plain sky over a blurred ground scored
+0.73 to 0.79 and opened flat.
+
 The file plays as stored until the answer is there, then the view turns
 flat and the automatic Fit follows. It takes about 0.3 s on the small test
 clips, 0.9 s for a 6144 x 3072 HEVC file on an external disk, longer when
@@ -72,9 +81,31 @@ the player runs. V pressed meanwhile wins.
 
 This has been checked on made-up pictures, the project's clips, a wide
 single picture among them, and one bought VR180 file with nothing in its
-name or container (its pictures alike by 0.85 to 0.91). A film with the same
-picture twice side by side (some music videos) would be taken for VR: V
-shows it as stored.
+name or container (its pictures alike by 0.85 to 0.91, measured before
+blocks found beside themselves were left out). With them left out, on
+1,980 made-up 2:1 film frames (22 photos cropped three ways at two zooms,
+sharp and blurred, with and without a plain sky over half or more of the
+frame), no frame that isn't a repeating pattern scores 0.72 or more with
+enough detail to count; 399 did before (and 43 regular patterns, from
+177). A real stereo pair (scikit-image's motorcycle) scores 0.81 (it
+was 0.82). Still taken for VR: a film with the same picture twice side by
+side (some music videos), and a frame filled by a regular pattern (a brick
+wall, a chessboard, rows of coins or of text) in most of the pictures
+looked at. V shows them as stored.
+
+### What the viewer chose
+
+V's choice for a file stands each time it opens again while the player
+runs, over what its container, its name or its pictures say
+(`vrview::noteViewersChoice()`, `src/player/VrFinder.h`). After V showed
+it as stored, it opens as stored, and the window's size read ahead is the
+stored picture's. After V showed it flat, it opens flat as V showed it: at
+once in the files whose boxes the player reads (MP4, QuickTime, Matroska,
+WebM), and in others (raw frames, AVI and the like) once its first picture
+shows, as for a file found by its pictures. The player forgets these
+choices when it quits, as it forgets its playlist; what it keeps are
+settings for every file (the window, the volume, mute, the automatic Fit,
+the playlist panel).
 
 A file that is none of these plays as stored. V shows it flat anyway, by
 its name's tags if it has some, else by its shape: 2:1 as VR180 side by
@@ -271,6 +302,13 @@ grey level of 255 on average (tests below).
   view, read back from the window, matches the scene, turned or not, for
   each layout. (`unlabelledVrIsFoundByItsPictures`): the clips with no name
   and no boxes to go by open flat, a single wide picture and a mesh don't.
+  (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
+  opened again stays as V left it, whether its container or its pictures
+  made it VR, and in a kind of file whose boxes aren't read (raw frames).
+- `tst_vr_view` (`twoEyesAreSeenInThePictures`,
+  `aSkyOverSoftGroundIsNoTwoEyes`): the look at the pictures on made-up
+  ones: two eyes and two lenses are found, a film's two halves aren't, nor
+  a plain sky over a soft ground, which the same scene twice still is.
 - `tst_window_size` (`flatVrViewFitsAndVTurnsItOff`): in the window, Fit
   gives a 16:9 window with no bars, V keeps the window's size, and J, L, I
   and K turn the view only while it is on.
