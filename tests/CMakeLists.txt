@@ -1443,6 +1443,14 @@ endif()
 # 74 CI runs of 16-18 December 2026; 339-419 s for the middle half): in five
 # shares 71 s each, so its shares start at once with tst_window_size's,
 # ahead of every shorter busy test.
+# 21 December: the tests that CI's "Long tests started late" named on most
+# runs that week, with no COST, by their median on 30 CI runs of 20-21
+# December (tst_vr_view 3-21 s, wine_runs_keep_fonts 4-14 s, tst_ts_joins
+# 4-12 s), and the others of 2 s or more with none. This buys no time:
+# the 4 cores are busy to the busy part's end, whatever the order. With
+# every COST here and the window tests' shares (tests/shard-seconds.txt)
+# taken again from that week's times, the tests took 196-205 s on 3 cores
+# here, against main's 195-202 s (3 runs each).
 set(vp_test_seconds
     tst_window 356 tst_window_size 239 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
@@ -1466,7 +1474,11 @@ set(vp_test_seconds
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
     local_build_known_failures 7 local_build_replace_question 5
     local_build_open_player 15
-    tst_window_size_small_1.75x 1)
+    tst_window_size_small_1.75x 1
+    tst_vr_view 11 wine_runs_keep_fonts 7 tst_ts_joins 6 app_mpv_log_race 4
+    app_others_files_folder 4 app_media_keys_switch 3 pc_kit_line_cut 3
+    soak_growth_verdict 3 wine_checks_sound 3 tst_matroska_start 3
+    mac_build_script_guards 3 measure_decoding_verdict 2 tst_media_keys 2)
 get_property(vp_tests_to_order DIRECTORY PROPERTY TESTS)
 list(LENGTH vp_test_seconds vp_test_seconds_length)
 math(EXPR vp_test_seconds_last "${vp_test_seconds_length} - 1")
