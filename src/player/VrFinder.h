@@ -119,6 +119,12 @@ private:
     QString m_path;
     qint64 m_startedMs = 0;
     QVector<vrview::EyesSeen> m_seen;
-    QHash<QString, vrview::Layout> m_known;   // files looked at in this run: seen again, shown so at once
+    // Files looked at in this run, by their frames' size: seen again, shown
+    // so at once. A file of another size at that path is another file.
+    struct Known {
+        QSize frame;
+        vrview::Layout layout;
+    };
+    QHash<QString, Known> m_known;
     QTimer m_timer;
 };

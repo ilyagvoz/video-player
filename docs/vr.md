@@ -105,7 +105,9 @@ WebM), and in others (raw frames, AVI and the like) once its first picture
 shows, as for a file found by its pictures. A choice is kept with the
 size of the file's frames as it stores them: a file put in its place under
 the same name, with frames of another size (an ordinary 16:9 film over a
-VR video), is another file, and opens as it says itself. The player
+VR video), is another file, and opens as it says itself; what the look
+at a file's pictures found is kept by the same size, so such a file's own
+pictures are looked at. The player
 forgets these choices when it quits, as it forgets its playlist; what it keeps are
 settings for every file (the window, the volume, mute, the automatic Fit,
 the playlist panel).

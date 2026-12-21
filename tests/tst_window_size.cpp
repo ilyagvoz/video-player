@@ -1771,41 +1771,55 @@ private slots:
 
     // V's choice is for the file it was made for: another put in its place
     // under the same name while the player runs, with frames of another
-    // size, opens as it says itself. Here an ordinary 16:9 film over a file
-    // the viewer chose to see flat: shown as stored, not as a flat view
-    // distorted out of it. In an MP4 (LocalStreams.cpp) and in raw frames
-    // (VrFinder).
+    // size, opens as it says itself. An ordinary 16:9 film over a file the
+    // viewer chose to see flat: shown as stored, not as a flat view
+    // distorted out of it, in an MP4 (LocalStreams.cpp) and in raw frames
+    // (VrFinder). And an ordinary 2:1 film over a file found by its pictures
+    // that the viewer chose to see as stored: its own pictures are looked
+    // at, not the last file's taken for its.
     void theViewersChoiceIsNotForAnotherFilePutInItsPlace_data()
     {
         QTest::addColumn<QString>("name");
-        QTest::newRow("MP4") << "clip.mp4";
-        QTest::newRow("raw frames") << "clip.y4m";
+        QTest::addColumn<bool>("openedFlat");
+        QTest::addColumn<QSize>("then");   // the frames of the file put in its place
+        QTest::newRow("MP4 turned on, then a 16:9 film") << "clip.mp4" << false << QSize(640, 360);
+        QTest::newRow("raw frames turned on, then a 16:9 film") << "clip.y4m" << false << QSize(640, 360);
+        QTest::newRow("raw frames found VR, turned off, then a 2:1 film") << "clip.y4m" << true << QSize(1280, 640);
     }
     void theViewersChoiceIsNotForAnotherFilePutInItsPlace()
     {
         QFETCH(QString, name);
+        QFETCH(bool, openedFlat);
+        QFETCH(QSize, then);
         const bool raw = name.endsWith(QLatin1String(".y4m"));
         QTemporaryDir dir;
         const QString path = dir.filePath(name);
-        // Five frames of raw video: shades in squares, as above.
-        const auto writeRaw = [&path](int width, int height) {
+        // Five frames of raw video: cells of shades that don't repeat, the
+        // same in each half as two eyes' (as a film of the same picture twice
+        // side by side), or across the whole frame as a film's.
+        const auto writeRaw = [&path](int width, int height, bool twoEyes) {
             QFile file(path);
             if (!file.open(QIODevice::WriteOnly))
                 return false;
             file.write(QStringLiteral("YUV4MPEG2 W%1 H%2 F1:1 Ip A1:1 C420jpeg\n").arg(width).arg(height).toLatin1());
             QByteArray luma(width * height, '\0');
             for (int y = 0; y < height; ++y) {
-                for (int x = 0; x < width; ++x)
-                    luma[y * width + x] = char(40 + ((x / 40) * 7 + (y / 40) * 3) % 5 * 40);
+                for (int x = 0; x < width; ++x) {
+                    quint32 h = quint32((y / 16) * 256 + (twoEyes ? x % (width / 2) : x) / 16);
+                    h = (h ^ (h >> 16)) * 0x45d9f3bu;   // mixed, so no cell's shade follows another's
+                    h = (h ^ (h >> 16)) * 0x45d9f3bu;
+                    luma[y * width + x] = char(30 + (h ^ (h >> 16)) % 190);
+                }
             }
             const QByteArray chroma(2 * (width / 2) * (height / 2), '\x80');
             for (int frame = 0; frame < 5; ++frame)
                 file.write("FRAME\n" + luma + chroma);
             return true;
         };
-        // One wide picture under a plain name: it opens as stored.
+        // Opened as stored: one wide picture, under a plain name, or a 2:1
+        // film's. Opened flat: two eyes, found by its pictures.
         if (raw)
-            QVERIFY(writeRaw(1024, 512));
+            QVERIFY(writeRaw(1024, 512, openedFlat));
         else
             QVERIFY(QFile::copy(data("vrname_walk_360.mp4"), path));
 
@@ -1820,31 +1834,40 @@ private slots:
                 item = a;
         }
         QVERIFY(item);
-        QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
+        if (!openedFlat)
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
         m_window->openFiles({path});
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);
-        QTRY_VERIFY_WITH_TIMEOUT(!finder->isLooking(), 10000);
-        QVERIFY(!player->isVrViewOn());
+        if (openedFlat) {
+            QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(!finder->isLooking(), 10000);
+            QVERIFY(!player->isVrViewOn());
+        }
         QTRY_VERIFY(item->isEnabled());
-        item->trigger();   // V: flat
-        QVERIFY(player->isVrViewOn());
-        QTRY_COMPARE(player->videoSize(), vrshader::viewSize(player->vrLayout(), QSize(1024, 512)));
+        item->trigger();   // V
+        QCOMPARE(player->isVrViewOn(), !openedFlat);
+        QTRY_COMPARE(player->videoSize(), openedFlat ? QSize(1024, 512)
+                                                     : vrshader::viewSize(player->vrLayout(), QSize(1024, 512)));
 
-        // A 16:9 film in its place, under the same name.
+        // A film in its place, under the same name.
         player->stop();
         QVERIFY(QFile::remove(path));
         if (raw)
-            QVERIFY(writeRaw(640, 360));
+            QVERIFY(writeRaw(then.width(), then.height(), false));
         else
             QVERIFY(QFile::copy(data("h264_640x360.mp4"), path));
+        // 2:1: its own pictures are looked at.
+        if (then.width() == 2 * then.height())
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
         const quint64 generation = player->fileGeneration();
         m_window->playRow(0);
         QTRY_VERIFY_WITH_TIMEOUT(player->fileGeneration() != generation && player->isVideoSizeSettled(), 10000);
-        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(640, 360), 10000);
-        // Nor does the look at its first pictures turn it flat.
+        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), then, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!finder->isLooking(), 10000);
         QTest::qWait(1000);
         QVERIFY2(!player->isVrViewOn(), qPrintable(vrview::describe(player->vrLayout())));
-        QCOMPARE(player->videoSize(), QSize(640, 360));
+        QCOMPARE(player->videoSize(), then);
         QVERIFY(!item->isChecked());
         player->stop();   // so the copy can go
     }

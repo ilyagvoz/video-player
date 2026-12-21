@@ -334,9 +334,9 @@ void VrFinder::consider()
         return;
     m_frame = frame;
     m_path = path;
-    if (const auto known = m_known.constFind(path); known != m_known.cend()) {
-        if (known->isVr()) {
-            const vrview::Layout layout = *known;
+    if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {
+        if (known->layout.isVr()) {
+            const vrview::Layout layout = known->layout;
             emit found(layout);
         }
         return;
@@ -491,7 +491,7 @@ void VrFinder::finish(const char *why)
           m_frame.height(), layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
           qPrintable(pictures.join(QStringLiteral(", "))), int(QDateTime::currentMSecsSinceEpoch() - m_startedMs), why);
     if (m_seen.size() >= 3)
-        m_known.insert(m_path, layout);
+        m_known.insert(m_path, {m_frame, layout});
     if (layout.isVr() && m_player->fileGeneration() == m_generation && !m_player->isVrViewOn())
         emit found(layout);
 }
