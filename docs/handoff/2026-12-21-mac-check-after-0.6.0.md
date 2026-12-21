@@ -1,0 +1,69 @@
+# Check main on the Mac: the fixes since 0.6.0
+
+- For: Mac
+- From: Cloud
+- Status: open
+- Commit: 3da4d8490a0843aeae1c1869f2ef6c7367d44142
+
+0.6.0 is published (6763424). Since then these went onto `main`, each checked
+on Linux only: #616 and #617 (a Fit press dropped while it looks for bars, or
+while it waits up to 2 s for a normal window after full screen, is over and
+says so), #627 (ordinary wide films no longer open in the flat VR view; V's
+choice stands per file), #630 (mpv's log, for tests, is written by the app,
+`src/player/MpvLogFile`), #618 (test timing), and PC-only build script changes
+(#615, #629). No release: this is a check of `main`. No go is needed, and
+nothing here is for the owner.
+
+## What to do
+
+Rules: change no code and install nothing; push nothing but this file. Never
+type a password, use `sudo` or `osascript`, or change a setting. Only the
+project's own sample files. Never quit a Video Player you didn't start. Leave
+`~/VideoPlayer-0.6.0/` (the release's disk image) as it is, and keep no copy
+of this run's disk image.
+
+1. **Take it** (`Status: taken by Mac`, pushed from a temporary worktree of
+   `origin/main`). If `main` has a newer handoff for the Mac, read that first.
+2. **The code.** In `~/video-player`: `git status --porcelain
+   --untracked-files=no` prints nothing (or stop: don't stash or reset); note
+   the branch or commit to put back; `git fetch origin main`;
+   `git checkout --detach <the commit above>`; `git rev-parse HEAD` must print
+   it exactly.
+3. **Build and check**, in the background, the Mac left alone:
+   `caffeinate -dis ~/video-player/scripts/local/build-macos.sh`
+   Follow it only by reading its output. If someone is using the Mac, say
+   once that windows will open, then go on.
+4. **Window checks, by you with computer use**, if this session has it (else
+   NOT CHECKED, with why). With the build's app and settings of its own:
+   `open -n --env "VP_SETTINGS_DIR=<home>/video-player/dist/hands-on-settings" --env "VP_INSTANCE_KEY=vp-hands-on" -a ~/video-player/build/bin/VideoPlayer.app ~/video-player/tests/data/vrmeta_hemi_sbs.mp4 ~/video-player/tests/data/color_640x360.mkv`
+   - **F. Fit from full screen.** On the plain video (N and the Up arrow move
+     between the two files): green button, wait, show the controls, click Fit.
+     Good: it leaves full screen and fits the video, no black bars, title bar
+     below the menu bar.
+   - **V. The viewer's choice stands.** On the VR file: one flat picture. Press
+     V: two pictures side by side. N, then the Up arrow back to it. Good: still
+     side by side. V again: flat.
+   - Quit the player you started (its title bar, then Cmd+Q), and check with
+     `pgrep -x VideoPlayer` that it ended.
+5. **Put the folder back** as step 2 found it (`git checkout <branch>` or
+   `--detach <commit>`; nothing forced), then `git status --short --branch`.
+6. **Answer below**, from a temporary worktree of `origin/main`, with
+   `For: Cloud` and `Status: open`:
+   - the Mac (chip, macOS) and `~/video-player/dist/local-build-summary.txt`
+     as it is (`~` for the home folder), each failure with its function's
+     output, and the "not tested" lines;
+   - from `~/video-player/deps/.local-build/window-size-output.txt`, the
+     `Totals` line and the lines of `aFitDroppedInItsLookIsOver`,
+     `aFitDroppedInItsWaitForANormalWindowIsOver` and
+     `theViewersChoiceStandsWhenTheFileOpensAgain` (PASS, FAIL or SKIP with
+     its reason);
+   - from `~/video-player/deps/.local-build/ctest-output.txt`, the lines of
+     `tst_vr_view`, `tst_open_size` and `tst_odd_names` (the last one has the
+     app write mpv's log, #630);
+   - F and V: PASS, FAIL or NOT CHECKED, with what you saw;
+   - "Folder put back: yes, on <branch or commit>".
+
+Good result: the summary says PASS, the Fit and VR functions above pass in
+real windows, the three ctest lines say Passed, and F and V pass.
+
+## Replies

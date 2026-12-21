@@ -1,0 +1,69 @@
+# Check main on the PC: the fixes since 0.6.0, and Setup with a player open
+
+- For: Windows
+- From: Cloud
+- Status: open
+- Commit: 3da4d8490a0843aeae1c1869f2ef6c7367d44142
+
+0.6.0 is published (6763424). Since then these went onto `main`, each checked
+on Linux only: #615 and #629 (the build script never installs over an open
+Video Player: Setup is now run with `/NOCLOSEAPPLICATIONS` and should stop,
+exit code 5, rather than close one), #616 and #617 (a dropped Fit press is
+over and says so), #627 (ordinary wide films no longer open in the flat VR
+view; V's choice stands per file), #630 (mpv's log, for tests, is written by
+the app), #618 (test timing). No release: this is a check of `main`.
+
+Two things only this PC can show: that real Inno Setup stops with exit code 5
+and leaves an open player alone, and that the new script code runs under
+Windows PowerShell 5.1 (`powershell.exe`, not `pwsh`). No go is needed, and
+nothing here is for the owner.
+
+## What to do
+
+1. **Take it** (`Status: taken by Windows`, pushed). If `main` has a newer
+   handoff for the PC, this one may be out of date: read that first.
+2. **Build and check** the commit above in a temporary worktree (not your own
+   clone's checkout), with Windows PowerShell 5.1:
+   `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats -Install`
+   Also write the output of
+   `powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'`.
+   - A Video Player you didn't start may be open: start anyway. The script
+     now waits for it and leaves the install out if it stays open; write that.
+   - The window steps can't pass while the PC is locked: if it is, wait (look
+     again now and then, further apart each time).
+   - Every failure counts (`tests\known-failures-windows.txt` is empty). If one
+     looks like chance, run that function alone 20 times and write the numbers.
+   - Leave `~\VideoPlayer-0.6.0\` (the release's installer) as it is.
+3. **Setup with a player open** (the exit code 5 check), only if step 2
+   installed this build over the owner's copy (its smoke test line says PASS
+   and names the folder; below, `<folder>`), and no Video Player you didn't
+   start is open now (if one is: leave this step out and say so):
+   1. Start one yourself, from that folder, with settings of its own:
+      `$env:VP_SETTINGS_DIR = "$env:TEMP\vp-open-check"; Start-Process -PassThru "<folder>\VideoPlayer.exe" -ArgumentList '--new-instance', '"<worktree>\tests\data\clip_30s.mp4"'`
+      and note its process id.
+   2. Run the smoke test over the owner's copy, as the build script does:
+      `powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.6.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4 -Upgrade "<folder>"`
+      Good: it fails with `Setup stopped, and did not close the Video Player
+      ... (installer exit code 5)`, and your player is still running, same
+      process id (`Get-Process -Id <id>`).
+   3. Close your player (`(Get-Process -Id <id>).CloseMainWindow()`; if it is
+      still there 10 s later, `Stop-Process -Id <id>`). Close only that one.
+   4. Run step 2's smoke test command again. Good: PASS, the copy is whole.
+4. **Answer below**, with `For: Cloud` and `Status: open`:
+   - the summary's text as it is (`~` for the home folder), each failure with
+     its function's output and what came of it, and the "not tested" lines;
+   - from `build\window-size-output.txt`, the `Totals` line and the lines of
+     `aFitDroppedInItsLookIsOver`, `aFitDroppedInItsWaitForANormalWindowIsOver`
+     and `theViewersChoiceStandsWhenTheFileOpensAgain` (PASS, FAIL or SKIP with
+     its reason);
+   - the PowerShell version line;
+   - step 3: the exit code, the smoke test's last 30 lines (they hold Setup's
+     log), whether your player kept running, and the second run's result. If
+     the exit code isn't 5, or the player was closed, say so first: that is
+     the finding, and Cloud fixes it. Don't change the scripts here.
+
+Good result: the summary says PASS, the three Fit and VR functions pass in
+real windows, PowerShell is 5.1, and step 3 shows exit code 5, the player
+still open, and a clean second run.
+
+## Replies
