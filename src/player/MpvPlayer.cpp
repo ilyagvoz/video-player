@@ -38,7 +38,9 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QMetaObject>
+#include <QMutex>
 #include <QVariantMap>
+#include <QWaitCondition>
 
 #include <algorithm>
 #include <atomic>
@@ -165,6 +167,17 @@ std::atomic<double> g_tsLandingEarlyBy{0.0};
 // mpvtesthooks::refusedDrops(), wakesLeftAfterRefusedDrops().
 std::atomic<int> g_refusedDrops{0};
 std::atomic<int> g_wakesLeftAfterRefusedDrops{0};
+// mpvtesthooks::holdKeyframeLook().
+QMutex g_keyframeLookHoldLock;
+QWaitCondition g_keyframeLookReleased;
+bool g_keyframeLookHeld = false;
+
+void waitWhileKeyframeLookHeld()
+{
+    QMutexLocker locker(&g_keyframeLookHoldLock);
+    while (g_keyframeLookHeld)
+        g_keyframeLookReleased.wait(&g_keyframeLookHoldLock);
+}
 
 // mpvtesthooks::setPauseBeforeDrop(): waits until mpv has met the end of
 // the file playing (says so, held open there, or has ended it: nothing
@@ -1077,6 +1090,14 @@ void mpvtesthooks::setReadingWaitLimit(int ms)
 void mpvtesthooks::setKeyframeLookWaitLimit(int ms)
 {
     g_keyframeLookWaitMs = ms;
+}
+
+void mpvtesthooks::holdKeyframeLook(bool hold)
+{
+    QMutexLocker locker(&g_keyframeLookHoldLock);
+    g_keyframeLookHeld = hold;
+    if (!hold)
+        g_keyframeLookReleased.wakeAll();
 }
 
 void mpvtesthooks::setPauseBeforeDrop(int maxMs, bool whileHeld, double playsOnAt)
@@ -3339,6 +3360,7 @@ void MpvPlayer::lookForKeyframeGap()
 #ifdef VP_TEST_HOOKS
         if (const int ms = g_fileLookDelayMs.load())
             QThread::msleep(ms);
+        waitWhileKeyframeLookHeld();
 #endif
         const std::optional<double> gap
             = tsjoin::keyframeGapOfFile(path, [&] { return live->load() == generation; });
