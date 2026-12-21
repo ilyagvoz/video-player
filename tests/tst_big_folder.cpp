@@ -23,6 +23,7 @@
 #include "LoadsSince.h"
 #include "ShortWindow.h"
 #include "SlowDrive.h"
+#include "ThreadStall.h"
 
 #include "playlist/MediaFiles.h"
 #include "player/MpvPlayer.h"
@@ -363,21 +364,10 @@ private:
     /// run on one (-1 likewise).
     static qint64 runQueueWaitNs(qint64 *onCpuNs = nullptr)
     {
+        const threadstall::Times times = threadstall::now();
         if (onCpuNs)
-            *onCpuNs = -1;
-#ifdef Q_OS_LINUX
-        if (std::FILE *f = std::fopen("/proc/thread-self/schedstat", "r")) {
-            long long onCpu = 0;
-            long long waiting = -1;
-            if (std::fscanf(f, "%lld %lld", &onCpu, &waiting) != 2)
-                waiting = -1;
-            std::fclose(f);
-            if (onCpuNs && waiting >= 0)
-                *onCpuNs = onCpu;
-            return waiting;
-        }
-#endif
-        return -1;
+            *onCpuNs = times.onCpuNs;
+        return times.waitingNs;
     }
 
 #ifdef Q_OS_LINUX

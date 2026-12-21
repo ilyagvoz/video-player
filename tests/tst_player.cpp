@@ -6,6 +6,7 @@
 #include "VrScene.h"
 #include "HoldMpv.h"
 #include "Skip.h"
+#include "ThreadStall.h"
 #include "player/AmigaSound.h"
 #include "player/CloudFiles.h"
 #include "player/DiskLooks.h"
@@ -6736,17 +6737,10 @@ private slots:
 
         // The longest time the event loop didn't run, from each load until
         // the look has surely answered.
+        threadstall::Watch stall;
         QElapsedTimer clock;
-        qint64 last = 0;
-        qint64 longest = 0;
-        QTimer tick;
-        tick.setInterval(5);
-        connect(&tick, &QTimer::timeout, this, [&] {
-            longest = std::max(longest, clock.elapsed() - last);
-            last = clock.elapsed();
-        });
         clock.start();
-        tick.start();
+        stall.start();
 
         player.load(media("vbr_noxing.mp3"));
         QVERIFY(loaded.wait(kTimeoutMs));
@@ -6764,13 +6758,16 @@ private slots:
         const qint64 noSeekMs = clock.elapsed() - loadedAt;
         QTest::qWait(int(std::max<qint64>(0, kLookMs + 300 - (clock.elapsed() - loadedAt))));
         QVERIFY(!player.canSeek());   // still, after the look answered
-        tick.stop();
-        longest = std::max(longest, clock.elapsed() - last);
+        stall.stop();
         player.stop();
 
         // A busy shared machine holds a thread back now and then; nowhere
-        // near the look's 1.5 s.
-        QVERIFY2(longest < 700, qPrintable(QStringLiteral("the window's thread stopped for %1 ms").arg(longest)));
+        // near the look's 1.5 s. On Linux the message says how the stop was
+        // spent: mostly waiting for a CPU is the machine, not the app.
+        QVERIFY2(stall.longest() < 700,
+                 qPrintable(QStringLiteral("the window's thread stopped for %1 ms%2")
+                                .arg(stall.longest())
+                                .arg(stall.said())));
         QVERIFY2(countedMs < kLookMs - 500,
                  qPrintable(QStringLiteral("the MP3 was counted %1 ms after loading").arg(countedMs)));
         QVERIFY2(noSeekMs < kLookMs - 500,
@@ -6825,17 +6822,10 @@ private slots:
         }
 
         // The longest time the event loop didn't run.
+        threadstall::Watch stall;
         QElapsedTimer clock;
-        qint64 last = 0;
-        qint64 longest = 0;
-        QTimer tick;
-        tick.setInterval(5);
-        connect(&tick, &QTimer::timeout, this, [&] {
-            longest = std::max(longest, clock.elapsed() - last);
-            last = clock.elapsed();
-        });
         clock.start();
-        tick.start();
+        stall.start();
 
         for (int i = 0; i < Count; ++i)
             players[i]->load(gone.at(i));
@@ -6889,13 +6879,16 @@ private slots:
         QVERIFY2(events[Fresh].isEmpty(), qPrintable(events[Fresh].join(QStringLiteral("; "))));
         QCOMPARE(players[Again]->currentFile(), gone.at(Again));
         QVERIFY(!players[Again]->isIdle());
-        tick.stop();
-        longest = std::max(longest, clock.elapsed() - last);
+        stall.stop();
         for (auto &player : players)
             player->stop();
         // A busy shared machine holds a thread back now and then; nowhere
-        // near the look's 2 s.
-        QVERIFY2(longest < 700, qPrintable(QStringLiteral("the window's thread stopped for %1 ms").arg(longest)));
+        // near the look's 2 s. On Linux the message says how the stop was
+        // spent: mostly waiting for a CPU is the machine, not the app.
+        QVERIFY2(stall.longest() < 700,
+                 qPrintable(QStringLiteral("the window's thread stopped for %1 ms%2")
+                                .arg(stall.longest())
+                                .arg(stall.said())));
     }
 
     // An MP3's count asks to go on at every frame, and every 64 KB across
