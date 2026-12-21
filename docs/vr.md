@@ -102,8 +102,11 @@ it as stored, it opens as stored, and the window's size read ahead is the
 stored picture's. After V showed it flat, it opens flat as V showed it: at
 once in the files whose boxes the player reads (MP4, QuickTime, Matroska,
 WebM), and in others (raw frames, AVI and the like) once its first picture
-shows, as for a file found by its pictures. The player forgets these
-choices when it quits, as it forgets its playlist; what it keeps are
+shows, as for a file found by its pictures. A choice is kept with the
+size of the file's frames as it stores them: a file put in its place under
+the same name, with frames of another size (an ordinary 16:9 film over a
+VR video), is another file, and opens as it says itself. The player
+forgets these choices when it quits, as it forgets its playlist; what it keeps are
 settings for every file (the window, the volume, mute, the automatic Fit,
 the playlist panel).
 

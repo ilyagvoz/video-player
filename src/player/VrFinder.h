@@ -42,17 +42,24 @@ Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure 
 void noteContainersWord(const QString &path, bool spoke);
 bool containerSpoke(const QString &path);
 
-/// The viewer chose how to see `path` (the V key): its flat view as
-/// `shown`, or as stored (None). That stands each time the file opens again
-/// while the player runs, over what its container, its name or its pictures
-/// say (LocalStreams.cpp, VrFinder). Not kept once the player quits, as
-/// nothing else is kept of a file.
-void noteViewersChoice(const QString &path, const Layout &shown);
-/// What the viewer chose for `path`, in `shown`; false if nothing.
-bool viewersChoice(const QString &path, Layout *shown);
-/// The flat view `path` opens with: the viewer's choice for it, if any,
-/// else what its container and name say (decide()).
-Layout opensWith(const Metadata &metadata, const QString &path, const QSize &frame);
+/// The viewer chose how to see `path` (the V key), whose frames are
+/// `stored` in size as the file keeps them (before any crop, not turned):
+/// its flat view as `shown`, or as stored (None). That stands each time the
+/// file opens again while the player runs, over what its container, its
+/// name or its pictures say (LocalStreams.cpp, VrFinder), as long as its
+/// frames are still that size: a file of another size at that path is
+/// another file, put in its place, and opens as it says itself. Not kept
+/// once the player quits, as nothing else is kept of a file.
+void noteViewersChoice(const QString &path, const QSize &stored, const Layout &shown);
+/// Whether the viewer chose how to see `path`, for frames of any size.
+bool viewerChose(const QString &path);
+/// What the viewer chose for `path` with frames of `stored`, in `shown`;
+/// false if nothing, or if it was for frames of another size.
+bool viewersChoice(const QString &path, const QSize &stored, Layout *shown);
+/// The flat view `path` opens with, its frames `stored` and `frame` as they
+/// leave its crop: the viewer's choice for it, if any, else what its
+/// container and name say (decide()).
+Layout opensWith(const Metadata &metadata, const QString &path, const QSize &stored, const QSize &frame);
 /// For tests: every choice forgotten, as when the player starts.
 void forgetViewersChoices();
 

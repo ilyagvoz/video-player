@@ -956,6 +956,13 @@ QVariant MpvPlayer::getMpvProperty(const QString &name) const
     return v;
 }
 
+QSize MpvPlayer::storedFrameSize() const
+{
+    const QVariantMap params = getMpvProperty(QStringLiteral("video-dec-params")).toMap();
+    const QSize stored(params.value(QStringLiteral("w")).toInt(), params.value(QStringLiteral("h")).toInt());
+    return stored.isValid() ? stored : QSize();
+}
+
 void MpvPlayer::readMpvProperty(const QString &name, QObject *context, std::function<void(const QVariant &)> done)
 {
     const quint64 id = ++m_lastRead;

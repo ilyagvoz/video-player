@@ -185,6 +185,11 @@ public:
     /// The frames as mpv's video output gets them, before any crop and
     /// not turned (mpv's video-out-params w x h); invalid without video.
     QSize videoFrameSize() const { return m_videoFrameSize; }
+    /// The file's frames as it keeps them: before any video filter (its
+    /// crop, the flat VR view's), not turned (mpv's video-dec-params w x h);
+    /// invalid without video. Asked of mpv, waiting for its core as
+    /// getMpvProperty() does.
+    QSize storedFrameSize() const;
     /// The part of those frames shown, in their pixels: a crop the file
     /// asks for (an MKV's PixelCrop), or the Fit button's trim
     /// (setPictureTrim()); all of the frame if none. Null without video.

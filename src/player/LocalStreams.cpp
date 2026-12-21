@@ -276,11 +276,11 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.vrFrame = header.shown();
         // The viewer's own choice for this file, made with V as it played
         // before, over what the file says.
-        route.vr = vrview::opensWith(header.vr, path, route.vrFrame);
+        route.vr = vrview::opensWith(header.vr, path, header.frame, route.vrFrame);
         vrview::noteContainersWord(path, header.vr.marked || header.vr.flat);
         if (header.vr.marked)
             qInfo("VR: the container says %s", qPrintable(header.vr.what));
-        if (vrview::Layout chosen; vrview::viewersChoice(path, &chosen))
+        if (vrview::Layout chosen; vrview::viewersChoice(path, header.frame, &chosen))
             qInfo("VR: %s, as the viewer chose for this file", chosen.isVr() ? qPrintable(vrview::describe(chosen))
                                                                               : "shown as stored");
         if (route.vr.isVr())

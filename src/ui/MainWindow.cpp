@@ -2787,8 +2787,9 @@ void MainWindow::toggleVrView()
         return;
     }
     m_actVrView->setChecked(on);
-    // Seen so each time this file opens again while the player runs.
-    vrview::noteViewersChoice(m_player->currentFile(), m_player->vrLayout());
+    // Seen so each time this file opens again while the player runs, with
+    // frames of this size (a file put in its place is another).
+    vrview::noteViewersChoice(m_player->currentFile(), m_player->storedFrameSize(), m_player->vrLayout());
     m_vrSizeLoad = m_player->loadSerial();
     m_vrSizeWait->start();
     // The window keeps its size, as for any change of picture (rule 1 of

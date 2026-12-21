@@ -1769,6 +1769,86 @@ private slots:
         player->stop();   // so the copy can go
     }
 
+    // V's choice is for the file it was made for: another put in its place
+    // under the same name while the player runs, with frames of another
+    // size, opens as it says itself. Here an ordinary 16:9 film over a file
+    // the viewer chose to see flat: shown as stored, not as a flat view
+    // distorted out of it. In an MP4 (LocalStreams.cpp) and in raw frames
+    // (VrFinder).
+    void theViewersChoiceIsNotForAnotherFilePutInItsPlace_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("MP4") << "clip.mp4";
+        QTest::newRow("raw frames") << "clip.y4m";
+    }
+    void theViewersChoiceIsNotForAnotherFilePutInItsPlace()
+    {
+        QFETCH(QString, name);
+        const bool raw = name.endsWith(QLatin1String(".y4m"));
+        QTemporaryDir dir;
+        const QString path = dir.filePath(name);
+        // Five frames of raw video: shades in squares, as above.
+        const auto writeRaw = [&path](int width, int height) {
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly))
+                return false;
+            file.write(QStringLiteral("YUV4MPEG2 W%1 H%2 F1:1 Ip A1:1 C420jpeg\n").arg(width).arg(height).toLatin1());
+            QByteArray luma(width * height, '\0');
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x)
+                    luma[y * width + x] = char(40 + ((x / 40) * 7 + (y / 40) * 3) % 5 * 40);
+            }
+            const QByteArray chroma(2 * (width / 2) * (height / 2), '\x80');
+            for (int frame = 0; frame < 5; ++frame)
+                file.write("FRAME\n" + luma + chroma);
+            return true;
+        };
+        // One wide picture under a plain name: it opens as stored.
+        if (raw)
+            QVERIFY(writeRaw(1024, 512));
+        else
+            QVERIFY(QFile::copy(data("vrname_walk_360.mp4"), path));
+
+        STEP(openWindow(false, true));
+        auto *finder = m_window->findChild<VrFinder *>();
+        QVERIFY(finder);
+        finder->setLeastHeight(512);   // the clips are small
+        MpvPlayer *player = m_window->player();
+        QAction *item = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Flat VR View"))
+                item = a;
+        }
+        QVERIFY(item);
+        QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
+        m_window->openFiles({path});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!finder->isLooking(), 10000);
+        QVERIFY(!player->isVrViewOn());
+        QTRY_VERIFY(item->isEnabled());
+        item->trigger();   // V: flat
+        QVERIFY(player->isVrViewOn());
+        QTRY_COMPARE(player->videoSize(), vrshader::viewSize(player->vrLayout(), QSize(1024, 512)));
+
+        // A 16:9 film in its place, under the same name.
+        player->stop();
+        QVERIFY(QFile::remove(path));
+        if (raw)
+            QVERIFY(writeRaw(640, 360));
+        else
+            QVERIFY(QFile::copy(data("h264_640x360.mp4"), path));
+        const quint64 generation = player->fileGeneration();
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->fileGeneration() != generation && player->isVideoSizeSettled(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(640, 360), 10000);
+        // Nor does the look at its first pictures turn it flat.
+        QTest::qWait(1000);
+        QVERIFY2(!player->isVrViewOn(), qPrintable(vrview::describe(player->vrLayout())));
+        QCOMPARE(player->videoSize(), QSize(640, 360));
+        QVERIFY(!item->isChecked());
+        player->stop();   // so the copy can go
+    }
+
     // The scaling changed since the window was last closed (Windows' display
     // settings, a Mac's other screen mode): it comes back at the same
     // physical size and place, not a logical size that is now larger or
