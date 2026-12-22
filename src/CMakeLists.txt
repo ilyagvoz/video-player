@@ -48,7 +48,6 @@ add_library(vp_core_parts OBJECT
     player/MatroskaStart.h
     player/MediaLength.cpp
     player/MediaLength.h
-    player/MediaLengthTypes.h
     player/MidiStream.cpp
     player/MidiStream.h
     player/MpvLogFile.cpp
@@ -143,6 +142,7 @@ function(vp_add_core name)
     add_library(${name} STATIC
         player/MpvPlayer.cpp
         player/MpvPlayer.h
+        player/MpvPlayerPrivate.h
         player/MpvPlayerTestHooks.h
         player/PictureTrim.cpp
         player/PictureTrim.h

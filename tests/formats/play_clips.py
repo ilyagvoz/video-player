@@ -343,7 +343,7 @@ END_READ_GAP = 0.01
 # its position stands still there, mpv answering at once, for up to 0.8 s
 # before the app says the file ended (the app counts a cut MP3's frames,
 # and looks whether the file still grows, as a download being written
-# does: src/player/MpvPlayer.h, lookForCutGrowth). Its playing time
+# does: src/player/MpvPlayerPrivate.h, lookForCutGrowth). Its playing time
 # forgave that standstill up to HOLD_ALLOWANCE (mpv's position on audio
 # trails what played by up to a block) and counted the time after the last
 # position read, so a 2 s MP3 cut to 64-72% came to more than the 75% bar
