@@ -27,7 +27,8 @@ class QTimer;
 /// outside the window and the system lost it, a dialog or menu took it),
 /// the hold ends once the mouse is seen anywhere in the app with its button
 /// up: a plain QSlider stayed held until the next press on it, the seek bar
-/// seeking wherever the pointer went meanwhile.
+/// seeking wherever the pointer went meanwhile. The seek bar also lets go
+/// when it goes out of sight (SeekSlider).
 ///
 /// A new level that leaves the handle on the pixel where it is drawn is not
 /// drawn again, and one that moves it can wait a little to be drawn
@@ -56,6 +57,9 @@ protected:
     /// far from the handle's middle when it was pressed.
     bool holdsDrag() const { return m_ownDrag; }
     int pressOffset() const { return m_pressOffset; }
+    /// The hold ended without a release reaching the slider: let go, as a
+    /// release where the hand last was would. Nothing if it isn't held.
+    void endLostHold();
     bool eventFilter(QObject *watched, QEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -77,9 +81,6 @@ private:
     /// Held while the slider changed size or place: from now on the drag
     /// counts from the press.
     void rebaseDrag();
-    /// The hold ended without a release reaching the slider: let go, as a
-    /// release where the hand last was would.
-    void endLostHold();
 
     QPointF m_lastGlobal;     // the hand, at the last press or move
     Qt::MouseButton m_holdButton = Qt::NoButton;   // the button that holds it

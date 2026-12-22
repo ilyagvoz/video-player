@@ -53,6 +53,17 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
   short of it (mpv was moved without the player asking), or the next seek
   or file comes.
+- **A song with a cover, taken to its end**, keeps the place it was sent to
+  (`placeInASongWithACover()` in `MpvPlayer.cpp`). An exact seek there lands
+  past the last sound, and mpv 0.37 then gives the picture's own time, which
+  for a cover is 0:00, with `eof-reached` set: the song stood at 0:00, and Left
+  and then Play started it over. A click at the end of the bar and Right past
+  the end always did that. A drag did it only once letting go sent an exact
+  seek (`tst_window` `aSongWithACoverStaysAtItsEnd`). A film whose sound goes
+  on past its picture reads the same way in MP4 and `.mpg`: 20 s of picture
+  with 30 s of sound shows 0:19 at its end. That stays, since a film cut off at
+  0:19 reads just the same, and its early end is how the player knows that it
+  was cut.
 - **mpv's late report of its time:** mpv sends changed properties only
   once its other reports are read, so its first report of the time after
   a seek can come after the seek's end (playback-restart), with the time it
@@ -199,6 +210,22 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   the skip; and a file still being written has holds of its own (below). A
   song is as before: paused and taken to its end it ends, and the next file
   waits paused (`tst_window` `aSongPausedAtItsEndLeavesTheNextPaused`).
+- **While the seek bar is held with the mouse, the file stays**, playing or
+  paused, film or song: the hand may still go back into it. Dragged to the
+  end of a playing film and held there, the bar let the next file start, and
+  the way back moved through that one. The bar now takes the hold above as it
+  is pressed (`MpvPlayer::setSeekBarHeld()`, `staysAtItsEnd()`), so a film
+  that plays on to its end under a still hand waits there too. Let go at the
+  end, a playing file ends and the next one plays, and a paused film stays.
+  A click at the end counts as it is let go. The end met under the hold isn't
+  said in the last file of a list either, until it is let go: there, a
+  paused `.ts`, `.mpg` or FLV film counted as played to its end by the drag
+  itself (a keyframe seek past its last keyframe), and moving the bar on
+  played it (`tst_window` `aFilmStaysWhileTheSeekBarIsHeldAtItsEnd`).
+  The bar also lets go when it goes out of sight, the window minimised or
+  hidden under the hand: that release may never come, and the file would wait
+  at its end (`SeekSlider::hideEvent()`,
+  `tst_window` `heldSeekBarLetsGoWhenItGoesOutOfSight`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code

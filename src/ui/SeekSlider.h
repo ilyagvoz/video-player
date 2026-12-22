@@ -37,6 +37,10 @@ signals:
     /// The wheel over the bar: this many steps forward (back if negative),
     /// each one as far as a press of Right (Left).
     void wheelSteps(int steps);
+    /// The mouse button goes down on the bar: it is held from here to
+    /// sliderReleased(). Said before the handle jumps to the click, and so
+    /// before the seek there (sliderPressed() comes after both).
+    void holdBegins();
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;

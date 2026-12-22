@@ -339,6 +339,7 @@ tst_window autoAdvanceToTheEnd 1.55
 tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.48
 tst_window dropPlaysAVideoNamedAsText 1.47
 tst_window nowPlayingReadsAtEveryWidth 1.46
+tst_window aFilmStaysWhileTheSeekBarIsHeldAtItsEnd 1.45
 tst_window systemMediaKeysPlayPauseAndSkip 1.43
 tst_window clearingThePlaylistCanBeUndone 1.39
 tst_window droppedFilesTakeTheirPlaceByName 1.38
@@ -346,6 +347,7 @@ tst_window dropFromAnotherAppTakesTheKeyboard 1.85
 tst_window folderDroppedOnPlayNowListsOnlyItsNewFiles 1.30
 tst_window mediaKeysPlayPauseAndSkip 1.27
 tst_window aPlayPressedAsAPausedSongEndsIsKept 1.20
+tst_window aSongWithACoverStaysAtItsEnd 1.20
 tst_window mediaPlayAndPausePressedTwiceAtOnce 1.06
 tst_window soundAloneIn144SkipsWithTheArrowKeys 0.98
 tst_window undoResumesOnlyTheFileItRestored 0.94
@@ -413,6 +415,7 @@ tst_window nowPlayingShowsPlaceInList 0.19
 tst_window addToPlaylistSaysWhereFilesGo 0.19
 tst_window dropOnEmptyPlayerStartsPlaying 0.18
 tst_window openAndAddDialogsOfferMediaFirst 0.18
+tst_window heldSeekBarLetsGoWhenItGoesOutOfSight 0.18
 tst_window aboutBoxReadsInLightAndDarkMode 0.17
 tst_window keyboardShortcutsListEveryKey 0.17
 tst_window playingRowStaysOrangeWhenSelected 0.17

@@ -9799,7 +9799,7 @@ private slots:
     // moment: mpv's reader waits 2 s each time it meets the end of a file it
     // has seen grow, so the song reaches its end while paused, and mpv,
     // idle all along, never says so (MpvPlayer::
-    // lookForAnEndReachedWhilePaused()). Played again, it stood at its end
+    // lookForAnEndNotSaid()). Played again, it stood at its end
     // for good, held at the edge of what had come, and the next file never
     // started; the last of a list was never held at its end. Now it ends,
     // or is held there, as it plays again.
