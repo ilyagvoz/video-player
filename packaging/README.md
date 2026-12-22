@@ -168,7 +168,7 @@ On a Mac, the smoke test asks Launch Services itself
 ## Releases
 
 A release is a tag `v<version>` on `main`, the version being `project(VERSION)`
-in the top `CMakeLists.txt`, and a GitHub release of that tag with the
+in the top `CMakeLists.txt` of the release's commit, and a GitHub release of that tag with the
 installers built from it on the owner's computers (GitHub Actions builds
 none). Before tagging: `scripts/local/test.sh --full` (or `test.ps1 -Full`)
 and the format test pass on that commit. Then attach the installers (not
@@ -178,31 +178,102 @@ ahead in `docs/release-notes/<version>.md`.
 
 Take the installers that the check of the release's commit kept in
 `~/VideoPlayer-<version>/`, not those in `dist/`, which the next build
-replaces. The notes name the SHA-256 that each check wrote down. On the Mac,
-from an up-to-date `main` (whose own version is already the next one), with the
-release's version and its checked commit, the hash in full:
+replaces. The notes name the SHA-256 that each check wrote down. A line at
+their top saying that the version isn't released yet goes first: the whole file
+becomes the release's text.
 
-```sh
-version=1.2.3
-commit=0123456789abcdef0123456789abcdef01234567
-dmg=~/VideoPlayer-$version/VideoPlayer-$version-macos.dmg
-notes=docs/release-notes/$version.md
-sum=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
-grep -F "${sum:?}" "$notes" &&
-    gh release create "v$version" "$dmg" --target "$commit" \
-        --title "Video Player $version" --notes-file "$notes"
-```
+A release is put together as a draft, which only this repository's writers see,
+and is published once both installers are proved to be in it. The PC may have
+made the draft already, with its installer. On the Mac, from an up-to-date
+`main` (whose own version is already the next one):
 
-If `grep` prints nothing, that file isn't the one that was checked, and
-nothing is published. Without `--target`, GitHub tags the newest `main`.
-If `gh release list` shows a draft for the tag already, don't create a second
-release: see that the draft's target is the checked commit, and add the file
-to it with `gh release upload`.
+1. **The release's values**: its version, its checked commit in full, and the
+   installer's size and SHA-256 from the PC's answer (in small letters), not from
+   GitHub. The commands below use them: run them all in this one shell, or, where
+   each command gets a new shell (as in Claude Code), with this block before each.
 
-The Windows installer, kept on the PC, joins it with
-`gh release upload v<version> "$HOME\VideoPlayer-<version>\VideoPlayer-<version>-windows-x64-setup.exe"`,
-once `Get-FileHash` gives the SHA-256 in the notes for it too.
-Publishing a draft through the API needs its tag said again
+   ```sh
+   version=1.2.3
+   commit=0123456789abcdef0123456789abcdef01234567
+   exe_size=12345678
+   exe_sum=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+   notes=docs/release-notes/$version.md
+   exe=VideoPlayer-$version-windows-x64-setup.exe
+   dmg=~/VideoPlayer-$version/VideoPlayer-$version-macos.dmg
+   dmg_size=$(wc -c < "$dmg" | tr -d ' ')
+   dmg_sum=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
+   ```
+
+2. **Look for a draft first.** `gh release create` doesn't notice one: it would
+   publish a second release of the same version beside it.
+
+   ```sh
+   gh api "repos/{owner}/{repo}/releases?per_page=100" \
+       --jq '.[] | [.tag_name, .draft, .target_commitish] | @tsv'
+   git ls-remote origin "refs/tags/v$version"
+   ```
+
+   - One line has the release's tag, with `true` and the checked commit: that is
+     the draft. Go on with step 3.
+   - No line has the tag: make the draft, once.
+
+     ```sh
+     gh release create "v$version" --draft --target "$commit" \
+         --title "Video Player $version" --notes-file "$notes"
+     ```
+
+   - Anything else, or the second command prints a line (the tag is there
+     already, and GitHub would leave it where it is): stop, and find out why.
+
+3. **Add the disk image**, unless the draft holds it already. If `grep` prints
+   nothing, that file isn't the one that was checked, and nothing is added.
+
+   ```sh
+   grep -F "${dmg_sum:?}" "$notes" && gh release upload "v$version" "$dmg"
+   ```
+
+   If the Windows installer isn't in the draft, the PC adds it with
+   `gh release upload v<version> "$HOME\VideoPlayer-<version>\VideoPlayer-<version>-windows-x64-setup.exe"`,
+   once `Get-FileHash` gives the SHA-256 in the notes for it too (it prints
+   capitals; large or small letters are the same).
+
+4. **Publish**, only if GitHub holds one release with this tag, still a draft of
+   the checked commit, and in it exactly the two files, whole; if the tag itself
+   isn't there yet; and if the notes are finished and name both files' SHA-256:
+
+   ```sh
+   want=$(printf '%s\n' "true $commit" \
+       "VideoPlayer-$version-macos.dmg $dmg_size uploaded sha256:$dmg_sum" \
+       "$exe $exe_size uploaded sha256:$exe_sum")
+   have=$(gh api "repos/{owner}/{repo}/releases?per_page=100" --jq ".[]
+       | select(.tag_name == \"v$version\")
+       | [.draft, .target_commitish],
+         (.assets | sort_by(.name)[] | [.name, .size, .state, .digest])
+       | map(tostring) | join(\" \")")
+   if [ "$have" = "$want" ] &&
+       tags=$(git ls-remote origin "refs/tags/v${version:?}") && [ -z "$tags" ] &&
+       grep -F "${dmg_sum:?}" "$notes" && grep -F "${exe_sum:?}" "$notes" &&
+       ! grep -Ei "to be written|isn't released yet" "$notes"
+   then
+       gh release edit "v$version" --draft=false --target "$commit" \
+           --title "Video Player $version" --notes-file "$notes"
+   else
+       printf 'This published nothing. Wanted:\n%s\nGitHub has:\n%s\n' "$want" "$have"
+   fi
+   ```
+
+   `false` in GitHub's first line means that the release is public already.
+
+5. **Look at the result.** The first command shows the checked commit, the second
+   the release's tag:
+
+   ```sh
+   git ls-remote origin "refs/tags/v$version"
+   gh api "repos/{owner}/{repo}/releases/latest" --jq .tag_name
+   ```
+
+Without `--target`, GitHub tags the newest `main`. Publishing a draft with
+`gh api` instead of `gh release edit` needs its tag said again
 (`-f tag_name=v<version> -F draft=false`): without it, GitHub published 0.6.0
 under the draft's stand-in tag, `untagged-...`.
 
