@@ -111,6 +111,7 @@ tst_player saysWhenAnAviIsCutShort 4.02
 tst_player rawMpegVideoShowsItsLengthAndSkips 3.58
 tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed 3.55
 tst_player playFromHeldJumpFollowsMpv 3.35
+tst_player exactSeekIntoTheLastSecondOfATransportStream 3.00
 tst_player weaklyFoundFormatsPlay 3.16
 tst_player headerIsNotReadOnTheWindowsThread 3.08
 tst_player cutShortFileThatGrowsKeepsItsLengthWhenALookFails 3.05
@@ -137,7 +138,7 @@ tst_player aSlowLookAtTheDiskDoesNotHoldTheWindow 1.81
 tst_player rawVideoSkipInACheaperPartNeverGoesBack 1.80
 tst_player rawVideoCountedAgainAtAPace 1.64
 tst_player filmstripSkipsLand 1.64
-tst_player exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore 1.62
+tst_player pausedDragToTheEndStaysOnTheLastPicture 1.97
 tst_player holdsTheLastFrameAtTheEnd 1.56
 tst_player playingSeekHoldsBackTheOldPlace 1.53
 tst_player playingSongJumpIsNotHeld 1.51
@@ -291,12 +292,12 @@ tst_window previousAsAFileEndsIsMeantInIt 7.79
 tst_window failedLastFileKeepsTheListOnScreen 7.77
 tst_window previousAsAFilmEndsOnASlowDriveRestartsIt 7.18
 tst_window directDrawingCanBeLimited 5.98
-tst_window reviewPausedJumpIntoTheLastSecondKeepsThePause 5.41
 tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
 tst_window messagesReadAtEveryWidth 4.00
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
+tst_window reviewPausedJumpIntoTheLastSecondKeepsThePause 3.64
 tst_window waitingForADownloadIsSaid 3.63
 tst_window heldVolumeStaysWhereTheHandLeftIt 3.84
 tst_window muteAndVolumeFollowTheLastPress 8.43
@@ -338,6 +339,7 @@ tst_window autoAdvanceToTheEnd 1.55
 tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.48
 tst_window dropPlaysAVideoNamedAsText 1.47
 tst_window nowPlayingReadsAtEveryWidth 1.46
+tst_window aFilmStaysWhileTheSeekBarIsHeldAtItsEnd 1.45
 tst_window systemMediaKeysPlayPauseAndSkip 1.43
 tst_window clearingThePlaylistCanBeUndone 1.39
 tst_window droppedFilesTakeTheirPlaceByName 1.38
@@ -345,6 +347,7 @@ tst_window dropFromAnotherAppTakesTheKeyboard 1.85
 tst_window folderDroppedOnPlayNowListsOnlyItsNewFiles 1.30
 tst_window mediaKeysPlayPauseAndSkip 1.27
 tst_window aPlayPressedAsAPausedSongEndsIsKept 1.20
+tst_window aSongWithACoverStaysAtItsEnd 1.20
 tst_window mediaPlayAndPausePressedTwiceAtOnce 1.06
 tst_window soundAloneIn144SkipsWithTheArrowKeys 0.98
 tst_window undoResumesOnlyTheFileItRestored 0.94
@@ -377,6 +380,7 @@ tst_window hintsNeverStartALineWithADot 0.50
 tst_window dropSaysWhichFilesAreNotMedia 0.46
 tst_window keyboard 0.44
 tst_window playNearTheEndOfAFileThatIsNotLastPlaysOn 0.44
+tst_window whatIsSaidOfAFilmGoesWithIt 0.44
 tst_window mediaPlayStartsAStoppedList 0.43
 tst_window keyboardShortcutsListFitsTheScreen 0.43
 tst_window macWindowItemsGreyWithNoWindowInFront 0.40
@@ -412,6 +416,7 @@ tst_window nowPlayingShowsPlaceInList 0.19
 tst_window addToPlaylistSaysWhereFilesGo 0.19
 tst_window dropOnEmptyPlayerStartsPlaying 0.18
 tst_window openAndAddDialogsOfferMediaFirst 0.18
+tst_window heldSeekBarLetsGoWhenItGoesOutOfSight 0.18
 tst_window aboutBoxReadsInLightAndDarkMode 0.17
 tst_window keyboardShortcutsListEveryKey 0.17
 tst_window playingRowStaysOrangeWhenSelected 0.17

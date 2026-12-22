@@ -492,6 +492,23 @@ constexpr qint64 kOwnSeekWatchMs = 2000;
 // where mpv says. Well under the shortest jump (5 s).
 constexpr double kHeldShortfall = 1.0;
 
+// The place in a song with a still picture (a cover) when mpv's time reads
+// `time`, and it was last known at `place`. An exact seek to the song's end
+// lands past its last sound: with none left to tell the time, mpv gives the
+// picture's own instead, 0:00 (handle_playback_time() in its playloop.c),
+// and the song stood at its beginning: Left and then Play started it over.
+// That is so only once both have ended, which is what eof-reached says; a
+// song without a picture keeps the time it was sent to. (A time further on
+// is the sound's: the end of what has come of a download, which mpv calls an
+// end too.)
+double placeInASongWithACover(mpv_handle *mpv, double time, double place)
+{
+    if (time > kHeldShortfall || place - time <= kHeldShortfall)
+        return time;
+    int ended = 0;
+    return mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &ended) >= 0 && ended ? place : time;
+}
+
 // mpv parses string arguments the same way in every version; seconds are
 // passed as text in the C locale.
 QString secondsArg(double seconds)
@@ -1792,6 +1809,10 @@ void MpvPlayer::askPause(bool paused)
         }
         return;
     }
+    // Play: a film whose end a seek held while paused goes on to that end,
+    // and past it, as any. (A seek running lets go as it lands, endSeek().)
+    if (!paused && !m_seeking && !m_seekBarHeld)
+        holdEndForSeek(false);
     int value = paused ? 1 : 0;
     if (mpv_set_property_async(m_mpv, kPauseAskReply, "pause", MPV_FORMAT_FLAG, &value) < 0)
         return;   // not queued: nothing changes, and no answer comes
@@ -2175,6 +2196,7 @@ void MpvPlayer::startSeek(double target, bool exact)
                 target, m_position);
         m_seeking = false;
         m_seekWatchdog->stop();
+        holdEndForSeek(staysAtItsEnd());   // of a seek this one took the place of
         return;
     }
     // The end, asked for while mpv holds the file there (the list's last
@@ -2209,8 +2231,16 @@ void MpvPlayer::startSeek(double target, bool exact)
     // place, and the read on is let go (tst_player
     // aSeekToTheEndAfterAWaitingReadOnKeepsTheHeldEnd). Short of that end,
     // at the end of what came, such a seek goes, and reads on.
+    // Nor where only a seek of a paused film met that end (m_seekHoldsEnd):
+    // a keyframe seek past the last keyframe meets it with no picture, or
+    // with one from before the end, and the exact seek that follows (the
+    // bar let go, a held key let go) shows the last one (tst_player
+    // pausedDragToTheEndStaysOnTheLastPicture). Once an exact seek has
+    // landed there it is done, as above (m_endBySeek), and so it is where a
+    // film played on to that end (m_atEnd, or not said yet as the seek bar
+    // is held: setSeekBarHeld()).
     if (!m_seeking && !(m_dropWithNextSeek && !m_atEnd) && m_duration > 0 && !m_durationEstimated
-        && target >= m_duration && mpvHoldsTheEnd()) {
+        && target >= m_duration && mpvHoldsTheEnd() && (!m_seekHoldsEnd || isAtEnd() || !isPauseAsked())) {
         qCDebug(lcSeek, "[%05lld] seek to %.3f s not made: mpv holds the file at its end", seekLogClock(), target);
         m_seekWatchdog->stop();
         m_lastSeekWasKeyframe = false;   // nothing to finish (finishSeek())
@@ -2239,6 +2269,7 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // it says the end again.
     m_atEnd = false;
     m_endBySeek = false;
+    m_endNotSaid = false;
     m_seeking = true;
     m_seekExact = exact;
     m_ownSeekWatch = false;
@@ -2289,9 +2320,20 @@ void MpvPlayer::sendSeek(double target, bool exact)
     // (seekAgainIfEarly()), until it lands. Not paused there: mpv goes on as
     // it was. The hold is let go as the seek lands (endSeek()). Also while
     // mpv hasn't said the file's format, as it opens: the way back after
-    // Undo is sought then. Not for a seek to the end or past it, which ends
-    // the file as before.
-    holdEndForSeek(exact && (m_fileFormat.isEmpty() || isMpegTs()) && (m_duration <= 0 || target < m_duration));
+    // Undo is sought then. Not for a seek to the end or past it: the film
+    // plays on to the next file there.
+    // Paused, any seek in a film holds the end so, wherever it goes and
+    // whatever the format, and on past its landing; and so does any while
+    // the seek bar is held (staysAtItsEnd()).
+    // A hold there already lasts until a seek short of the end has landed:
+    // let go before it, at the end (the seek bar let go), the file could end
+    // first. And with a drop it is neither taken nor let go before the seek
+    // lands: a change of keep-open just queued has the drop refused
+    // (dropReadAhead()).
+    const bool shortOfTheEnd = m_duration <= 0 || target < m_duration;
+    holdEndForSeek((shortOfTheEnd && exact && (m_fileFormat.isEmpty() || isMpegTs()))
+                   || (m_seekHoldsEnd ? shortOfTheEnd || readOn.drop || staysAtItsEnd()
+                                      : staysAtItsEnd() && !readOn.drop));
     // Sound whose every sample builds on the one before
     // (medialength::seekingFor(), fromStart): mpv's reader goes back to 0 s
     // exactly, as far back as the target is (mpv's hr-seek-demuxer-offset,
@@ -2501,6 +2543,8 @@ void MpvPlayer::endSeek(bool landed)
         else if (landed && m_seekExact && isMpegTs() && g_tsLandingEarlyBy.load() > 0)
             pos = std::max(0.0, m_seekTarget - g_tsLandingEarlyBy.exchange(0.0));   // readNextTsLandingEarly()
 #endif
+        if (landed && m_videoTrack == VideoTrack::Still && !m_soundCodec.isEmpty())
+            pos = placeInASongWithACover(m_mpv, pos, m_seekTarget);
         m_position = pos;
         m_checkNextTime = true;   // mpv's report of its time may still be the seek's target
         // An estimated length a seek landed past was short, as one playback
@@ -2565,11 +2609,15 @@ void MpvPlayer::endSeek(bool landed)
     // restart said the target: mpv then seeks its last frame on its own
     // (playing, the bar to the end of a TV recording showed 0.7 s short),
     // and the player seeks again from further back (checkOwnSeek()).
-    m_ownSeekWatch = landed && m_seekExact && !m_seekPending && m_fileHadVideo && isMpegTs() && m_duration > 0
+    m_ownSeekWatch = landed && m_seekExact && !m_seekPending && mayMissItsPicture() && m_duration > 0
                      && m_seekTarget >= m_duration - 1.0;
     // Landed, or not made: the end is no longer held for it (sendSeek()).
-    // A seek waiting to go next takes the hold again if it needs it.
-    holdEndForSeek(false);
+    // Paused in a film, it is held until Play (askPause()), and while the
+    // seek bar is held (setSeekBarHeld()). A seek waiting to go next
+    // decides it itself, below: let go before it, the file could end where
+    // this one landed.
+    if (!m_seekPending)
+        holdEndForSeek(staysAtItsEnd());
     m_seeking = false;
     m_endMayBeStale = false;
     m_seekWatchdog->stop();
@@ -2628,6 +2676,8 @@ void MpvPlayer::endSeek(bool landed)
             seekTo(m_pendingTarget, m_pendingExact);
         else
             startSeek(m_pendingTarget, m_pendingExact);
+        if (!m_seeking)
+            holdEndForSeek(staysAtItsEnd());   // not made, or it waits
     }
     if (!m_seeking)
         emit positionChanged(position());
@@ -2684,7 +2734,7 @@ void MpvPlayer::checkOwnSeek()
     }
     // Not stopped by a landing where the one before was, as an early one is
     // (seekAgainIfEarly()): with no picture, each reads the target.
-    if (m_seekExact && !m_seekPending && m_fileHadVideo && isMpegTs() && m_earlyRetries < kMaxEarlyRetries
+    if (m_seekExact && !m_seekPending && mayMissItsPicture() && m_earlyRetries < kMaxEarlyRetries
         && m_demuxerOffset < kMaxDemuxerOffset) {
         if (m_offsetBeforeEarly < 0)
             m_offsetBeforeEarly = m_demuxerOffset;
@@ -2703,6 +2753,24 @@ void MpvPlayer::checkOwnSeek()
 bool MpvPlayer::isMpegTs() const
 {
     return m_tsRecording || m_fileFormat == QLatin1String("mpegts");
+}
+
+bool MpvPlayer::mayMissItsPicture() const
+{
+    // FFmpeg finds a place in an MPEG-TS film by its clock, not by its
+    // keyframes: near the end, or as the film's sound runs on past its
+    // picture, an exact seek may find no picture to decode, and goes again
+    // from further back (seekAgainIfEarly(), seekAgainIfNoPicture(),
+    // checkOwnSeek()). So it does in MPEG-PS (.mpg, .vob), and in FLV
+    // without an index. Paused in one, or with the seek bar held, a skip
+    // into its last second stays in the film (staysAtItsEnd()), on the
+    // picture from before it: there they go again too, and only there. Also
+    // with no picture shown yet, a film paused at its end as it opens (Undo
+    // of a cleared list).
+    const bool staysThere = staysAtItsEnd() && m_duration > 0 && m_seekTarget >= m_duration - 1.0;
+    if (isMpegTs())
+        return m_fileHadVideo || staysThere;
+    return staysThere && (m_fileFormat == QLatin1String("mpeg") || m_fileFormat == QLatin1String("flv"));
 }
 
 bool MpvPlayer::seekAgainIfEarly()
@@ -2726,7 +2794,7 @@ bool MpvPlayer::seekAgainIfEarly()
     // on past its picture, or a length counted long): no more tries. The
     // offset goes back to what it was with the next seek asked for
     // (seekTo()), so seeks elsewhere in the file decode no more than before.
-    if (!m_seekExact || m_seekPending || !m_fileHadVideo || !isMpegTs() || m_seekTarget - m_position <= kLateSeek
+    if (!m_seekExact || m_seekPending || !mayMissItsPicture() || m_seekTarget - m_position <= kLateSeek
         || m_earlyRetries >= kMaxEarlyRetries || m_demuxerOffset >= kMaxDemuxerOffset
         || (m_earlyRetries > 0 && std::abs(m_position - m_earlyLanding) < kSameLanding))
         return false;
@@ -2774,7 +2842,7 @@ bool MpvPlayer::seekAgainIfNoPicture()
     // seeks again after that (checkOwnSeek()). A film whose sound ends just
     // before its picture (the TV recording, by 66 ms) can go either way,
     // as mpv does or doesn't still report audio-pts at the landing.
-    if (!m_seekExact || m_seekPending || !m_fileHadVideo || m_pictureOff || !isMpegTs()
+    if (!m_seekExact || m_seekPending || m_pictureOff || !mayMissItsPicture()
         || m_earlyRetries >= kMaxEarlyRetries || m_demuxerOffset >= kMaxDemuxerOffset)
         return false;
     double rate = 0.0;
@@ -4953,6 +5021,7 @@ void MpvPlayer::resetSeeking()
     m_seekWaitsForKeyframes = false;
     m_keyframeWait->stop();
     m_endBySeek = false;
+    m_endNotSaid = false;
     holdEndForSeek(false);
     endReach();   // pause back as the window asked, before what comes next
 }
@@ -5072,6 +5141,51 @@ void MpvPlayer::setHoldAtEnd(bool hold)
     applyKeepOpen(false);
 }
 
+void MpvPlayer::setSeekBarHeld(bool held)
+{
+    m_seekBarHeld = held;
+    // Held from the press on: the film may play to its end with the hand
+    // still. (Not at once in a file still being written: a change of
+    // keep-open just queued has the drop of the click's seek refused,
+    // dropReadAhead(). There the first seek takes it, sendSeek().)
+    if (held) {
+        if (m_cutShortStated < 0 && m_soundCutStated < 0)
+            holdEndForSeek(true);
+        return;
+    }
+    // Let go, the seek of letting go comes first, and decides (sendSeek(),
+    // endSeek()): at the file's end, with no hold, mpv could end the file
+    // before it ran.
+    QMetaObject::invokeMethod(this, [this] {
+        if (!m_seekBarHeld && !m_seeking)
+            holdEndForSeek(staysAtItsEnd());
+    }, Qt::QueuedConnection);
+}
+
+bool MpvPlayer::staysAtItsEnd() const
+{
+    // While the seek bar is held, any file stays, playing or paused, as the
+    // hand may still go back into it: dragged to the end and held there, a
+    // film ended, and the way back went through the next one. Let go there,
+    // it ends (or, paused, stays) as after any seek to its end.
+    if (m_seekBarHeld)
+        return true;
+    // Paused in a film, a seek near its end or to it shows its last picture
+    // and stays there, as someone who paused to look at the end wants. mpv
+    // stays by itself only while it has a picture on the screen
+    // (handle_eof() in its playloop.c): in MPEG-TS and MPEG-PS, and some
+    // FLV and AVI files, FFmpeg can find a place after the last keyframe,
+    // from which nothing decodes, and mpv ended the film there and the next
+    // file came. Held (keep-open), mpv seeks its last picture itself.
+    // Not a song: it ends as ever, the next file waiting paused. Nor a file
+    // still being written, which has holds of its own (holdAtDownloadEdge()).
+    // A file whose tracks mpv hasn't said yet, as it opens, counts as a film
+    // until it does (on a busy computer a skip can come first; the answer
+    // lets go of a song).
+    return isPauseAsked() && m_videoTrack.value_or(VideoTrack::Moving) == VideoTrack::Moving && m_cutShortStated < 0
+           && m_soundCutStated < 0;
+}
+
 void MpvPlayer::holdEndForSeek(bool hold)
 {
     if (hold == m_seekHoldsEnd)
@@ -5084,6 +5198,15 @@ void MpvPlayer::holdEndForSeek(bool hold)
     m_seekHoldLetGo = !hold && !m_holdAtEnd && !m_edgeHeld && m_dropHolds == 0;
     // Queued, as the seek is: mpv takes it before the seek sent after it.
     applyKeepOpen(false);
+    // An end met meanwhile, held by something else now: mpv says it no
+    // more, so it is said here, once what let go is done, unless a seek has
+    // left it by then (sendSeek()).
+    if (!hold && m_endNotSaid) {
+        QMetaObject::invokeMethod(this, [this] {
+            if (!m_seekHoldsEnd && std::exchange(m_endNotSaid, false) && !isAtEnd())
+                lookForAnEndNotSaid();
+        }, Qt::QueuedConnection);
+    }
 }
 
 void MpvPlayer::applyKeepOpen(bool now)
@@ -5103,10 +5226,11 @@ void MpvPlayer::applyKeepOpen(bool now)
     // hold, no pause first; letting it go, the hold first (as the last of a
     // list, held as at any end, it holds on; paused there once the second
     // is set).
-    // Held only for a seek (holdEndForSeek()), not paused there either: mpv
-    // plays on as it was, from where the seek lands.
+    // Held for a seek (holdEndForSeek()), not paused there either, the last
+    // of a list too: mpv plays on as it was, from where the seek lands, and
+    // is paused at the end only if it is still there as that hold is let go.
     const bool hold = m_holdAtEnd || m_edgeHeld || m_dropHolds > 0 || m_seekHoldsEnd;
-    const bool pause = !m_edgeHeld && m_dropHolds == 0 && (m_holdAtEnd || !m_seekHoldsEnd);
+    const bool pause = !m_edgeHeld && m_dropHolds == 0 && !m_seekHoldsEnd;
     const char *keepOpen = hold ? "yes" : "no";
     const char *keepOpenPause = pause ? "yes" : "no";
     const auto set = [this, now](const char *name, const char *value) {
@@ -5359,6 +5483,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                        ? VideoTrack::Still
                                        : VideoTrack::Moving;
                 }
+                if (m_seekHoldsEnd && !m_seeking && !staysAtItsEnd())
+                    holdEndForSeek(false);   // held by a seek before this answer, and it is no film
                 m_hevcVideo = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
                     const QVariantMap track = t.toMap();
                     return track.value(QStringLiteral("type")).toString() == QLatin1String("video")
@@ -5852,10 +5978,12 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 m_seekHeld = false;
                 m_resumeHeld = true;
             }
+            if (!m_seeking && !staysAtItsEnd())
+                holdEndForSeek(false);   // played by other than play() (askPause())
 
             emit pausedChanged(v);
             if (!v && !m_paused)
-                lookForAnEndReachedWhilePaused();
+                lookForAnEndNotSaid();
         }
         break;
     }
@@ -5897,6 +6025,8 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 v = now;
             }
         }
+        if (has && m_videoTrack == VideoTrack::Still && !m_soundCodec.isEmpty())
+            v = placeInASongWithACover(m_mpv, v, m_position);
         applyTimePos(v);
         break;
     }
@@ -5995,9 +6125,12 @@ void MpvPlayer::applyEndReached(bool v)
     // (holdEndForSeek()): mpv goes back to its last picture, and the seek
     // goes again from further back. Where the seek lands decides; at the
     // file's end, its hold let go, mpv ends the file.
+    if (!v)
+        m_endNotSaid = false;
     if (v && m_seekHoldsEnd && !m_holdAtEnd && m_seeking) {
         qCDebug(lcSeek, "[%05lld] #%llu met the file's end, held for the seek: the seek decides", seekLogClock(),
                 m_seekSerial);
+        m_endNotSaid = true;
         return;
     }
     // The end an exact seek met, its hold let go as it landed, or met as
@@ -6009,11 +6142,19 @@ void MpvPlayer::applyEndReached(bool v)
     // keyframes 10 s apart, past its last keyframe: the next files played,
     // a short one on into the one after it; tst_window
     // reviewPausedJumpIntoTheLastSecondKeepsThePause, tst_player
-    // exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore). Said as
+    // exactSeekIntoTheLastSecondOfATransportStream). Said as
     // ever where something else holds the end now (the last of a list).
-    if (v && m_seekHoldLetGo && !m_seekHoldsEnd && !m_holdAtEnd && !m_edgeHeld && m_dropHolds == 0) {
-        qCDebug(lcSeek, "[%05lld] #%llu met the file's end, its hold for the seek let go: mpv ends the file",
-                seekLogClock(), m_seekSerial);
+    // Nor is it said while the file stays there (staysAtItsEnd()), the last
+    // of a list too: Play, or the seek bar let go, lets go of the hold, and
+    // mpv ends the file then, or the end is said (holdEndForSeek()). Said
+    // at once, the last film of a list counted as played to its end though
+    // paused by the person, and the bar dragged on from there played it.
+    const bool stays = m_seekHoldsEnd && staysAtItsEnd();
+    if (v && (stays || (m_seekHoldLetGo && !m_seekHoldsEnd && !m_holdAtEnd)) && !m_edgeHeld && m_dropHolds == 0) {
+        qCDebug(lcSeek, "[%05lld] #%llu met the file's end, %s", seekLogClock(), m_seekSerial,
+                stays ? "paused or the seek bar held: it stays there"
+                      : "its hold for the seek let go: mpv ends the file");
+        m_endNotSaid = stays;
         return;
     }
     if (v && m_endMayBeStale && m_seeking) {
@@ -6048,7 +6189,7 @@ void MpvPlayer::applyEndReached(bool v)
     }
 }
 
-void MpvPlayer::lookForAnEndReachedWhilePaused()
+void MpvPlayer::lookForAnEndNotSaid()
 {
     // mpv says that it reached the end (eof-reached) only with a change of
     // its core-idle (mpv 0.37 to 0.41), a seek or its restart; and its core
@@ -6069,7 +6210,7 @@ void MpvPlayer::lookForAnEndReachedWhilePaused()
     int eof = 0;
     if (mpv_get_property(m_mpv, "eof-reached", MPV_FORMAT_FLAG, &eof) < 0 || !eof)
         return;
-    qInfo("mpv: the file reached its end while paused, at %.1f s", m_position);
+    qInfo("mpv: the file reached its end while paused or held, at %.1f s", m_position);
     applyEndReached(true);
 }
 

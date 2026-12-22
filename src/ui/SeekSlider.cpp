@@ -72,6 +72,13 @@ void SeekSlider::mousePressEvent(QMouseEvent *event)
         event->accept();   // taken, so it doesn't reach the window (a click there pauses)
         return;
     }
+    if (event->button() == Qt::LeftButton && !isSliderDown() && isEnabled() && maximum() > minimum()) {
+        emit holdBegins();
+        JumpSlider::mousePressEvent(event);
+        if (!isSliderDown())
+            emit sliderReleased();   // not held after all (the click made the bar unusable)
+        return;
+    }
     JumpSlider::mousePressEvent(event);
 }
 
@@ -203,6 +210,10 @@ void SeekSlider::leaveEvent(QEvent *event)
 void SeekSlider::hideEvent(QHideEvent *event)
 {
     JumpSlider::hideEvent(event);
+    // Held while the window is minimised or hidden: let go here, where the
+    // hand is. The release may go elsewhere and never come, and the film
+    // waits at its end for as long as the bar is held.
+    endLostHold();
     dropTip();
 }
 

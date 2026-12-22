@@ -124,7 +124,9 @@ ControlBar::ControlBar(QWidget *parent)
     access::makeKeyboardSlider(m_seek, false);   // Left and Right seek anyway
     // A click beside the handle seeks once, on the press; letting go seeks
     // again only if the handle was dragged (a second exact seek to the same
-    // place would decode it all over again).
+    // place would decode it all over again), or is at the end: held, the
+    // file stays there, and only let go does a seek to the end end it.
+    connect(m_seek, &SeekSlider::holdBegins, this, [this] { emit seekBarHeld(true); });
     connect(m_seek, &QSlider::sliderPressed, this, [this] { m_seekDragged = false; });
     connect(m_seek, &QSlider::sliderMoved, this, [this](int ms) {
         m_seekDragged = true;
@@ -133,7 +135,9 @@ ControlBar::ControlBar(QWidget *parent)
         emit seekRequested(m_position, false);
     });
     connect(m_seek, &QSlider::sliderReleased, this, [this] {
-        if (m_seekDragged)
+        emit seekBarHeld(false);
+        const bool atTheEnd = m_seek->maximum() > 0 && m_seek->sliderPosition() == m_seek->maximum();
+        if (m_seekDragged || atTheEnd)
             emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
         m_seekDragged = false;
     });
@@ -462,14 +466,13 @@ void ControlBar::showMessage(const QString &text, int ms, const QString &name, c
         m_heldName = m_messageName;
         m_heldShort = m_messageShort;
         m_heldVolume = m_volumeMessage;
+        m_heldFilm = m_filmMessage;
         m_heldUntil.setRemainingTime(left);
     } else if (m_heldText == text || m_heldUntil.remainingTime() <= ms) {
-        m_heldText.clear();   // it would end before this one anyway
-        m_heldName.clear();
-        m_heldShort.clear();
-        m_heldVolume = false;
+        dropHeldMessage();   // it would end before this one anyway
     }
     m_volumeMessage = std::exchange(m_sayingVolume, false);
+    m_filmMessage = std::exchange(m_sayingFilm, false);
     m_messageText = text;
     m_messageName = name;
     m_messageShort = shortText;
@@ -505,11 +508,32 @@ void ControlBar::endMessage(const QString &text)
     if (m_messageText == text) {
         clearMessage();
     } else if (m_heldText == text) {
-        m_heldText.clear();
-        m_heldName.clear();
-        m_heldShort.clear();
-        m_heldVolume = false;
+        dropHeldMessage();
     }
+}
+
+void ControlBar::showFilmMessage(const QString &text, int ms, const QString &name, const QString &shortText)
+{
+    m_sayingFilm = true;
+    showMessage(text, ms, name, shortText);
+}
+
+void ControlBar::endFilmMessages()
+{
+    // The held one first: it would come back in place of the one showing.
+    if (m_heldFilm)
+        dropHeldMessage();
+    if (m_filmMessage)
+        clearMessage();
+}
+
+void ControlBar::dropHeldMessage()
+{
+    m_heldText.clear();
+    m_heldName.clear();
+    m_heldShort.clear();
+    m_heldVolume = false;
+    m_heldFilm = false;
 }
 
 void ControlBar::showUndo(const QString &text, int ms)
@@ -524,11 +548,9 @@ void ControlBar::showUndoUntil(const QString &text, QDeadlineTimer until)
     m_messageText.clear();
     m_messageName.clear();
     m_messageShort.clear();
-    m_heldText.clear();
-    m_heldName.clear();
-    m_heldShort.clear();
     m_volumeMessage = false;
-    m_heldVolume = false;
+    m_filmMessage = false;
+    dropHeldMessage();
     m_undoText = text;
     m_undoTimer->start(static_cast<int>(std::max<qint64>(1, until.remainingTime())));
     updateInfo();
@@ -556,6 +578,7 @@ void ControlBar::clearMessage()
     m_messageName = std::exchange(m_heldName, QString());
     m_messageShort = std::exchange(m_heldShort, QString());
     m_volumeMessage = std::exchange(m_heldVolume, false);
+    m_filmMessage = std::exchange(m_heldFilm, false);
     const qint64 left = m_heldUntil.remainingTime();
     if (!m_messageText.isEmpty() && left > 0) {
         m_messageTimer->start(int(left));
@@ -564,6 +587,7 @@ void ControlBar::clearMessage()
         m_messageName.clear();
         m_messageShort.clear();
         m_volumeMessage = false;
+        m_filmMessage = false;
     }
     updateInfo();
 }

@@ -117,6 +117,15 @@ ffmpeg -f lavfi -i "nullsrc=s=160x90:r=25:d=15,geq=lum='16+14*T':cb=128:cr=128" 
        -sc_threshold 0 -bf 2 -pix_fmt yuv420p -an -pat_period 1 -sdt_period 1 \
        -f mpegts -fflags +bitexact ts_gop5s_no_sound.ts
 
+# 12 s FLV and MPEG-PS with no sound, 25 fps, a keyframe every 10 s
+# (tst_player: paused, the bar dragged to the end stays on the last picture)
+ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=12" -c:v libx264 \
+       -preset slow -crf 35 -g 250 -sc_threshold 0 -pix_fmt yuv420p -an \
+       -fflags +bitexact -flags:v +bitexact flv_gop10s.flv
+ffmpeg -f lavfi -i "testsrc2=size=64x48:rate=25:duration=12" -c:v mpeg2video \
+       -g 250 -sc_threshold 1000000000 -b:v 60k -maxrate 100k -bufsize 200k \
+       -an -f vob -fflags +bitexact -flags:v +bitexact ps_gop10s.mpg
+
 # 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
 # guess of its length from the first frames' bitrate is about 23 s
 ffmpeg -f lavfi -i "aevalsrc='0.2*sin(2*PI*440*t)+if(gte(t,6),0.3*(2*random(0)-1),0)':s=22050:d=12" \
@@ -484,6 +493,8 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
 | screen_recording_gop10s.ts | MPEG-TS as a screen recording: H.264 160x90 5 fps with B-frames, a keyframe every 10 s, MP2 mono, 40 s (176 KB) |
 | ts_gop5s_no_sound.ts | MPEG-TS with no sound: H.264 160x90 25 fps with B-frames, a keyframe every 5 s, a flat grey that brightens with time, 15 s (78 KB) |
+| flv_gop10s.flv | FLV, H.264 64x36 25 fps with B-frames, no sound, a keyframe every 10 s, 12 s, no index (14 KB) |
+| ps_gop10s.mpg | MPEG-PS, MPEG-2 64x48 25 fps, no sound, a keyframe every 10 s, 12 s (41 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
