@@ -27,7 +27,7 @@ class MpvPlayer;
 /// size, for Fit to size the window to. Later presses for the same file
 /// use what was found. The trim stays while that file plays (the window
 /// resized, full screen and back), and ends when another file starts
-/// (MpvPlayer::load()).
+/// (MpvPlayer::setPictureTrim()).
 ///
 /// A file that asks for a crop of its own (MpvPlayer::videoCrop(), like
 /// an MKV's PixelCrop) is not trimmed: it shows as its crop has it. Nor is

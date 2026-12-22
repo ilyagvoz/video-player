@@ -1523,8 +1523,7 @@ void MpvPlayer::load(const QString &path)
             // Taken over as it is: as below, without asking mpv again.
             if (m_hwdecCodecsChanged)
                 applyHwdecCodecs();
-            setPictureTrim(QRect());
-            m_pictureTrimCheck->stop();
+            forgetPictureTrim();
             // A number of its own, as any load(): after a fresh start
             // (forgetEarlierFailures()), whose failures are reported. mpv's
             // reply, under the number it was asked with, is read as this
@@ -1550,10 +1549,9 @@ void MpvPlayer::load(const QString &path)
         m_preload.followed = true;
     if (m_hwdecCodecsChanged)
         applyHwdecCodecs();
-    // The Fit button's trim was the last file's: the next one starts as
-    // stored. (Asked before the load, so mpv applies it first.)
-    setPictureTrim(QRect());
-    m_pictureTrimCheck->stop();
+    // The Fit button's trim was the last file's, and goes with it: the next
+    // one starts as stored.
+    forgetPictureTrim();
     const quint64 token = m_nextLoadToken++;
     m_pendingLoads.insert(token, path);
     m_lastRequested = path;
@@ -1735,8 +1733,7 @@ void MpvPlayer::stop()
 {
     if (m_preload.state == PreloadState::Held)
         endPreloadHold(false);   // stopped with the rest below
-    setPictureTrim(QRect());
-    m_pictureTrimCheck->stop();
+    forgetPictureTrim();
     resetSeeking();       // nothing waiting is sent once the file is gone (load())
     m_starting = false;   // nothing asked for starts now
     ++m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
@@ -6226,16 +6223,14 @@ bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)
     // The Fit button's trim was of the other picture, and video-crop is the
     // view's now: off, as for another file (PictureTrim forgets it too).
     const bool wasTrimmed = m_pictureTrimmed;
-    m_pictureTrimmed = false;
+    forgetPictureTrim();
     m_pictureTrimValue.clear();
-    m_pictureTrimAsked = QRect();
-    m_pictureTrimCheck->stop();
     if (m_vrShaderLayout.isVr()) {
         // The shader needs the whole frame, and sets no video-crop of its
         // own. (A trim is only ever made where the container names no crop,
         // so what is taken off here is the trim: setPictureTrim().)
         if (wasTrimmed)
-            setMpvProperty(QStringLiteral("video-crop"), QString());
+            setMpvProperty(QStringLiteral("file-local-options/video-crop"), QString());
         setVrLayout(on ? m_vrShaderLayout : vrview::Layout());
         emit logMessage(QStringLiteral("info"),
                         on ? QStringLiteral("[player] VR: flat view on (%1), drawn by the renderer")
@@ -6518,12 +6513,22 @@ bool MpvPlayer::setPictureTrim(const QRect &crop)
     m_pictureTrimmed = !value.isEmpty();
     if (m_pictureTrimmed)
         m_pictureTrimValue = value;
-    setMpvProperty(QStringLiteral("video-crop"), value);
+    // For this file alone, as everything that shapes its picture is: mpv
+    // takes it off as the file ends, whatever came between (docs/sizing.md,
+    // "Bars inside the picture").
+    setMpvProperty(QStringLiteral("file-local-options/video-crop"), value);
     m_pictureTrimAsked = crop.isValid() ? crop : QRect();
     m_pictureTrimFile = m_fileGeneration;
     m_pictureTrimChecked = 0;
     m_pictureTrimCheck->start();
     return true;
+}
+
+void MpvPlayer::forgetPictureTrim()
+{
+    m_pictureTrimmed = false;
+    m_pictureTrimAsked = QRect();
+    m_pictureTrimCheck->stop();
 }
 
 void MpvPlayer::checkPictureTrim()
