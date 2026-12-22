@@ -3214,19 +3214,20 @@ private slots:
     }
 
     // An exact seek into the last second of that film, past its last
-    // keyframe, the end not held (more files after it in the list): mpv
-    // ends the file there, as before the hold for such seeks, and says so
-    // (endOfFile, as a film played to its end), with the Pause asked kept.
-    // With the seek's hold, the end mpv met was said as an end held too
-    // (reachedEnd, as at the last file of a list): the window took that
-    // for a film played to its end, went on to the next file and played
-    // it, though paused (tst_window
+    // keyframe, the end not held (more files after it in the list). Paused,
+    // the film stays there, on the picture asked for, and says nothing of
+    // an end; Play finishes it, and it ends as any film
+    // (MpvPlayer::staysAtItsEnd()). mpv ended it there before, and the
+    // window went on to the next file. Playing, mpv ends the file there and
+    // says so (endOfFile), not as an end held too (reachedEnd, as at the
+    // last file of a list): said twice, the window moved on twice, and
+    // played the next file though paused (tst_window
     // reviewPausedJumpIntoTheLastSecondKeepsThePause).
     // With mpv's cache off, as it is by itself for a film on the computer's
     // own disk. For one on a network drive mpv turns it on
     // (check_stream_network() in its stream_file.c), and in a container on a
     // Mac the project's folder counts as one: the next test's way.
-    void exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore_data()
+    void exactSeekIntoTheLastSecondOfATransportStream_data()
     {
         QTest::addColumn<double>("target");
         QTest::addColumn<bool>("asItOpens");
@@ -3237,11 +3238,13 @@ private slots:
         QTest::newRow("as it opens, paused, 24.95 s") << 24.95 << true << false;
     }
 
-    void exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore()
+    void exactSeekIntoTheLastSecondOfATransportStream()
     {
         QFETCH(double, target);
         QFETCH(bool, asItOpens);
         QFETCH(bool, playing);
+        const std::vector<Picture> there = picturesFromTheStart(media("seek_gop10s.ts"), {target});
+        QCOMPARE(there.size(), size_t(1));
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
@@ -3261,16 +3264,103 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 20 && !restarted.isEmpty(), kTimeoutMs);
             player.seekTo(target, true);
         }
+        if (!playing) {
+            const auto at = [&] { return player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
+            QTRY_VERIFY2_WITH_TIMEOUT(!ended.isEmpty() || (!player.isSeeking() && std::abs(at() - target) < 0.15),
+                                      qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at())), kTimeoutMs);
+            // The picture is that of the place, not one from before the
+            // seek, or none (Play then ended the film as one that can't be
+            // played, now and then, as it opens). It comes with the last of
+            // a few tries, each from further back (checkOwnSeek()), and the
+            // time reads the place from the first.
+            const auto offThere = [&] { return pictureDifference(shownPicture(player.handle()), there.front()); };
+            (void)QTest::qWaitFor([&] {
+                if (!ended.isEmpty())
+                    return true;
+                const double off = player.isSeeking() ? -1 : offThere();
+                return off >= 0 && off < 2.0;
+            }, kTimeoutMs);
+            QTest::qWait(100);   // for an end that would still come
+            QVERIFY2(ended.isEmpty(), "paused, the seek ended the film");
+            QVERIFY(player.isPaused());
+            const double off = offThere();
+            QVERIFY2(off >= 0 && off < 2.0, qPrintable(QStringLiteral("the picture is %1 from the film's").arg(off)));
+            player.play();
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
-        // As it opens, mpv may call it a failure (as before the hold, 1 run
-        // in 3 here): the window goes on to the next file either way.
-        if (!asItOpens)
-            QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         // mpv's word on an end comes after END_FILE at the latest: a moment
         // for one that would still come.
-        QTest::qWait(300);
+        QTest::qWait(playing ? 300 : 100);
         QVERIFY2(reachedEnd.isEmpty(), "the end was said as one held, too");
-        QCOMPARE(player.isPauseAsked(), !playing);
+        QVERIFY(!player.isPauseAsked());
+    }
+
+    // Paused, the bar dragged to the end of a film with more files after it
+    // in the list (keyframe seeks on the way, an exact one as the hand lets
+    // go): the film stays, on its last picture, and Play ends it. In the
+    // formats FFmpeg seeks by the clock, where a place near the end has no
+    // keyframe after it (MpvPlayer::mayMissItsPicture()): mpv ended the file
+    // there, or, held open, kept the picture from before the drag.
+    // Also a drag begun as the film opens, before mpv has said that it has a
+    // moving picture (MpvPlayer::staysAtItsEnd()), as on a busy computer.
+    void pausedDragToTheEndStaysOnTheLastPicture_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("asItOpens");
+        QTest::newRow("MPEG-TS") << QStringLiteral("seek_gop10s.ts") << false;
+        QTest::newRow("MPEG-PS") << QStringLiteral("ps_gop10s.mpg") << false;
+        QTest::newRow("MPEG-PS, as it opens") << QStringLiteral("ps_gop10s.mpg") << true;
+        QTest::newRow("FLV") << QStringLiteral("flv_gop10s.flv") << false;
+    }
+
+    void pausedDragToTheEndStaysOnTheLastPicture()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, asItOpens);
+        const QString path = media(file.toUtf8().constData());
+        const std::vector<Picture> last = picturesFromTheStart(path, {1000.0});
+        QCOMPARE(last.size(), size_t(1));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy reachedEnd(&player, &MpvPlayer::reachedEnd);
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));   // as on the computer's own disk
+        player.pause();
+        bool tracksKnown = false;
+        if (asItOpens) {
+            connect(&player, &MpvPlayer::fileLoaded, &player, [&] {
+                tracksKnown = player.videoTrack().has_value();
+                player.seekTo(11.0, false);
+            });
+        }
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT((player.duration() > 10 && !restarted.isEmpty()) || !ended.isEmpty(), kTimeoutMs);
+        QVERIFY2(ended.isEmpty(), "paused, the skip ended the film as it opened");
+        QVERIFY2(!tracksKnown, "too late to test a skip before mpv has said the file's tracks");
+        const double seconds = player.duration();
+        if (!asItOpens)
+            player.seekTo(seconds - 1, false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.seekTo(seconds, true);
+        const auto offTheLast = [&] { return pictureDifference(shownPicture(player.handle()), last.front()); };
+        (void)QTest::qWaitFor([&] {
+            if (!ended.isEmpty())
+                return true;
+            const double off = player.isSeeking() ? -1 : offTheLast();
+            return off >= 0 && off < 1.0;
+        }, kTimeoutMs);
+        QTest::qWait(100);   // for an end that would still come
+        QVERIFY2(ended.isEmpty() && reachedEnd.isEmpty(), "paused, the drag ended the film");
+        const double off = offTheLast();
+        QVERIFY2(off >= 0 && off < 1.0,
+                 qPrintable(QStringLiteral("the picture shown is %1 from the last one").arg(off)));
+        QVERIFY(player.isPaused());
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(reachedEnd.isEmpty(), "the end was said as one held, too");
     }
 
     // The same seek once mpv holds the film in its cache, as it does one on
@@ -9709,7 +9799,7 @@ private slots:
     // moment: mpv's reader waits 2 s each time it meets the end of a file it
     // has seen grow, so the song reaches its end while paused, and mpv,
     // idle all along, never says so (MpvPlayer::
-    // lookForAnEndReachedWhilePaused()). Played again, it stood at its end
+    // lookForAnEndNotSaid()). Played again, it stood at its end
     // for good, held at the edge of what had come, and the next file never
     // started; the last of a list was never held at its end. Now it ends,
     // or is held there, as it plays again.

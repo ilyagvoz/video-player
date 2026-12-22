@@ -371,6 +371,7 @@ MainWindow::MainWindow(QWidget *parent)
         if (playAgain)
             m_player->play();
     });
+    connect(m_controls, &ControlBar::seekBarHeld, m_player, &MpvPlayer::setSeekBarHeld);
     // The wheel over the seek bar: Right or Left, a press a notch.
     connect(m_controls, &ControlBar::seekStepsRequested, this, [this](int steps) { seekBy(steps * kShortSeek); });
     connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);
@@ -670,6 +671,9 @@ MainWindow::~MainWindow()
     // goes after this, with the other children, and the focus with it: not
     // to updateWindowItems(), whose actions may be gone by then.
     disconnect(qApp, &QGuiApplication::focusWindowChanged, this, nullptr);
+    // So does a seek bar that is still held: hidden with the window, it lets
+    // go, and asks for its seek (SeekSlider::hideEvent()).
+    disconnect(m_controls, nullptr, this, nullptr);
     // The render context must be freed before the mpv core is destroyed:
     // delete the video widget now, before the player (a child QObject).
     delete m_video;
