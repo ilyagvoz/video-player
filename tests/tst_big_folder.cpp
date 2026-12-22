@@ -2446,6 +2446,49 @@ private slots:
         QCOMPARE(m_window->playlist()->count(), 2);
     }
 
+    // ----- A skip as the next film opens -----
+
+    void aSkipAsTheNextFilmOpensDoesNotHoldTheWindow()
+    {
+        // Next, and Right at once: mpv is closing the one film and takes no
+        // skip until the other is open. The window read its place as it was
+        // told so, and stood still for 0.2 to 0.4 s: mpv, starting the next
+        // film, waited for the window to draw. Here the drive holds the
+        // closing until mpv has refused the skip, and mpv then stands still
+        // for a second as the window hears of it: a window that asks mpv
+        // anything there waits as long, on a busy computer or a quiet one.
+        REQUIRE_SLOW_DRIVE();
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.filePath(QStringLiteral("seek_longgop.mp4"));
+        QVERIFY(QFile::copy(kData + QStringLiteral("/seek_longgop.mp4"), film));
+        const QString next = kData + QStringLiteral("/clip_30s_sound.mkv");
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({film, next});
+        QVERIFY(untilLoaded(*player, film));
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0, 10000);
+        holdmpv::LateToCommands late(*player);
+        slowdrive::Scope slow;
+        slowdrive::holdClosing(share.path(), 10000);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(slowdrive::closingHeld(), 10000);
+        player->seekRelative(5, true);
+        QVERIFY(player->isSeeking());
+        QVERIFY(holdmpv::untilTaken(*player));   // refused, which the window hasn't heard yet
+        QVERIFY(late.hold(1000));
+        QElapsedTimer clock;
+        clock.start();
+        QCoreApplication::processEvents();
+        const qint64 ms = clock.elapsed();
+        QVERIFY2(ms < 500, qPrintable(QStringLiteral("the window stood still for %1 ms").arg(ms)));
+        // That refusal ends the skip: the film is still closing.
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 10000);
+        QVERIFY(slowdrive::closingHeld());
+        slowdrive::letGo();
+        QVERIFY(untilLoaded(*player, next));
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0, 10000);
+    }
+
     // ----- A few files on a network drive that is slow to answer -----
 
     void aFilmOnASlowNetworkDriveDoesNotHoldTheWindow()

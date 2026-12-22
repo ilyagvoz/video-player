@@ -25,6 +25,7 @@
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
+#include <mpv/render.h>
 
 #include <QBuffer>
 #include <QDateTime>
@@ -3192,6 +3193,64 @@ private slots:
                                     .arg(target).arg(exact ? "exact" : "keyframe").arg(at).arg(off)));
             QCOMPARE(offset(), 0.0);
         }
+    }
+
+    // Skips never make the window wait for mpv. mpv's core waits up to 200 ms
+    // for its video output, and that waits for the window to draw a picture,
+    // so a window that asks mpv something meanwhile and waits for the answer
+    // stands still for all of it: a held Right did, in a 4K film, at each
+    // repeat past the film's end, and so did each skip in an MPEG-TS film
+    // that starts further back than the one before (to its start and away).
+    // Here nobody draws, so each picture takes mpv its 200 ms (a wait was
+    // 160-360 ms). Any long step of this thread counts, a busy computer's as
+    // well, so one may be.
+    void skipsNeverWaitForMpv_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<double>("to");
+        QTest::addColumn<double>("then");
+        QTest::addColumn<bool>("exact");
+        QTest::newRow("past the end") << QStringLiteral("seek_longgop.mp4") << 1000.0 << 1000.0 << false;
+        QTest::newRow("MPEG-TS, its start") << QStringLiteral("seek_gop10s.ts") << 0.0 << 5.0 << true;
+    }
+
+    void skipsNeverWaitForMpv()
+    {
+        QFETCH(QString, file);
+        QFETCH(double, to);
+        QFETCH(double, then);
+        QFETCH(bool, exact);
+        MpvPlayer player(MpvPlayer::Mode::Render);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        player.setMpvProperty(QStringLiteral("hwdec"), QStringLiteral("no"));
+        mpv_render_param params[] = {{MPV_RENDER_PARAM_API_TYPE, const_cast<char *>(MPV_RENDER_API_TYPE_SW)},
+                                     {MPV_RENDER_PARAM_INVALID, nullptr}};
+        mpv_render_context *render = nullptr;
+        QVERIFY(mpv_render_context_create(&render, player.handle(), params) >= 0);
+        const auto freed = qScopeGuard([&] { mpv_render_context_free(render); });
+        player.load(media(file.toUtf8().constData()));
+        // (The MPEG-TS film's offset changes only once its format is known.)
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 3 && (!exact || player.position() > 0), kTimeoutMs);
+        int slow = 0;
+        qint64 longest = 0;
+        const auto step = [&](const auto &work) {
+            QElapsedTimer clock;
+            clock.start();
+            work();
+            longest = std::max(longest, clock.elapsed());
+            slow += clock.elapsed() > 100;
+        };
+        for (int press = 0; press < 5; ++press) {
+            step([&] { player.seekTo(press % 2 ? then : to, exact); });
+            QElapsedTimer clock;
+            clock.start();
+            while (clock.elapsed() < 30) {
+                step([] { QCoreApplication::processEvents(); });
+                QThread::msleep(1);
+            }
+        }
+        QVERIFY2(slow <= 1, qPrintable(QStringLiteral("%1 steps of the window's thread took over 100 ms, the longest %2 ms")
+                                           .arg(slow).arg(longest)));
     }
 
     // An exact seek past the last keyframe of an MPEG-TS film whose
@@ -13746,13 +13805,18 @@ private slots:
                                  kTimeoutMs);
         const double mpvLength = player.getMpvProperty(QStringLiteral("duration")).toDouble();
         QVERIFY2(std::abs(mpvLength - 24.0) < 0.05, qPrintable(QString::number(mpvLength)));
-        // Back, and on again.
+        // Back, and on again. Paused, so what is read is where each landed:
+        // on a busy computer a playing film was read four pictures on.
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.isPaused(), kTimeoutMs);
         player.seekTo(12, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
-        QVERIFY2(std::abs(player.shownPosition() - 12) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        QVERIFY2(std::abs(player.shownPosition() - 12) < 0.05, qPrintable(QString::number(player.shownPosition())));
         player.seekRelative(-5, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
-        QVERIFY2(std::abs(player.shownPosition() - 7) < 0.15, qPrintable(QString::number(player.shownPosition())));
+        QVERIFY2(std::abs(player.shownPosition() - 7) < 0.05, qPrintable(QString::number(player.shownPosition())));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(player.shownPosition() > 7.1, kTimeoutMs);
         // Right near the end ends it, at its end.
         player.seekTo(21.5, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
@@ -16549,11 +16613,15 @@ private slots:
         else
             player.seekTo(wholeSeconds + 3, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), 30000);
+        // (Where mpv then goes back to an earlier picture on its own, the
+        // player takes it to the last one 50 ms later: checkOwnSeek().)
+        const auto away = [&] { return std::abs(player.shownPosition() - wholeSeconds); };
+        QTRY_VERIFY2_WITH_TIMEOUT(!player.isSeeking() && away() < 0.1,
+                                  qPrintable(QStringLiteral("at %1 s of %2 s").arg(player.shownPosition()).arg(wholeSeconds)),
+                                  1000);
         const qint64 ms = took.elapsed();
         qInfo("landed after %lld ms, at %.3f s", ms, player.shownPosition());
         QVERIFY2(ms < 1000, qPrintable(QStringLiteral("landed after %1 ms").arg(ms)));
-        QVERIFY2(std::abs(player.shownPosition() - wholeSeconds) < 0.1,
-                 qPrintable(QStringLiteral("at %1 s of %2 s").arg(player.shownPosition()).arg(wholeSeconds)));
 
         // Played from half a second before its end: it ends there, as soon.
         // Taken back there while still held, and only then let go: the
