@@ -394,18 +394,18 @@ void ControlBar::sayVolumeAgain()
     // was: dragging or clicking the slider right after M or Ctrl+Up left
     // "Muted" or "Volume 75 %" on the bar while the sound played at 20 %
     // (the Windows walk of 16 December). It keeps the time it has left.
-    if (!m_volumeMessage && !m_heldVolume)
-        return;
     const int level = int(std::lround(m_volumeLevel));
     const QString text = m_muted ? tr("Muted") : tr("Volume %1 %").arg(level);
     const QString shortText = m_muted ? tr("Muted") : tr("%1 %").arg(level);
-    if (m_heldVolume) {
-        m_heldText = text;
-        m_heldShort = shortText;
+    for (Message &waiting : m_waiting) {
+        if (waiting.kind == Message::Volume) {
+            waiting.text = text;
+            waiting.shortText = shortText;
+        }
     }
-    if (m_volumeMessage) {
-        m_messageText = text;
-        m_messageShort = shortText;
+    if (m_shown.kind == Message::Volume) {
+        m_shown.text = text;
+        m_shown.shortText = shortText;
         updateInfo();
     }
 }
@@ -452,44 +452,67 @@ void ControlBar::setFullscreen(bool fullscreen)
     m_fullscreen->setAccessibleName(fullscreen ? tr("Leave fullscreen") : tr("Fullscreen"));
 }
 
-void ControlBar::showMessage(const QString &text, int ms, const QString &name, const QString &shortText)
+void ControlBar::showMessage(const QString &text, int ms, const QString &name, const QString &shortText, SayWhen when)
 {
-    // A short message shows over an Undo offer without taking it away: the
-    // Undo button stays, and its message comes back when this one ends.
-    // A brief message (the volume) over a longer one (a file that can't be
-    // played) doesn't cut it short: the longer one comes back for the rest
-    // of its time.
-    ms = uitiming::ms(ms);
-    const int left = m_messageTimer->isActive() ? m_messageTimer->remainingTime() : 0;
-    if (!m_messageText.isEmpty() && m_messageText != text && left > ms) {
-        m_heldText = m_messageText;
-        m_heldName = m_messageName;
-        m_heldShort = m_messageShort;
-        m_heldVolume = m_volumeMessage;
-        m_heldFilm = m_filmMessage;
-        m_heldUntil.setRemainingTime(left);
-    } else if (m_heldText == text || m_heldUntil.remainingTime() <= ms) {
-        dropHeldMessage();   // it would end before this one anyway
-    }
-    m_volumeMessage = std::exchange(m_sayingVolume, false);
-    m_filmMessage = std::exchange(m_sayingFilm, false);
-    m_messageText = text;
-    m_messageName = name;
-    m_messageShort = shortText;
-    m_messageTimer->start(ms);
-    updateInfo();
-    emit attentionNeeded();
+    say({Message::Note, text, name, shortText, {}, ms}, when);
+}
+
+void ControlBar::showFilmMessage(const QString &text, int ms, const QString &name, const QString &shortText, SayWhen when)
+{
+    say({Message::Film, text, name, shortText, {}, ms}, when);
+}
+
+void ControlBar::showFailure(const QString &path, const QString &text, const QString &name)
+{
+    say({Message::Failure, text, name, {}, path, kMessageMs}, SayWhen::AtOnce);
 }
 
 void ControlBar::showVolume(int level, bool muted)
 {
     // Each with a short form (for "Muted", itself): where the slider has no
     // room, a volume message makes only the room of that.
-    m_sayingVolume = true;   // known while the bar makes room for it
     if (muted)
-        showMessage(tr("Muted"), 1000, QString(), tr("Muted"));
+        say({Message::Volume, tr("Muted"), {}, tr("Muted"), {}, 1000}, SayWhen::AtOnce);
     else
-        showMessage(tr("Volume %1 %").arg(level), 1000, QString(), tr("%1 %").arg(level));
+        say({Message::Volume, tr("Volume %1 %").arg(level), {}, tr("%1 %").arg(level), {}, 1000}, SayWhen::AtOnce);
+}
+
+void ControlBar::say(Message message, SayWhen when)
+{
+    // A short message shows over an Undo offer without taking it away: the
+    // Undo button stays, and its message comes back when this one ends.
+    // A brief message (the volume) over a longer one (a file that can't be
+    // played) doesn't cut it short: the longer one comes back for the rest
+    // of its time.
+    message.ms = uitiming::ms(message.ms);
+    // (Not the timer's own word, which Qt may round up: a message said a
+    // moment ago then counted as longer than this one, and came back.)
+    const qint64 left = m_shown.until.remainingTime();
+    m_waiting.removeIf([&message](const Message &waiting) { return waiting.text == message.text; });
+    if (when == SayWhen::AfterFailure) {
+        const auto failure = [](const Message &said) {
+            return said.kind == Message::Failure && !said.until.hasExpired();
+        };
+        if (failure(m_shown) || std::any_of(m_waiting.cbegin(), m_waiting.cend(), failure)) {
+            // Under that and all that waits already, for its whole time: also
+            // under a longer message that the failure covers ("Left out
+            // notes.txt"), whose time runs on meanwhile.
+            message.until = QDeadlineTimer(QDeadlineTimer::Forever);
+            m_waiting.prepend(message);
+            return;
+        }
+    }
+    // Those that would be over before this one.
+    m_waiting.removeIf([&message](const Message &waiting) {
+        return !waiting.until.isForever() && waiting.until.remainingTime() <= message.ms;
+    });
+    if (!m_shown.text.isEmpty() && m_shown.text != message.text && left > message.ms)
+        m_waiting.append(m_shown);
+    m_shown = std::move(message);
+    m_shown.until.setRemainingTime(m_shown.ms);
+    m_messageTimer->start(m_shown.ms);
+    updateInfo();
+    emit attentionNeeded();
 }
 
 int ControlBar::volumeMessageNeed() const
@@ -503,37 +526,32 @@ int ControlBar::volumeMessageNeed() const
 
 void ControlBar::endMessage(const QString &text)
 {
-    if (text.isEmpty())
-        return;
-    if (m_messageText == text) {
-        clearMessage();
-    } else if (m_heldText == text) {
-        dropHeldMessage();
-    }
-}
-
-void ControlBar::showFilmMessage(const QString &text, int ms, const QString &name, const QString &shortText)
-{
-    m_sayingFilm = true;
-    showMessage(text, ms, name, shortText);
+    endMessages([&text](const Message &message) { return message.text == text; });
 }
 
 void ControlBar::endFilmMessages()
 {
-    // The held one first: it would come back in place of the one showing.
-    if (m_heldFilm)
-        dropHeldMessage();
-    if (m_filmMessage)
-        clearMessage();
+    endMessages([](const Message &message) { return message.kind == Message::Film; });
 }
 
-void ControlBar::dropHeldMessage()
+void ControlBar::endFailure(const QString &path)
 {
-    m_heldText.clear();
-    m_heldName.clear();
-    m_heldShort.clear();
-    m_heldVolume = false;
-    m_heldFilm = false;
+    endMessages([&path](const Message &message) { return message.kind == Message::Failure && message.path == path; });
+}
+
+void ControlBar::endAllMessages()
+{
+    m_waiting.clear();
+    clearMessage();
+}
+
+template<typename Which>
+void ControlBar::endMessages(Which which)
+{
+    // Those waiting first: one would come back in place of the one showing.
+    m_waiting.removeIf(which);
+    if (!m_shown.text.isEmpty() && which(m_shown))
+        clearMessage();
 }
 
 void ControlBar::showUndo(const QString &text, int ms)
@@ -543,14 +561,19 @@ void ControlBar::showUndo(const QString &text, int ms)
 
 void ControlBar::showUndoUntil(const QString &text, QDeadlineTimer until)
 {
-    // The newest message: anything shown before makes way for it.
+    // The newest message: what shows makes way for it, and comes back once the
+    // offer is over if it stands for longer, as under any message (say()).
+    // So does what waits and hasn't shown yet (SayWhen::AfterFailure).
+    const auto overBefore = [&until](const Message &message) {
+        return !message.until.isForever() && message.until.remainingTime() <= until.remainingTime();
+    };
+    m_waiting.removeIf(overBefore);
+    if (!m_shown.text.isEmpty() && !overBefore(m_shown))
+        m_waiting.append(m_shown);
+    for (Message &waiting : m_waiting)
+        waiting.underUndo = true;
     m_messageTimer->stop();
-    m_messageText.clear();
-    m_messageName.clear();
-    m_messageShort.clear();
-    m_volumeMessage = false;
-    m_filmMessage = false;
-    dropHeldMessage();
+    m_shown = {};
     m_undoText = text;
     m_undoTimer->start(static_cast<int>(std::max<qint64>(1, until.remainingTime())));
     updateInfo();
@@ -563,7 +586,12 @@ void ControlBar::hideUndo()
         return;
     m_undoTimer->stop();
     m_undoText.clear();
-    updateInfo();
+    for (Message &waiting : m_waiting)
+        waiting.underUndo = false;
+    if (m_shown.text.isEmpty())
+        clearMessage();   // what waited under it shows
+    else
+        updateInfo();
 }
 
 bool ControlBar::isUndoShown() const
@@ -574,22 +602,21 @@ bool ControlBar::isUndoShown() const
 void ControlBar::clearMessage()
 {
     m_messageTimer->stop();
-    m_messageText = std::exchange(m_heldText, QString());
-    m_messageName = std::exchange(m_heldName, QString());
-    m_messageShort = std::exchange(m_heldShort, QString());
-    m_volumeMessage = std::exchange(m_heldVolume, false);
-    m_filmMessage = std::exchange(m_heldFilm, false);
-    const qint64 left = m_heldUntil.remainingTime();
-    if (!m_messageText.isEmpty() && left > 0) {
-        m_messageTimer->start(int(left));
-    } else {
-        m_messageText.clear();
-        m_messageName.clear();
-        m_messageShort.clear();
-        m_volumeMessage = false;
-        m_filmMessage = false;
+    m_shown = {};
+    // An Undo offer over those waiting comes back first.
+    while (m_shown.text.isEmpty() && !m_waiting.isEmpty() && !m_waiting.last().underUndo) {
+        Message next = m_waiting.takeLast();
+        if (next.until.isForever())   // it hasn't shown yet
+            next.until.setRemainingTime(next.ms);
+        if (next.until.hasExpired())
+            continue;
+        m_shown = std::move(next);
+        m_messageTimer->start(int(m_shown.until.remainingTime()));
     }
     updateInfo();
+    // The bar may have faded meanwhile, under an Undo offer.
+    if (!m_shown.text.isEmpty())
+        emit attentionNeeded();
 }
 
 void ControlBar::setNowPlaying(const QString &text, const QString &name)
@@ -609,15 +636,15 @@ void ControlBar::updateInfo()
 {
     // A message takes the spot of what plays while it shows; a short one
     // shows over the Undo offer's, which comes back after it.
-    const bool shortMessage = !m_messageText.isEmpty();
-    const QString text = shortMessage ? m_messageText : m_undoText;
-    const QString name = shortMessage ? m_messageName : QString();
+    const bool shortMessage = !m_shown.text.isEmpty();
+    const QString text = shortMessage ? m_shown.text : m_undoText;
+    const QString name = shortMessage ? m_shown.name : QString();
     const bool message = !text.isEmpty();
     m_undo->setVisible(!m_undoText.isEmpty());
     m_message->setVisible(message);
     m_nowPlaying->setVisible(!message);
     m_message->setToolTip(text);
-    const QString shortText = shortMessage ? m_messageShort : QString();
+    const QString shortText = shortMessage ? m_shown.shortText : QString();
     // Room for the message: what it needs, up to kMessageRoom; and the least
     // in which it reads (its short form, or its start: readableRoom()),
     // which the volume slider leaves it, as it leaves what plays its own.
@@ -811,7 +838,7 @@ bool ControlBar::pointerOnVolume() const
 
 QString ControlBar::message() const
 {
-    return m_messageText.isEmpty() ? m_undoText : m_messageText;
+    return m_shown.text.isEmpty() ? m_undoText : m_shown.text;
 }
 
 QString ControlBar::shownMessage() const
@@ -1001,7 +1028,7 @@ void ControlBar::fitControlsToWidth()
     // December, a 960 px window with the playlist open). Not while the
     // slider is dragged, nor for a volume message, which the slider shows.
     bool sliderMadeWay = false;
-    if (m_messageRoom > 0 && !m_volumeMessage && kept == 0 && m_volume->isVisibleTo(this)
+    if (m_messageRoom > 0 && m_shown.kind != Message::Volume && kept == 0 && m_volume->isVisibleTo(this)
         && layout()->minimumSize().width() + m_messageRoom > width()) {
         m_volume->setVisible(false);
         updateGaps();

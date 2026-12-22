@@ -2,6 +2,7 @@
 
 #include "player/MpvPlayer.h"
 
+#include "player/EndPlace.h"
 #include "player/MediaLength.h"
 #include "player/PlaybackPolicy.h"
 
@@ -17,7 +18,6 @@ class QTimer;
 struct mpv_event;
 struct mpv_node;
 namespace localstreams { class OnLoad; }
-namespace endplace { class Watch; }
 
 /// MpvPlayer's private part: its state, and the steps its own functions and
 /// mpv's events take. Only MpvPlayer.cpp includes this, so a change here
@@ -46,6 +46,20 @@ public:
     bool setVrView(bool on, const vrview::Layout &as);
 
     void onWakeup();
+    /// A seek's landing, and mpv's first word of its time after it, are
+    /// handled by what mpv says at that moment (timeNow()). Read there, the
+    /// window stood still until mpv answered, up to 0.2 s in a 4K film. So
+    /// mpv is asked first: true if `event`, mpv's last, is such a one, and
+    /// waits, with all events after it, for the answer (onWakeup() then).
+    /// Any seek or file asked for meanwhile finds the player as if mpv's
+    /// event had come later.
+    bool readAheadFor(const mpv_event &event);
+    /// mpv's time, whether it is at the file's end, and the like: as read
+    /// for the event being handled (readAheadFor()), else read now, waiting
+    /// for mpv.
+    std::optional<double> timeNow() const;
+    bool endReachedNow() const;
+    std::optional<double> numberNow(std::optional<double> endplace::Readings::*answer, const char *name) const;
     void handleEvent(const mpv_event &event);
     // preload(): which events belong to a file thrown away unseen.
     bool swallowDroppedPreload(const mpv_event &event);
@@ -123,6 +137,13 @@ public:
     void startSeek(double target, bool exact);
     /// mpv holds the file at its end now (its eof-reached, read at once).
     bool mpvHoldsTheEnd() const;
+    /// Has mpv's hr-seek-demuxer-offset be m_demuxerOffset, for the seeks
+    /// sent from now on. Queued, and the window doesn't wait: mpv runs all
+    /// that is queued before it makes a seek it has taken, also one sent
+    /// ahead of the queue (sendSeekAfterADrop()), so the offset is there for
+    /// the very next one (mp_dispatch_queue_process() in mpv's dispatch.c).
+    void tellDemuxerOffset();
+    double placeInASongWithACover(double time, double place) const;
     void checkLength();
     void applyFileSize(qint64 bytes);
     /// The length mpv reports for the file playing (0: not known).
@@ -134,6 +155,13 @@ public:
     /// as a chained Ogg recording is, LocalStreams.h) a moment late, and
     /// the player hears it later still.
     void readLengthNow();
+    /// The same without waiting, for a seek to `seconds`, the `ask`th
+    /// (m_lengthAsk): made again if mpv answers with a longer length before
+    /// another seek is asked for.
+    void askLengthForSeek(double seconds, bool exact, quint64 ask);
+    bool lengthIsMpvs() const;
+    /// The length by mpv's demuxer-cache-state.
+    void applyReadLength(const QVariantMap &cache);
     /// A seek to `seconds`, past the length the player knows, in a file
     /// mpv reads straight through (readsStraightThrough()) and hasn't read
     /// that far yet: true if it is to wait until mpv has (seekTo()). The
@@ -381,6 +409,7 @@ public:
     /// target, and goes again from further back then.
     bool mayMissItsPicture() const;
     void checkOwnSeek();
+    void lookAtOwnSeek(double pos);   // ... with mpv's time then
     bool seekAgainIfEarly();   // in MPEG-TS, an exact seek that landed well short: again from further back
     bool seekAgainIfNoPicture();   // in MPEG-TS, an exact seek into sound alone that decoded no picture: again
     double seekBase() const;    // where a relative seek counts from
@@ -438,6 +467,12 @@ public:
         bool wasPaused = false;   // pause before preload() set it
     } m_preload;
     bool m_eventsHeld = false;    // preload(): mpv's events wait unread
+    // readAheadFor(): the question mpv hasn't answered yet (0: none), the
+    // event that waits for it, and the answer while that event is handled.
+    quint64 m_lastReadAhead = 0;
+    quint64 m_readAhead = 0;
+    const mpv_event *m_eventRead = nullptr;   // valid until the next mpv_wait_event()
+    std::optional<endplace::Readings> m_readings;
     quint64 m_adoptedReply = 0;   // load() took a preload over: mpv's reply comes under this
     quint64 m_adoptedToken = 0;   // ... and is that load's
     bool m_pauseComingBack = false;   // endPreloadHold(): mpv still to say pause is back
@@ -652,6 +687,7 @@ public:
     bool m_waitedSeekGoes = false;      // the seek going now has waited (seekTo())
     QElapsedTimer m_seekTakenClock;     // since mpv took the newest seek
     double m_demuxerOffset = 0.0;    // hr-seek-demuxer-offset for this file
+    double m_offsetTold = 0.0;       // ... as mpv was last told (tellDemuxerOffset())
     // A seek in this file decoded its sound from where it landed, not from
     // the start (Seeking::fromStart): made before mpv said the format.
     bool m_seekedFromElsewhere = false;
@@ -736,6 +772,9 @@ public:
     qint64 m_fileBytes = 0;
     bool m_fileSizeAsked = false;    // checkLength()'s look at the size hasn't answered yet
     double m_heldDuration = -1;      // a length of over a day that waits for that answer (< 0: none)
+    quint64 m_lengthAsk = 0;         // the newest seek asked for (askLengthForSeek())
+    double m_askedPastLength = -1;   // its place, past the length, until mpv answers (< 0: none)
+    bool m_askedPastLengthExact = false;   // ... to be reached exactly (also: finishSeek() asked since)
     double m_lengthReadNow = -1;     // mpv's length as readLengthNow() read it for this file (< 0: none)
     QString m_fileFormat;            // FFmpeg's name for it, once mpv has said
     bool m_formatAsked = false;      // checkLength() has asked for it, and mpv hasn't answered yet

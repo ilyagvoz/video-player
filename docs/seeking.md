@@ -54,7 +54,7 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   short of it (mpv was moved without the player asking), or the next seek
   or file comes.
 - **A song with a cover, taken to its end**, keeps the place it was sent to
-  (`placeInASongWithACover()` in `MpvPlayer.cpp`). An exact seek there lands
+  (`placeInASongWithACover()`). An exact seek there lands
   past the last sound, and mpv 0.37 then gives the picture's own time, which
   for a cover is 0:00, with `eof-reached` set: the song stood at 0:00, and Left
   and then Play started it over. A click at the end of the bar and Right past
@@ -75,6 +75,26 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   The first time report after a seek ends is now checked against mpv's time
   read then (`MpvPlayer::m_checkNextTime`; tst_player
   `seekEndsAtMpvsOwnTime`).
+- **The window never waits for mpv in a film's skips:** a plain read or
+  set of an mpv property waits until mpv's core ends its turn, and the core
+  waits up to 200 ms for its video output, which waits for the window to
+  draw. So in a 4K film, with Left or Right held, the window stood still for
+  0.2 s at a time, up to 0.7 s where such waits came together: at each
+  Right past the end (the length read), as a seek landed (mpv's time
+  read), at each seek of a `.ts` that needs another offset (below), and a
+  second into a slow seek. Now mpv is asked, and its answer comes as an
+  event. As a seek lands, and at mpv's first word of its time after that,
+  what the player needs to know (`endplace::Readings`) is asked for on the
+  mpv client that watches the time (`endplace::Watch::ask()`), and that event
+  and all after it wait for the answer (`MpvPlayer::Private::readAheadFor()`),
+  so everything is still decided in the order mpv said it. Sent queued,
+  the offset still counts for the very next seek: mpv empties its queue
+  before it makes one (`tellDemuxerOffset()`). mpv runs plain calls ahead
+  of queued ones, so a plain set beside a queued seek changed the seek
+  before it too. Still plain: the look whether mpv holds the end, made
+  with no seek running (at most 0.2 ms measured), sound files read
+  straight through, and files still being written (tst_player
+  `skipsNeverWaitForMpv`).
 - **mpv's late report of a length that grows:** a seek is cut to the
   length, and a file read straight through (a chained Ogg recording,
   `LocalStreams.h`) has a length that grows as mpv reads it, which mpv
@@ -86,7 +106,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   tst_player `longChainedOggSeeksBackToItsStart`). mpv's own `duration`
   wasn't enough: mpv takes it from its reader only at the start of each of
   its turns, and answered a read with the last turn's in 1 seek of 40
-  with the Windows and Mac builds' mpv.
+  with the Windows and Mac builds' mpv. In any other file the seek goes at
+  once, as far as the length known, and again if mpv then answers that the
+  file is longer (`askLengthForSeek()`).
 - **A seek past what mpv has read** of a file read straight through: mpv
   can't seek there yet ("Cannot seek in this stream"), and cut to the
   length read so far, the seek landed there. Undo of a cleared list goes

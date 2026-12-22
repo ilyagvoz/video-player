@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -31,7 +32,19 @@ struct mpv_handle;
 /// main thread, which a drive slow to close it holds, Next and all;
 /// process_hooks() and kill_demuxers_reentrant() in mpv's
 /// player/loadfile.c, 0.37 and 0.41 alike.)
+///
+/// The same client reads mpv ahead for the window as a seek lands (ask()).
 namespace endplace {
+
+/// What mpv says at one moment. None where mpv has no such value then.
+struct Readings
+{
+    std::optional<double> time;          // time-pos
+    std::optional<bool> atEnd;           // eof-reached
+    std::optional<double> pictureRate;   // estimated-vf-fps
+    std::optional<double> soundTime;     // audio-pts
+    bool movingPicture = false;          // current-tracks/video: one, not a cover or an image
+};
 
 class Watch
 {
@@ -48,6 +61,18 @@ public:
     /// gave none (a file that didn't open).
     std::optional<double> take(int64_t entryId);
 
+    /// Asks mpv for its Readings as they are now, without waiting: `answered`
+    /// is called with them on this object's thread, once mpv has said. False
+    /// if mpv can't be asked; then no answer comes. One question at a time.
+    ///
+    /// A plain read (mpv_get_property()) waits until mpv's core ends its
+    /// turn, and the core may be waiting for its video output, which waits up
+    /// to 200 ms for the window to draw a picture: a window that reads mpv
+    /// then stands still for all of it.
+    bool ask(std::function<void(const Readings &)> answered);
+    /// No answer comes after this returns.
+    void stopAsking();
+
 private:
     void run();
 
@@ -57,6 +82,7 @@ private:
     std::mutex m_mutex;
     bool m_stop = false;
     std::map<int64_t, double> m_times;   // by playlist entry
+    std::function<void(const Readings &)> m_answered;   // ask(): none, nothing is asked
 };
 
 } // namespace endplace

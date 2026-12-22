@@ -4319,6 +4319,115 @@ private slots:
         m_window->setVolumeLevel(100);
     }
 
+    // Why a film didn't play stands its time, whatever comes next: before a
+    // VR video, "Flat VR view: drag to look around" replaced it after a tenth
+    // of a second. That now waits under it. What answers a key still shows
+    // at once, and "Can't play" goes when that very film plays after all: it
+    // stood over it for the rest of its 6 s.
+    void whyAFilmDidNotPlayIsReadFirst()
+    {
+        uitiming::setScaleForTests(3);   // a busy computer takes its time to load a film
+        const auto scaleBack = qScopeGuard([] { uitiming::setScaleForTests(1); });
+        QTemporaryDir dir;
+        const QString broken = dir.filePath(QStringLiteral("broken.mp4"));
+        const QString vr = data("vrmeta_hemi_sbs.mp4");
+        QVERIFY(QFile::copy(data("not_media.txt"), broken));
+        MpvPlayer *player = m_window->player();
+        ControlBar *bar = m_window->controls();
+        const auto says = [bar](const char *start) { return bar->message().startsWith(QLatin1String(start)); };
+        m_window->openFiles({broken, vr});
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), vr) && player->isVrViewOn(), 10000);
+        const QString cantPlay = bar->message();
+        QVERIFY2(says("Can't play broken.mp4: "), qPrintable(cantPlay));
+        // Also with the volume over it as the next film speaks.
+        m_window->changeVolume(-5);
+        emit player->soundUndecodable(vr);
+        const QString volume = bar->message();
+        QVERIFY2(says("Volume "), qPrintable(volume));
+        bar->endMessage(volume);
+        QCOMPARE(bar->message(), cantPlay);
+        bar->endMessage(cantPlay);
+        QVERIFY2(says("Flat VR view: "), qPrintable(bar->message()));
+        bar->endMessage(bar->message());
+        QVERIFY2(says("No sound: "), qPrintable(bar->message()));
+        // Fit pressed meanwhile: what waited shows after its offer, too.
+        bar->showFailure(broken, cantPlay);
+        emit player->soundUndecodable(vr);
+        bar->showUndo(QStringLiteral("Window fitted to the video"));
+        m_window->changeVolume(5);   // over it, and gone again: the offer comes back
+        bar->endMessage(bar->message());
+        QVERIFY2(says("Window fitted"), qPrintable(bar->message()));
+        bar->hideUndo();
+        QVERIFY2(says("No sound: "), qPrintable(bar->message()));
+        bar->endMessage(bar->message());
+
+        // So it does, after the failure, if the offer came between the two.
+        bar->showFailure(broken, cantPlay);
+        bar->showUndo(QStringLiteral("Window fitted to the video"), ControlBar::kMessageMs / 2);
+        emit player->soundUndecodable(vr);
+        m_window->changeVolume(-5);
+        bar->endMessage(bar->message());
+        QVERIFY2(says("Window fitted"), qPrintable(bar->message()));
+        bar->hideUndo();
+        QCOMPARE(bar->message(), cantPlay);
+        bar->endMessage(cantPlay);
+        QVERIFY2(says("No sound: "), qPrintable(bar->message()));
+        bar->endMessage(bar->message());
+
+        // A longer message that the failure covers has its time left first:
+        // it was over by the time the hint had shown ("Left out notes.txt").
+        bar->showMessage(QStringLiteral("Left out notes.txt"), 2 * ControlBar::kMessageMs);
+        bar->showFailure(broken, cantPlay);
+        emit player->soundUndecodable(vr);
+        bar->endMessage(cantPlay);
+        QCOMPARE(bar->message(), QStringLiteral("Left out notes.txt"));
+        // The bar comes back with a message that waited under an Undo offer:
+        // it had faded by then, and the message with it.
+        bar->showUndo(QStringLiteral("Window fitted to the video"));
+        QSignalSpy seen(bar, &ControlBar::attentionNeeded);
+        bar->hideUndo();
+        QVERIFY(!bar->message().isEmpty());
+        QCOMPARE(seen.count(), 1);
+        // What waits to be said of a film goes as it fails, also the list's
+        // last; not as one before it does, whose drive was slow to say why.
+        bar->endAllMessages();
+        bar->showFailure(broken, cantPlay);
+        emit player->soundUndecodable(vr);
+        emit player->loadFailed(broken, QStringLiteral("damaged"));
+        bar->endMessage(bar->message());
+        QVERIFY2(says("No sound: "), qPrintable(bar->message()));
+        bar->showFailure(broken, cantPlay);
+        emit player->soundUndecodable(vr);
+        emit player->loadFailed(vr, QStringLiteral("damaged"));
+        QVERIFY2(says("Can't play vrmeta_hemi_sbs.mp4"), qPrintable(bar->message()));
+        bar->endMessage(bar->message());
+        bar->endMessage(cantPlay);
+        QVERIFY2(!says("No sound: "), qPrintable(bar->message()));
+        bar->endAllMessages();
+
+        // V answers at once, off and on.
+        bar->showFailure(broken, cantPlay);
+        QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        pressKey(m_window.get(), Qt::Key_V);
+        QTRY_VERIFY2_WITH_TIMEOUT(says("VR view off"), qPrintable(bar->message()), 5000);
+        bar->showFailure(broken, cantPlay);
+        pressKey(m_window.get(), Qt::Key_V);
+        QTRY_VERIFY2_WITH_TIMEOUT(says("Flat VR view: "), qPrintable(bar->message()), 5000);
+
+        // Waiting for a download is of the film on screen too: it goes as the
+        // next one is asked for, not once a slow drive has let go of the file.
+        emit player->waitingForDownloadChanged(true);
+        QVERIFY2(says("Waiting for more of "), qPrintable(bar->message()));
+        QVERIFY(QFile::remove(broken) && QFile::copy(data("clip_30s.mp4"), broken));
+        m_window->playRow(0);
+        QCOMPARE(bar->message(), QString());
+        bar->showFailure(broken, cantPlay);
+        QTRY_COMPARE_WITH_TIMEOUT(bar->message(), QString(), 10000);
+        QVERIFY(holdmpv::sameFile(player->currentFile(), broken));
+        player->stop();   // lets go of the file, so the folder can be deleted
+        m_window->setVolumeLevel(100);
+    }
+
     void clearingThePlaylistCanBeUndone()
     {
         MpvPlayer *player = m_window->player();
@@ -9684,7 +9793,7 @@ private slots:
             if (add)
                 m_window->showAddDialog();
             else
-                m_window->showOpenDialog();
+                m_window->togglePlayPause();   // Space with nothing opened asks for files
             const char *which = add ? "Add" : "Open";
             QCOMPARE(filters.size(), 2);
             QVERIFY2(chosen.startsWith(QStringLiteral("Video and audio files")), which);

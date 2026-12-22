@@ -86,7 +86,7 @@ system title bar, which keeps the Fit rule simple.
 | Playlist | `PlaylistButton` | `playlist` | Playlist (P) | Checkable; shows/hides the panel |
 | Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (F) | Esc also leaves fullscreen |
 | Now playing | `NowPlayingLabel` | | | "2 of 8 · name" when the list has more than one file, else the name; elided in the middle. It shows with the controls, which come up for 2 s whenever a new file starts, so the name is seen in fullscreen too |
-| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel. What is said of the film on screen ("Flat VR view: …", "Looking 30° right", "This file can't be skipped through", "No sound: this player can't decode …") goes as another file is asked for, and that one's name shows (`MainWindow::sayOfFilm()`); the rest stands its time: why a file didn't play or stopped, files added or left out, the sound device, the volume |
+| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel. What is said of the film on screen ("Flat VR view: …", "Looking 30° right", "This file can't be skipped through", "No sound: this player can't decode …") goes as another file is asked for, and that one's name shows (`MainWindow::sayOfFilm()`); the rest stands its time: files added or left out, the sound device, the volume. Why a file didn't play or stopped ("Can't play …") is read first: what the next film says by itself (that it shows in its flat VR view, has no sound, or waits for a download), what a folder added or left out once it is read, and the sound device wait until its 6 s are over (`ControlBar::showFailure()`, `SayWhen`), and only the volume, the answer to a key or a drop, an Undo offer, or another file that fails shows over it. It goes as soon as the file it names plays after all; "… ended early: the file is cut short" stays, being true still |
 | Undo | `UndoButton` | | Undo (Ctrl+Z) | Beside "Playlist cleared" for 8 s after the playlist's Clear; brings the list back at the same file and time |
 
 A click never focuses a button or slider, so for a mouse user Space and the
@@ -629,7 +629,7 @@ disabled. The window size does not change.
 
 | Key | Action |
 |---|---|
-| Space | Play / pause |
+| Space | Play / pause. With an empty list, the Open Files window; not while a folder just opened is still being read, whose first film plays by itself |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Previous / next item |

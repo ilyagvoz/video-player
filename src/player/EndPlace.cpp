@@ -2,12 +2,23 @@
 
 #include <mpv/client.h>
 
+#include <utility>
+
 namespace endplace {
 
 namespace {
 
 // The reply mpv gives this client's watch of its time.
 constexpr uint64_t kTime = 1;
+
+// Its answers to ask(), the last asked last.
+constexpr uint64_t kRead = uint64_t(1) << 62;
+constexpr uint64_t kReadTime = kRead | 1;
+constexpr uint64_t kReadAtEnd = kRead | 2;
+constexpr uint64_t kReadPictureRate = kRead | 3;
+constexpr uint64_t kReadCover = kRead | 4;
+constexpr uint64_t kReadImage = kRead | 5;
+constexpr uint64_t kReadSoundTime = kRead | 6;
 
 // Times kept of files whose end the player hasn't read yet (it takes each
 // as mpv says the file ended): enough for a few that end unread.
@@ -20,10 +31,11 @@ Watch::Watch(mpv_handle *mpv)
 {
     if (!m_client)
         return;
-    // Only a file's start (which file the time is of), the time, and the
-    // end wake this thread.
+    // Only a file's start (which file the time is of), the time, the
+    // answers to ask() and the end wake this thread.
     for (int id = 1; id < 64; ++id) {
-        if (id != MPV_EVENT_START_FILE && id != MPV_EVENT_PROPERTY_CHANGE && id != MPV_EVENT_SHUTDOWN)
+        if (id != MPV_EVENT_START_FILE && id != MPV_EVENT_PROPERTY_CHANGE
+            && id != MPV_EVENT_GET_PROPERTY_REPLY && id != MPV_EVENT_SHUTDOWN)
             mpv_request_event(m_client, mpv_event_id(id), 0);
     }
     m_ok = mpv_observe_property(m_client, kTime, "time-pos", MPV_FORMAT_DOUBLE) >= 0;
@@ -56,6 +68,30 @@ std::optional<double> Watch::take(int64_t entryId)
     return time;
 }
 
+bool Watch::ask(std::function<void(const Readings &)> answered)
+{
+    {
+        const std::lock_guard<std::mutex> lock(m_mutex);
+        m_answered = std::move(answered);
+    }
+    // mpv answers them in this order, all in one pause of its core.
+    if (mpv_get_property_async(m_client, kReadTime, "time-pos", MPV_FORMAT_DOUBLE) >= 0
+        && mpv_get_property_async(m_client, kReadAtEnd, "eof-reached", MPV_FORMAT_FLAG) >= 0
+        && mpv_get_property_async(m_client, kReadPictureRate, "estimated-vf-fps", MPV_FORMAT_DOUBLE) >= 0
+        && mpv_get_property_async(m_client, kReadCover, "current-tracks/video/albumart", MPV_FORMAT_FLAG) >= 0
+        && mpv_get_property_async(m_client, kReadImage, "current-tracks/video/image", MPV_FORMAT_FLAG) >= 0
+        && mpv_get_property_async(m_client, kReadSoundTime, "audio-pts", MPV_FORMAT_DOUBLE) >= 0)
+        return true;
+    stopAsking();
+    return false;
+}
+
+void Watch::stopAsking()
+{
+    const std::lock_guard<std::mutex> lock(m_mutex);
+    m_answered = nullptr;
+}
+
 void Watch::run()
 {
     // The playlist entry mpv plays. mpv hands a reader that is behind its
@@ -64,6 +100,7 @@ void Watch::run()
     // that file down, so mostly it is read as gone), and is put right by
     // the next file's own first time.
     int64_t entry = -1;
+    Readings readings;   // the answers so far to ask()
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN)
@@ -77,6 +114,42 @@ void Watch::run()
                 m_times[entry] = *static_cast<const double *>(prop->data);
                 while (m_times.size() > kKept)
                     m_times.erase(m_times.begin());   // the oldest entry
+            }
+        } else if (event->event_id == MPV_EVENT_GET_PROPERTY_REPLY && (event->reply_userdata & kRead)) {
+            const auto *prop = static_cast<const mpv_event_property *>(event->data);
+            const bool has = event->error >= 0 && prop && prop->data;
+            const auto number = [&]() -> std::optional<double> {
+                return has ? std::optional(*static_cast<const double *>(prop->data)) : std::nullopt;
+            };
+            const auto flag = [&]() -> std::optional<bool> {
+                return has ? std::optional(*static_cast<const int *>(prop->data) != 0) : std::nullopt;
+            };
+            switch (event->reply_userdata) {
+            case kReadTime:
+                readings.time = number();
+                break;
+            case kReadAtEnd:
+                readings.atEnd = flag();
+                break;
+            case kReadPictureRate:
+                readings.pictureRate = number();
+                break;
+            case kReadCover:
+                readings.movingPicture = !flag().value_or(true);   // no video track: no answer
+                break;
+            case kReadImage:
+                readings.movingPicture = readings.movingPicture && !flag().value_or(false);
+                break;
+            case kReadSoundTime: {
+                readings.soundTime = number();
+                // Called under the lock: none after stopAsking().
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                if (const auto answered = std::exchange(m_answered, nullptr))
+                    answered(readings);
+                break;
+            }
+            default:
+                break;
             }
         }
         const std::lock_guard<std::mutex> lock(m_mutex);
