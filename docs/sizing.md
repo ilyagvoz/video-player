@@ -665,7 +665,13 @@ only at start-up, when the user presses Fit, and for the automatic Fit (rule 1).
   waits. If the system reports the state while the change is being made
   (Qt on macOS un-zooms a maximised window at once, and says so before the
   window's own state event), the change counts as done straight away, so a
-  Fit from maximised doesn't wait the 2 s.
+  Fit from maximised doesn't wait the 2 s. A change asked for while macOS
+  animates into or out of full screen never reaches macOS: until the
+  animation ends, Qt takes the window to be in the state it had before. So
+  when the system reports that full screen has ended, or begun, against
+  what was asked for last, `WindowSizer` asks once more, and the window
+  ends as the person asked last. Full screen again right after Fit in full
+  screen: the window goes back into full screen, and the Fit is dropped.
 - **Fit** (the control bar's button, **W**, the right-click and macOS menus):
   - The controls float over the video and count for nothing. Chrome is
     measured as whatever the window holds around the video widget, so a
