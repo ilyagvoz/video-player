@@ -3268,13 +3268,22 @@ private slots:
             const auto at = [&] { return player.getMpvProperty(QStringLiteral("time-pos")).toDouble(); };
             QTRY_VERIFY2_WITH_TIMEOUT(!ended.isEmpty() || (!player.isSeeking() && std::abs(at() - target) < 0.15),
                                       qPrintable(QStringLiteral("asked %1, shows %2").arg(target).arg(at())), kTimeoutMs);
-            QTest::qWait(300);   // for an end that would still come
-            QVERIFY2(ended.isEmpty(), "paused, the seek ended the film");
-            QVERIFY(player.isPaused());
             // The picture is that of the place, not one from before the
             // seek, or none (Play then ended the film as one that can't be
-            // played, now and then, as it opens).
-            const double off = pictureDifference(shownPicture(player.handle()), there.front());
+            // played, now and then, as it opens). It comes with the last of
+            // a few tries, each from further back (checkOwnSeek()), and the
+            // time reads the place from the first.
+            const auto offThere = [&] { return pictureDifference(shownPicture(player.handle()), there.front()); };
+            (void)QTest::qWaitFor([&] {
+                if (!ended.isEmpty())
+                    return true;
+                const double off = player.isSeeking() ? -1 : offThere();
+                return off >= 0 && off < 2.0;
+            }, kTimeoutMs);
+            QTest::qWait(100);   // for an end that would still come
+            QVERIFY2(ended.isEmpty(), "paused, the seek ended the film");
+            QVERIFY(player.isPaused());
+            const double off = offThere();
             QVERIFY2(off >= 0 && off < 2.0, qPrintable(QStringLiteral("the picture is %1 from the film's").arg(off)));
             player.play();
         }
@@ -3293,17 +3302,22 @@ private slots:
     // formats FFmpeg seeks by the clock, where a place near the end has no
     // keyframe after it (MpvPlayer::mayMissItsPicture()): mpv ended the file
     // there, or, held open, kept the picture from before the drag.
+    // Also a drag begun as the film opens, before mpv has said that it has a
+    // moving picture (MpvPlayer::staysAtItsEnd()), as on a busy computer.
     void pausedDragToTheEndStaysOnTheLastPicture_data()
     {
         QTest::addColumn<QString>("file");
-        QTest::newRow("MPEG-TS") << QStringLiteral("seek_gop10s.ts");
-        QTest::newRow("MPEG-PS") << QStringLiteral("ps_gop10s.mpg");
-        QTest::newRow("FLV") << QStringLiteral("flv_gop10s.flv");
+        QTest::addColumn<bool>("asItOpens");
+        QTest::newRow("MPEG-TS") << QStringLiteral("seek_gop10s.ts") << false;
+        QTest::newRow("MPEG-PS") << QStringLiteral("ps_gop10s.mpg") << false;
+        QTest::newRow("MPEG-PS, as it opens") << QStringLiteral("ps_gop10s.mpg") << true;
+        QTest::newRow("FLV") << QStringLiteral("flv_gop10s.flv") << false;
     }
 
     void pausedDragToTheEndStaysOnTheLastPicture()
     {
         QFETCH(QString, file);
+        QFETCH(bool, asItOpens);
         const QString path = media(file.toUtf8().constData());
         const std::vector<Picture> last = picturesFromTheStart(path, {1000.0});
         QCOMPARE(last.size(), size_t(1));
@@ -3314,10 +3328,20 @@ private slots:
         QSignalSpy reachedEnd(&player, &MpvPlayer::reachedEnd);
         player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));   // as on the computer's own disk
         player.pause();
+        bool tracksKnown = false;
+        if (asItOpens) {
+            connect(&player, &MpvPlayer::fileLoaded, &player, [&] {
+                tracksKnown = player.videoTrack().has_value();
+                player.seekTo(11.0, false);
+            });
+        }
         player.load(path);
-        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 10 && !restarted.isEmpty(), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT((player.duration() > 10 && !restarted.isEmpty()) || !ended.isEmpty(), kTimeoutMs);
+        QVERIFY2(ended.isEmpty(), "paused, the skip ended the film as it opened");
+        QVERIFY2(!tracksKnown, "too late to test a skip before mpv has said the file's tracks");
         const double seconds = player.duration();
-        player.seekTo(seconds - 1, false);
+        if (!asItOpens)
+            player.seekTo(seconds - 1, false);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         player.seekTo(seconds, true);
         const auto offTheLast = [&] { return pictureDifference(shownPicture(player.handle()), last.front()); };

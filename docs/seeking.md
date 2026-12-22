@@ -187,7 +187,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   the end did so in nearly every MPEG-TS, with sound too, and in some
   `.mpg`, `.vob` and FLV files. Now the hold above is taken by any seek made
   while paused in a film, and stays past its landing until Play
-  (`MpvPlayer::staysAtItsEnd()`); the end mpv meets meanwhile isn't said, or
+  (`MpvPlayer::staysAtItsEnd()`; as the file opens, also before mpv has said
+  its tracks: the answer lets go of a song); the end mpv meets meanwhile isn't said, or
   the window would move on and play (the review of #573;
   `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`). There an
   exact seek into the last second goes again from further back until the

@@ -5117,7 +5117,11 @@ bool MpvPlayer::staysAtItsEnd() const
     // file came. Held (keep-open), mpv seeks its last picture itself.
     // Not a song: it ends as ever, the next file waiting paused. Nor a file
     // still being written, which has holds of its own (holdAtDownloadEdge()).
-    return isPauseAsked() && m_videoTrack == VideoTrack::Moving && m_cutShortStated < 0 && m_soundCutStated < 0;
+    // A file whose tracks mpv hasn't said yet, as it opens, counts as a film
+    // until it does (on a busy computer a skip can come first; the answer
+    // lets go of a song).
+    return isPauseAsked() && m_videoTrack.value_or(VideoTrack::Moving) == VideoTrack::Moving && m_cutShortStated < 0
+           && m_soundCutStated < 0;
 }
 
 void MpvPlayer::holdEndForSeek(bool hold)
@@ -5407,6 +5411,8 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                                        ? VideoTrack::Still
                                        : VideoTrack::Moving;
                 }
+                if (m_seekHoldsEnd && !m_seeking && !staysAtItsEnd())
+                    holdEndForSeek(false);   // held by a seek before this answer, and it is no film
                 m_hevcVideo = std::any_of(tracks.begin(), tracks.end(), [](const QVariant &t) {
                     const QVariantMap track = t.toMap();
                     return track.value(QStringLiteral("type")).toString() == QLatin1String("video")
