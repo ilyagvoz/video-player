@@ -9793,7 +9793,7 @@ private slots:
             if (add)
                 m_window->showAddDialog();
             else
-                m_window->showOpenDialog();
+                m_window->togglePlayPause();   // Space with nothing opened asks for files
             const char *which = add ? "Add" : "Open";
             QCOMPARE(filters.size(), 2);
             QVERIFY2(chosen.startsWith(QStringLiteral("Video and audio files")), which);

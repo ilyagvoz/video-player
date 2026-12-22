@@ -230,7 +230,7 @@ public slots:
     void showAddFolderDialog();
     /// Pauses or resumes. Held at the end of the last file: plays that file
     /// again from the start. With nothing loaded, restarts the playlist (or
-    /// asks for files if there is none).
+    /// asks for files if there is none, and none are on their way).
     void togglePlayPause();
     void playNext();
     /// Back to the start of the file if more than 3 s in, else the previous

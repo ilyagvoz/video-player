@@ -2289,7 +2289,12 @@ void MainWindow::togglePlayPause()
     // Nothing loaded: after the last file ended, start the list again;
     // with no list yet, ask for files.
     if (m_playlist->isEmpty()) {
-        showOpenDialog();
+        // Not while a folder just opened is still being read (a slow network
+        // drive): its first film plays by itself once it is found, and a
+        // pause now would show nowhere, as for a download above. (If the
+        // list was emptied by hand meanwhile, Play works once more is in.)
+        if (!filesStillComing() && !m_filesOnTheWay)
+            showOpenDialog();
         return;
     }
     startAfresh();

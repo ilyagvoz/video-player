@@ -1775,6 +1775,9 @@ private slots:
         // Open (replace) a folder, then add a file before its first files
         // are found: the file is not lost, and it shows as soon as the
         // folder's first files do, not only once the whole folder is read.
+        // Space or Play pressed before that waits for the folder too, and
+        // the first film plays: it brought up "Open Media Files", as if no
+        // folder had been opened.
         const QString b = kData + QStringLiteral("/tone.opus");
         DriveGate gate;
         const QString extras = m_tree.root + QStringLiteral("/Extras");
@@ -1784,9 +1787,23 @@ private slots:
         QVERIFY(gate.waitUntilHeldAt(m_tree.root));
         m_window->addFiles({b});
         QVERIFY(m_window->playlist()->isEmpty());   // waits for the list it joins
+        QString asked;
+        QTimer closeWindow;   // the window that must not come would wait for ever
+        connect(&closeWindow, &QTimer::timeout, this, [&asked] {
+            if (QWidget *up = QApplication::activeModalWidget()) {
+                asked = up->windowTitle();
+                up->close();
+            }
+        });
+        closeWindow.start(20);
+        m_window->togglePlayPause();
+        closeWindow.stop();
+        QCOMPARE(asked, QString());
         gate.release(m_tree.root);
         QVERIFY(gate.waitUntilHeldAt(extras));
         QTRY_COMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13) + QStringList({b}));
+        QVERIFY(untilLoaded(*m_window->player(), m_tree.expected.first()));
+        QVERIFY(!m_window->player()->isPauseAsked());
         gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + QStringList({b}));

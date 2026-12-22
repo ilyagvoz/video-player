@@ -629,7 +629,7 @@ disabled. The window size does not change.
 
 | Key | Action |
 |---|---|
-| Space | Play / pause |
+| Space | Play / pause. With an empty list, the Open Files window; not while a folder just opened is still being read, whose first film plays by itself |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Previous / next item |
