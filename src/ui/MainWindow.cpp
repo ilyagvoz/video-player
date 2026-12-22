@@ -3527,9 +3527,21 @@ void MainWindow::playOnFromStop()
     m_stopped.diskFailed = false;
 }
 
+void MainWindow::sayDiskStopped()
+{
+    const QString name = QFileInfo(m_stopped.path).fileName();
+    const QString at = ControlBar::formatTime(m_stopped.at);
+    m_anyFailed = true;
+    m_playlist->setFailed(m_stopped.path, tr("it stopped at %1: its disk or network folder stopped answering").arg(at));
+    m_controls->showMessage(tr("%1 stopped at %2: its disk or network folder stopped answering").arg(name, at),
+                            ControlBar::kMessageMs, name);
+    qWarning("Stopped at %.1f s, its disk no longer answers: %s", m_stopped.at, qPrintable(m_stopped.path));
+}
+
 void MainWindow::giveUpOnStopped()
 {
     StoppedRead stopped = m_stopped;
+    const bool noAnswer = m_diskTryRuns;   // the last try, a second ago or more, still waits for the disk
     endStoppedWait();
     if (stopped.ended) {
         m_loadPending = false;
@@ -3546,6 +3558,13 @@ void MainWindow::giveUpOnStopped()
     stopped.reopened = false;   // played again there, it is tried afresh
     stopped.message.clear();
     m_stopped = std::move(stopped);
+    if (m_stopped.diskFailed && noAnswer) {
+        // Nor would it say whether the file is still there.
+        sayDiskStopped();
+        if (advance)
+            advanceOrFinish();
+        return;
+    }
     if (m_stopped.diskFailed) {
         // The disk may be gone, and the files after this one with it.
         checkGone(m_stopped.path, true);
@@ -3664,12 +3683,7 @@ void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QSt
     const QString name = QFileInfo(path).fileName();
     const bool diskStopped = whilePlaying && m_stopped.path == path && m_stopped.diskFailed;   // giveUpOnStopped()
     if (diskStopped && !run.gone) {
-        const QString at = ControlBar::formatTime(m_stopped.at);
-        m_anyFailed = true;
-        m_playlist->setFailed(path, tr("it stopped at %1: its disk or network folder stopped answering").arg(at));
-        m_controls->showMessage(tr("%1 stopped at %2: its disk or network folder stopped answering").arg(name, at),
-                                ControlBar::kMessageMs, name);
-        qWarning("Stopped at %.1f s, its disk no longer answers: %s", m_stopped.at, qPrintable(path));
+        sayDiskStopped();
     } else if (whilePlaying && !run.gone) {
         showCutShort(path);
     }

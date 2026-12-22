@@ -881,6 +881,15 @@ private slots:
                  qPrintable(why));
 
         STEP(stopsAndPlaysOn(QStringLiteral("2 last.mkv"), 3, 15));
+
+        // And again, on a disk that no longer answers at all, not even
+        // whether the file is there: said when the wait is over.
+        uitiming::setScaleForTests(0.01);
+        slowdrive::failReads(share, kStopsAtByte);
+        slowdrive::hold(share, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(last).isEmpty(), 10000);
+        slowdrive::letGo();
+        QCOMPARE(loaded.count(), 4);
         QCOMPARE(atEnd.count(), 0);
         QVERIFY2(!watch.sawNote(QStringLiteral("cut short")), qPrintable(watch.allNotes()));
         STEP(checkCalm(watch));

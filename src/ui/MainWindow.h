@@ -558,6 +558,7 @@ private:
     /// The wait is of no use now (another file is asked for).
     void endStoppedWait();
     void sayStopped();
+    void sayDiskStopped();   // the wait is over
     void onWaitingForDownload(bool waiting, bool atEnd);
     void showCutShort(const QString &path);
     /// The current file failed because it is not there, or stopped short
