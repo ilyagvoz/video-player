@@ -149,8 +149,9 @@ it flat, as the first of these that says how (`VrFinder::flatView()`):
 2. Its pictures, for the two shapes that two kinds of VR share. They are
    the ones the look above has seen, or, where it hasn't looked (a file under
    1400 pixels high, or 1:1) or hasn't ended, those it sees now. V then comes
-   on once it has: 0.2 to 1.3 s on the test clips. After 3 s what was seen
-   by then has to do. V pressed again before that leaves the view off.
+   on once it has: 0.2 to 1.3 s on the test clips, up to 2.8 s with frames of
+   5760 x 2880 decoded in software. After 3 s what was seen by then has to
+   do. V pressed again before that leaves the view off.
    - 2:1: two eyes, as above; else one whole sphere if the picture goes on
      across its middle or from its right edge round to its left, and its
      halves are alike by less than 0.65; else VR180.
@@ -163,8 +164,10 @@ it flat, as the first of these that says how (`VrFinder::flatView()`):
    1:2 as VR180 top and bottom, 4:1 as 360 side by side.
 
 (Where the pictures haven't been looked at yet, a number in the name that
-says something else than the shape does answers at once, without the look.) Such a number doesn't open a file flat by itself,
-as "The.360.Show" and "Making of 360 4K" are ordinary films.
+says something else than the shape does answers at once, without the look.)
+Such a number doesn't open a file flat by itself, as "The.360.Show" and
+"Making of 360 4K" are ordinary films. A file that has been in its flat view
+goes back to it as it was, at once.
 
 **Whole or cut.** The step in grey from one column of the 256 x 128 picture
 to the next is compared with the two steps beside it: up to 1.5 times their

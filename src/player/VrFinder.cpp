@@ -397,8 +397,10 @@ VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
     connect(player, &MpvPlayer::storedFrameSizeKnown, this, &VrFinder::consider);
     // Asked for, or known after all: nothing to look for.
     connect(player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
-        if (on)
-            close();
+        if (!on)
+            return;
+        m_viewed = m_player->fileGeneration();
+        close();
     });
     // (Asked for, the look goes on: the last file's last picture stays.)
     connect(player, &MpvPlayer::endOfFile, this, [this] {
@@ -457,8 +459,9 @@ bool VrFinder::flatView(vrview::Layout *layout)
 {
     using namespace vrview;
     *layout = {};
-    // Another file is on its way: nothing is known of its frames yet.
-    if (m_player->fileGeneration() != m_generation || !m_player->isVideoSizeSettled())
+    // Another file is on its way: nothing is known of its frames yet. Or it
+    // has been in its flat view, which comes back as it was.
+    if (m_player->fileGeneration() != m_generation || !m_player->isVideoSizeSettled() || m_viewed == m_generation)
         return true;
     const QString path = m_player->currentFile();
     const QSize frame = m_player->videoFrameSize();

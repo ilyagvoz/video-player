@@ -141,6 +141,7 @@ private:
     quint64 m_serial = 0;
     quint64 m_generation = 0;     // MpvPlayer::fileGeneration() of the file looked at, or considered
     bool m_asked = false;         // flatView() waits for this look
+    quint64 m_viewed = 0;         // fileGeneration() of the last file shown in its flat view
     QSize m_frame;
     QString m_path;
     qint64 m_startedMs = 0;
