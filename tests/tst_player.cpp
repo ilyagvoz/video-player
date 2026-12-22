@@ -22,6 +22,7 @@
 #include "player/RealMediaIndex.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
+#include "player/VrFinder.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -2065,6 +2066,11 @@ private slots:
             << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
         QTest::newRow("360 one eye, by its name")
             << "vrname_walk_360.mp4" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+        // Containers whose headers the player doesn't read (showNamedVrFlat() in LocalStreams.cpp).
+        QTest::newRow("360 one eye, by its name, MPEG-TS")
+            << "vrname_walk_360.ts" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+        QTest::newRow("360 one eye, by its name, AVI")
+            << "vrname_walk_360.avi" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
     }
 
     void vrVideoShowsItsFlatView()
@@ -2088,6 +2094,37 @@ private slots:
                                 .arg(match.difference)
                                 .arg(match.red)
                                 .arg(match.blue)));
+    }
+
+    // The same .ts under a film's title that holds a number plays as stored,
+    // and so does the named one once the viewer has turned its view off.
+    void aTsFileThatIsNotNamedVrShowsAsStored_data()
+    {
+        QTest::addColumn<bool>("named");
+        QTest::newRow("a number in its title") << false;
+        QTest::newRow("turned off by the viewer") << true;
+    }
+
+    void aTsFileThatIsNotNamedVrShowsAsStored()
+    {
+        QFETCH(bool, named);
+        QTemporaryDir dir;
+        QString path = media("vrname_walk_360.ts");
+        if (named) {
+            vrview::noteViewersChoice(path, QSize(1024, 512), vrview::Layout());
+        } else {
+            path = dir.filePath(QStringLiteral("The.360.Show.2160p.ts"));
+            QVERIFY(QFile::copy(media("vrname_walk_360.ts"), path));
+        }
+        const auto forget = qScopeGuard([] { vrview::forgetViewersChoices(); });
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+        QCOMPARE(player.videoSize(), QSize(1024, 512));
+        QCOMPARE(videoFilters(player), QString());
+        QVERIFY(!player.isVrViewOn());
     }
 
     // V turns the view off, the picture as stored, and on again, paused:
