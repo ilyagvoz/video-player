@@ -1,8 +1,8 @@
 # Check the mended 0.7.0 on the PC: one more run, with the monitor on
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 6b0f7c34674c2227acb0050f19043f052cb0a29c
 
 **For the owner, until Claude says that it has ended (about an hour):** leave the
@@ -462,3 +462,158 @@ Install this build for you                                  NOT RUN (your instal
 Total time: 16 min
 Full log: ~\video-player\work\check-0.7.0b\dist\local-build-log.txt
 ```
+
+### Windows, 23 Dec 2026, the run with the monitor on
+
+**PASS.** From the PC's side 0.7.0 (6b0f7c3) can be published. No test failed, so
+nothing had to run again.
+
+- **Installer kept: yes.** `~\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe`,
+  63265780 bytes, SHA-256
+  `620E64D0815F8D1038628F0901272BF61C1BF0CFD54FA74D464184D6B82F857D`. 035e1c6's had
+  the SHA-256 that you gave, and is now in
+  `~\VideoPlayer-0.7.0-OLD-035e1c6-do-not-publish\`.
+- **In the draft: yes.** I made it; there was none for `v0.7.0`. Number 493589049,
+  https://github.com/ilyagvoz/video-player/releases/tag/untagged-5bf597ce105981938cfb,
+  still a draft, of the full commit above. GitHub shows the installer as `uploaded`,
+  63265780 bytes,
+  `sha256:620e64d0815f8d1038628f0901272bf61c1bf0cfd54fa74d464184d6b82f857d`: the same
+  file. There is no tag `v0.7.0`. `v0.5.0`'s draft was not touched.
+- **Installed on the PC:** this build, over the copy that was there.
+- **Step 2:** `tst_hdr_colour naturalColour: 1 of 1 passed`, no `SKIP` line.
+- **Not tested here:** 4K decoding and the format test, as agreed, and the
+  "not tested:" lines of the summary.
+
+`screen.log`, every line `ok` (243 of 243), first and last:
+
+```text
+2026-12-23 08:10:05 ok
+2026-12-23 08:51:51 ok
+```
+
+The PC's screen lock: only the display going off after 5 minutes without use leads
+to it, so the watcher's request was enough and no setting was changed.
+
+#### Step 3, the summary
+
+```text
+Video Player local build: PASS
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 6b0f7c3 Mac: what is asked for during full screen's animation is done after it (#655)
+Version: 0.7.0
+Date: 2026-12-23 08:33
+
+Check the tools                                             PASS (0 s)
+Set up the C++ compiler (MSVC x64)                          PASS (1 s)
+Python tools (aqtinstall, CMake, Ninja)                     PASS (1 s)
+Qt 6.10.1 (win64_msvc2022_64)                               PASS (0 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)  PASS (0 s)
+Configure (CMake)                                           PASS (6 s)
+Build                                                       PASS (52 s)
+Tests (ctest)                                               PASS (980 s)
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: commandQuestionMarkOpensTheKeyList (macOS only: elsewhere no system key is in the way (tst_window presses the list's key))
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (16 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Install into stage\ (Qt, libmpv, MSVC runtime)              PASS (1 s)
+Make the installer (Inno Setup)                             PASS (30 s)
+Smoke test (install over your copy, play 3 files, keep it)  PASS (17 s)
+Window-size test on the desktop                             PASS (173 s)
+    not tested: tst_window_size: controlsOverThePictureLookAsQtDrawsThem (Needs X11: the screen's own pixels, mpv's window among them)
+    not tested: tst_window_size: fitOnAPhoneVideoKeepsVolumeInReach (This screen is wide enough for the slider beside a fitted phone video)
+    not tested: tst_window_size: resizeWhileFitLooksForBarsWins, aFitDroppedInItsLookIsOver (2 rows) (the stand-in for a slow network drive is for Linux)
+    not tested: tst_window_size: theLastAskedInFullScreensAnimationWins (macOS's full screen: played only on Linux with no window manager)
+    not tested: tst_window_size: automaticFitWaitsForTheNormalFrame (4 rows), automaticFitWaitsForTheFrameItGetsBack (3 rows), fitUsesTheFrameItGetsBackWhenItComes (7 rows), whatThePersonDoesBeforeTheLateFrameWins (5 rows), whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight (5 rows), aMonitorU...
+    not tested: tst_window_size: aFrameThatStaysCountsOnceTheWindowIsPlaced (2 rows) (plays an X11 window manager that keeps a maximised window's frame: Linux only)
+    note: tst_window_size: Keys: the system made the window active; key presses went to it
+4K decoding: decoder and processor use                      SKIPPED (FFmpeg not installed: winget install --id Gyan.FFmpeg --exact --source winget --disable-interactivity)
+VR flat view: speed                                         PASS (71 s): 8K VR180 side by side, 60 fps HEVC 10-bit: found VR180 side by side; decoder hardware (nvdec); 60.0 of 60 frames a second drawn, 0 of 480 dropped; a turn, paused half a second after a key frame: 2 ms middle, 3 ms slowest of 8; turning while playing: 60.0 frames a second drawn, 0 dropped (details: dist\vr-speed\vr-speed.md)
+Format test (~100 clips)                                    SKIPPED (-SkipFormats)
+Install this build for you                                  PASS (the smoke test installed it over your copy, in ~\AppData\Local\Programs\Video Player\)
+Total time: 22 min
+Full log: ~\video-player\work\check-0.7.0b\dist\local-build-log.txt
+```
+
+`build\window-size-output.txt`: `Totals: 125 passed, 0 failed, 35 skipped, 0 blacklisted, 172612ms`
+
+#### Step 4
+
+```text
+clip 1: flat-vr-view-1.glsl
+  clip-1: flat (red 7663, blue 0 of 1200x750 pixels)
+  clip-1-without-its-file: squashed (red 840, blue 834 of 1200x750 pixels)
+clip 2: flat-vr-view-2.glsl
+  clip-2: squashed (red 840, blue 834 of 1200x750 pixels)
+clip 3: flat-vr-view-3.glsl
+  clip-3: flat (red 7663, blue 0 of 1200x750 pixels)
+PASS
+```
+
+#### Step 5
+
+```text
+  tst_mixed_folder         27 s  ok
+  tst_vanished_files       36 s  ok
+  tst_big_folder           41 s  ok
+  tst_container_crop        0 s  ok
+  tst_cloud_files           7 s  ok
+  tst_iamf_mix              0 s  ok
+  tst_keep_awake            7 s  ok
+  tst_black_bars           27 s  ok
+  tst_manifest              0 s  ok
+  tst_matroska_start        3 s  ok
+  tst_media_keys            2 s  ok
+  tst_launch               24 s  ok
+  tst_hdr_colour           36 s  ok
+  tst_no_opengl            22 s  ok
+  tst_open_size             2 s  ok
+  tst_playback              0 s  ok
+  tst_odd_names            15 s  ok
+  tst_screens               0 s  ok
+  tst_shipped              30 s  ok
+  tst_single_instance       3 s  ok
+  tst_sizing                1 s  ok
+  tst_open_files           50 s  ok
+  tst_ts_joins              1 s  ok
+  tst_vr_view               1 s  ok
+  tst_startup_trace         8 s  ok
+  tst_playlist             53 s  ok
+  tst_player              542 s  ok
+Now the tests that need the keyboard: please leave mouse and keyboard alone.
+  tst_seek                 43 s  ok
+  tst_access                7 s  ok
+  tst_window              263 s  ok
+  tst_window_size         172 s  ok
+Full test run: no new failures, 1032 s
+exit code 0
+```
+
+Between these lines it also printed FFmpeg's warning `NVDEC requires 33 decode
+surfaces, exceeding the hardware limit of 32; capping to 32. Decoding may fail for
+this stream.` five times, left out above: twice before `tst_shipped`'s line and three
+times before `tst_window`'s.
+
+`build\test-logs\tst_window.txt`: `Totals: 212 passed, 0 failed, 18 skipped, 0 blacklisted, 263055ms`
