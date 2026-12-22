@@ -425,6 +425,11 @@ public slots:
     /// If the last seek was a keyframe seek, lands exactly where it was
     /// asked to go (the end of a burst of keyframe seeks).
     void finishSeek();
+    /// While the seek bar is held with the mouse, the file stays, also at
+    /// its end (staysAtItsEnd()): nothing is said of an end met there until
+    /// the bar is let go. Told before the seek of the press, and before that
+    /// of letting go: a seek to the end then ends the file, as any does.
+    void setSeekBarHeld(bool held);
     void setVolume(double volume);
     void setMuted(bool muted);
     /// When on, a file that plays to its end stays loaded, paused on its
@@ -523,11 +528,12 @@ private:
     QString targetForMpv(const QString &path) const;
     void handlePropertyChange(const mpv_event &event);
     /// mpv's eof-reached is now `reached`, as it says or as read
-    /// (lookForAnEndReachedWhilePaused()).
+    /// (lookForAnEndNotSaid()).
     void applyEndReached(bool reached);
-    /// Playing again: whether mpv reached the file's end while it was
-    /// paused, which it doesn't say on its own (applyEndReached()).
-    void lookForAnEndReachedWhilePaused();
+    /// Playing again, or a hold on the file's end let go: whether mpv
+    /// reached that end meanwhile, which it doesn't say on its own, or not
+    /// again (applyEndReached()).
+    void lookForAnEndNotSaid();
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void checkUntaggedHdr(const QVariantMap &decoderParams);
@@ -791,8 +797,13 @@ private:
     /// end on its own meanwhile (dropReadAhead()).
     void holdOpenForADrop(bool hold);
     /// mpv holds the file open at its end while an exact seek that may find
-    /// no keyframe to decode from runs (sendSeek(), m_seekHoldsEnd).
+    /// no keyframe to decode from runs (sendSeek(), m_seekHoldsEnd), and
+    /// for as long as staysAtItsEnd().
     void holdEndForSeek(bool hold);
+    /// The file stays where a seek or playback meets its end, nothing said
+    /// of that end: while the seek bar is held, and, paused in a film, from
+    /// any seek until Play.
+    bool staysAtItsEnd() const;
     /// Drops what mpv read ahead (mpv's drop-buffers, then the commands in
     /// `then`, "; ..." in one list), only if a file is there, and nothing
     /// this window queued for mpv can still end it: within a hold
@@ -834,6 +845,9 @@ private:
     void onSeekDone();
     void endSeek(bool landed);
     bool isMpegTs() const;
+    /// An exact seek here may land with no picture, or one well before its
+    /// target, and goes again from further back then.
+    bool mayMissItsPicture() const;
     void checkOwnSeek();
     bool seekAgainIfEarly();   // in MPEG-TS, an exact seek that landed well short: again from further back
     bool seekAgainIfNoPicture();   // in MPEG-TS, an exact seek into sound alone that decoded no picture: again
@@ -951,8 +965,15 @@ private:
     // lands (holdEndForSeek()). Past the last keyframe of a film whose
     // keyframes are far apart, FFmpeg's seek finds none to decode from,
     // and mpv met the file's end: with nothing to hold it, the file ended,
-    // and the list went on to the next one.
+    // and the list went on to the next one. Paused in a film, from any
+    // seek until Play, and while the seek bar is held (staysAtItsEnd()):
+    // it stays on its last picture.
     bool m_seekHoldsEnd = false;
+    bool m_seekBarHeld = false;   // setSeekBarHeld()
+    // mpv met the end during that hold, and it wasn't said: it is as the
+    // hold is let go, if mpv is still there and something else holds it
+    // (holdEndForSeek()). Until the next seek or file.
+    bool m_endNotSaid = false;
     // That hold let go, with nothing else holding the end, in this file:
     // mpv ends the file at an end it says from now on (applyEndReached()).
     bool m_seekHoldLetGo = false;

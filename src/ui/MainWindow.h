@@ -484,6 +484,13 @@ private:
     /// or, none added, the one left out (else empty). Each message has a
     /// short form for a narrow bar ("Added Song B.mp4").
     void sayAdded(int added, int skipped, const QString &name = QString());
+    /// Says something of the film on screen (that it shows in its flat VR
+    /// view), for `ms` milliseconds: it goes once another file is asked for
+    /// (playCurrent()), whose name then shows. Everything else said in the
+    /// bar outlives that: why a file didn't play or stopped, which names it
+    /// and is said on the way to the next, and what is of no one film (files
+    /// added or left out, the volume, the sound device).
+    void sayOfFilm(const QString &text, int ms, const QString &name = QString(), const QString &shortText = QString());
     void playCurrent();
     /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
     /// this computer: stops what plays, has the system fetch it, says so on
