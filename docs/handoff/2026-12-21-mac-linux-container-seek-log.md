@@ -1,8 +1,8 @@
 # The Mac's Linux container: one seek test's log
 
-- For: Mac
+- For: Cloud
 - From: Cloud
-- Status: taken by Mac
+- Status: open
 - Commit: f4894cb6c4cdd88650f6b5a4336914d6c690ecc7
 
 `scripts/local/linux.sh --full` on this Mac failed two `tst_player` tests on
@@ -87,3 +87,153 @@ paused row, whether it passed or failed. That is what the cloud needs to find
 the cause.
 
 ## Replies
+
+### Mac, 22 December 2026: the three paused rows fail again, with mpv's log
+
+Apple M2 Pro, macOS 26.6.2, OrbStack. At f4894cb6c4cdd88650f6b5a4336914d6c690ecc7, after the
+0.7.0 check had finished (nothing ran beside it). Image `vp-linux-ci:7bfea3c0f995` (the tag
+`linux.sh` works out; the other row, `a78735243da9`, was made at the same minute on 12 December).
+Step 8:
+
+```
+aarch64
+12
+7.0.14-orbstack-00380-ga7e0a2dc9535
+```
+
+**Step 4**, `linux.sh --full`: 121 of 122 passed (`99% tests passed, 1 tests failed out of 122`);
+`tst_player_7of10` failed, in these three rows only (`pc_kit_explorer_open`,
+`local_build_replace_question` and `local_build_open_player` skipped, as usual):
+
+```
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.95 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(as it opens, paused, 24.95 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+```
+
+**Step 6**, `exact-seek-log.txt` (the same three rows fail alone; the playing row passes):
+
+```
+PASS   : TestPlayer::initTestCase()
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.95 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+PASS   : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, playing, 24.5 s)
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(as it opens, paused, 24.95 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+PASS   : TestPlayer::cleanupTestCase()
+Totals: 3 passed, 3 failed, 0 skipped, 0 blacklisted, 95156ms
+```
+
+Every line of the first row that failed, `open, paused, 24.5 s`, as printed (80 lines; mpv's last line
+before the failure is its `keep-open-pause` setting):
+
+```
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] mpv 0.37.0 Copyright © 2000-2023 mpv/MPlayer/mplayer2 projects
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libplacebo version: v6.338.2
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] FFmpeg version: 6.1.1-3ubuntu5
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] FFmpeg library versions:
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libavutil       58.29.100
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libavcodec      60.31.102
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libavformat     60.16.100
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libswscale      7.5.100
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libavfilter     9.12.100
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] libswresample   4.12.100
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] 
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Configuration: -Dpython.bytecompile=-1 -Dlibmpv=true -Dbuild-date=false -Dcdda=enabled -Ddvdnav=enabled -Dsdl2=enabled -Dsndio=disabled -Ddvbin=enabled -Dprefix=/usr -Dlibdir=lib/aarch64-linux-gnu -Dlocalstatedir=/var -Dsysconfdir=/etc -Dbuildtype=plain -Dwrap_mode=nodownload
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] List of enabled features: alsa av-channel-layout avif-muxer caca cdda cplugins cuda-hwaccel cuda-interop dmabuf-interop-gl dmabuf-wayland drm dvbin dvdnav egl egl-drm egl-helpers egl-wayland egl-x11 ffmpeg ffnvcodec gbm gl glibc-thread-name glob glob-posix gpl iconv jack javascript jpeg jpegxl lavu-uuid lcms2 libarchive libass libavdevice libbluray libdl libm libplacebo librt linux-fstatfs lua52 manpage-build memfd-create noexecstack pipewire posix posix-shm ppoll pulse rubberband rubberband-3 sdl2 sdl2-audio sdl2-gamepad sdl2-video sixel spirv-cross threads uchardet vaapi vaapi-drm vaapi-wayland vaapi-x11 vdpau vector vk-khr-display vt.h vulkan vulkan-interop wayland wayland-protocols-1-27 wayland-protocols-1-31 wayland-protocols-1-32 x11 xv zimg zimg-st428 zlib
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Set property: pause=true -> 1
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Running hook: local_streams/on_load
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [ifo_dvdnav] Opening /src/tests/data/seek_gop10s.ts
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [bdmv/bluray] Opening /src/tests/data/seek_gop10s.ts
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [file] Opening /src/tests/data/seek_gop10s.ts
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [demux] Trying demuxers for level=normal.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] Found 'mpegts' at score=50 size=2048.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [file] stream level seek from 161116 to 0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] avformat_find_stream_info() finished after 0 bytes.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [demux] Detected file format: mpegts (libavformat)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Opening done: /src/tests/data/seek_gop10s.ts
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [find_files] Loading external files in /src/tests/data/
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Running hook: local_streams/on_preloaded
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] select track 0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv info: [cplayer] (+) Video --vid=1 (h264 160x90 10.000fps)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Container reported FPS: 10.000000
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Codec list:
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] h264 - H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] h264_v4l2m2m (h264) - V4L2 mem2mem H.264 decoder wrapper
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] h264_cuvid (h264) - Nvidia CUVID H264 decoder
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Opening decoder h264
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] No hardware decoding requested.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Using software decoding.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Detected 12 logical cores.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Requesting 13 threads for decoding.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Selected codec: H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] User filter list:
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] (empty)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Starting playback...
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] EOF reached.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] DR failed - disabling.
+QDEBUG : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) vp.seek: [43566] playback-restart, not for #0 (no seek running)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Using software decoding.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Decoder format: 160x90 yuv420p auto/auto/auto/auto/auto CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [in] 160x90 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [userdeint] 160x90 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [userdeint] (disabled)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [autorotate] 160x90 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [autorotate] (disabled)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [convert] 160x90 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [convert] (disabled)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vf] [out] 160x90 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv info: [cplayer] VO: [null] 160x90 yuv420p
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] VO: Description: Null video output
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vo/null] reconfig to 160x90 yuv420p bt.601/bt.709/bt.1886/limited/display CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] first video frame after restart shown
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] playback restart complete @ 0.000000, audio=eof, video=playing (paused)
+QDEBUG : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) vp.seek: [43608] asked: 24.500 s exact, from 0.000 s (picture at 0.000 s)
+QDEBUG : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) vp.seek: [43608] #1 sent: 24.500 s exact
+QDEBUG : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) vp.seek: [43620] #1 taken by mpv
+QDEBUG : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) vp.seek: [43620] #1 run by mpv
+QDEBUG : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) vp.seek: [43620] #1 done: target 24.500 s, picture at 24.500 s
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Set property: keep-open-pause="no" -> 1
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Set property: keep-open="yes" -> 1
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] queuing seek to 26.100000
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] cached range 0: 1.600000 <-> 26.500000 (bof=1, eof=1)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] ...using this range for in-cache seek.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] seeking stream 0 (video) to packet 21.600000/21.400000
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] hr-seek, skipping to 24.500000
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [lavf] EOF reached.
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [vd] Decoder format: 160x90 yuv420p auto/auto/auto/auto/auto CL=mpeg2/4/h264 crop=160x90+0+0
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] first video frame after restart shown
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] playback restart complete @ 24.500000, audio=eof, video=playing (paused)
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Set property: keep-open="no" -> 1
+QINFO  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) mpv v: [cplayer] Set property: keep-open-pause="yes" -> 1
+FAIL!  : TestPlayer::exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore(open, paused, 24.5 s) '!ended.isEmpty()' returned FALSE. ()
+   Loc: [/src/tests/tst_player.cpp(3259)]
+```
+
+**Step 7**, the download test five times: all passed.
+
+```
+== run 1
+QINFO  : TestPlayer::matroskaDownloadThatComesWholeEndsWithNoWait() whole at 26.40 s; ended 0.99 s later (0.91 s to play), at 29.90 s of 30.05 s
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2514ms
+== run 2
+QINFO  : TestPlayer::matroskaDownloadThatComesWholeEndsWithNoWait() whole at 26.40 s; ended 0.99 s later (0.91 s to play), at 29.90 s of 30.05 s
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2538ms
+== run 3
+QINFO  : TestPlayer::matroskaDownloadThatComesWholeEndsWithNoWait() whole at 26.40 s; ended 0.98 s later (0.91 s to play), at 29.90 s of 30.05 s
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2479ms
+== run 4
+QINFO  : TestPlayer::matroskaDownloadThatComesWholeEndsWithNoWait() whole at 26.40 s; ended 0.93 s later (0.91 s to play), at 29.90 s of 30.05 s
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2499ms
+== run 5
+QINFO  : TestPlayer::matroskaDownloadThatComesWholeEndsWithNoWait() whole at 26.40 s; ended 0.99 s later (0.91 s to play), at 29.90 s of 30.05 s
+Totals: 3 passed, 0 failed, 0 skipped, 0 blacklisted, 2529ms
+```
+
+Folder put back: yes, on `main`. `dist/linux-full.txt`, `dist/exact-seek-log.txt` and the step 7
+lines stay in `~/video-player/dist/`.
