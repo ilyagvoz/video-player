@@ -63,7 +63,10 @@ set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 # it with most of the machine idle: here, 10-14 s with one or two window
 # shares left and the 4 cores 10-40 % busy. In five they took 64-77 s
 # each here and ended with the other busy tests: the tests took 137-138 s
-# here against 150-169 s, the same CPU time (18 December 2026).
+# here against 150-169 s, the same CPU time (18 December 2026). So does
+# tst_window_size since 22 December 2026: in three, with less for the other
+# tests to do, its shares were the last to end again (146-199 s of a 217 s
+# run on 3 cores here).
 if(VP_TEST_SHARDS GREATER 1)
     set(vp_seek_shards 5)
     if(VP_TEST_SHARDS GREATER 5)
@@ -79,9 +82,10 @@ else()
     set(vp_window_shards 1)
     set(vp_quiet_pair_shards 1)
 endif()
-# The height of the window of tst_window, tst_seek and tst_access on displays
-# of their own (VP_TEST_OWN_DISPLAY), at its usual width: ShortWindow.h.
-set(VP_TEST_WINDOW_HEIGHT 300 CACHE STRING "Test window height on own displays (0: usual size)")
+# The height of the window of tst_window, tst_seek, tst_access and the others
+# named below, on displays of their own (VP_TEST_OWN_DISPLAY), at its usual
+# width: ShortWindow.h.
+set(VP_TEST_WINDOW_HEIGHT 200 CACHE STRING "Test window height on own displays (0: usual size)")
 
 # A stand-in for a network share whose server went silent: from a given
 # byte on, reads of one file wait (tools/silent_drive.cpp). Loaded with
@@ -843,14 +847,23 @@ if(VP_UI_TESTS)
         # (ShortWindow.h). The window-size tests keep their sizes. tst_big_folder,
         # tst_open_files and tst_odd_names since 17 December 2026: 51.5 CPU-s
         # to 37.7 for their five tests on 4 cores here.
-        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names)$")
+        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names|tst_cloud_files)$")
             string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
+        endif()
+        # The window-size tests make windows as large as the screen, dozens
+        # of times. So theirs is 1280 x 800: the shape of the usual test
+        # display (1600 x 1000, tools/with-xvfb.sh) with 36 % fewer pixels
+        # to draw, so every video still meets the same edge of it. The
+        # displays of real computers are below: 1920 x 1080 and 1366 x 768,
+        # at their scalings.
+        if(VP_TEST_OWN_DISPLAY AND name STREQUAL "tst_window_size")
+            string(APPEND env ";VP_XVFB_SCREEN=1280x800x24")
         endif()
         if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
             set(shards ${VP_TEST_SHARDS})
             if(name STREQUAL "tst_seek")
                 set(shards ${vp_seek_shards})
-            elseif(name STREQUAL "tst_window")
+            elseif(name MATCHES "^(tst_window|tst_window_size)$")
                 set(shards ${vp_window_shards})
             endif()
             foreach(i RANGE 1 ${shards})
@@ -1057,6 +1070,11 @@ if(VP_UI_TESTS)
     # (tst_window_size_openbox_monitors, below). The last has a window
     # maximised as the next video's size comes too (about 1 s), and before
     # its first picture (about 3 s).
+    #
+    # On a screen of 1280 x 720 since 22 December 2026: the shape of a
+    # 1920 x 1080 one, so a video meets the same edge of it, with less than
+    # half the pixels to draw at every size a window goes through (these
+    # tests are about whose size wins, not about one screen's numbers).
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
             "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame"
@@ -1073,7 +1091,7 @@ if(VP_UI_TESTS)
             add_test(NAME ${test}
                      COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size> ${functions})
             set_tests_properties(${test} PROPERTIES
-                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1280x720x24"
                 TIMEOUT 120 COST 50)
             if("fitUsesTheFrameItGetsBackWhenItComes" IN_LIST functions)
                 set(vp_openbox_late_frame_test ${test})
@@ -1333,7 +1351,7 @@ if(VP_UI_TESTS)
     # A monitor unplugged as the frame a Fit was made without comes back
     # (tst_window_size, aMonitorUnpluggedAsTheLateFrameComesStillBrings
     # TheWindowBack): the window, moved onto that monitor by the person,
-    # comes back onto the one left. Under openbox, on two 1920 x 1080
+    # comes back onto the one left. Under openbox, on two 1280 x 720
     # monitors side by side, which the test unplugs and plugs back in; it
     # must not skip here (VP_REQUIRE_SCREENS). About 8 s alone, beside the
     # openbox shares above.
@@ -1341,8 +1359,8 @@ if(VP_UI_TESTS)
         set(vp_monitors_env
             "QTEST_FUNCTION_TIMEOUT=240000"
             "VP_XVFB_WM=openbox"
-            "VP_XVFB_SCREEN=3840x1080x24"
-            "VP_XVFB_MONITORS=Left:1920x1080+0+0 Right:1920x1080+1920+0")
+            "VP_XVFB_SCREEN=2560x720x24"
+            "VP_XVFB_MONITORS=Left:1280x720+0+0 Right:1280x720+1280+0")
         if(vp_screens_tool)
             list(APPEND vp_monitors_env "VP_REQUIRE_SCREENS=1")
         endif()
@@ -1457,7 +1475,7 @@ endif()
 # taken again from that week's times, the tests took 196-205 s on 3 cores
 # here, against main's 195-202 s (3 runs each).
 set(vp_test_seconds
-    tst_window 356 tst_window_size 239 tst_big_folder 189 tst_player 160
+    tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
     play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 50
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34

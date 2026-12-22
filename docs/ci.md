@@ -371,7 +371,35 @@ How the time is kept down, all inside the one job:
   open every test window at its usual size. A smaller width (640x400) saved
   as much but lays the controls out narrower, and wasn't taken; neither
   were cheaper mpv scaling, no dithering, fewer llvmpipe threads or a 16-bit
-  display, which saved under 10 %.
+  display, which saved under 10 %. 200 px tall, with `tst_cloud_files`, since
+  22 December 2026: the functions of `tst_window` took 12.4 CPU s against
+  14.9, and those of `tst_seek` 4.3 against 5.9. A build with coverage ran
+  every line of the app that it ran at 300 px (12,498 lines). The tests that
+  press or drop on the playlist's fourth row ask for the 300 px it needs
+  (`shortwindow::roomForRows()`).
+- **The tests' own work is small.** On 22 December 2026 the slowest
+  runners reached the stop at 280 s, so the dearest test functions were
+  measured one by one and made cheaper, with the same checks (whole runs'
+  times are in the pull request of that day):
+  - Mesa draws a video's every frame, whoever looks. So the solid clips
+    (`tests/data/color_*`), which only have a size, show 1 picture a second
+    and not 5, and the tests of the window's size run on smaller screens of
+    the same shape: 1280 x 800, and 1280 x 720 under openbox. The screens
+    of real computers and their scalings stay (`tst_window_size_at_...`).
+  - PowerShell takes most of a second to start. A script's cases now run in
+    one PowerShell, each in a runspace of its own
+    (`tests/packaging/powershell_cases.py`), and the reader of
+    `explorer_open_test.py` is compiled once.
+  - Two sort tests look at every three names of about 1,500. They compare
+    64 at once, as bits.
+  - In a chained Ogg recording, FFmpeg files each packet among those of the
+    pieces before and moves the later ones along. So two tests of a
+    2.5-hour one have four short pieces before a long one, not five of 30
+    minutes.
+  - `sizing/BlackBars.cpp` reads every pixel of a frame, so a Debug build
+    optimises it too.
+  - A test that takes the best of three rounds stops at the first round
+    that is good enough.
 - **Resource code stays in the compiler cache.** rcc writes each resource
   file's date into the code it makes, and a checkout gives every file a new
   date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so

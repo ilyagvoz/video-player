@@ -7538,6 +7538,7 @@ private slots:
         m_window->openFiles({dir.filePath("Holiday")});
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), folder, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 0, 10000);
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QVERIFY(view->isVisible());
@@ -8528,7 +8529,10 @@ private slots:
             // From 800 px down: wider, every control and message fits.
             for (int width = 800; width >= bar->essentialWidth(); width -= 2) {
                 bar->setGeometry(0, 0, width, bar->sizeHint().height());
-                settle();
+                // All that is waiting, not the layouts alone: left to pile
+                // up over 5,000 messages, the other events were half of this
+                // test's work, as Qt looks through them for each new one.
+                QCoreApplication::sendPostedEvents();
                 QHash<QString, QRect> before;
                 for (const QString &name : order) {
                     auto *w = bar->findChild<QWidget *>(name);
@@ -10143,6 +10147,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
         loaded.clear();
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QTRY_VERIFY(view->isVisible());
@@ -10184,6 +10189,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
         loaded.clear();
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QTRY_VERIFY(view->isVisible());
@@ -10213,6 +10219,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
         loaded.clear();
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QTRY_VERIFY(view->isVisible());
