@@ -5484,7 +5484,9 @@ private slots:
         QTest::addColumn<bool>("up");
         QTest::addColumn<int>("row");   // where the list ends up: 0 the file before, 1 the one that ended
         QTest::newRow("Previous, long file") << data("clip_30s.mp4") << 28.0 << false << 1;
-        QTest::newRow("Previous, short file") << data("color_160x90.mp4") << 0.0 << false << 0;
+        // 2 s at 25 pictures a second: it ends at 1.96 s, not at the start of a
+        // long last picture, so a limit lowered from 3 s shows.
+        QTest::newRow("Previous, short file") << data("crop_mp4_clap.mp4") << 0.0 << false << 0;
         QTest::newRow("Up") << data("clip_30s.mp4") << 28.0 << true << 0;
     }
 
@@ -8360,6 +8362,11 @@ private slots:
         auto *video = m_window->findChild<MpvVideoWidget *>();
         MpvPlayer *player = m_window->player();
         ControlBar *bar = m_window->controls();
+        // The mouse moves far from the controls: right above them, as in the
+        // short window, a bar that comes back only for a pointer close by
+        // comes back too.
+        shortwindow::roomForRows(m_window.get());
+        QVERIFY(bar->y() - 90 > bar->height());
         // The way is set from the start, before any mouse event.
         QCOMPARE(video->forwardsInput(), forwards);
         m_window->openFiles({data("clip_30s.mp4")});

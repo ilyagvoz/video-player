@@ -16042,6 +16042,11 @@ private slots:
         QVERIFY(dir.isValid());
         const QString radio = dir.filePath(QStringLiteral("radio.opus"));
         QVERIFY(writeChainedOgg(media("tone.opus"), radio, kRadioLinks));
+        // As long, in five even pieces: FFmpeg files their packets so slowly
+        // (kRadioLinks) that mpv reads for longer than the seek watchdog's
+        // 1.5 s, which the second case below needs.
+        const QString even = dir.filePath(QStringLiteral("even.opus"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), even, {30 * 60, 30 * 60, 30 * 60, 30 * 60, 30 * 60}));
         const QString hour = dir.filePath(QStringLiteral("hour.opus"));
         QVERIFY(writeChainedOgg(media("tone.opus"), hour, {30 * 60, 30 * 60}));
 
@@ -16095,10 +16100,11 @@ private slots:
             // bar to its start, the moment the file loads): its watchdog,
             // which sends a seek waiting behind it once it has shown no
             // picture in 1.5 s, sent this one before mpv had read so far.
+            // (kRadioLinks' pieces are read by then, and hide it.)
             MpvPlayer player(MpvPlayer::Mode::Headless);
             showLog(player);
             player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-            QVERIFY(loadAndSeek(player, radio, [&] {
+            QVERIFY(loadAndSeek(player, even, [&] {
                         player.seekTo(5, /*exact=*/false);
                         player.seek(8800);
                     }));
