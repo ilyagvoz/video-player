@@ -172,6 +172,7 @@ tst_player keyframeSeekAsAFilmOpensAfterASeekEndsOnItsPicture 0.79
 tst_player stillPictureJumpsGoNowhere 0.78
 tst_player displaySizeOfTurnedAndNonSquareVideo 0.76
 tst_player aSkipAsAFileOpensWaitsForItsFormat 0.76
+tst_player exactSeekIntoTheLastSecondOfACachedTransportStreamLands 0.75
 tst_player ra144SoundAloneSkipsLand 0.74
 tst_player burstOfKeyframeSeeksShowsPictures 0.72
 tst_player realMediaWithNoIndexSkipsLand 0.65
