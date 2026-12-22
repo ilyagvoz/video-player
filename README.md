@@ -55,8 +55,8 @@ in the dialog's file-type list.
   previous/next, a seek bar to click or drag, volume and mute, playlist and
   fullscreen.
 - **Keyboard**: Space play/pause · Left/Right 5 s · Shift+Left/Right 30 s ·
-  Up/Down previous/next file · Ctrl+Up/Ctrl+Down or the mouse wheel volume ·
-  M mute · N next · B back to the start of the file (in
+  Up/Down previous/next file · Ctrl+Up/Ctrl+Down (Cmd+Up/Cmd+Down on a Mac)
+  or the mouse wheel volume · M mute · N next · B back to the start of the file (in
   its first 3 seconds: the previous file) · P playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
   on a Mac) · Esc leaves fullscreen · W fits the window ·
@@ -175,7 +175,7 @@ ctest --test-dir build --output-on-failure
 
 | Folder | What lives there |
 |---|---|
-| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). `MidiStream`: plays MIDI files' notes with TinySoundFont and hands mpv the sound as a WAV stream. `VideoProbe`: a video's shown size from its file's header, before mpv opens it. `CloudFiles`: files that are only in iCloud Drive, and their download (macOS). |
+| `src/player/` | `MpvPlayer`: the libmpv wrapper (load, play/pause, seek, volume; signals for video size, duration, position, end of file, errors). `MpvVideoWidget`: draws mpv's video in an OpenGL widget. `PlaybackPolicy`: decoder and drawing-mode choices (fast software fallback when a hardware decoder fails). `MidiStream`: plays MIDI files' notes with TinySoundFont and hands mpv the sound as a WAV stream. `VideoProbe`: a video's shown size from its file's header, before mpv opens it. `CloudFiles`: files that are only in the cloud (iCloud Drive on a Mac, OneDrive on Windows, or another service's folder), and their download. |
 | `src/third_party/` | TinySoundFont, the MIDI synthesizer (MIT and zlib licences). |
 | `resources/soundfonts/` | `TimGM6mb.sf2`, the General MIDI instrument sounds (GPL-2.0). |
 | `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only), `WindowSizer` (applies the window-size rules to the window: remembered size and place, the Fit button). |
