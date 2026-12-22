@@ -4370,24 +4370,31 @@ private slots:
         QVERIFY2(std::abs(player->position() - 20.5) < 0.3, qPrintable(QString::number(player->position())));
     }
 
-    // Review of #573: paused, the bar taken into the last second of a
-    // recording whose keyframes are 10 s apart (past its last keyframe),
-    // with more files after it in the list. Before #573 the next file came,
-    // waiting paused at its start. With #573's hold on the file's end, mpv
-    // said the end (reachedEnd) and the window moved on as at a played end,
+    // Paused, a skip into the last second of a recording whose keyframes are
+    // 10 s apart (past its last keyframe), or to its end, with more files
+    // after it in the list: the recording stays, paused, and Play finishes
+    // it and goes on to the next file, which plays, once. Before, the next
+    // file came, waiting paused at its start, the film the person had
+    // paused gone from the screen; and in the review of #573, which held
+    // the file's end for the seek, the window moved on as at a played end,
     // and played: the Pause was lost, and a short next file ran on into the
     // one after it.
+    // mpv's cache off, as it is by itself on the computer's own disk (and
+    // not where the folder counts as a network drive, as in a container on
+    // a Mac): with it the seek finds its keyframe, and nothing is tested.
     void reviewPausedJumpIntoTheLastSecondKeepsThePause_data()
     {
-        QTest::addColumn<double>("target");
+        QTest::addColumn<double>("target");   // 0: Right, past the end from 3 s before it
         QTest::newRow("24.5 s") << 24.5;
         QTest::newRow("24.95 s") << 24.95;
+        QTest::newRow("Right, past the end") << 0.0;
     }
 
     void reviewPausedJumpIntoTheLastSecondKeepsThePause()
     {
         QFETCH(double, target);
         MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));
         const QString recording = data("seek_gop10s.ts");
         const QString next = data("clip_160x90.mp4");
         const QString third = data("bars_letterbox.mp4");
@@ -4397,11 +4404,25 @@ private slots:
         player->pause();
         QTRY_VERIFY(player->isPaused());
         LoadsSince loads(*player);
-        player->seek(target);
-        QTest::qWait(2500);
-        QCOMPARE(loads.count(third), 0);
-        QVERIFY2(m_window->playlist()->currentIndex() <= 1, "moved on past the next file");
+        const int row = m_window->playlist()->currentIndex();
+        if (target > 0) {
+            player->seek(target);
+        } else {
+            player->seek(22.0);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 22.0) < 0.3, 5000);
+            QTest::keyClick(m_window.get(), Qt::Key_Right);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() || m_window->playlist()->currentIndex() != row, 10000);
+        QTest::qWait(500);   // for a move on that would still come
+        QVERIFY2(m_window->playlist()->currentIndex() == row && holdmpv::sameFile(player->currentFile(), recording),
+                 "the paused film went on to the next file");
+        QVERIFY2(player->position() > 24.4, qPrintable(QString::number(player->position())));
         QVERIFY2(player->isPaused(), "the Pause was lost");
+        QTest::keyClick(m_window.get(), Qt::Key_Space);   // Play
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->playlist()->currentIndex() == row + 1 && loads.count(next) == 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused() && player->position() > 0.05, 5000);
+        QCOMPARE(m_window->playlist()->currentIndex(), row + 1);
+        QCOMPARE(loads.count(third), 0);
     }
 
     void undoIsOfferedForAFewSecondsOnly()
@@ -5534,7 +5555,7 @@ private slots:
                 // The film plays on to where its data ends, and mpv closes
                 // its file, held by the drive; the window, busy, reads none
                 // of it.
-                player->setMpvProperty(QStringLiteral("pause"), false);
+                player->play();
                 QElapsedTimer clock;
                 clock.start();
                 while (!(slowdrive::closingHeld() && mpvTime.gone()) && clock.elapsed() < 10000)
@@ -5577,7 +5598,7 @@ private slots:
             // it (mpv waits for each to be drawn, and its time stands still
             // meanwhile). mpv stops the film, and is held before it lets go.
             holdmpv::AsFileEnds hold(*player);
-            player->setMpvProperty(QStringLiteral("pause"), false);
+            player->play();
             QElapsedTimer clock;
             clock.start();
             while (!hold.unloading(5) && clock.elapsed() < 10000)
@@ -5636,7 +5657,7 @@ private slots:
             // The film plays on to its end, and mpv says it ended, but the
             // window is busy: the press of Next is read first, mpv's word
             // after it. With no press, the window reads that word next.
-            player->setMpvProperty(QStringLiteral("pause"), false);
+            player->play();
             QVERIFY(holdmpv::untilIdle(*player));
             QCOMPARE(m_window->playlist()->currentIndex(), 1);
             if (!noPress)

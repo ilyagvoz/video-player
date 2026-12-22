@@ -111,6 +111,7 @@ tst_player saysWhenAnAviIsCutShort 4.02
 tst_player rawMpegVideoShowsItsLengthAndSkips 3.58
 tst_player vivoFilmPlaysOnThroughASeekAtItsOwnSpeed 3.55
 tst_player playFromHeldJumpFollowsMpv 3.35
+tst_player exactSeekIntoTheLastSecondOfATransportStream 3.00
 tst_player weaklyFoundFormatsPlay 3.16
 tst_player headerIsNotReadOnTheWindowsThread 3.08
 tst_player cutShortFileThatGrowsKeepsItsLengthWhenALookFails 3.05
@@ -137,7 +138,7 @@ tst_player aSlowLookAtTheDiskDoesNotHoldTheWindow 1.81
 tst_player rawVideoSkipInACheaperPartNeverGoesBack 1.80
 tst_player rawVideoCountedAgainAtAPace 1.64
 tst_player filmstripSkipsLand 1.64
-tst_player exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore 1.62
+tst_player pausedDragToTheEndStaysOnTheLastPicture 1.97
 tst_player holdsTheLastFrameAtTheEnd 1.56
 tst_player playingSeekHoldsBackTheOldPlace 1.53
 tst_player playingSongJumpIsNotHeld 1.51
@@ -291,12 +292,12 @@ tst_window previousAsAFileEndsIsMeantInIt 7.79
 tst_window failedLastFileKeepsTheListOnScreen 7.77
 tst_window previousAsAFilmEndsOnASlowDriveRestartsIt 7.18
 tst_window directDrawingCanBeLimited 5.98
-tst_window reviewPausedJumpIntoTheLastSecondKeepsThePause 5.41
 tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
 tst_window messagesReadAtEveryWidth 4.00
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
+tst_window reviewPausedJumpIntoTheLastSecondKeepsThePause 3.64
 tst_window waitingForADownloadIsSaid 3.63
 tst_window heldVolumeStaysWhereTheHandLeftIt 3.84
 tst_window muteAndVolumeFollowTheLastPress 8.43
