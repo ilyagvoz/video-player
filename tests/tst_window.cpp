@@ -4501,6 +4501,47 @@ private slots:
         m_window.reset();
     }
 
+    void aSongWithACoverStaysAtItsEnd_data()
+    {
+        QTest::addColumn<bool>("paused");
+        QTest::newRow("paused, dragged there") << true;
+        QTest::newRow("playing, clicked there") << false;
+    }
+
+    void aSongWithACoverStaysAtItsEnd()
+    {
+        // Taken to its end by the seek bar, a song with a cover stood at
+        // 0:00: with no sound left there, mpv's time is the picture's own.
+        // Left and then Play started the song over.
+        QFETCH(bool, paused);
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("tone_cover.mp3")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 1.9 && player->position() > 0.05
+                                     && player->videoTrack() == MpvPlayer::VideoTrack::Still, 10000);
+        if (paused)
+            player->pause();
+        QTRY_COMPARE(player->isPaused(), paused);
+        m_window->showControls();
+        auto *bar = m_window->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(bar && bar->isEnabled());
+        QWindow *window = m_window->windowHandle();
+        const auto on = [&](int x) { return bar->mapTo(m_window.get(), QPoint(x, bar->height() / 2)); };
+        const QPoint end = on(bar->width() - 1);
+        QTest::mousePress(window, Qt::LeftButton, {}, paused ? on(bar->width() / 2) : end);
+        if (paused) {
+            QTest::mouseMove(window, end);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 5000);
+        }
+        QTest::mouseRelease(window, Qt::LeftButton, {}, end);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 5000);
+        QTest::qWait(100);   // for a time of mpv's that would still come
+        QVERIFY2(player->duration() - player->position() < 0.1, qPrintable(QString::number(player->position())));
+        player->seekRelative(-0.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 5000);
+        QVERIFY2(std::abs(player->duration() - 0.5 - player->position()) < 0.3,
+                 qPrintable(QString::number(player->position())));
+    }
+
     void undoIsOfferedForAFewSecondsOnly()
     {
         const QuickerMessages quicker;

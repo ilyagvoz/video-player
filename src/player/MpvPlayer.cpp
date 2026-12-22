@@ -492,6 +492,23 @@ constexpr qint64 kOwnSeekWatchMs = 2000;
 // where mpv says. Well under the shortest jump (5 s).
 constexpr double kHeldShortfall = 1.0;
 
+// The place in a song with a still picture (a cover) when mpv's time reads
+// `time`, and it was last known at `place`. An exact seek to the song's end
+// lands past its last sound: with none left to tell the time, mpv gives the
+// picture's own instead, 0:00 (handle_playback_time() in its playloop.c),
+// and the song stood at its beginning: Left and then Play started it over.
+// That is so only once both have ended, which is what eof-reached says; a
+// song without a picture keeps the time it was sent to. (A time further on
+// is the sound's: the end of what has come of a download, which mpv calls an
+// end too.)
+double placeInASongWithACover(mpv_handle *mpv, double time, double place)
+{
+    if (time > kHeldShortfall || place - time <= kHeldShortfall)
+        return time;
+    int ended = 0;
+    return mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &ended) >= 0 && ended ? place : time;
+}
+
 // mpv parses string arguments the same way in every version; seconds are
 // passed as text in the C locale.
 QString secondsArg(double seconds)
@@ -2526,6 +2543,8 @@ void MpvPlayer::endSeek(bool landed)
         else if (landed && m_seekExact && isMpegTs() && g_tsLandingEarlyBy.load() > 0)
             pos = std::max(0.0, m_seekTarget - g_tsLandingEarlyBy.exchange(0.0));   // readNextTsLandingEarly()
 #endif
+        if (landed && m_videoTrack == VideoTrack::Still && !m_soundCodec.isEmpty())
+            pos = placeInASongWithACover(m_mpv, pos, m_seekTarget);
         m_position = pos;
         m_checkNextTime = true;   // mpv's report of its time may still be the seek's target
         // An estimated length a seek landed past was short, as one playback
@@ -6006,6 +6025,8 @@ void MpvPlayer::handlePropertyChange(const mpv_event &event)
                 v = now;
             }
         }
+        if (has && m_videoTrack == VideoTrack::Still && !m_soundCodec.isEmpty())
+            v = placeInASongWithACover(m_mpv, v, m_position);
         applyTimePos(v);
         break;
     }

@@ -347,6 +347,7 @@ tst_window dropFromAnotherAppTakesTheKeyboard 1.85
 tst_window folderDroppedOnPlayNowListsOnlyItsNewFiles 1.30
 tst_window mediaKeysPlayPauseAndSkip 1.27
 tst_window aPlayPressedAsAPausedSongEndsIsKept 1.20
+tst_window aSongWithACoverStaysAtItsEnd 1.20
 tst_window mediaPlayAndPausePressedTwiceAtOnce 1.06
 tst_window soundAloneIn144SkipsWithTheArrowKeys 0.98
 tst_window undoResumesOnlyTheFileItRestored 0.94

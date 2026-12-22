@@ -53,6 +53,17 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
   short of it (mpv was moved without the player asking), or the next seek
   or file comes.
+- **A song with a cover, taken to its end**, keeps the place it was sent to
+  (`placeInASongWithACover()` in `MpvPlayer.cpp`). An exact seek there lands
+  past the last sound, and mpv 0.37 then gives the picture's own time, which
+  for a cover is 0:00, with `eof-reached` set: the song stood at 0:00, and Left
+  and then Play started it over. A click at the end of the bar and Right past
+  the end always did that. A drag did it only once letting go sent an exact
+  seek (`tst_window` `aSongWithACoverStaysAtItsEnd`). A film whose sound goes
+  on past its picture reads the same way in MP4 and `.mpg`: 20 s of picture
+  with 30 s of sound shows 0:19 at its end. That stays, since a film cut off at
+  0:19 reads just the same, and its early end is how the player knows that it
+  was cut.
 - **mpv's late report of its time:** mpv sends changed properties only
   once its other reports are read, so its first report of the time after
   a seek can come after the seek's end (playback-restart), with the time it
