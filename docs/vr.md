@@ -163,7 +163,9 @@ while the player stays open for days. Each use looks for it and writes it
 again if it has gone: without it, mpv would show the frame squashed into
 16:9 with the view said to be on. (mpv's renderer keeps each shader it
 read by its path while it lives, a missing one too, so the file has to be
-there before the use, not after.)
+there before the use, not after. Each one written has a name of its own,
+so one that mpv found missing, removed in the moment between the check and
+mpv's read, is never what the next use gets.)
 
 As a file loads, the window's thread asks mpv nothing that waits: whether
 the file opened in the view drawn here is read back without waiting

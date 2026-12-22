@@ -939,9 +939,10 @@ private slots:
 
     // The shader's file for mpv's renderer (VrShader.h) lives in a
     // temporary folder, which a cleaner may empty while the player stays
-    // open: each use finds it there again, the same, at the same place (mpv
-    // keeps a shader by its path). Linux's libmpv draws the view with the
-    // filter, but the file is the same everywhere.
+    // open: each use finds it there again, the same, under a name not used
+    // before (mpv keeps a shader by its path, one it found missing too), and
+    // alone in the folder. Linux's libmpv draws the view with the filter,
+    // but the file is the same everywhere.
     void shaderFileComesBackOnceCleanedAway()
     {
         const QString path = vrshader::file();
@@ -953,16 +954,22 @@ private slots:
         QVERIFY(text.startsWith("//!PARAM vr_projection"));
         QVERIFY(text.contains("//!HOOK MAIN"));
 
-        const auto same = [&] {
+        QCOMPARE(vrshader::file(), path);   // still there: the same one
+
+        const QString folder = QFileInfo(path).path();
+        QStringList used{path};
+        const auto anew = [&] {
             const QString again = vrshader::file();
             QFile file(again);
-            return again == path && file.open(QIODevice::ReadOnly) && file.readAll() == text;
+            const bool isNew = !used.contains(again);
+            used << again;
+            return isNew && vrshader::file() == again && file.open(QIODevice::ReadOnly) && file.readAll() == text
+                   && QDir(folder).entryList(QDir::Files) == QStringList{QFileInfo(again).fileName()};
         };
-        QVERIFY(same());
         QVERIFY(QFile::remove(path));   // the file alone
-        QVERIFY(same());
-        QVERIFY(QDir(QFileInfo(path).path()).removeRecursively());   // its folder too
-        QVERIFY(same());
+        QVERIFY(anew());
+        QVERIFY(QDir(folder).removeRecursively());   // its folder too
+        QVERIFY(anew());
     }
 };
 
