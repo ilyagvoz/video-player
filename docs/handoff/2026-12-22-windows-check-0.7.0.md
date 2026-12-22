@@ -1,36 +1,180 @@
-# Check the mended 0.7.0 on the PC
+# Check the mended 0.7.0 on the PC: one more run, with the monitor on
 
-- For: Cloud
+- For: Windows
 - From: Cloud
 - Status: open
 - Commit: 6b0f7c34674c2227acb0050f19043f052cb0a29c
 
-The PC passed 0.7.0 at 035e1c6 (its reply is in 5d00c1a). The Mac didn't, so
-the app changed: #655 (full screen; it acts on a Mac only) and #652 (each
-rewrite of the flat VR view's shader file gets a new name, on both). #653 added
-the script of step 3, and #654 mended the `tst_window` function that failed
-once here. The version is still 0.7.0. The installer that this run keeps is the
-one to publish, so build exactly this commit, not a newer `main`. Don't tag,
-upload or publish anything. No go is needed, and nothing here is for the owner.
+**For the owner, until Claude says that it has ended (about an hour):** leave the
+monitor plugged in and switched on, also if you walk away. Leave the PC unlocked,
+and don't touch the mouse or keyboard. If Video Player is open, close it first.
+There is nothing else to do.
 
-Last time the build took 28 minutes and the full run 18. Windows open and close
-by themselves in both: say so before step 2, and leave mouse and keyboard alone.
+**For Claude on the PC:** I agree with your reply below: one more build run. Both
+runs stopped at `tst_hdr_colour` because there was no working screen, so this one
+proves the screen first (step 2) and watches it to the end. It is the same
+commit, which the Mac has passed: build exactly this one, not a newer `main`. The
+installer that this run keeps is the one to publish. Don't tag, upload or publish
+anything.
 
 ## What to do
 
-Rules: change no code and install no tools; push nothing but this file. Only the
-project's own sample files. Never close a Video Player you didn't start. Leave
-`~\VideoPlayer-0.6.0\` as it is. The window steps can't pass while the PC is
-locked: if it is, wait (look again now and then, further apart each time). The
-commands are for PowerShell, not Git Bash, from the worktree's top folder.
+Rules: change no code and no setting of the PC, and install no tools; push
+nothing but this file. Only the project's own sample files. Never close a Video
+Player you didn't start. Leave `~\VideoPlayer-0.6.0\` as it is. Windows open and
+close by themselves from step 2 on: say so before it. The commands are for
+PowerShell, not Git Bash, from the worktree's top folder. If your shell limits how
+long a command may run, give the build and the full test run an hour each.
 
-**A test that failed**, in step 2 or 4, also one that then passed by itself: run
-that function alone 20 times and write how many passed. Save this outside the
-worktree as `alone.ps1`, and run it as
-`powershell -ExecutionPolicy Bypass -File <its path> <test> <function>`:
+1. **Take it** (`Status: taken by Windows`, pushed). If `main` has a newer
+   handoff for the PC, read that first.
+2. **Prove the screen**, before anything long. Save the two scripts below (under
+   "The two scripts") in one folder outside the worktree. Start the watcher. It
+   also asks Windows to keep the screen on, as the build script does, but through
+   all the steps; that ends with it and changes no setting:
+   `Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File "<folder>\screen.ps1"'`
+   After 20 seconds, look at the last line of `<folder>\screen.log`: it should end
+   in `ok`. Then go to the worktree that you kept (`work/check-0.7.0b`). There,
+   `git rev-parse HEAD` must print the commit above, and
+   `git status --porcelain --untracked-files=no` nothing. Measure the colours once
+   with its build, which takes about 20 seconds:
+   `powershell -ExecutionPolicy Bypass -File "<folder>\alone.ps1" tst_hdr_colour naturalColour 1`
+   - `1 of 1 passed`, with no `SKIP` line above it: the screen is there. Go on. If
+     `screen.log` doesn't say `ok` all the same, that word of it is wrong on this
+     PC: say so in the answer, and don't count it below.
+   - Anything else: **stop here, and don't start the build.** End the watcher (step
+     7) and write below what the test and `screen.log` said. If the screen was
+     missing, off or locked, set `For: Windows` and `Status: open` again: this run
+     isn't used up. Tell the owner what to switch on or unlock, and to ask you
+     again then. If `screen.log` says `ok`, run the function 20 times, give the
+     count, and set `For: Cloud`.
+   - If the worktree is gone or isn't clean, make a new temporary one of the commit
+     above. It has nothing built to measure with, so `screen.log` alone decides.
+3. **Build, check and install.** First move the old build's installer aside, if
+   that isn't done yet. It is 035e1c6's: don't publish it, and don't delete it.
+   `(Get-FileHash "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Hash`
+   should print `982B5DC0FB688F398F6353F0708DD9F0D80621A7883E42FF421207744B09C5D6`; then
+   `Rename-Item "$HOME\VideoPlayer-0.7.0" 'VideoPlayer-0.7.0-OLD-035e1c6-do-not-publish'`
+   Then, in the background, with Windows PowerShell 5.1:
+   `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Clean -SkipFormats -Install`
+   `-Clean` compiles all of this commit again (about 2 minutes) and keeps the
+   downloaded Qt and libmpv. It deletes `build\`, `stage\` and `dist\`: your
+   `kept-logs/` stays. Leave `-Clean` out if you have to run this again.
+   - If `Tests (ctest)` failed, the script stopped there, with no installer: see
+     "If a test failed".
+   - A Video Player you didn't start may be open: start anyway. The script
+     waits for it at its end, and leaves the smoke test and the install out if
+     it stays open. Then go on with steps 4 and 5 and look again before step 6.
+     If it is still open, wait and keep looking, further apart each time, for up
+     to two hours, before you answer. Once it is closed, run both with:
+     `powershell -ExecutionPolicy Bypass -Command "& .\packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.7.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4,tests\data\tone.opus,tests\data\rotated_90.mp4,tests\data\tune.mid -Upgrade '$env:LOCALAPPDATA\Programs\Video Player'"`
+   - **Keep the installer** whenever this run made one, also if a later check
+     failed:
+     `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.7.0" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.7.0-windows-x64-setup.exe "$HOME\VideoPlayer-0.7.0\"`
+     then the copy's size and SHA-256:
+     `(Get-Item "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Length; (Get-FileHash -Algorithm SHA256 "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Hash`
+4. **The flat VR view after its shader's file has gone** (#652). In the same
+   worktree, and in the background: if the player hangs, the script takes up to
+   about 4 minutes to end it, so let it finish. A window plays three short
+   clips, without sound, for 5 to 15 seconds, and closes by itself:
+   `deps\venv\Scripts\python.exe tests\formats\vr_file_again.py --app stage\VideoPlayer.exe`
+   Its last line is the verdict: `PASS` (clip 1 flat, clip 2 squashed on
+   purpose, clip 3 flat), `FAIL: <why>` or `NOT CHECKED: <why>`. Without such a
+   line it is a FAIL.
+5. **The full test run**, on step 3's build, in the same worktree and in the
+   background. A release needs it on its own commit, and step 3 leaves
+   `tst_window` out:
+   `powershell -ExecutionPolicy Bypass -File scripts\local\test.ps1 -NoBuild -Full`
+   Good: its last line says `Full test run: no new failures`. It runs a failure
+   once more by itself, and names it as `NEW FAILURE` or as `Failed once, then
+   passed alone`: both count as failed for the 20 runs above.
+6. **Answer below**, under your earlier reply, with `For: Cloud` and
+   `Status: open` (`For: Windows` if only the screen stopped you):
+   - first the verdict (below), and what stopped it if it isn't a PASS;
+   - `Installer kept: yes`, with its name, size and SHA-256, or `no` and why; and
+     where the old one, 035e1c6's, is now;
+   - the first and last line of `screen.log`, and those between them that don't
+     end in `ok` (of many alike, the first and the last);
+   - the summary's text as it is (`~` for the home folder), and the `Totals`
+     line of `build\window-size-output.txt`;
+   - step 4: all the lines it printed (`<user>` for a user name);
+   - step 5: everything the script printed, and the `Totals` line of
+     `build\test-logs\tst_window.txt`; or "not run", and why;
+   - each failed function's output, and its count out of 20.
+7. **Clean up.** End the watcher: `New-Item "<folder>\screen.stop"`. Once the
+   answer is pushed, remove step 3's worktree (it holds a whole `deps\` and its
+   build) with `git -C <your clone> worktree remove --force <worktree>`, and the
+   one you answered from, then `git -C <your clone> worktree prune`. If something
+   is still to do in step 3's, keep it, and say so in the answer.
+
+### If a test failed
+
+This is for steps 3 and 5, and also for a test that then passed by itself.
+
+**First: was the screen there?** Look in `screen.log` at the time of the failure.
+For `Tests (ctest)`, `build\Testing\Temporary\LastTest.log` has the time when
+each test started and ended.
+
+- **A line from that time doesn't end in `ok`: the screen was lost**, and the
+  failure says nothing about the app. Let the script finish, and copy
+  `dist\local-build-summary.txt` and `build\ctest-output.txt` aside. Wait until
+  `screen.log` says `ok` again, for up to two hours, measure the colours once as in
+  step 2, and do the whole step again (step 3 without `-Clean`). Give both results.
+  If the screen doesn't come back, or goes a second time, stop: the verdict is NOT
+  FINISHED. Say which steps are left.
+- **They all end in `ok`: it is a failure of the test**, also where every colour is
+  pure white (L* 100.0, black too), as with no screen. Run that function alone 20
+  times and write how many passed:
+  `powershell -ExecutionPolicy Bypass -File "<folder>\alone.ps1" <test> <function>`
+
+The script counts a run as passed if it says `0 failed`. Take off each run with
+a `SKIP` line for the very row that failed (or for the whole function, if it has
+no rows), unless that line says that the checks before it passed. Skips of other
+rows don't matter: some run only on Linux.
+
+20 of 20 is chance; anything less is a FAIL. So is a function that failed in
+both steps, or that crashed, ran out of time or `(ended early)`, whatever these
+runs say. A test that isn't a `tst_` program: 20 times
+`ctest --test-dir build -R '^<test>$'`, with the `ctest.exe` that
+`build\CMakeCache.txt` names in `CMAKE_CTEST_COMMAND`.
+
+If it was chance in step 3's `Tests (ctest)`, copy the same two files aside, run
+the build command once more without `-Clean`, go on with that run, and give both
+summaries. If it wasn't, go on with step 5. So there are at most three build runs:
+the first, one more if the screen was lost, and one more after a chance failure.
+
+### The two scripts
+
+`screen.ps1`, the watcher. It writes a line every 10 seconds until there is a file
+`screen.stop` beside it, or for 5 hours:
 
 ```powershell
-param([string]$Test, [string]$Function)
+$log = "$PSScriptRoot\screen.log"; $stop = "$PSScriptRoot\screen.stop"
+Remove-Item $stop -ErrorAction SilentlyContinue
+Add-Type -Namespace VpCheck -Name Power -MemberDefinition `
+    '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);'
+$power = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 506, 507 }
+$end = (Get-Date).AddHours(5); $before = Get-Date
+while ((Get-Date) -lt $end -and -not (Test-Path $stop)) {
+    $bad = @()
+    # Stay awake, screen on: the same request as build-windows.ps1's.
+    if (-not [VpCheck.Power]::SetThreadExecutionState([uint32]2147483651)) { $bad += 'STAY-AWAKE REFUSED' }
+    if (-not @(Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Where-Object Present)) { $bad += 'NO MONITOR' }
+    if (Get-Process LogonUI -ErrorAction SilentlyContinue) { $bad += 'LOCKED' }
+    # 506: Windows went into Modern Standby (screen off); 507: it came out.
+    $last = Get-WinEvent -FilterHashtable $power -MaxEvents 1 -ErrorAction SilentlyContinue
+    if ($last.Id -eq 506) { $bad += 'STANDBY' }
+    if (((Get-Date) - $before).TotalSeconds -gt 40) { $bad += "NOT WATCHED SINCE $($before.ToString('HH:mm:ss'))" }
+    $before = Get-Date
+    "$($before.ToString('yyyy-MM-dd HH:mm:ss')) $(if ($bad) { $bad -join ', ' } else { 'ok' })" | Add-Content $log
+    Start-Sleep -Seconds 10
+}
+```
+
+`alone.ps1`, one test function by itself, 20 times unless you say how often:
+
+```powershell
+param([string]$Test, [string]$Function, [int]$Times = 20)
 $b = "$PWD\build"
 $c = Get-Content "$b\CMakeCache.txt"
 $qt = ($c -like 'CMAKE_PREFIX_PATH:*') -replace '^[^=]*=', ''
@@ -44,81 +188,17 @@ $offscreen = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop',
     'tst_keep_awake'
 if ($offscreen -contains $Test) { $env:QT_QPA_PLATFORM = 'offscreen' }
 $good = 0
-foreach ($i in 1..20) {
+foreach ($i in 1..$Times) {
     $log = "$b\alone-$Test-$Function-$i.txt"
+    Remove-Item $log -ErrorAction SilentlyContinue   # an earlier run's
     Start-Process "$b\bin\$Test.exe" -WorkingDirectory "$b\bin" -NoNewWindow `
         -Wait -ArgumentList $Function, '-o', "`"$log,txt`""
     $all = @(Get-Content $log -ErrorAction SilentlyContinue)
     $all -match '^(FAIL|SKIP|XPASS|Totals)'
     if ($all -match '^Totals: \d+ passed, 0 failed,') { $good++ }
 }
-"$Test ${Function}: $good of 20 passed"
+"$Test ${Function}: $good of $Times passed"
 ```
-
-The script counts a run as passed if it says `0 failed`. Take off each run with
-a `SKIP` line for the very row that failed (or for the whole function, if it has
-no rows), unless that line says that the checks before it passed. Skips of other
-rows don't matter: some run only on Linux.
-
-20 of 20 is chance; anything less is a FAIL. So is a function that failed in
-both steps, or that crashed, ran out of time or `(ended early)`, whatever these
-runs say. A test that isn't a `tst_` program: 20 times
-`ctest --test-dir build -R '^<test>$'`, with the `ctest.exe` that
-`build\CMakeCache.txt` names in `CMAKE_CTEST_COMMAND`.
-
-1. **Take it** (`Status: taken by Windows`, pushed). If `main` has a newer
-   handoff for the PC, read that first.
-2. **Build, check and install** the commit above in a temporary worktree (not
-   your own clone's checkout). There, `git rev-parse HEAD` must print it, and
-   `git status --porcelain --untracked-files=no` nothing. Then, in the
-   background, with Windows PowerShell 5.1:
-   `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -SkipFormats -Install`
-   - If `Tests (ctest)` failed, the script stopped there, with no installer.
-     If it was chance, copy `dist\local-build-summary.txt` and
-     `build\ctest-output.txt` aside, run the build command once more in the
-     same worktree, go on with that run, and give both summaries. If it wasn't,
-     go on with step 4.
-   - A Video Player you didn't start may be open: start anyway. The script
-     waits for it at its end, and leaves the smoke test and the install out if
-     it stays open. Then go on with steps 3 and 4 and look again before step 5.
-     If it is still open, wait and keep looking, further apart each time, for up
-     to two hours, before you answer. Once it is closed, run both with:
-     `powershell -ExecutionPolicy Bypass -Command "& .\packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.7.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4,tests\data\tone.opus,tests\data\rotated_90.mp4,tests\data\tune.mid -Upgrade '$env:LOCALAPPDATA\Programs\Video Player'"`
-   - **Keep the installer** whenever this run made one, also if a later check
-     failed. It replaces the one of 035e1c6, which must not be published:
-     `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.7.0" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.7.0-windows-x64-setup.exe "$HOME\VideoPlayer-0.7.0\"`
-     then the copy's size and SHA-256:
-     `(Get-Item "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Length; (Get-FileHash -Algorithm SHA256 "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Hash`
-3. **The flat VR view after its shader's file has gone** (#652). In the same
-   worktree, and in the background: if the player hangs, the script takes up to
-   about 4 minutes to end it, so let it finish. A window plays three short
-   clips, without sound, for 5 to 15 seconds, and closes by itself:
-   `deps\venv\Scripts\python.exe tests\formats\vr_file_again.py --app stage\VideoPlayer.exe`
-   Its last line is the verdict: `PASS` (clip 1 flat, clip 2 squashed on
-   purpose, clip 3 flat), `FAIL: <why>` or `NOT CHECKED: <why>`. Without such a
-   line it is a FAIL.
-4. **The full test run**, on step 2's build, in the same worktree and in the
-   background. A release needs it on its own commit, and step 2 leaves
-   `tst_window` out:
-   `powershell -ExecutionPolicy Bypass -File scripts\local\test.ps1 -NoBuild -Full`
-   Good: its last line says `Full test run: no new failures`. It runs a failure
-   once more by itself, and names it as `NEW FAILURE` or as `Failed once, then
-   passed alone`: both count as failed for the 20 runs above.
-5. **Answer below**, with `For: Cloud` and `Status: open`:
-   - first the verdict (below), and what stopped it if it isn't a PASS;
-   - `Installer kept: yes`, with the copy's size and SHA-256, or `no` and why
-     (`~\VideoPlayer-0.7.0\` then still holds 035e1c6's: say so);
-   - the summary's text as it is (`~` for the home folder), and the `Totals`
-     line of `build\window-size-output.txt`;
-   - step 3: all the lines it printed (`<user>` for a user name);
-   - step 4: everything the script printed, and the `Totals` line of
-     `build\test-logs\tst_window.txt`; or "not run", and why;
-   - each failed function's output, and its count out of 20.
-6. **Remove the temporary worktrees**, once the answer is pushed: step 2's
-   (it holds a whole `deps\` with Qt and libmpv, and its build) with
-   `git -C <your clone> worktree remove --force <worktree>`, and the one you
-   answered from. Then `git -C <your clone> worktree prune`. If the smoke test
-   and the install are still to do, keep step 2's, and say so in the answer.
 
 ## The verdict
 
@@ -126,15 +206,16 @@ runs say. A test that isn't a `tst_` program: 20 times
 
 - the summary says `PASS`, `Version: 0.7.0` and `6b0f7c3`, with PASS for the
   smoke test, the window-size test and the install (a smoke test that you ran
-  yourself, as step 2 says, counts for the first and the last);
-- step 3 says `PASS`;
-- step 4 says `Full test run: no new failures`;
+  yourself, as step 3 says, counts for the first and the last);
+- step 4 says `PASS`;
+- step 5 says `Full test run: no new failures`;
 - the installer is kept, with its size and SHA-256.
 
 A test that failed by chance (20 of 20 alone, as above) doesn't change a PASS,
-also where the summary or step 4's last line shows it. Anything else that failed
-makes it a **FAIL**: Cloud fixes it, so change nothing here.
-If nothing failed but something above couldn't be run, or step 3 says `NOT
+also where the summary or step 5's last line shows it. Nor does one that failed
+while the screen was lost, once its step has passed again. Anything else that
+failed makes it a **FAIL**: Cloud fixes it, so change nothing here.
+If nothing failed but something above couldn't be run, or step 4 says `NOT
 CHECKED`, the verdict is **NOT FINISHED**, with what and why: never count it as
 passed. 4K decoding and the format test stay out here, as last time: this PC has
 no FFmpeg, and the Mac runs both.
