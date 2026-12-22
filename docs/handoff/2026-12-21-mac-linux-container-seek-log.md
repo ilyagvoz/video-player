@@ -2,7 +2,7 @@
 
 - For: Mac
 - From: Cloud
-- Status: open
+- Status: taken by Mac
 - Commit: f4894cb6c4cdd88650f6b5a4336914d6c690ecc7
 
 `scripts/local/linux.sh --full` on this Mac failed two `tst_player` tests on
