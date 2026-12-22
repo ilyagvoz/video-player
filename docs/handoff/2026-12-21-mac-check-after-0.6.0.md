@@ -82,8 +82,11 @@ run's disk image goes in a folder of its own (step 3).
    - Good: both `tests passed` lines say 100%, and `exit code 0`. This script
      doesn't run a failure again: run each function that failed alone 20 times
      (`~/video-player/build/bin/<test> <function>`, with
-     `QT_QPA_PLATFORM=offscreen` in front for `tst_player`) and write the
-     numbers.
+     `QT_QPA_PLATFORM=offscreen` in front for `tst_player`, `tst_keep_awake`,
+     `tst_no_opengl`, `tst_cloud_files` and `tst_open_size`; a test that isn't
+     a `tst_` program:
+     `~/video-player/deps/venv/bin/ctest --test-dir ~/video-player/build -R '^<test>$'`)
+     and write the numbers.
 6. **Put the folder back** as step 2 found it (`git checkout <branch>` or
    `--detach <commit>`; nothing forced), then `git status --short --branch`.
 7. **Answer below**, from a temporary worktree of `origin/main`, with

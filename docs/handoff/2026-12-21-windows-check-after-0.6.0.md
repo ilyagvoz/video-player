@@ -48,6 +48,14 @@ nothing here is for the owner.
    - Every failure counts (`tests\known-failures-windows.txt` is empty). If one
      looks like chance, run that function alone 20 times and write the numbers.
    - Leave `~\VideoPlayer-0.6.0\` (the published release's installer) as it is.
+   - If `Tests (ctest)` failed, the script stopped there: it made no
+     installer, installed nothing and left out the window checks. Once its
+     failures are shown to be chance, copy `dist\local-build-summary.txt`
+     and `build\ctest-output.txt` aside (the next run writes over them), then
+     run this step's command once more in the same worktree (Qt, libmpv and
+     the build are still there, so it is shorter). Go on with that run, and
+     give both summaries. If it fails there again, write `Installer kept: no`
+     and go on with step 4.
    - **Keep the installer**, if the summary says PASS (or its only failures
      were shown to be chance, as above), before step 6 removes the worktree:
      `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.7.0" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.7.0-windows-x64-setup.exe "$HOME\VideoPlayer-0.7.0\"`
