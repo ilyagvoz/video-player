@@ -3222,6 +3222,10 @@ private slots:
     // for a film played to its end, went on to the next file and played
     // it, though paused (tst_window
     // reviewPausedJumpIntoTheLastSecondKeepsThePause).
+    // With mpv's cache off, as it is by itself for a film on the computer's
+    // own disk. For one on a network drive mpv turns it on
+    // (check_stream_network() in its stream_file.c), and in a container on a
+    // Mac the project's folder counts as one: the next test's way.
     void exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore_data()
     {
         QTest::addColumn<double>("target");
@@ -3244,6 +3248,7 @@ private slots:
         QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy reachedEnd(&player, &MpvPlayer::reachedEnd);
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));
         if (asItOpens)
             connect(&player, &MpvPlayer::fileLoaded, this, [&] { player.seekTo(target, true); });
         if (playing)
@@ -3266,6 +3271,36 @@ private slots:
         QTest::qWait(300);
         QVERIFY2(reachedEnd.isEmpty(), "the end was said as one held, too");
         QCOMPARE(player.isPauseAsked(), !playing);
+    }
+
+    // The same seek once mpv holds the film in its cache, as it does one on
+    // a network drive: mpv finds the keyframe before the place there, so the
+    // seek lands, and the film stays there, paused. Played on, it ends.
+    void exactSeekIntoTheLastSecondOfACachedTransportStreamLands()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy reachedEnd(&player, &MpvPlayer::reachedEnd);
+        player.setMpvProperty(QStringLiteral("cache"), QStringLiteral("yes"));
+        player.pause();
+        player.load(media("seek_gop10s.ts"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 20 && !restarted.isEmpty(), kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool(),
+            kTimeoutMs);
+        player.seekTo(24.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking() || !ended.isEmpty(), kTimeoutMs);
+        QTest::qWait(100);   // for an end that would still come
+        QVERIFY2(ended.isEmpty() && reachedEnd.isEmpty(), "the seek ended the film");
+        const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+        QVERIFY2(std::abs(at - 24.5) < 0.15, qPrintable(QStringLiteral("asked 24.5, shows %1").arg(at)));
+        QVERIFY(player.isPaused());
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().first().value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY2(reachedEnd.isEmpty(), "the end was said as one held, too");
     }
 
     // The bar taken to the end of an ordinary MPEG-TS file (finished long

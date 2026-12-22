@@ -171,7 +171,11 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   said as an end held: the window took that for a film played to its end
   and played the next file, though paused, where it had waited paused
   (`tst_player` `exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore`,
-  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`).
+  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`). On a
+  network drive mpv keeps what it has read in its cache and finds the
+  keyframe there: once it has read to the film's end, such a seek lands and
+  the film stays, paused
+  (`tst_player` `exactSeekIntoTheLastSecondOfACachedTransportStreamLands`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code
