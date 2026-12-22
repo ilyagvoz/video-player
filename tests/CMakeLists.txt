@@ -500,6 +500,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_vr_check
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_vr_test.py")
     set_tests_properties(measure_vr_check PROPERTIES TIMEOUT 60)
+    # What the comparison of the flat VR view with the one before counts
+    # and says (tests/formats/compare_vr_view.py). About 1 s.
+    add_test(NAME compare_vr_view_check
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/compare_vr_view_test.py")
+    set_tests_properties(compare_vr_view_check PROPERTIES TIMEOUT 60)
     # The verdict of the format check's sound after a skip
     # (tests/formats/skip_sound.py, compare()): a channel gone silent or
     # missing, and 1.2 dB off, fail; a lossy codec's 0.3 dB passes. Under 1 s.
@@ -1530,7 +1535,7 @@ set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
     generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
-    local_build_not_tested_pc measure_decoding_verdict measure_vr_check pc_kit_line_cut
+    local_build_not_tested_pc measure_decoding_verdict measure_vr_check compare_vr_view_check pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
     mac_build_script_guards silent_drive_release_in_looks local_build_summary_copy)
 get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)
