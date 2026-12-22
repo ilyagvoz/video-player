@@ -44,6 +44,12 @@ in the dialog's file-type list.
 - **Tracker music.** Amiga and PC tracker modules (.mod, .xm, .it, .s3m)
   play on Windows, macOS and Linux, through libopenmpt in the playback
   engine.
+- **VR videos as one flat picture.** A VR180 or 360 video plays as an
+  ordinary, undistorted picture (one eye's forward view), to judge it without
+  a headset. Drag the picture to look around. **V** shows the video as stored,
+  and flat again; it also turns the flat view on for a VR file the player
+  didn't recognise. A few rarer kinds play as stored. See
+  [docs/vr.md](docs/vr.md).
 - **Controls that stay out of the way.** They float over the bottom of the
   video and fade, with the pointer, after 2 seconds without movement: play,
   previous/next, a seek bar to click or drag, volume and mute, playlist and
@@ -53,7 +59,8 @@ in the dialog's file-type list.
   M mute · N next · B back to the start of the file (in
   its first 3 seconds: the previous file) · P playlist · F, F11, Enter or
   double-click fullscreen (also Alt+Enter on Windows and Linux, Ctrl+Cmd+F
-  on a Mac) · Esc leaves fullscreen · W fits the window · Ctrl+Q (Cmd+Q on a
+  on a Mac) · Esc leaves fullscreen · W fits the window ·
+  V flat VR view on or off (J/L and I/K look around in it) · Ctrl+Q (Cmd+Q on a
   Mac) quits · on a Mac, Cmd+W closes the window and Cmd+M minimizes it ·
   F1 (Cmd+? on a Mac), or right-click > **Keyboard Shortcuts**, lists every key. Tab walks every control (Space or Return presses it), and
   screen readers name each one. The volume is remembered.
@@ -124,19 +131,13 @@ in the dialog's file-type list.
 
 ## Install
 
-**Mac:** download `VideoPlayer-<version>-macos.dmg` from the
-[Releases page](https://github.com/ilyagvoz/video-player/releases).
-**Windows:** there is no download yet: make the installer yourself, on your
-own PC (a Mac can do the same), with one command that builds, installs and
-checks it. [BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) has
-that command, what to install first, and where the finished installer is
-saved (the `dist` folder inside the project). GitHub Actions runs Linux checks
-only ([docs/ci.md](docs/ci.md)); [packaging/README.md](packaging/README.md)
-has the individual steps. What you get:
+Download the installer for your computer from the
+[latest release](https://github.com/ilyagvoz/video-player/releases/latest):
 
-- **Windows 10/11**: `VideoPlayer-<version>-windows-x64-setup.exe`. Start menu
-  shortcut, optional desktop shortcut, uninstaller, and the app appears in
-  **Open with** for video and audio files without becoming the default app.
+- **Windows 10/11 (64-bit)**: `VideoPlayer-<version>-windows-x64-setup.exe`.
+  Run it. You get a Start menu shortcut, an optional desktop shortcut and an
+  uninstaller, and the app appears in **Open with** for video and audio files
+  without becoming the default app.
 - **macOS 13 or later, Apple Silicon (M1 or newer)**: `VideoPlayer-<version>-macos.dmg`.
   Open it and drag **Video Player** to **Applications**.
 
@@ -152,6 +153,13 @@ needs one extra step:
 
 After that it opens normally. Signing the installers would remove these
 warnings. Details, and how the installers are built: [packaging/README.md](packaging/README.md).
+
+You can also make the installer yourself, on your own Windows PC or Mac, with
+one command that builds, installs and checks it.
+[BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md) has that command,
+what to install first, and where the finished installer is saved (the `dist`
+folder inside the project). GitHub Actions runs Linux checks only
+([docs/ci.md](docs/ci.md)).
 
 ## Build
 
@@ -173,14 +181,16 @@ ctest --test-dir build --output-on-failure
 | `src/ui/` | `MainWindow` (the window: overlays, fading, shortcuts, drag and drop, wiring), `ControlBar` (the controls over the video), `PlaylistPanel`, `EmptyState` (the screen with nothing loaded or audio only), `WindowSizer` (applies the window-size rules to the window: remembered size and place, the Fit button). |
 | `src/sizing/` | Window-size rules as pure functions, unit-tested: the picture inside a kept window size, the Fit button's bar-free size (modelled on mpv's own arithmetic), remembered placement. |
 | `src/playlist/` | `Playlist`: the ordered list of files, the current one, and the playlist panel's model. `MediaFiles`: folders to media files, natural order. `FolderScan`: the same, read in the background for big folders. |
+| `src/instance/` | `SingleInstance`: one window for all opens; a later start hands its files to the running app. |
+| `src/power/` | `KeepAwake`: the screen stays on while a video plays ([docs/keep-awake.md](docs/keep-awake.md)). |
 | `tests/` | Qt Test programs and tiny sample media. |
 | `scripts/ci/` | Build helpers (getting libmpv on Windows). |
 | `scripts/local/` | One command to build, install and test the installer on your own Windows PC or Mac ([BUILDING-ON-YOUR-COMPUTER.md](BUILDING-ON-YOUR-COMPUTER.md)). |
 | `packaging/` | Installers: Inno Setup script (Windows), libmpv build for older Macs and .dmg scripts (macOS), smoke tests. |
 
-`src/player`, `src/sizing` and `src/playlist` build into the `vp_core`
-library, which has no widgets, so tests link it without a display. The
-widgets build into `vp_ui`, which the app and the window tests link, each
+`src/player`, `src/sizing`, `src/playlist`, `src/instance` and `src/power`
+build into the `vp_core` library, which has no widgets, so tests link it
+without a display. The widgets build into `vp_ui`, which the app and the window tests link, each
 with one of the two cores.
 Test builds also make `vp_core_test_hooks`, the same library with
 `MpvPlayer`'s test-only hooks compiled in, for the tests that need them
