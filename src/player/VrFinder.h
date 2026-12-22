@@ -99,6 +99,10 @@ public:
 
     /// For tests, whose sample clips are small.
     void setLeastHeight(int height) { m_leastHeight = height; }
+    /// For tests: the time a look that V waits for has, in place of the
+    /// app's kLongestAskedMs, so that a slow machine doesn't decide what is seen.
+    void setLongestAsked(int ms) { m_longestAskedMs = ms; }
+    int longestAsked() const { return m_longestAskedMs; }
     /// For tests: a file's pictures are being looked at now.
     bool isLooking() const { return m_mpv; }
 
@@ -137,6 +141,7 @@ private:
     mpv_handle *m_mpv = nullptr;
     Step m_step = Step::Opening;
     int m_leastHeight = kLeastHeight;
+    int m_longestAskedMs = kLongestAskedMs;
     int m_place = 0;
     quint64 m_serial = 0;
     quint64 m_generation = 0;     // MpvPlayer::fileGeneration() of the file looked at, or considered

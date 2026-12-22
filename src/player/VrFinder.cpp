@@ -503,7 +503,7 @@ bool VrFinder::flatView(vrview::Layout *layout)
             return true;
     }
     m_asked = true;
-    m_timer.start(kLongestAskedMs);
+    m_timer.start(m_longestAskedMs);
     return false;
 }
 
