@@ -39,6 +39,10 @@ CLIPS = ["audio_mp3", "audio_m4a_aac", "audio_flac", "audio_wav"]
 # Long enough for each lane to start its display and get past its first
 # clip on a busy machine (ctest -j 16 on 4 cores).
 STOP_IN = 10
+# A display that hangs as it starts is started again after this long
+# (with-xvfb.sh), not after its usual 10 s: that is all of STOP_IN, and the
+# lanes were then stopped before their first clip (GitHub, 22 December 2026).
+DISPLAY_WAIT = 5
 
 
 def ours(marker):
@@ -55,7 +59,8 @@ def run(work, stop_in, clip_limit):
            "--out", out, "--lanes-dir", lanes, "--stop-at", str(time.time() + stop_in), "--",
            "--app", os.path.join(work, "app"), "--label", "Test", "--timeout", str(clip_limit)]
     start = time.monotonic()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=stop_in + 40)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=stop_in + 40,
+                       env=dict(os.environ, VP_XVFB_START_WAIT=str(DISPLAY_WAIT)))
     return p, time.monotonic() - start
 
 
