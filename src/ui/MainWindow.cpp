@@ -2762,7 +2762,7 @@ void MainWindow::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
-    if (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad) {
+    if (m_vrFinder->isAsked() || (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad)) {
         m_fitAfterVrSize = true;   // once the view's size is known
         showControls();
         return;
@@ -2790,6 +2790,8 @@ void MainWindow::toggleVrView()
         m_vrFinder->forgetAsked();
         m_actVrView->setChecked(false);
         m_controls->showMessage(tr("VR view off: shown as stored"));
+        if (std::exchange(m_fitAfterVrSize, false))
+            fitWindowToVideo();
         return;
     }
     if (on && !m_vrFinder->flatView(&as)) {
@@ -2925,6 +2927,7 @@ void MainWindow::playCurrent()
     m_seekSettleTimer->stop();
     m_seekKeyClock.invalidate();
     endDownloadWait();
+    m_fitAfterVrSize = false;   // a Fit after V was for the last file
     if (cloudfiles::isCloudOnly(path)) {
         waitForDownload(path);
         return;

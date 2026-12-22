@@ -1780,8 +1780,15 @@ private slots:
         QVERIFY(finder->isAsked() && !item->isChecked());
         item->trigger();
         QVERIFY(!finder->isAsked() && !finder->isLooking() && !item->isChecked());
+        const QSize stored = player->videoSize();
+        FitSpy fitted(m_window->sizer());
         item->trigger();
+        m_window->fitWindowToVideo();   // Fit at once waits for the view, and fits that
         QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        QVERIFY(player->videoSize() != stored);
+        QVERIFY(sizing::mpvFillsFramebuffer(player->videoSize(), m_window->sizer()->lastFit().framebuffer,
+                                            player->videoSourceHeight()));
         QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
         QVERIFY(item->isChecked());
         item->trigger();   // off at once, and on at once
