@@ -201,7 +201,8 @@ class Run:
 
     def __init__(self, folder):
         self.folder = folder
-        with open(os.path.join(folder, self.APP_FILE), encoding="utf-8") as f:
+        self.note = os.path.join(folder, self.APP_FILE)
+        with open(self.note, encoding="utf-8") as f:
             self.app_folder = f.read()
         if not os.path.basename(self.app_folder).startswith(self.APP_NAME):
             self.app_folder = ""   # cut off before it was written down
@@ -246,12 +247,22 @@ class Run:
                 disk.take_out_of(self.folder)
         except Exception as e:   # whatever it is, it is told; the image stays, as the disk is found by its path
             return str(e)
-        for folder in (self.app_folder, self.folder):   # the one that names the other goes last
-            if folder:
-                shutil.rmtree(folder, ignore_errors=True)
-                if os.path.exists(folder):
-                    return f"{folder} could not be deleted"
+        # The note goes last: while anything is left, the next clean-up finds the run by it.
+        for path in (self.app_folder, *self.files(), self.note, self.folder):
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            elif path:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            if path and os.path.exists(path):
+                return f"{path} could not be deleted"
         return ""
+
+    def files(self):
+        """What is in the run's folder, but for the note."""
+        with contextlib.suppress(OSError):   # the folder has just gone
+            return [os.path.join(self.folder, name) for name in os.listdir(self.folder) if name != self.APP_FILE]
+        return []
 
 
 def started(words, path):
@@ -398,6 +409,7 @@ class Answers:
         self.longest = 0.0
         self.count = 0
         self.asked = None
+        self.gone = False
         self.over = threading.Event()
         self.thread = None
         if IS_WINDOWS:
@@ -411,7 +423,8 @@ class Answers:
             answers = window_answers(self.window)
             took = time.perf_counter() - t
             if not answers and took < 1:
-                return   # the window has gone
+                self.gone = not self.over.is_set()   # the window has gone, and with it the rest of the answers
+                return
             self.longest = max(self.longest, took)
             self.count += 1
             time.sleep(0.003)
@@ -438,6 +451,8 @@ class Answers:
 
     def stop(self):
         self.end()
+        if self.gone:
+            raise NotChecked("the window that was asked went away")
         if self.count < 10:
             raise NotChecked("the window was asked too seldom")
         return self.longest
@@ -555,7 +570,8 @@ def keys(args):
                 time.sleep(0.5)
                 answers = Answers(app)
                 pressed = hold(app, answers, KEY_SKIP, KEY_HOLD)
-                far = app.time() or length   # the end
+                far = app.time()
+                far = length if far is None else far   # none: the end. (0 is the start: the key did nothing.)
                 pressed += hold(app, answers, -KEY_SKIP, KEY_HOLD)
                 longest = answers.stop()
                 app.until("the film did not come back to its start with Left held",
@@ -626,7 +642,7 @@ def run_tool(*cmd, limit=120, env=None):   # well under RUN_LIMIT, which ends th
     alone = {"creationflags": subprocess.CREATE_NO_WINDOW} if IS_WINDOWS else {"start_new_session": True}
     try:
         done = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=limit,
-                              stdin=subprocess.DEVNULL, env=dict(os.environ, **(env or {})), **alone)
+                              stdin=subprocess.DEVNULL, env=env, **alone)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise NotChecked(f"{cmd[0]}: {e}") from e
     if done.returncode:
@@ -646,9 +662,12 @@ class IsoDisk:
     @staticmethod
     def shell(image, command):
         """Runs this with $image, the image's full path."""
+        # PowerShell 7 hands its own modules' folders on, and this one (5.1) can't load those.
+        env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+        env["VP_TEST_IMAGE"] = os.path.abspath(image)
         return run_tool("powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                         "$ErrorActionPreference = 'Stop'; $image = $env:VP_TEST_IMAGE; " + command,
-                        env={"VP_TEST_IMAGE": os.path.abspath(image)})
+                        env=env)
 
     def put_in(self):
         """The film's path on the disk."""
@@ -934,18 +953,17 @@ def black(args):
     return f"{len(found)} nearly black pictures" if found else "never black"
 
 
-def clean_up(run):
-    """Cleans up after this run or another; what is left of it, in a list."""
+def clean_up(run, unchecked):
+    """Cleans up after this run or another, and adds what is left of it, if anything."""
     with STOP.after_this():
         left = run.clean_up()
         if left:
             say(f"not cleaned up: {left}")
-    return [f"not cleaned up ({left}): run this again with --clean-up"] if left else []
+            unchecked.append(f"not cleaned up ({left}): run this again with --clean-up")
 
 
-def check(args):
-    """Runs the parts: what the player did wrong, and what could not be checked."""
-    faults, unchecked = [], []
+def check(args, faults, unchecked):
+    """Runs the parts, and adds what the player did wrong and what could not be checked: a stop loses neither."""
     parts = [(name, part) for name, part in (("keys", keys), ("disk", disk), ("black", black))
              if args.only in (None, name)]
     args.run = None
@@ -961,15 +979,14 @@ def check(args):
                 faults.append(f"{name}: {e}")
                 say(f"  {name}: FAIL: {e}")
             except (NotChecked, ImportError, OSError, subprocess.SubprocessError) as e:
-                if name != "black":   # a note only
+                if name != "black" or args.only:   # beside the others a note only
                     unchecked.append(f"{name}: {e}")
                 say(f"  {name}: NOT CHECKED: {e}")
     except Stopped as e:
         unchecked.append(str(e))
     finally:
         if args.run:
-            unchecked += clean_up(args.run)
-    return faults, unchecked
+            clean_up(args.run, unchecked)
 
 
 def main():
@@ -993,14 +1010,13 @@ def main():
         with only_one(args.work):
             for run in Run.left_behind(args.work):
                 say("cleaning up after a run that was killed")
-                unchecked += clean_up(run)
+                clean_up(run, unchecked)
             if args.app:
                 if not os.path.isfile(args.app):
                     raise NotChecked(f"no app at {args.app}")
                 if shutil.disk_usage(args.work).free < SPACE:
                     raise NotChecked(f"less than {SPACE / 1e9:.0f} GB free for the clips and the disk")
-                faults, more = check(args)
-                unchecked += more
+                check(args, faults, unchecked)
     except (NotChecked, OSError, Stopped) as e:
         unchecked.append(str(e))
     free_children()
