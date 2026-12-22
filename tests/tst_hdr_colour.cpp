@@ -56,6 +56,13 @@
 // in the window's video area instead (what tst_window_size reads too): the
 // same tone mapping, before the system's colour management, which a Mac's
 // SDR control is not judged against anyway.
+//
+// A screen can also show nothing: no monitor on the PC, or one that is off or
+// locked. Every point then read as white on the owner's PC (0.7.0's first two
+// checks), as if the player had lost its colours. So where all the patches
+// read alike, the test shows plain colours in a window of its own, with no
+// player in it. If those don't come back either, it says NO SCREEN and fails:
+// nothing was measured, which is no pass.
 
 #include "OwnSettings.h"
 #include "Skip.h"
@@ -70,6 +77,10 @@
 #include <QCursor>
 #include <QFileInfo>
 #include <QImage>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QOpenGLWidget>
+#include <QPixmap>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSurfaceFormat>
@@ -290,6 +301,55 @@ QString describe(const Measured &m)
                     .arg(m.lab[Peak].L, 0, 'f', 1);
     return s;
 }
+
+/// Whether every patch reads as the same colour, whichever it is.
+bool allAlike(const Measured &m)
+{
+    return std::all_of(m.lab.begin(), m.lab.end(),
+                       [&](const Lab &c) { return deltaE2000(m.lab[Black], c) < 1; });
+}
+
+/// Red, green and blue side by side, and nothing of the player's. Drawn with
+/// OpenGL as its picture is: with no screen, Windows may still give back a
+/// window that is drawn without it.
+class PlainColours : public QOpenGLWidget
+{
+public:
+    PlainColours() { setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint); }
+
+    /// Whether they come back from the screen, read as the player's window is.
+    bool comeBack()
+    {
+        for (int tries = 0; tries < 10; ++tries) {   // a second for the system to show the window
+            QTest::qWait(100);
+            const QImage seen = screen()->grabWindow(winId()).toImage();
+            bool all = !seen.isNull();
+            for (int i = 0; i < 3 && all; ++i) {
+                const QColor c = seen.pixelColor(seen.width() * (2 * i + 1) / 6, seen.height() / 2);
+                const std::array<int, 3> levels{c.red(), c.green(), c.blue()};
+                for (int channel = 0; channel < 3; ++channel)
+                    all = all && (channel == i ? levels[size_t(channel)] > 150 : levels[size_t(channel)] < 100);
+            }
+            if (all)
+                return true;
+        }
+        return false;
+    }
+
+protected:
+    void paintGL() override
+    {
+        QOpenGLFunctions *gl = context()->functions();
+        const QSize size = (QSizeF(this->size()) * devicePixelRatioF()).toSize();
+        gl->glEnable(GL_SCISSOR_TEST);
+        for (int i = 0; i < 3; ++i) {
+            gl->glScissor(i * size.width() / 3, 0, size.width() / 3 + 1, size.height());
+            gl->glClearColor(i == 0, i == 1, i == 2, 1);
+            gl->glClear(GL_COLOR_BUFFER_BIT);
+        }
+        gl->glDisable(GL_SCISSOR_TEST);
+    }
+};
 
 bool pixelsRequired()
 {
@@ -558,6 +618,22 @@ private:
         QVERIFY2(m.lab[Peak].L - m.lab[Bright].L >= 0.5, qPrintable(why));
     }
 
+    /// Fails with NO SCREEN if the screen gives back plain colours no better
+    /// than it gave the picture: then that says nothing about the player.
+    void checkTheScreen()
+    {
+        PlainColours plain;
+        plain.setGeometry(QRect(m_window->geometry().center() - QPoint(150, 50), QSize(300, 100)));
+        plain.show();
+        // (Not QVERIFY: with no screen, the system may never say it is shown.)
+        const bool exposed = QTest::qWaitForWindowExposed(&plain, 2000);
+        if (!plain.comeBack())
+            QFAIL(qPrintable(QStringLiteral("NO SCREEN: this computer's screen shows nothing (no monitor, or it is off "
+                                            "or locked). Plain colours didn't come back from it either%1, so the "
+                                            "player's colours were not measured")
+                                 .arg(exposed ? QString() : QStringLiteral(" (the system never showed them)"))));
+    }
+
     /// Plays `file` and measures the picture on the screen against `reference`.
     void playAndMeasure(const QString &file, const Picture &reference, Measured &m)
     {
@@ -603,9 +679,13 @@ private:
         const QImage img = (m_fromScreen ? m_window->screen()->grabWindow(m_window->winId()).toImage()
                                          : m_video->grabFramebuffer())
                                .convertToFormat(QImage::Format_RGB32);
+        if (m_fromScreen && !img.rect().contains(picture))
+            STEP(checkTheScreen());
         QVERIFY2(img.rect().contains(picture), m_fromScreen ? "the window's picture is not on the screen"
                                                             : "the picture is not in mpv's framebuffer");
         m = measure(img, picture, reference);
+        if (m_fromScreen && allAlike(m))
+            STEP(checkTheScreen());
         if (m.lab[White].L < 5 && m.lab[Peak].L < 5) {
             // Nothing drawn at all (no picture is that dark in its whites).
             stop();
