@@ -485,6 +485,12 @@ constexpr double kNearTheStart = 1.0;
 constexpr int kMaxEarlyRetries = 6;
 constexpr double kSameLanding = 0.02;
 constexpr double kNoPictureOffset = 2.0;
+
+// A file with nothing decoded by its end has nothing to play, also after a
+// seek that landed at least this long before that end: further back than any
+// last keyframe looked for (above; Private::endIfNothingPlayed()).
+constexpr double kNothingPlayedSeekSeconds = 60.0;
+
 // mpv's own seek to the last frame after such a seek landed, which says the
 // seek showed no picture: looked at this often, this long
 // (MpvPlayer::checkOwnSeek()).
@@ -1637,6 +1643,9 @@ void MpvPlayer::Private::load(const QString &path)
     // started part way in (tst_seek nextRightAfterQuickTapsStartsAtTheStart).
     resetSeeking();
     forgetLastFilesTime();
+    m_seeksBeforeFile = m_seekSerial;
+    if (std::exchange(m_endLetGo, false))
+        applyKeepOpen(false);   // for this file, before it can end (endIfNothingPlayed())
     if (m_preload.state == PreloadState::Held) {
         if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
             // Taken over as it is: as below, without asking mpv again.
@@ -1774,7 +1783,7 @@ QString MpvPlayer::Private::describeLoadError(const QString &path, int mpvError,
     case MPV_ERROR_LOADING_FAILED:
         return tr("it could not be opened; it may be damaged or incomplete");
     case MPV_ERROR_NOTHING_TO_PLAY:
-        return tr("it has no picture or sound that this player can decode");
+        return tr("it has no picture or sound that this player can decode; it may be damaged or incomplete");
     case MPV_ERROR_AO_INIT_FAILED:
         return tr("the sound device could not be opened");
     case MPV_ERROR_VO_INIT_FAILED:
@@ -1902,6 +1911,7 @@ void MpvPlayer::togglePause()
 
 void MpvPlayer::Private::askPause(bool paused)
 {
+    m_pauseLastAsked = paused;
     if (m_reach.active) {
         // mpv is held paused for a reach, out of sight: this is the pause
         // it gets once that is over (endReach()), and the window's now.
@@ -4129,6 +4139,7 @@ void MpvPlayer::Private::leaveDownloadEdge(bool fileGone)
         m_atEnd = true;
         if (!wasAtEnd)
             emit q->reachedEnd();
+        endIfNothingPlayed();
     }
 }
 
@@ -5473,7 +5484,7 @@ void MpvPlayer::Private::applyKeepOpen(bool now)
     // Held for a seek (holdEndForSeek()), not paused there either, the last
     // of a list too: mpv plays on as it was, from where the seek lands, and
     // is paused at the end only if it is still there as that hold is let go.
-    const bool hold = m_holdAtEnd || m_edgeHeld || m_dropHolds > 0 || m_seekHoldsEnd;
+    const bool hold = (m_holdAtEnd && !m_endLetGo) || m_edgeHeld || m_dropHolds > 0 || m_seekHoldsEnd;
     const bool pause = !m_edgeHeld && m_dropHolds == 0 && !m_seekHoldsEnd;
     const char *keepOpen = hold ? "yes" : "no";
     const char *keepOpenPause = pause ? "yes" : "no";
@@ -6036,6 +6047,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
     case MPV_EVENT_END_FILE: {
         const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
         resetSeeking();
+        if (std::exchange(m_endLetGo, false))
+            applyKeepOpen(false);   // the next one's end is held again (endIfNothingPlayed())
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
             path = m_startedFile;
@@ -6434,6 +6447,10 @@ void MpvPlayer::Private::applyEndReached(bool v)
                 stays ? "paused or the seek bar held: it stays there"
                       : "its hold for the seek let go: mpv ends the file");
         m_endNotSaid = stays;
+        // Paused, but by mpv as it held an end it met before that seek ran:
+        // no Play comes to let go of a file with nothing in it to play.
+        if (stays && !m_pauseLastAsked && !m_seekBarHeld)
+            endIfNothingPlayed();
         return;
     }
     if (v && m_endMayBeStale && m_seeking) {
@@ -6465,7 +6482,52 @@ void MpvPlayer::Private::applyEndReached(bool v)
         m_atEnd = v;
         if (v && !wasAtEnd)
             emit q->reachedEnd();
+        if (v)
+            endIfNothingPlayed();
     }
+}
+
+void MpvPlayer::Private::endIfNothingPlayed()
+{
+    // The last file of a list stays open at its end (setHoldAtEnd()), so mpv
+    // never said of one in which it found nothing to play that it failed: a
+    // film whose index is whole but whose pictures are all zeros, as an
+    // unfinished download can be, stood there as "Audio" at its end, with no
+    // word of why. With a file after it nothing holds it, and mpv ends it
+    // with MPV_ERROR_NOTHING_TO_PLAY. So it does here, once let go of.
+    // Asked of mpv (without waiting), not told by what it has reported: on a
+    // busy computer the report of a very short film's picture can come after
+    // the one of its end. Not after a seek to near the end: sent as the file
+    // opened, it can leave a good one with nothing decoded. (A skip to a
+    // place well before it can't: such a film of some gigabytes takes
+    // seconds and more to read through, and someone presses Right.)
+    const bool soughtNearTheEnd = m_seekSerial != m_seeksBeforeFile
+                                  && !(m_duration > 0 && m_seekTarget <= m_duration - kNothingPlayedSeekSeconds);
+    if (!m_holdAtEnd || m_pictureOff || m_starting || soughtNearTheEnd)
+        return;
+    const auto stillThere = [this, generation = m_fileGeneration, loads = m_nextLoadToken, stops = m_stops,
+                             seeks = m_seekSerial] {
+        return generation == m_fileGeneration && loads == m_nextLoadToken && stops == m_stops && !m_starting
+               && (m_atEnd || m_endNotSaid) && m_fileWasLoaded && seeks == m_seekSerial;
+    };
+    // The decoders' own words: mpv has neither until a first picture, or a
+    // first piece of sound, has been decoded in this file.
+    q->readMpvProperty(QStringLiteral("video-dec-params"), q, [this, stillThere](const QVariant &picture) {
+        if (picture.isValid() || !stillThere())
+            return;
+        q->readMpvProperty(QStringLiteral("audio-params"), q, [this, stillThere](const QVariant &sound) {
+            if (sound.isValid() || !stillThere())
+                return;
+            qInfo("mpv: at the file's end with no picture or sound decoded: let go of, to end as failed");
+            m_endLetGo = true;
+            applyKeepOpen(false);
+            // mpv paused as it held that end. That is no pause of the
+            // person's, for which the list would wait (MainWindow,
+            // onEndOfFile()), unless one was asked for before.
+            if (q->isPauseAsked() && !m_pauseLastAsked)
+                askPause(false);
+        });
+    });
 }
 
 void MpvPlayer::Private::lookForAnEndNotSaid()

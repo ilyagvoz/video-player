@@ -702,6 +702,11 @@ Left, the wheel over the bar) plays on from that place, as a seek in a
 playing file does (`MainWindow::playsOnFromTheEnd()`); one that was paused
 by the person and then taken to its end stays paused, as any paused seek.
 
+A last file of which nothing could be decoded (an unfinished download whose
+pictures are all zeros) has no last frame to stay on: the player lets go of
+it there, so that mpv says that it failed, and it shows as "Can't play", as
+it would with another file after it (`endIfNothingPlayed()`).
+
 Paused before the end of any other file, a seek to its end (Right, the bar
 dragged there) keeps the pause: a film waits on its last frame, and a song,
 which mpv ends once its last sound is queued for the output (paused or not,
