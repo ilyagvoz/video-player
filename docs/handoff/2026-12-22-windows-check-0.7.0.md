@@ -50,10 +50,15 @@ foreach ($i in 1..20) {
         -Wait -ArgumentList $Function, '-o', "`"$log,txt`""
     $all = @(Get-Content $log -ErrorAction SilentlyContinue)
     $all -match '^(FAIL|SKIP|XPASS|Totals)'
-    if ($all -match '^Totals: \d+ passed, 0 failed, 0 skipped') { $good++ }
+    if ($all -match '^Totals: \d+ passed, 0 failed,') { $good++ }
 }
 "$Test ${Function}: $good of 20 passed"
 ```
+
+The script counts a run as passed if it says `0 failed`. Take off each run with
+a `SKIP` line for the very row that failed (or for the whole function, if it has
+no rows), unless that line says that the checks before it passed. Skips of other
+rows don't matter: some run only on Linux.
 
 20 of 20 is chance; anything less is a FAIL. So is a function that failed in
 both steps, or that crashed, ran out of time or `(ended early)`, whatever these
@@ -75,8 +80,9 @@ runs say. A test that isn't a `tst_` program: 20 times
      go on with step 4.
    - A Video Player you didn't start may be open: start anyway. The script
      waits for it at its end, and leaves the smoke test and the install out if
-     it stays open. Then look again before step 5, and once it is closed, run
-     both with:
+     it stays open. Then go on with steps 3 and 4 and look again before step 5.
+     If it is still open, wait and keep looking, further apart each time, for up
+     to two hours, before you answer. Once it is closed, run both with:
      `powershell -ExecutionPolicy Bypass -Command "& .\packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.7.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4,tests\data\tone.opus,tests\data\rotated_90.mp4,tests\data\tune.mid -Upgrade '$env:LOCALAPPDATA\Programs\Video Player'"`
    - **Keep the installer** whenever this run made one, also if a later check
      failed. It replaces the one of 035e1c6, which must not be published:
@@ -111,7 +117,8 @@ runs say. A test that isn't a `tst_` program: 20 times
 6. **Remove the temporary worktrees**, once the answer is pushed: step 2's
    (it holds a whole `deps\` with Qt and libmpv, and its build) with
    `git -C <your clone> worktree remove --force <worktree>`, and the one you
-   answered from. Then `git -C <your clone> worktree prune`.
+   answered from. Then `git -C <your clone> worktree prune`. If the smoke test
+   and the install are still to do, keep step 2's, and say so in the answer.
 
 ## The verdict
 
