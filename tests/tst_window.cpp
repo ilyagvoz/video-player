@@ -5917,12 +5917,17 @@ private slots:
         const int x = seek->width() * 9 / 10;
         const QPoint onBar = seek->mapToGlobal(QPoint(x, seek->height() / 2));
         const auto timeThere = [&] { return ControlBar::formatTime(seek->valueAt(x) / 1000.0); };
-        // The pointer itself (the X server's), as a hand moves it: Qt is
-        // told it came onto the bar and moved there, as the app reads it
-        // when the length changes.
-        const auto pointTo = [](QPoint at) {
-            QCursor::setPos(at - QPoint(3, 0));
-            QTRY_COMPARE(QCursor::pos(), at - QPoint(3, 0));
+        // The pointer itself (the system's), as a hand moves it: Qt is told
+        // it came onto the bar and moved there, as the app reads it when the
+        // length changes. The second move waits until Qt has read the first:
+        // Windows makes one move of two that nobody has read, and there Qt
+        // takes the move that comes in from outside the app's windows as
+        // coming in only, so the bar heard of no move and showed no tip.
+        const auto pointTo = [seek](QPoint at) {
+            const QPoint first = at - QPoint(3, 0);
+            QCursor::setPos(first);
+            QTRY_COMPARE(QCursor::pos(), first);
+            QTRY_COMPARE(seek->underMouse(), seek->rect().contains(seek->mapFromGlobal(first)));
             QCursor::setPos(at);
             QTRY_COMPARE(QCursor::pos(), at);
         };
