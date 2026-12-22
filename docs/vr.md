@@ -370,3 +370,6 @@ grey level of 255 on average (tests below).
   along its edge. `tst_window_size` (`aDragLooksRoundTheFlatVrView`): drags
   and clicks in the window, quick and slow, playing and paused.
 - `tst_open_size`: the size read ahead is the view's.
+- By hand, on a computer with a graphics chip (`tests/formats/vr_file_again.py
+  --app PATH/TO/VideoPlayer`, 5 to 15 s, not on CI): the view comes back in
+  the window once the shader's file has been removed from the temporary folder.
