@@ -556,8 +556,8 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | vrmeta_hemi_sbs.mp4 | VR180, the eyes side by side (1024x512), said by Google's spherical video boxes in the MP4: a wall of squares straight ahead, a disc on it red for the left eye and blue for the right; shown flat 388x218 (tst_vr_view, tst_player, tst_window_size, tst_open_size on a Mac) |
 | vrmeta_sphere_tb.mkv | 360, the eyes one above the other (1024x1024), said by Matroska's Projection and StereoMode; shown flat 388x218 (tst_vr_view, tst_player, tst_open_size) |
 | vrname_lens_MKX200.mp4 | two 200-degree fisheye pictures side by side (1024x512), VR by the tag in its name alone; shown flat 350x196 |
-| vrname_walk_360.mp4 | 360, one picture (1024x512), VR by the tag in its name alone; shown flat 388x218 |
-| vrname_walk_360.ts, vrname_walk_360.avi | the same in MPEG-TS and AVI, whose headers the player doesn't read: there the name counts once mpv has opened the file (tst_player) |
+| vrname_walk_360.mp4 | 360, one picture (1024x512). At this size the "360" that ends its name could be any film's, so it plays as stored; copied under a name that says VR ("walk_VR_360") it is shown flat 388x218 |
+| vrname_walk_360.ts, vrname_walk_360.avi | the same in MPEG-TS and AVI, whose headers the player doesn't read: there a name that says VR counts once mpv has opened the file (tst_player) |
 | notvr_match_180.mp4 | an ordinary 640x360 picture whose name ends in "180": not VR, as its shape doesn't fit (tst_vr_view, tst_player) |
 | color_640x480_clap352_rotated90.mp4 | the clean aperture clip turned 90°: cut, then shown 352x640 (tst_player) |
 | clap_offcentre_320x240.mp4 | MP4 320x240 whose clean aperture is 160x120 at 120,90: off the centre (tst_container_crop, tst_player) |

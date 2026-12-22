@@ -43,6 +43,8 @@ The player looks, in order, at:
    squeezed into 3840 x 2160), within 6 % without one, which then decides
    the eyes' layout from the shape (Canon's dual fisheye frames, 8192 x
    4320, have eyes 0.95:1: side by side; a 16:9 frame fits no layout).
+   A `180` or `360` with nothing else for VR in the name needs more
+   (below, "A number alone").
    The name counts in every kind of file. In MP4, QuickTime, Matroska and
    WebM the header read for the first point gives the frame's size; in any
    other (MPEG-TS, AVI, MPEG, Windows Media, raw frames) mpv has it once
@@ -53,6 +55,35 @@ The player looks, in order, at:
    projection; Apple's `vexu` with a `rect` projection or none, which
    Apple's specification makes rectilinear, as on iPhone spatial video)
    wins over the name.
+
+### A number alone
+
+A name that ends in `180` or `360`, with no stereo tag (`_LR`, `_TB`,
+`_mono`) and no word for VR (`VR` anywhere, `vr180`, Plex's `Proj-360`), may
+as well be a film's title or its quality: "Skate 360", "video_360". So such a
+name counts only if the frame has the shape within 2 %, and each eye's
+picture is 1500 lines high or more. What that rests on (December 2026, from
+the makers' and players' pages and reviews):
+
+| | Frame | Shape | Opens flat by the number alone |
+|---|---|---|---|
+| Series and films in 2:1 | 1280x640, 1920x960, 2560x1280 | 2.00 | no |
+| The same in 4K | 3840x1920 | 2.00 | **yes, wrongly**: V shows it as stored |
+| IMAX, cinema 4K, drones and cameras in 17:9 | 1920x1012, 4096x2160, 5120x2700, 8192x4320 | 1.90 | no |
+| Phones and their screens in 18:9 | 2160x1080, 2880x1440 (or upright) | 2.00 | no |
+| Square clips for phones | 1080x1080, 2160x2160 | 1.00 | no (a "180" of 1500 lines or more: yes) |
+| 360 cameras, 2016 on | 3000x1504, 3008x1504, 3040x1520, 3840x1920, 4096x2048, 5760x2880, 7680x3840 | 2.00 | yes |
+| VR180 cameras and films | 3840x1920, 5760x2880, 7680x3840, 8192x4096 | 2.00 | yes |
+| Early 360 cameras, and the low modes of later ones | 1280x640, 1920x960, 2560x1280 | 2.00 | no: V shows it flat, by its number, at once |
+
+At 3840x1920, size and shape can't tell a 4K series from a 360 camera's
+film. There the number decides: a 4K series' file rarely ends its name in a
+bare number, a camera's film named by hand often does. A file whose
+container says that it is VR, or that V is pressed on, needs no such proof: its
+number counts as before. And a 2:1 file of 1400 to 1499 lines still has its
+pictures looked at (below), so two eyes at 2880x1440 open flat all the same.
+
+### When the container and the name differ
 
 A container's word loses to the name in two cases:
 

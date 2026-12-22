@@ -93,8 +93,11 @@ Metadata fromMatroska(std::optional<quint64> projectionType, const QByteArray &p
 /// name ("trip_360", not "The.360.Show.2160p"); "vr180", "mkx200" and
 /// the like anywhere. Without a stereo tag the frame's shape decides it,
 /// and must fit one closely; with one, roughly (a VR180 squeezed into
-/// 3840x2160).
-Layout fromFileName(const QString &path, const QSize &frame);
+/// 3840x2160). A bare number with no stereo tag and no word for VR beside
+/// it may be a title's even there ("Skate 360"): it counts only where the
+/// shape is exact and an eye has 1500 lines or more, unless the file is
+/// `knownVr` otherwise (its container says so, or the viewer).
+Layout fromFileName(const QString &path, const QSize &frame, bool knownVr = false);
 
 /// The flat view for a file as it opens: what its container says (if it
 /// says something the flat view can show, and that the frame's shape can
