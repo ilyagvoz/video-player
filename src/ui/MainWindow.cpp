@@ -542,24 +542,24 @@ MainWindow::MainWindow(QWidget *parent)
         m_actVrView->setChecked(on);
         for (QAction *turn : std::as_const(m_vrTurnActions))
             turn->setEnabled(on);
-        // On by itself as a VR file opens, or asked for: what it shows, and
-        // how to look round it (off asked for: toggleVrView()).
+        // On by itself as a VR file opens (asked for: toggleVrView()).
+        m_controls->endMessage(std::exchange(m_vrMessage, QString()));
         if (on)
-            sayOfFilm(tr("Flat VR view: %1. Drag to look around; V shows it as stored")
-                          .arg(vrview::describe(m_player->vrLayout())),
-                      ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
+            sayVrViewOn(SayWhen::AfterFailure);
         updateNowPlaying();
     });
     // A file found to have no picture, often with no change of size (sound
     // after sound): its card shows then (updatePictureState()).
     connect(m_player, &MpvPlayer::videoSizeSettled, this, &MainWindow::updatePictureState);
     connect(m_player, &MpvPlayer::audioDeviceFailed, this, [this] {
-        m_controls->showMessage(tr("No sound: the audio device could not be opened"));
+        m_controls->showMessage(tr("No sound: the audio device could not be opened"), ControlBar::kMessageMs, QString(),
+                                QString(), SayWhen::AfterFailure);
     });
     connect(m_player, &MpvPlayer::soundUndecodable, this, [this](const QString &path) {
         const QString name = QFileInfo(path).fileName();
         const QString shown = name.isEmpty() ? path : name;
-        sayOfFilm(tr("No sound: this player can't decode the sound of %1").arg(shown), ControlBar::kMessageMs, shown);
+        sayOfFilm(SayWhen::AfterFailure, tr("No sound: this player can't decode the sound of %1").arg(shown),
+                  ControlBar::kMessageMs, shown);
     });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
@@ -1649,7 +1649,7 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
 {
     QStringList files = request.files;
     if (files.isEmpty()) {
-        reportNothingToPlay(request.paths, false);   // a folder is no quick request
+        reportNothingToPlay(SayWhen::AtOnce, request.paths, false);   // a folder is no quick request
         return;
     }
     int start = request.start;
@@ -1687,7 +1687,7 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
             if ((playNow || idleStart) && playThere.isValid())
                 playRow(playThere.row());
             else if (!playNow)
-                sayAdded(0, skipped, skipped == 1 ? skippedName : QString());
+                sayAdded(SayWhen::AtOnce, 0, skipped, skipped == 1 ? skippedName : QString());
             return;
         }
         files = fresh;
@@ -1727,7 +1727,8 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
         m_controls->showMessage(notMediaMessage(notMedia, started ? 0 : int(files.size())),
                                 2 * ControlBar::kMessageMs, notMediaName(notMedia));
     else if (skipped > 0 && !started)
-        sayAdded(int(files.size()), skipped, files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
+        sayAdded(SayWhen::AtOnce, int(files.size()), skipped,
+                 files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
     // The start waits for what was opened before (playHeldStart()). A late
     // look at the disk may answer after one opened later (fewer files to
     // look at), so each held start keeps when it was opened, and the first
@@ -1836,7 +1837,8 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
         m_playlist->setCurrentIndex(first + startAt);
         playCurrent();
     } else if (announce) {
-        sayAdded(int(files.size()), 0, files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
+        sayAdded(SayWhen::AtOnce, int(files.size()), 0,
+                 files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
     }
     if (started)
         *started = start;
@@ -1973,12 +1975,12 @@ void MainWindow::onScanFinished()
     if (job.scan->leftOut().any())
         reportLeftOut(job.request.paths, job.scan->leftOut(), job.added, job.scan->askedOneFolder());
     else if (job.added == 0 && job.skipped == 0)
-        reportNothingToPlay(job.request.paths, job.scan->askedOneFolder());
+        reportNothingToPlay(SayWhen::AfterFailure, job.request.paths, job.scan->askedOneFolder());
     else if (!notMedia.isEmpty())
         m_controls->showMessage(notMediaMessage(notMedia, job.playing ? 0 : job.added), 2 * ControlBar::kMessageMs,
-                                notMediaName(notMedia));
+                                notMediaName(notMedia), QString(), SayWhen::AfterFailure);
     else if (!job.playing)
-        sayAdded(job.added, job.skipped);
+        sayAdded(SayWhen::AfterFailure, job.added, job.skipped);
 
     runQueue();
     afterReading();
@@ -2066,10 +2068,10 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
     }
     const QString text = leftOutMessage(name, leftOut, added);
     // Longer than other messages: it says something is missing.
-    m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
+    m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name, QString(), SayWhen::AfterFailure);
 }
 
-void MainWindow::sayAdded(int added, int skipped, const QString &name)
+void MainWindow::sayAdded(SayWhen when, int added, int skipped, const QString &name)
 {
     // Each with a short form for a narrow bar, so what happened still reads
     // whole there ("Added Song B.mp4", not "Added So…"; the walk of 17
@@ -2103,7 +2105,7 @@ void MainWindow::sayAdded(int added, int skipped, const QString &name)
         shortText = added == 1 && !name.isEmpty() ? tr("%1 added, %2 already listed").arg(name, n)
                                                   : tr("%1 added, %2 already listed").arg(locale.toString(added), n);
     }
-    m_controls->showMessage(text, ControlBar::kMessageMs, name, shortText);
+    m_controls->showMessage(text, ControlBar::kMessageMs, name, shortText, when);
 }
 
 QString MainWindow::notMediaMessage(const QStringList &notMedia, int added)
@@ -2152,7 +2154,7 @@ QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &le
                           : tr("Some folders were left out: more than %1 levels deep in %2").arg(n, name);
 }
 
-void MainWindow::reportNothingToPlay(const QStringList &asked, bool oneFolder)
+void MainWindow::reportNothingToPlay(SayWhen when, const QStringList &asked, bool oneFolder)
 {
     QString first = asked.first();
     if (const QUrl url(first); url.isLocalFile())
@@ -2160,9 +2162,11 @@ void MainWindow::reportNothingToPlay(const QStringList &asked, bool oneFolder)
     const QFileInfo one(first);
     const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
     if (asked.size() == 1 && oneFolder)
-        m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name);
+        m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name,
+                                QString(), when);
     else
-        m_controls->showMessage(tr("Nothing to play: no video or audio files"));
+        m_controls->showMessage(tr("Nothing to play: no video or audio files"), ControlBar::kMessageMs, QString(),
+                                QString(), when);
     // A scripted run (--exit-on-end) with nothing to play must not wait
     // forever: quit as failed.
     if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty() && !isReadingFolders()) {
@@ -2402,7 +2406,7 @@ void MainWindow::seekBy(double seconds)
         return;
     if (!m_player->canSeek()) {
         // Any seek would end playback in this file: it plays on, and says why.
-        sayOfFilm(tr("This file can't be skipped through"), kCantSeekMessageMs);
+        sayOfFilm(SayWhen::AtOnce, tr("This file can't be skipped through"), kCantSeekMessageMs);
         showControls();
         return;
     }
@@ -2607,6 +2611,7 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     settleIfIdle();
     m_fitUndoOffered = false;   // the newest offer: the bar shows one
+    m_controls->endAllMessages();
     m_controls->showUndo(tr("Playlist cleared"));
     updateUndo();
 }
@@ -2813,10 +2818,19 @@ void MainWindow::toggleVrView()
     m_vrSizeLoad = m_player->loadSerial();
     m_vrSizeWait->start();
     // The window keeps its size, as for any change of picture (rule 1 of
-    // docs/sizing.md); Fit fits it to the view. On, the player says so
-    // (vrViewChanged()), and the window what it shows.
-    if (!on)
-        sayOfFilm(tr("VR view off: shown as stored"), ControlBar::kMessageMs);
+    // docs/sizing.md); Fit fits it to the view.
+    if (on)
+        sayVrViewOn(SayWhen::AtOnce);
+    else
+        sayOfFilm(SayWhen::AtOnce, tr("VR view off: shown as stored"), ControlBar::kMessageMs);
+}
+
+void MainWindow::sayVrViewOn(SayWhen when)
+{
+    // What it shows, and how to look round it.
+    m_vrMessage = tr("Flat VR view: %1. Drag to look around; V shows it as stored")
+                      .arg(vrview::describe(m_player->vrLayout()));
+    sayOfFilm(when, m_vrMessage, ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
 }
 
 void MainWindow::noteVrChoice()
@@ -2837,7 +2851,8 @@ void MainWindow::turnVrView(double right, double up)
         return;
     const bool turned = m_player->turnVrView(right, up);
     const QString where = vrview::describe(m_player->vrLook());
-    sayOfFilm(turned ? tr("Looking %1").arg(where) : tr("Looking %1: the picture goes no further").arg(where),
+    sayOfFilm(SayWhen::AtOnce,
+              turned ? tr("Looking %1").arg(where) : tr("Looking %1: the picture goes no further").arg(where),
               ControlBar::kMessageMs);
 }
 
@@ -2891,13 +2906,13 @@ void MainWindow::pictureClicked()
 // ---------------------------------------------------------------------------
 // Playback flow
 
-void MainWindow::sayOfFilm(const QString &text, int ms, const QString &name, const QString &shortText)
+void MainWindow::sayOfFilm(SayWhen when, const QString &text, int ms, const QString &name, const QString &shortText)
 {
     // Another film was asked for since, or the list was cleared: mpv's word
     // on the one before (that it opened as a VR video) can come after that.
     if (m_loadPending || m_player->currentFile() != m_playlist->current())
         return;
-    m_controls->showFilmMessage(text, ms, name, shortText);
+    m_controls->showFilmMessage(text, ms, name, shortText, when);
 }
 
 void MainWindow::playCurrent()
@@ -3204,6 +3219,7 @@ void MainWindow::onFileLoaded(const QString &path)
     // open and still hold nothing to play, as a download cut off after its
     // index, which then fails.
     m_playlist->clearFailed(path);   // it plays after all
+    m_controls->endFailure(path);
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
     // This event can arrive after Next has already asked mpv for the next
@@ -3347,7 +3363,11 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     m_anyFailed = true;
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
-    m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
+    // The list's last film: no other one's start takes away what was still to
+    // be said of it. (Of a film before it, a slow drive can say so late.)
+    if (path == m_playlist->current())
+        m_controls->endFilmMessages();
+    m_controls->showFailure(path, tr("Can't play %1: %2").arg(shown, message), shown);
     m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
     // Gone, not just unreadable: the files after it may be gone with it (a
@@ -3392,14 +3412,15 @@ void MainWindow::onWaitingForDownload(bool waiting, bool atEnd)
     // to whole seconds), and came back once the second had gone.
     if (text != m_waitingMessage)
         m_controls->endMessage(std::exchange(m_waitingMessage, text));
-    m_controls->showMessage(m_waitingMessage, kWaitingForDownloadMessageMs, name);
+    sayOfFilm(SayWhen::AfterFailure, m_waitingMessage, kWaitingForDownloadMessageMs, name);
 }
 
 void MainWindow::showCutShort(const QString &path)
 {
-    m_controls->showMessage(tr("%1 ended early: the file is cut short "
-                               "(an unfinished download or copy?)")
-                                .arg(QFileInfo(path).fileName()));
+    // Still so if it plays again.
+    m_controls->showFailure(QString(), tr("%1 ended early: the file is cut short "
+                                          "(an unfinished download or copy?)")
+                                           .arg(QFileInfo(path).fileName()));
     qWarning("Ended early, the file is cut short: %s", qPrintable(path));
 }
 
@@ -3470,7 +3491,7 @@ void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QSt
         else if (more > 0)
             note = tr("Can't play %1 or %Ln more: they are no longer there", nullptr, more).arg(name);
         if (!note.isEmpty())
-            m_controls->showMessage(note, ControlBar::kMessageMs, name);
+            m_controls->showFailure(path, note, name);
     }
     if (advance)
         advanceOrFinish();

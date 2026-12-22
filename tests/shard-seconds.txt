@@ -378,6 +378,7 @@ tst_window draggingThePlayingFileKeepsItPlaying 0.56
 tst_window wheelOverTheControlsTurnsTheVolumeAsOverTheVideo 0.65
 tst_window dropWhilePlayingAppends 0.50
 tst_window hintsNeverStartALineWithADot 0.50
+tst_window whyAFilmDidNotPlayIsReadFirst 0.47
 tst_window dropSaysWhichFilesAreNotMedia 0.46
 tst_window keyboard 0.44
 tst_window playNearTheEndOfAFileThatIsNotLastPlaysOn 0.44
