@@ -33,6 +33,21 @@ struct mpv_handle;
 /// player/loadfile.c, 0.37 and 0.41 alike.)
 namespace endplace {
 
+/// Where a file was when mpv last gave its time.
+struct Place
+{
+    double time = 0.0;
+    /// How far into the file mpv had played, in bytes, and the file's size,
+    /// as mpv has them (its stream-pos and file-size), read a few times a
+    /// second: -1 if mpv hasn't said, since the last seek too. A file whose disk stops giving its data
+    /// ends for mpv as one played to its end does, with no word of why
+    /// (stream_file.c takes a failed read for the end): these tell the two
+    /// apart (ReadStops.h).
+    int64_t readTo = -1;
+    int64_t size = -1;
+    double speed = 1.0;   // its time runs this much faster than the clock
+};
+
 class Watch
 {
 public:
@@ -43,10 +58,12 @@ public:
 
     bool ok() const { return m_ok; }
 
-    /// The last time mpv gave of the file of its playlist entry `entryId`
+    /// The last place mpv gave of the file of its playlist entry `entryId`
     /// (mpv_event_end_file's playlist_entry_id), and forgets it. None if it
     /// gave none (a file that didn't open).
-    std::optional<double> take(int64_t entryId);
+    std::optional<Place> take(int64_t entryId);
+    /// The same, kept: of a file that hasn't ended (one held at its end).
+    std::optional<Place> last(int64_t entryId);
 
 private:
     void run();
@@ -56,7 +73,7 @@ private:
     std::thread m_thread;
     std::mutex m_mutex;
     bool m_stop = false;
-    std::map<int64_t, double> m_times;   // by playlist entry
+    std::map<int64_t, Place> m_places;   // by playlist entry
 };
 
 } // namespace endplace

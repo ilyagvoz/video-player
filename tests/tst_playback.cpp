@@ -4,8 +4,10 @@
 // test, which checks the options reach a real (headless) libmpv.
 
 #include "OwnSettings.h"
+#include "player/EndPlace.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
+#include "player/ReadStops.h"
 #include "player/SoundChoice.h"
 #include "player/WindowsPaths.h"
 
@@ -141,6 +143,39 @@ private slots:
         QCOMPARE(decoderDescription(QString()), QStringLiteral("software"));
         QCOMPARE(decoderDescription(QStringLiteral("d3d11va-copy")), QStringLiteral("hardware (d3d11va-copy)"));
         QCOMPARE(decoderDescription(QStringLiteral("videotoolbox")), QStringLiteral("hardware (videotoolbox)"));
+    }
+
+    // A file whose disk stopped giving its data (ReadStops.h) has much of its
+    // bytes left as of its time; one that played to its end, or to the end
+    // of what there is of it, was read to its last bytes.
+    void aFileThatEndsWithMuchOfItUnreadWasStopped_data()
+    {
+        QTest::addColumn<double>("endedAt");
+        QTest::addColumn<double>("length");
+        QTest::addColumn<qlonglong>("readTo");
+        QTest::addColumn<qlonglong>("size");
+        QTest::addColumn<ReadStops::End>("end");
+        using End = ReadStops::End;
+        QTest::newRow("disk gone at 0:08") << 8.0 << 40.0 << 220LL << 1000LL << End::Stopped;
+        QTest::newRow("a quiet end left, of few bytes") << 6600.0 << 7200.0 << 960000LL << 1000000LL << End::Stopped;
+        QTest::newRow("played to its end") << 40.0 << 40.0 << 1000LL << 1000LL << End::Whole;
+        QTest::newRow("at its end, its index after it") << 39.9 << 40.0 << 900LL << 1000LL << End::Whole;
+        QTest::newRow("states a few seconds too many") << 7190.0 << 7200.0 << 985000LL << 1000000LL << End::Whole;
+        QTest::newRow("cut short") << 8.0 << 40.0 << 1000LL << 1000LL << End::Whole;
+        QTest::newRow("states twice its length") << 40.0 << 80.0 << 985LL << 1000LL << End::Whole;
+        QTest::newRow("still being written") << 8.0 << 40.0 << 1000LL << 990LL << End::Whole;
+        QTest::newRow("no length") << 8.0 << 0.0 << 220LL << 1000LL << End::Whole;
+        QTest::newRow("no size") << 8.0 << 40.0 << 220LL << -1LL << End::Unsure;
+        QTest::newRow("a skip near its end") << 39.0 << 40.0 << -1LL << 1000LL << End::Whole;
+        QTest::newRow("place not known") << 8.0 << 40.0 << -1LL << 1000LL << End::Unsure;
+    }
+    void aFileThatEndsWithMuchOfItUnreadWasStopped()
+    {
+        QFETCH(double, endedAt);
+        QFETCH(double, length);
+        QFETCH(qlonglong, readTo);
+        QFETCH(qlonglong, size);
+        QTEST(ReadStops::howItEnded(endedAt, length, endplace::Place{endedAt, readTo, size}), "end");
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the

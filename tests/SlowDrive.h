@@ -50,6 +50,14 @@ void holdClosing(const QString &folder, int maxMs);
 /// True while a closing under that folder waits.
 bool closingHeld();
 
+/// From now on a read of a file under `folder` (an absolute path) fails,
+/// from byte `fromByte` of the file on, as those of a network drive that
+/// dropped out or a disk that stopped answering do (EIO), until letGo() or
+/// reset(). Looks at paths go on.
+void failReads(const QString &folder, long long fromByte);
+/// The reads that failed so.
+int readsFailed();
+
 /// Back to a normal drive.
 void reset();
 

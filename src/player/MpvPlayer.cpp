@@ -14,6 +14,7 @@
 #include "player/MidiStream.h"
 #include "player/MpvLogFile.h"
 #include "player/Ra144TimeFix.h"
+#include "player/ReadStops.h"
 #include "player/RealAudio1.h"
 #include "player/SoundChoice.h"
 #include "player/TiVoClock.h"
@@ -905,6 +906,10 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
                  "clock rolls over go astray");
     // Where mpv itself says a file ended (EndPlace.h): without it, the place
     // the window last read counts (MPV_EVENT_END_FILE).
+    connect(ReadStops::of(this), &ReadStops::endTaken, this, [this] {
+        if (!m_atEnd && !m_seeking && m_fileWasLoaded && mpvHoldsTheEnd())
+            applyEndReached(true);
+    });
     m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
     if (!m_endPlaces->ok()) {
         m_endPlaces.reset();
@@ -5630,6 +5635,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_END_FILE: {
         const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
+        const std::optional<double> seekingTo = m_seeking ? std::optional<double>(m_seekTarget) : std::nullopt;
         resetSeeking();
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
@@ -5695,8 +5701,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         // read it, and a whole film was called cut short.
         const bool kept = std::exchange(m_endLookKept, false);
         const bool endedBeforeNext = std::exchange(m_endLookEnded, false) && kept && reason == EndReason::Stop;
-        const std::optional<double> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
-        const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position, mpvEnd.value_or(0.0));
+        const std::optional<endplace::Place> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
+        const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position,
+                                        mpvEnd ? mpvEnd->time : 0.0);
         // A file found cut short (countCutShortLength()) has the length of
         // what is there; its end is early against the length it states. So
         // is an MP3's or AVI's whose count found less than its header states.
@@ -5706,6 +5713,16 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded
                               && (((m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - kCutShortSeconds))
                                   || (m_soundCutStated > 0 && endedAt < m_soundCutStated - kCutShortSeconds));
+        // Its disk stopped giving its data (ReadStops.h): at the place a skip
+        // went to, if one was on its way. Not of a file found cut short or
+        // still being written, whose end is told as above, nor of one whose
+        // length is a guess, or played as sound alone, whose sound may be
+        // shorter than its picture.
+        const double stoppedAt = seekingTo.value_or(endedAt);
+        const bool mayBeStopped = reason == EndReason::Eof && m_fileWasLoaded && !kept && !foundCut && m_soundCutStated < 0
+                                  && !m_tsRecording && !m_durationEstimated && !m_pictureOff;
+        const ReadStops::End howEnded = mayBeStopped ? ReadStops::howItEnded(stoppedAt, length, mpvEnd)
+                                                     : ReadStops::End::Whole;
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
         m_fileCutShort = false;
@@ -5715,7 +5732,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_tsRecording = false;
         m_tsLookTimer->stop();
         leaveDownloadEdge(true);
-        if (cutShort)
+        if (howEnded != ReadStops::End::Whole)
+            emit ReadStops::of(this)->stopped(path, stoppedAt, howEnded == ReadStops::End::Stopped ? mpvEnd->readTo : -1);
+        if (cutShort && howEnded != ReadStops::End::Stopped)
             emit fileIncomplete(path);
         if (reason == EndReason::Error) {
             failLoad(path, error);   // loadFailed(), endOfFile() once the disk has said why
@@ -6039,6 +6058,19 @@ void MpvPlayer::applyEndReached(bool v)
     // new, before it ends there. Paused, it waits for no download.
     if (!v && std::exchange(m_waitingAtEdge, false) && m_paused)
         sayWaitingForDownload(false);
+    // Not its end: its disk stopped giving its data (ReadStops.h; as at
+    // MPV_EVENT_END_FILE). mpv holds it there, paused; the place stays where
+    // it is.
+    if (v && !m_atEnd && m_fileWasLoaded && !m_endLookKept && m_cutShortStated < 0 && m_soundCutStated < 0
+        && !m_tsRecording && !m_durationEstimated && !m_pictureOff && m_endPlaces) {
+        const std::optional<endplace::Place> place = m_endPlaces->last(m_playingEntry);
+        const ReadStops::End how = ReadStops::howItEnded(position(), m_duration, place);
+        ReadStops *stops = ReadStops::of(this);
+        if (how != ReadStops::End::Whole && !stops->takenAsEnd() && stops->isHeard()) {
+            emit stops->stopped(m_currentFile, position(), how == ReadStops::End::Stopped ? place->readTo : -1);
+            return;
+        }
+    }
     if (v != m_atEnd) {
         // Held there already (m_endBySeek): said once.
         const bool wasAtEnd = isAtEnd();

@@ -537,6 +537,24 @@ private:
     void onLoadFailed(const QString &path, const QString &message);
     /// The file that played stopped short (MpvPlayer::fileIncomplete).
     void onFileIncomplete(const QString &path);
+    /// The file's disk or network folder stopped giving its data at `at`
+    /// seconds (ReadStops): the list waits, the place kept, while the disk is
+    /// tried once a second. (`readTo` -1: it may be so, and the disk's first
+    /// answer decides.) Once it answers, the file is opened again there
+    /// and plays on; if it doesn't within kDiskWaitMs, that is said, and the
+    /// list goes on as past a file that can't be read.
+    void onReadStopped(const QString &path, double at, qint64 readTo);
+    void tryStoppedDisk();
+    void onStoppedDiskTried(bool reads);
+    void playOnFromStop();
+    /// The wait is over with nothing more to play of the file.
+    void giveUpOnStopped();
+    /// The disk gives the data of a file that ended just after a skip, short
+    /// of its length: that was its end, and goes on as any.
+    void takeStopAsEnd();
+    /// The wait is of no use now (another file is asked for).
+    void endStoppedWait();
+    void sayStopped();
     void onWaitingForDownload(bool waiting, bool atEnd);
     void showCutShort(const QString &path);
     /// The current file failed because it is not there, or stopped short
@@ -732,6 +750,31 @@ private:
     QString m_goneCheckPath;
     QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
     bool m_goneCheckWaits = false;
+    // onReadStopped(): the file whose disk stopped giving its data, until
+    // another file is asked for.
+    struct StoppedRead
+    {
+        QString path;             // empty: none
+        double at = 0.0;          // where it stopped, of how long
+        double length = 0.0;
+        qint64 readTo = 0;        // and how many bytes into it: -1, not known
+        bool unsure = false;      // it may have ended there: the disk's first answer decides
+        bool cutShort = false;    // unsure, and mpv calls it cut short (onFileIncomplete())
+        bool paused = false;      // by the person, as it stopped
+        bool waiting = false;     // the disk is being tried
+        bool ended = false;       // mpv has ended the file: the list waits too
+        bool diskFailed = false;  // a try found the disk not answering
+        bool reopened = false;    // opened again at `at` since
+        bool over = false;        // opened again, it stopped there again, the disk answering
+        QString message;          // the note while it waits
+        QElapsedTimer since;      // since it stopped
+        QElapsedTimer loaded;     // since it loaded, opened again
+    };
+    StoppedRead m_stopped;
+    QTimer *m_stoppedTimer = nullptr;   // tries the disk again
+    quint64 m_diskTry = 0;              // the newest try: an older one's answer is of no use
+    bool m_diskTryRuns = false;
+    QElapsedTimer m_pausedSince;        // since the player paused
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     // The card of a file of sound alone (its name, "Audio") is what shows:
     // it stays up while the next file starts, with that file's name, until

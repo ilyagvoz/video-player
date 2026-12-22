@@ -1,0 +1,82 @@
+#pragma once
+
+#include <QObject>
+#include <QString>
+
+#include <functional>
+#include <optional>
+
+namespace endplace { struct Place; }
+
+/// A film whose disk or network folder stops giving its data part-way.
+///
+/// mpv takes a read that fails for the file's end: it plays what it has read
+/// and ends the file, in nearly every format with no word of why (of an MP4
+/// FFmpeg says "partial file", as of one cut short). So a film on a network
+/// drive that dropped out for a few seconds at 0:08 ended as if it had been
+/// played to its end at 0:40: the next film started, or, the last of the
+/// list, it stood at 0:40 / 0:40 (a walk of 22 December 2026).
+///
+/// It is told by how far mpv had read (EndPlace.h): a file that is all read,
+/// whatever length its header states, was read to its last bytes, and one
+/// whose disk stopped has as much of its bytes left as of its time.
+///
+/// Just after a skip mpv hasn't said yet where in the file it reads. A film
+/// that ends there, short of its length, may have been stopped or not
+/// (FFmpeg finds nothing to play after the last keyframe of some files): the
+/// disk is asked (tryLater()).
+///
+/// The player tells of it here, not by a signal of its own: MpvPlayer.h is
+/// read by 33 files, and a change to it has CI compile them all again.
+class ReadStops : public QObject
+{
+    Q_OBJECT
+
+public:
+    /// The one of `player` (an MpvPlayer), made as it is first asked for.
+    static ReadStops *of(QObject *player);
+
+    enum class End {
+        Whole,    // it played to its end, or the end of what there is of it
+        Stopped,  // left there with much of it unread
+        Unsure,   // short of its length, and how far it was read isn't known
+    };
+    /// How a file of `length` seconds ended at `endedAt` (`place`: as mpv
+    /// last had it).
+    static End howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place);
+
+    /// Someone hears stopped(). With no one, a file that isn't known to have
+    /// been stopped has ended.
+    bool isHeard() const;
+
+    /// Tries the disk, on a thread of its own (a network folder that dropped
+    /// can take its time to answer, or never does): whether the file at
+    /// `path` gives its data from byte `from` on, or, where that is -1, from
+    /// `part` (0 to 1) of the file on. `done` gets the answer on
+    /// the thread of `receiver`, unless `receiver` is gone by then.
+    static void tryLater(QObject *receiver, const QString &path, qint64 from, double part,
+                         std::function<void(bool)> done);
+
+    /// The disk gives the data of a file that mpv holds where it ended, told
+    /// by stopped() with no place: that is its end, and the player says so
+    /// (MpvPlayer::reachedEnd()).
+    void takeAsEnd();
+    bool takenAsEnd() const { return m_takenAsEnd; }
+
+signals:
+    /// `path` stopped at `at` seconds, `readTo` bytes into it, its data no
+    /// longer given: in place of MpvPlayer::fileIncomplete(). Or it may be
+    /// (End::Unsure), `readTo` -1: fileIncomplete() then follows if it is due.
+    /// As that, followed by endOfFile() where mpv ended the file; a file that mpv
+    /// holds at its end (MpvPlayer::setHoldAtEnd()) stays there, paused, not
+    /// at its end for the player (no reachedEnd()), and this comes again if
+    /// it is played there.
+    void stopped(const QString &path, double at, qint64 readTo);
+    /// takeAsEnd(): for the player.
+    void endTaken();
+
+private:
+    explicit ReadStops(QObject *player);
+
+    bool m_takenAsEnd = false;   // while endTaken() is out
+};

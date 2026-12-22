@@ -605,6 +605,24 @@ about the next ones: "Can't play 2.mp4 or 1 more". The same for a
 transport stream, of which mpv never says so.) Rows added, removed or
 dragged while the answer is out don't stop the list: it goes on from
 where the file is then. A gone file plays again once it is back.
+
+A disk or network folder can also stop giving its data for a moment, the
+file still there. mpv takes a read that fails for the file's end, with no
+word of it, so the player looks at how much of the file was read by then
+(`ReadStops`): one that ends more than 2 s short of its length, with a good
+part of its bytes unread, was stopped. The film waits there, its place
+kept, and the disk is tried once a second, off the window's thread: "2.mp4
+stopped at 0:08: its disk or network folder doesn't answer. It plays on
+once that does". When it answers, the file is opened again at that place,
+paused if it was. After 20 s the wait ends: the file is marked, the note
+says that its disk or network folder stopped answering, and the list goes
+on; the last film of a list stays there, and Play tries again. If the disk
+gives its data and the film still ends at the same place, the file is
+damaged: "2.mp4 ended early, at 0:08 of 0:40: the file may be damaged". A
+film stopped in the last 3% of its bytes ends as if played, since a whole
+file can hold its index there.
+Just after a skip mpv hasn't said how far it reads, so a film that ends
+there first has the disk tried: if it answers, that was the end, as before.
 `tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state
