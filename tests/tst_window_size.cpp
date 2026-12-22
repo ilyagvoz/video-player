@@ -1726,6 +1726,78 @@ private slots:
         player->stop();   // so the copy can go
     }
 
+    // V on a file that says nothing and wasn't looked at as it opened (a
+    // small one): its pictures are looked at then, and it comes on as they
+    // are stored (VrFinder::flatView()). V again before that: it stays off.
+    void vLooksAtAFileNotLookedAtYet_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<vrview::Layout>("layout");
+        using vrview::Projection, vrview::Stereo;
+        QTest::newRow("one whole sphere") << "vrname_walk_360.mp4" << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+        QTest::newRow("VR180") << "vrmeta_hemi_sbs.mp4" << vrview::Layout{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("one eye's VR180") << "square.y4m" << vrview::Layout{Projection::HalfEquirect, Stereo::Mono, 0};
+    }
+    void vLooksAtAFileNotLookedAtYet()
+    {
+        QFETCH(QString, file);
+        QFETCH(vrview::Layout, layout);
+        QTemporaryDir dir;
+        const QString path = dir.filePath(file.endsWith(QLatin1String(".y4m")) ? "plain.y4m" : "plain.mp4");
+        QFile copy(path);
+        QVERIFY(copy.open(QIODevice::WriteOnly));
+        if (file.endsWith(QLatin1String(".y4m"))) {
+            // Shades in squares, the lower half's others than the upper's.
+            copy.write("YUV4MPEG2 W512 H512 F1:1 Ip A1:1 C420jpeg\n");
+            QByteArray luma(512 * 512, '\0');
+            for (int y = 0; y < 512; ++y) {
+                for (int x = 0; x < 512; ++x)
+                    luma[y * 512 + x] = char(40 + ((x / 40) * 7 + (y / 40) * 3 + (x / 40) * (y / 40)) % 5 * 40);
+            }
+            for (int frame = 0; frame < 5; ++frame)
+                copy.write("FRAME\n" + luma + QByteArray(2 * 256 * 256, '\x80'));
+        } else {
+            QFile clip(data(file));
+            QVERIFY(clip.open(QIODevice::ReadOnly));
+            copy.write(clip.readAll().replace("sv3d", "free").replace("st3d", "free"));
+        }
+        copy.close();
+
+        STEP(openWindow(false, true));
+        auto *finder = m_window->findChild<VrFinder *>();
+        MpvPlayer *player = m_window->player();
+        QAction *item = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Flat VR View"))
+                item = a;
+        }
+        QVERIFY(finder && item);
+        m_window->openFiles({path});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);
+        QTRY_VERIFY(item->isEnabled());
+        QVERIFY(!finder->isLooking());
+        item->trigger();   // V, and again before it came on
+        QVERIFY(finder->isAsked() && !item->isChecked());
+        item->trigger();
+        QVERIFY(!finder->isAsked() && !finder->isLooking() && !item->isChecked());
+        const QSize stored = player->videoSize();
+        FitSpy fitted(m_window->sizer());
+        item->trigger();
+        m_window->fitWindowToVideo();   // Fit at once waits for the view, and fits that
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        QVERIFY(player->videoSize() != stored);
+        QVERIFY(sizing::mpvFillsFramebuffer(player->videoSize(), m_window->sizer()->lastFit().framebuffer,
+                                            player->videoSourceHeight()));
+        QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
+        QVERIFY(item->isChecked());
+        item->trigger();   // off at once, and on at once
+        QVERIFY(!player->isVrViewOn() && !item->isChecked());
+        item->trigger();
+        QVERIFY(player->isVrViewOn() && player->vrLayout() == layout);
+        player->stop();   // so the copy can go
+    }
+
     // What the viewer chose with V for a file stands when it opens again
     // while the player runs: shown as stored after V turned its flat view
     // off, whether its container or its pictures turned that on; flat after
@@ -1799,6 +1871,9 @@ private slots:
         item->trigger();   // V
         QCOMPARE(player->isVrViewOn(), !openedFlat);
         const vrview::Layout chosen = player->vrLayout();
+        if (file == QLatin1String("vrname_walk_360.mp4"))   // one picture, not a VR180's two eyes
+            QVERIFY2(chosen == (vrview::Layout{vrview::Projection::Equirect, vrview::Stereo::Mono, 0}),
+                     qPrintable(vrview::describe(chosen)));
         const QSize shown = openedFlat ? QSize(1024, 512) : vrshader::viewSize(chosen, QSize(1024, 512));
         QTRY_COMPARE(player->videoSize(), shown);
 

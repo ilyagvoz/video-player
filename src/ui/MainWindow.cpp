@@ -334,6 +334,8 @@ MainWindow::MainWindow(QWidget *parent)
         if (m_actAutoFit->isChecked() && !isMaximized() && !isFullScreen() && !isMinimized())
             m_fitAfterVrSize = true;
     });
+    // V was pressed, and how the file is stored had to be looked at first.
+    connect(m_vrFinder, &VrFinder::answered, this, &MainWindow::toggleVrView);
 
     m_saveVolumeTimer->setSingleShot(true);
     m_saveVolumeTimer->setInterval(400);
@@ -2763,7 +2765,7 @@ void MainWindow::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
-    if (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad) {
+    if (m_vrFinder->isAsked() || (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad)) {
         m_fitAfterVrSize = true;   // once the view's size is known
         showControls();
         return;
@@ -2786,7 +2788,21 @@ void MainWindow::toggleVrView()
     // The menu item has checked itself already: what it shows is the
     // player's, which says each change (vrViewChanged()).
     const bool on = !m_player->isVrViewOn();
-    if (!m_player->setVrView(on)) {
+    vrview::Layout as;
+    if (m_vrFinder->isAsked()) {   // pressed again before it came on
+        m_vrFinder->forgetAsked();
+        m_actVrView->setChecked(false);
+        m_controls->showMessage(tr("VR view off: shown as stored"));
+        if (std::exchange(m_fitAfterVrSize, false))
+            fitWindowToVideo();
+        return;
+    }
+    if (on && !m_vrFinder->flatView(&as)) {
+        m_actVrView->setChecked(false);   // until it is: VrFinder::answered() comes here again
+        m_controls->showMessage(tr("VR view: looking at how this file is stored"));
+        return;
+    }
+    if (!m_player->setVrView(on, as)) {
         m_actVrView->setChecked(m_player->isVrViewOn());
         return;
     }
@@ -2926,6 +2942,7 @@ void MainWindow::playCurrent()
     m_seekSettleTimer->stop();
     m_seekKeyClock.invalidate();
     endDownloadWait();
+    m_fitAfterVrSize = false;   // a Fit after V was for the last file
     if (cloudfiles::isCloudOnly(path)) {
         waitForDownload(path);
         return;

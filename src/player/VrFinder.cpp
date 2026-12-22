@@ -33,9 +33,41 @@ constexpr double kLeastSpread = 4;   // grey levels a block must vary by to have
 // Two eyes' halves: the median picture's detail found again.
 constexpr double kAlike = 0.70;
 constexpr double kNotAlike = 0.55;
+// Too little to show a file as two eyes by itself, but once the viewer says
+// it is VR, more than one whole sphere's halves are (askedLayoutSeen()).
+constexpr double kRatherAlike = 0.65;
+// The blocks with detail that a dim or plain picture's halves are told apart
+// by then, where EyesSeen::kEnoughDetail is too much to ask.
+constexpr int kLittleDetail = 2;
 // A block found this well beside itself, in its own half, is the same all
 // along its row there, and doesn't count (eyesIn()).
 constexpr double kSameBeside = 0.8;
+// A picture goes on from one column to the next if that step is at most this
+// many times the steps beside it. Measured on eight photographed whole
+// spheres (docs/vr.md, "V on a file that doesn't say").
+constexpr double kGoesOn = 1.5;
+
+// `frame` is `wide` times as wide as high, give or take 2 %.
+bool hasShape(const QSize &frame, double wide)
+{
+    return frame.height() > 0 && std::abs(frame.width() / wide / frame.height() - 1) <= 0.02;
+}
+
+// The middle one of how alike the halves of the pictures with something to
+// compare are (`detail` blocks of it or more); -1 with fewer than three of
+// those.
+double alikeSeen(const QVector<EyesSeen> &seen, int detail = EyesSeen::kEnoughDetail)
+{
+    std::vector<double> alike;
+    for (const EyesSeen &s : seen) {
+        if (s.detail >= detail)
+            alike.push_back(s.alike);
+    }
+    if (alike.size() < 3)
+        return -1;
+    std::sort(alike.begin(), alike.end());
+    return alike[(alike.size() - 1) / 2];
+}
 
 } // namespace
 
@@ -70,6 +102,45 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
     }
     seen.darkCorners = black[0] > 0.97 * corner[0] && black[1] > 0.97 * corner[1];
     seen.litRim = lit > 0.4 * rim;
+
+    // A picture that goes on from one column to the next steps there as it
+    // does beside it; one cut there steps more. A whole sphere goes on in the
+    // middle and round its edges: at one of them by chance an edge of its own
+    // may stand (a door straight ahead), hardly at both. Two eyes' halves
+    // meet there right side to left side. Columns with no detail say nothing,
+    // nor do dark ones where the picture fades out, as at a VR180's edges.
+    const auto column = [&](int x, int y) {
+        x = (x + 2 * half) % (2 * half);
+        return at(x / half, x % half, y);
+    };
+    struct Column {
+        double mean = 0, spread = 0;
+    };
+    const auto statsOf = [&](int x) {
+        double s = 0, ss = 0;
+        for (int y = 0; y < half; ++y) {
+            s += column(x, y);
+            ss += double(column(x, y)) * column(x, y);
+        }
+        return Column{s / half, std::sqrt(std::max(0.0, ss / half - s / half * s / half))};
+    };
+    const auto step = [&](int x) {   // from column x to the next
+        double sum = 0;
+        for (int y = 0; y < half; ++y)
+            sum += std::abs(column(x, y) - column(x + 1, y));
+        return sum / half;
+    };
+    for (const int last : {half - 1, 2 * half - 1}) {
+        const Column a = statsOf(last), b = statsOf(last + 1);
+        if (std::min(a.spread, b.spread) < kLeastSpread || a.mean < statsOf(last - 4).mean / 2
+            || b.mean < statsOf(last + 5).mean / 2)
+            continue;
+        const double beside = std::max(0.5, (step(last - 1) + step(last + 1)) / 2);   // 0.5: rounding
+        if (step(last) <= kGoesOn * beside)
+            seen.joins = EyesSeen::Joins::GoOn;
+        else if (seen.joins == EyesSeen::Joins::Unsaid)
+            seen.joins = EyesSeen::Joins::Cut;
+    }
 
     // Each block of the left half, looked for in the right one: at the same
     // height (give or take a row or two: a lens a little off), moved by what
@@ -249,7 +320,7 @@ Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure)
     std::sort(alike.begin(), alike.end());
     if (sure)
         *sure = alike.front() >= kAlike || alike.back() < kNotAlike;
-    if (alike[(alike.size() - 1) / 2] < kAlike)
+    if (alikeSeen(seen) < kAlike)
         return {};
     // A lens's circles: black corners in every picture, with picture up to
     // the circle's edge in some (a dark room's corners are black as well).
@@ -259,6 +330,38 @@ Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure)
         return {Projection::Fisheye, Stereo::SideBySide, frame.height() == 2900 ? 200.0 : 190.0};
     }
     return {Projection::HalfEquirect, Stereo::SideBySide, 0};
+}
+
+Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame)
+{
+    const Layout found = layoutSeen(seen, frame);
+    if (hasShape(frame, 1)) {
+        if (found.isVr())
+            return {Projection::Equirect, Stereo::TopBottom, 0};
+        const double alike = alikeSeen(seen);
+        return alike >= 0 && alike < kNotAlike ? Layout{Projection::HalfEquirect, Stereo::Mono, 0} : Layout();
+    }
+    if (found.isVr())
+        return found;
+    int goOn = 0, cut = 0;
+    for (const EyesSeen &s : seen) {
+        goOn += s.joins == EyesSeen::Joins::GoOn;
+        cut += s.joins == EyesSeen::Joins::Cut;
+    }
+    if (goOn > cut) {
+        // Two eyes in a plain room or at dusk seem to go on into each other
+        // too, one side being like the other. So a whole sphere's halves have
+        // to be seen to differ, by what little there is to compare if need
+        // be. If they aren't, so little says nothing: the name or the shape
+        // decides.
+        const double alike = alikeSeen(seen);
+        const double little = alike < 0 ? alikeSeen(seen, kLittleDetail) : alike;
+        if (little >= 0 && little < kRatherAlike)
+            return {Projection::Equirect, Stereo::Mono, 0};
+        if (alike < 0)
+            return {};
+    }
+    return goOn + cut > 0 ? Layout{Projection::HalfEquirect, Stereo::SideBySide, 0} : Layout();
 }
 
 } // namespace vrview
@@ -303,17 +406,22 @@ VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
     , m_player(player)
 {
     m_timer.setSingleShot(true);
-    m_timer.setInterval(kLongestMs);
     connect(&m_timer, &QTimer::timeout, this, [this] { finish("it took too long"); });
     connect(player, &MpvPlayer::videoSizeChanged, this, &VrFinder::consider);
     connect(player, &MpvPlayer::videoSizeSettled, this, &VrFinder::consider);
     connect(player, &MpvPlayer::storedFrameSizeKnown, this, &VrFinder::consider);
     // Asked for, or known after all: nothing to look for.
     connect(player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
-        if (on)
+        if (!on)
+            return;
+        m_viewed = m_player->fileGeneration();
+        close();
+    });
+    // (Asked for, the look goes on: the last file's last picture stays.)
+    connect(player, &MpvPlayer::endOfFile, this, [this] {
+        if (!m_asked)
             close();
     });
-    connect(player, &MpvPlayer::endOfFile, this, &VrFinder::close);
 }
 
 VrFinder::~VrFinder()
@@ -347,8 +455,7 @@ void VrFinder::consider()
     }
     // Two square pictures side by side, give or take 2 %; from a disk; and
     // all of it here (a look at a file still in the cloud would fetch it).
-    if (m_player->isVrViewOn() || frame.height() < m_leastHeight
-        || std::abs(frame.width() / 2.0 / frame.height() - 1) > 0.02 || path.isEmpty()
+    if (m_player->isVrViewOn() || frame.height() < m_leastHeight || !vrview::hasShape(frame, 2) || path.isEmpty()
         || path.contains(QLatin1String("://")) || cloudfiles::isCloudOnly(path) || vrview::containerSpoke(path))
         return;
     m_frame = frame;
@@ -361,6 +468,48 @@ void VrFinder::consider()
         return;
     }
     start(path);
+}
+
+bool VrFinder::flatView(vrview::Layout *layout)
+{
+    using namespace vrview;
+    *layout = {};
+    // Another file is on its way: nothing is known of its frames yet. Or it
+    // has been in its flat view, which comes back as it was.
+    if (m_player->fileGeneration() != m_generation || !m_player->isVideoSizeSettled() || m_viewed == m_generation)
+        return true;
+    const QString path = m_player->currentFile();
+    const QSize frame = m_player->videoFrameSize();
+    *layout = forFlatView(path, frame);
+    // By its name's tags; or its shape says all there is to say.
+    if (fromFileName(path, frame).isVr() || (!hasShape(frame, 2) && !hasShape(frame, 1)))
+        return true;
+    // By its pictures.
+    if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {
+        if (known->asked.isVr())
+            *layout = known->asked;
+        return true;
+    }
+    // Not looked at yet. A "360" or "180" in its name is enough, and a file
+    // that isn't all here isn't fetched for this.
+    if (*layout != forFlatView({}, frame) || path.isEmpty() || path.contains(QLatin1String("://"))
+        || cloudfiles::isCloudOnly(path))
+        return true;
+    if (!m_mpv) {
+        m_frame = frame;
+        m_path = path;
+        start(path);
+        if (!m_mpv)
+            return true;
+    }
+    m_asked = true;
+    m_timer.start(kLongestAskedMs);
+    return false;
+}
+
+bool VrFinder::isAsked() const
+{
+    return m_asked && m_player->fileGeneration() == m_generation;
 }
 
 void VrFinder::start(const QString &path)
@@ -383,7 +532,13 @@ void VrFinder::start(const QString &path)
         setOption(m_mpv, name, value);
     for (const QString &name : playback::builtinScriptOffOptions())
         mpv_set_option_string(m_mpv, name.toUtf8().constData(), "no");
-    const QByteArray filter = QStringLiteral("lavfi=[scale=%1:%2:flags=area,setsar=1]").arg(2 * kHalf).arg(kHalf).toUtf8();
+    // (A square frame's two halves are its upper and its lower one: put side
+    // by side here.)
+    const QByteArray filter =
+        (vrview::hasShape(m_frame, 1)
+             ? QStringLiteral("lavfi=[scale=%1:%2:flags=area,setsar=1,split[a][b];[a]crop=%1:%1:0:0[c];"
+                              "[b]crop=%1:%1:0:%1[d];[c][d]hstack]").arg(kHalf).arg(2 * kHalf)
+             : QStringLiteral("lavfi=[scale=%1:%2:flags=area,setsar=1]").arg(2 * kHalf).arg(kHalf)).toUtf8();
     setOption(m_mpv, "vf", filter.constData());
     mpv_set_wakeup_callback(m_mpv, [](void *ctx) {
         QMetaObject::invokeMethod(static_cast<VrFinder *>(ctx), &VrFinder::drain, Qt::QueuedConnection);
@@ -399,12 +554,13 @@ void VrFinder::start(const QString &path)
 #endif
     const char *load[] = {"loadfile", file.constData(), nullptr};
     mpv_command_async(m_mpv, 0, load);
-    m_timer.start();
+    m_timer.start(kLongestMs);
 }
 
 void VrFinder::close()
 {
     m_timer.stop();
+    m_asked = false;
     if (!m_mpv)
         return;
     mpv_handle *mpv = m_mpv;
@@ -500,17 +656,28 @@ void VrFinder::finish(const char *why)
 {
     if (!m_mpv)
         return;
+    const bool asked = m_asked;
     close();
-    const vrview::Layout layout = vrview::layoutSeen(m_seen, m_frame);
+    const vrview::Layout shown = vrview::askedLayoutSeen(m_seen, m_frame);
+    const bool square = vrview::hasShape(m_frame, 1);   // looked at only when asked for
+    const vrview::Layout layout = square ? shown : vrview::layoutSeen(m_seen, m_frame);
     QStringList pictures;
     for (const vrview::EyesSeen &s : std::as_const(m_seen))
-        pictures << QStringLiteral("%1 of %2%3").arg(s.alike, 0, 'f', 2).arg(s.detail).arg(
-            s.darkCorners ? QStringLiteral(" round") : QString());
-    qInfo("VR: a 2:1 file that doesn't say it is VR (%dx%d): its pictures show %s (%s; %d ms, %s)", m_frame.width(),
-          m_frame.height(), layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
+        pictures << QStringLiteral("%1 of %2%3%4").arg(s.alike, 0, 'f', 2).arg(s.detail).arg(
+            s.darkCorners ? QStringLiteral(" round") : QString(),
+            s.joins == vrview::EyesSeen::Joins::GoOn ? QStringLiteral(" whole") : QString());
+    qInfo("VR: a %s file that doesn't say it is VR (%dx%d): its pictures show %s (V: %s; %s; %d ms, %s)",
+          square ? "1:1" : "2:1", m_frame.width(), m_frame.height(),
+          layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
+          shown.isVr() ? qPrintable(vrview::describe(shown)) : "not said",
           qPrintable(pictures.join(QStringLiteral(", "))), int(QDateTime::currentMSecsSinceEpoch() - m_startedMs), why);
-    if (m_seen.size() >= 3)
-        m_known.insert(m_path, {m_frame, layout});
-    if (layout.isVr() && m_player->fileGeneration() == m_generation && !m_player->isVrViewOn())
+    // Asked, what was seen has to do.
+    if (m_seen.size() >= 3 || asked)
+        m_known.insert(m_path, {m_frame, layout, shown});
+    if (m_player->fileGeneration() != m_generation || m_player->isVrViewOn())
+        return;
+    if (asked)
+        emit answered();
+    else if (layout.isVr())
         emit found(layout);
 }
