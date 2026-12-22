@@ -179,6 +179,19 @@ void applyPicture(mpv_handle *client, const containercrop::Crop &crop, const vrv
     mpv_set_property_string(client, "file-local-options/video-crop", videoCrop.toUtf8().constData());
 }
 
+// The flat view a file opens with (vrview::opensWith()), and the log's word of it.
+vrview::Layout vrLayoutFor(const vrview::Metadata &metadata, const QString &path, const QSize &stored,
+                           const QSize &frame)
+{
+    const vrview::Layout vr = vrview::opensWith(metadata, path, stored, frame);
+    if (vrview::Layout chosen; vrview::viewersChoice(path, stored, &chosen))
+        qInfo("VR: %s, as the viewer chose for this file", chosen.isVr() ? qPrintable(vrview::describe(chosen))
+                                                                          : "shown as stored");
+    if (vr.isVr())
+        qInfo("VR: shown flat as %s (frames %dx%d)", qPrintable(vrview::describe(vr)), frame.width(), frame.height());
+    return vr;
+}
+
 } // namespace
 
 void setDahuaWholeForTests(qint64 bytes)
@@ -274,18 +287,12 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         const containercrop::Header header = containercrop::headerOf(path);
         route.crop = header.crop;
         route.vrFrame = header.shown();
-        // The viewer's own choice for this file, made with V as it played
-        // before, over what the file says.
-        route.vr = vrview::opensWith(header.vr, path, header.frame, route.vrFrame);
         vrview::noteContainersWord(path, header.vr.marked || header.vr.flat);
         if (header.vr.marked)
             qInfo("VR: the container says %s", qPrintable(header.vr.what));
-        if (vrview::Layout chosen; vrview::viewersChoice(path, header.frame, &chosen))
-            qInfo("VR: %s, as the viewer chose for this file", chosen.isVr() ? qPrintable(vrview::describe(chosen))
-                                                                              : "shown as stored");
-        if (route.vr.isVr())
-            qInfo("VR: shown flat as %s (frames %dx%d)", qPrintable(vrview::describe(route.vr)),
-                  route.vrFrame.width(), route.vrFrame.height());
+        // The viewer's own choice for this file, made with V as it played
+        // before, over what the file says.
+        route.vr = vrLayoutFor(header.vr, path, header.frame, route.vrFrame);
     }
     if (mkvstart::isMatroskaFileName(path)) {
         route.mkvStartAtZero = mkvstart::startsLateFile(path);
@@ -946,7 +953,8 @@ OnLoad::OnLoad(mpv_handle *mpv)
     // Without it, IAMF surround sound plays its first sub-stream, as mpv
     // chooses: a file still plays.
     if (m_ok && mpv_hook_add(m_client, kOnPreloadedHook, "on_preloaded", 0) < 0)
-        qWarning("mpv: no on_preloaded hook: IAMF surround sound plays its front pair alone");
+        qWarning("mpv: no on_preloaded hook: IAMF surround sound plays its front pair alone, "
+                 "and a VR name counts only in MP4 and Matroska files");
     if (m_ok)
         m_thread = std::thread([this] { run(); });
 }
@@ -1083,6 +1091,32 @@ QVariantList trackList(mpv_handle *client, const char *name = "track-list")
     return tracks;
 }
 
+// At mpv's "on_preloaded": a file whose header the player doesn't read
+// (MPEG-TS, AVI, raw frames: any but containercrop::mayHaveCrop()'s) in its
+// flat VR view, if its name says it is VR or the viewer chose so. mpv knows
+// the size of its frames by now, which the name has to fit, and has shown
+// none of them. Reads nothing of the file.
+void showNamedVrFlat(mpv_handle *client)
+{
+    char *name = mpv_get_property_string(client, "path");
+    const QString path = QString::fromUtf8(name);
+    mpv_free(name);
+    if (path.isEmpty() || path.contains(QLatin1String("://")))
+        return;
+    // The first video track, as in the files whose headers are read; never a
+    // sound file's cover.
+    const QVariantList tracks = trackList(client);
+    for (const QVariant &entry : tracks) {
+        const QVariantMap track = entry.toMap();
+        if (track.value(QStringLiteral("type")) != QLatin1String("video") || track.value(QStringLiteral("albumart")).toBool())
+            continue;
+        const QSize frame(track.value(QStringLiteral("demux-w")).toInt(), track.value(QStringLiteral("demux-h")).toInt());
+        if (const vrview::Layout vr = vrLayoutFor({}, path, frame, frame); vr.isVr())
+            applyPicture(client, {}, vr, frame);
+        return;
+    }
+}
+
 } // namespace
 
 bool OnLoad::joinSplitSound()
@@ -1160,6 +1194,7 @@ void OnLoad::run()
     // pool: there the memory is free already.)
     bool heldWhole = false;   // a file was held whole since the pool was emptied
     bool letGoOnLoad = false; // the file being opened empties it
+    bool frameRead = false;   // its header was read for its frame, and so for VR (Route::vrFrame)
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN)
@@ -1174,6 +1209,7 @@ void OnLoad::run()
         }
         if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnLoadHook) {
             bool holdsAll = false;
+            frameRead = false;
             const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
             // The name mpv is about to open: what the player handed it. A
             // local file that needs one of the streams is opened through it
@@ -1213,6 +1249,7 @@ void OnLoad::run()
                                                                               : route.holdBackBytes.constData());
                         mpv_set_property_string(m_client, "file-local-options/demuxer-donate-buffer", "yes");
                     }
+                    frameRead = route.vrFrame.isValid();
                     if (route.crop.isValid() || route.vr.isVr())
                         applyPicture(m_client, route.crop, route.vr, route.vrFrame);
                     if (route.mkvStartAtZero)
@@ -1263,6 +1300,8 @@ void OnLoad::run()
             const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
             if (!stopping() && !joinSplitSound())
                 chooseDecodableSound();
+            if (!stopping() && !frameRead)
+                showNamedVrFlat(m_client);
             mpv_hook_continue(m_client, id);
         }
         if (stopping())

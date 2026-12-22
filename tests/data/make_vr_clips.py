@@ -213,6 +213,9 @@ def main():
     # and a whole sphere, one eye.
     encode(frame("fisheye", "sbs", 512, 512, 200.0), "vrname_lens_MKX200.mp4")
     encode(frame("equirect360", "mono", 1024, 512), "vrname_walk_360.mp4")
+    # The same in containers whose headers the player doesn't read.
+    for other in ("vrname_walk_360.ts", "vrname_walk_360.avi"):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", "vrname_walk_360.mp4", "-c", "copy", other], check=True)
     # An ordinary 16:9 picture with "180" in its name: not VR.
     encode(frame("flat", "mono", 640, 360), "notvr_match_180.mp4")
 

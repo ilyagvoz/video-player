@@ -43,6 +43,12 @@ The player looks, in order, at:
    squeezed into 3840 x 2160), within 6 % without one, which then decides
    the eyes' layout from the shape (Canon's dual fisheye frames, 8192 x
    4320, have eyes 0.95:1: side by side; a 16:9 frame fits no layout).
+   The name counts in every kind of file. In MP4, QuickTime, Matroska and
+   WebM the header read for the first point gives the frame's size; in any
+   other (MPEG-TS, AVI, MPEG, Windows Media, raw frames) mpv has it once
+   it has opened the file, before it shows anything
+   (`showNamedVrFlat()`, `src/player/LocalStreams.cpp`), so nothing more
+   is read, and there too the first picture shown is the flat view's.
 3. **A container that says the picture is flat** (Matroska's rectangular
    projection; Apple's `vexu` with a `rect` projection or none, which
    Apple's specification makes rectilinear, as on iPhone spatial video)
@@ -126,10 +132,8 @@ V's choice for a file stands each time it opens again while the player
 runs, over what its container, its name or its pictures say
 (`vrview::noteViewersChoice()`, `src/player/VrFinder.h`). After V showed
 it as stored, it opens as stored, and the window's size read ahead is the
-stored picture's. After V showed it flat, it opens flat as V showed it: at
-once in the files whose boxes the player reads (MP4, QuickTime, Matroska,
-WebM), and in others (raw frames, AVI and the like) once its first picture
-shows, as for a file found by its pictures. A choice is kept with the
+stored picture's. After V showed it flat, it opens flat as V showed it, in
+every kind of file. A choice is kept with the
 size of the file's frames as it stores them: a file put in its place under
 the same name, with frames of another size (an ordinary 16:9 film over a
 VR video), is another file, and opens as it says itself; what the look
@@ -411,7 +415,8 @@ grey level of 255 on average (tests below).
   view and it matches the scene as an ordinary camera sees it, turned or
   not (a view turned the wrong way is off by over 80 levels); V off shows
   the stored frame and puts a container's crop back; the turned view
-  stays the same size.
+  stays the same size. A name counts in MPEG-TS and AVI as in MP4, and a
+  number in a film's title doesn't (`aTsFileThatIsNotNamedVrShowsAsStored`).
 - `tst_window_size` (`flatVrViewIsDrawnStraight`): the graphics chip's
   view, read back from the window, matches the scene, turned or not, for
   each layout. (`unlabelledVrIsFoundByItsPictures`): the clips with no name
