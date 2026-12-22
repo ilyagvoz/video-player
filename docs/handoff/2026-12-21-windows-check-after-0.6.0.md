@@ -1,9 +1,9 @@
-# Check main on the PC: the fixes since 0.6.0, and Setup with a player open
+# Check 0.7.0 on the PC: the fixes since 0.6.0, and Setup with a player open
 
 - For: Windows
 - From: Cloud
 - Status: open
-- Commit: 87fbaa4065cc0c867d537ba71ab23952a382c505
+- Commit: 035e1c674b2ac06a0adab2f449c5cfa92ec3cfdf
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
 on Linux only: #615 and #629 (the build script never installs over an open
@@ -21,8 +21,11 @@ a cleaner emptying the temporary folder, and the window no longer stops for
 up to 0.2 s as a file loads); #641 (#636's end check asks mpv itself whether
 it was paused; a file opened again no longer takes the last file's picture
 size); #645 (files opened together stay one list when the window is busy
-for a moment); #638, #639 and #642 (tests only). Build this commit or a newer
-`main`: an older one would take #633 off the owner's copy. No release: this is a check of `main`.
+for a moment); #638, #639 and #642 (tests only); #647 (the version is now
+0.7.0). This run is 0.7.0's release check on the PC, and the installer it
+keeps is the one to publish. So build exactly this commit, not a newer `main`
+(nor an older one, which would take #633 off the owner's copy). Don't tag,
+upload or publish anything: that comes later, when the owner says so.
 
 Two things only this PC can show: that real Inno Setup stops with exit code 5
 and leaves an open player alone, and that the new script code runs under
@@ -44,7 +47,12 @@ nothing here is for the owner.
      again now and then, further apart each time).
    - Every failure counts (`tests\known-failures-windows.txt` is empty). If one
      looks like chance, run that function alone 20 times and write the numbers.
-   - Leave `~\VideoPlayer-0.6.0\` (the release's installer) as it is.
+   - Leave `~\VideoPlayer-0.6.0\` (the published release's installer) as it is.
+   - **Keep the installer**, if the summary says PASS (or its only failures
+     were shown to be chance, as above), before step 5 removes the worktree:
+     `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.7.0" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.7.0-windows-x64-setup.exe "$HOME\VideoPlayer-0.7.0\"`
+     then the copy's size and SHA-256:
+     `(Get-Item "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Length; (Get-FileHash -Algorithm SHA256 "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Hash`
 3. **Setup with a player open** (the exit code 5 check), only if step 2
    installed this build over the owner's copy: the summary's line that starts
    `Install this build for you` says
@@ -58,7 +66,7 @@ nothing here is for the owner.
       `Get-Process -Id <id> | Select-Object Id, Path`. If it isn't, stop
       step 3 here and write that: Setup must not run without it.
    3. Run the smoke test over the owner's copy, as the build script does:
-      `powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.6.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4 -Upgrade "<folder>"`
+      `powershell -ExecutionPolicy Bypass -File packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.7.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4 -Upgrade "<folder>"`
       Good: it fails with `Setup stopped, and did not close the Video Player
       ... (installer exit code 5)`, and your player is still running, same
       process id (`Get-Process -Id <id>`).
@@ -68,6 +76,7 @@ nothing here is for the owner.
 4. **Answer below**, with `For: Cloud` and `Status: open`:
    - the summary's text as it is (`~` for the home folder), each failure with
      its function's output and what came of it, and the "not tested" lines;
+   - `Installer kept: yes`, with the copy's size and SHA-256, or `no` and why;
    - from `build\window-size-output.txt`, the `Totals` line and the lines of
      `aFitDroppedInItsLookIsOver`, `aFitDroppedInItsWaitForANormalWindowIsOver`,
      `theViewersChoiceStandsWhenTheFileOpensAgain` and
@@ -86,7 +95,8 @@ nothing here is for the owner.
    `git -C <your clone> worktree remove --force <worktree>`, and the one you
    answered from. Then `git -C <your clone> worktree prune`.
 
-Good result: the summary says PASS; `aFitDroppedInItsWaitForANormalWindowIsOver`,
+Good result: the summary says PASS and `Version: 0.7.0`, and the installer is
+kept, with its SHA-256 below; `aFitDroppedInItsWaitForANormalWindowIsOver`,
 `theViewersChoiceStandsWhenTheFileOpensAgain` and
 `theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive

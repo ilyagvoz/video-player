@@ -30,7 +30,7 @@ Rules: change no code and install nothing; push nothing but this file. Never
 type a password, use `sudo` or `osascript`, or change a setting. Nothing here
 opens a window or touches a Video Player.
 
-Run this after the check of `main` at 87fbaa4, never beside it: if
+Run this after the check of 0.7.0 at 035e1c6, never beside it: if
 `2026-12-21-mac-check-after-0.6.0.md` is still open, do it first, to its
 reply. Don't start this one while that one's build or tests are running:
 both run timing tests, and this one checks out another commit in the same
