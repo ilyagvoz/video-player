@@ -552,6 +552,9 @@ private:
     /// The disk gives the data of a file that ended just after a skip, short
     /// of its length: that was its end, and goes on as any.
     void takeStopAsEnd();
+    /// The last file waits, paused, where it stopped short of its length,
+    /// with no more of it to play (giveUpOnStopped()).
+    bool heldWhereItEndsEarly() const;
     /// The wait is of no use now (another file is asked for).
     void endStoppedWait();
     void sayStopped();
@@ -760,7 +763,7 @@ private:
         qint64 readTo = 0;        // and how many bytes into it: -1, not known
         bool unsure = false;      // it may have ended there: the disk's first answer decides
         bool cutShort = false;    // unsure, and mpv calls it cut short (onFileIncomplete())
-        bool paused = false;      // by the person, as it stopped
+        bool paused = false;      // by the person, as it stopped or since
         bool waiting = false;     // the disk is being tried
         bool ended = false;       // mpv has ended the file: the list waits too
         bool diskFailed = false;  // a try found the disk not answering

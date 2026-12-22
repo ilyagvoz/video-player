@@ -774,13 +774,21 @@ void MainWindow::createActions()
     // flag comes back from mpv a moment later, so a second press before
     // then (a double tap, a busy PC) would switch it back.
     m_actPlay = make(tr("Play"), [this] {
-        if (nothingLoaded() || heldAtEnd())
+        if (nothingLoaded() || heldAtEnd() || heldWhereItEndsEarly()) {
             togglePlayPause();   // start the list, or the last file again
-        else
-            m_player->play();
+            return;
+        }
+        m_stopped.paused = false;   // as below
+        m_player->play();
     }, {Qt::Key_MediaPlay});
-    m_actPause = make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
-                      {Qt::Key_MediaPause});
+    m_actPause = make(tr("Pause"), [this] {
+        if (nothingLoaded())
+            return;
+        // (A film held where its disk stopped is paused already, by mpv: once
+        // the disk answers it now stays so, playOnFromStop().)
+        m_stopped.paused = true;
+        m_player->pause();
+    }, {Qt::Key_MediaPause});
     m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
     m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
     QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
@@ -2316,10 +2324,7 @@ void MainWindow::togglePlayPause()
     // MpvPlayer::seekTo()), not where mpv played to its end.
     if (heldAtEnd() && !m_player->playedToEnd() && m_player->lengthGrew())
         m_controls->setAtEnd(heldAtEnd());
-    // (So too one held where it stopped, short of its length, with no more of
-    // it to play: giveUpOnStopped().)
-    if (heldAtEnd() || (m_stopped.over && !m_player->isIdle() && m_player->isPaused()
-                        && std::abs(m_player->position() - m_stopped.at) <= kSameStopSeconds)) {
+    if (heldAtEnd() || heldWhereItEndsEarly()) {
         // The last file ended and waits on its last frame: play it again.
         playFromStart();
         return;
@@ -2327,6 +2332,7 @@ void MainWindow::togglePlayPause()
     if (m_download)
         return;   // it plays once it is here; a pause now would show nowhere
     if (!nothingLoaded()) {
+        m_stopped.paused = false;   // held where its disk stopped, the button says Play
         m_player->togglePause();
         return;
     }
@@ -3568,6 +3574,12 @@ void MainWindow::takeStopAsEnd()
     if (stopped.cutShort)
         onFileIncomplete(stopped.path);
     onEndOfFile(MpvPlayer::EndReason::Eof, stopped.path);
+}
+
+bool MainWindow::heldWhereItEndsEarly() const
+{
+    return m_stopped.over && !m_player->isIdle() && m_player->isPaused()
+           && std::abs(m_player->position() - m_stopped.at) <= kSameStopSeconds;
 }
 
 void MainWindow::endStoppedWait()

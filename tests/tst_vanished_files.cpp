@@ -38,6 +38,7 @@
 #include "ui/MainWindow.h"
 #include "ui/UiTiming.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDialog>
@@ -818,9 +819,17 @@ private slots:
         const auto *time = m_window->controls()->findChild<QLabel *>(QStringLiteral("TimeLabel"));
         QVERIFY(time);
         Watch watch(m_window.get());
+        // What the key does, whether or not the window is the active one.
+        const auto press = [this](Qt::Key key) {
+            for (QAction *action : m_window->findChildren<QAction *>()) {
+                if (action->shortcuts().contains(QKeySequence(key)))
+                    action->trigger();
+            }
+        };
         // The film `name`, opened as the `load`th, stops where the disk does,
         // and plays on from there once that answers. A skip to `skipTo` while
-        // it waits, where the disk gives nothing either, doesn't end it.
+        // it waits, where the disk gives nothing either, doesn't end it, and
+        // Pause pressed then has it wait there, paused.
         const auto stopsAndPlaysOn = [&](const QString &name, int load, int skipTo = 0) {
             QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(name + QStringLiteral(" stopped at 0:0")),
                                       qPrintable(watch.allNotes()), 8000);
@@ -836,9 +845,14 @@ private slots:
                 QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(name + QStringLiteral(" stopped at 0:%1").arg(skipTo)),
                                           qPrintable(watch.allNotes()), 5000);
                 QVERIFY2(!player->isAtEnd(), qPrintable(name));
+                press(Qt::Key_MediaPause);
             }
             slowdrive::letGo();
             QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), load + 1, 5000);
+            if (skipTo > 0) {
+                QVERIFY(player->isPauseAsked());
+                press(Qt::Key_MediaPlay);
+            }
             QCOMPARE(playing(), name);
             QTRY_VERIFY_WITH_TIMEOUT(player->position() > stoppedAt + 1.5, 5000);
             QVERIFY2(player->position() < std::max<double>(stoppedAt, skipTo) + 6, qPrintable(QString::number(player->position())));
