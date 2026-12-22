@@ -34,7 +34,8 @@ The player looks, in order, at:
    tags such as `_180_LR`, `_360_TB`, `_MKX200`, `vr180`, `fisheye190`.
    Only tags that end the name count for the common ones (`180`, `360`,
    `fisheye`, `eac`): "trip_360.mp4" is VR, "The.360.Show.2160p.mkv" is
-   not. `fisheye` alone names any lens's picture (an action camera's, a
+   not (it may be a film's title; V reads it, below). `mono360` counts
+   anywhere. `fisheye` alone names any lens's picture (an action camera's, a
    dashcam's, a doorbell's), so it counts only with a tag for two eyes
    (`_LR`, `_TB`): "GoPro_fisheye.mp4" plays as stored. A projection tag
    is needed: `_LR` alone is a flat 3D film. And the frame's shape must
@@ -47,9 +48,19 @@ The player looks, in order, at:
    Apple's specification makes rectilinear, as on iPhone spatial video)
    wins over the name.
 
-A container whose layout can't fit the frame's shape (a 2:1 frame of two
-eyes marked as a 360 for two eyes, say) loses to a name whose tags fit it
-closely.
+A container's word loses to the name in two cases:
+
+- Its layout can't fit the frame's shape (a 2:1 frame of two eyes marked as
+  a 360 for two eyes, say), and the name's tags fit it closely.
+- It says one picture of a whole sphere, and the name says two eyes' halves
+  (`_180_LR`) or a lens (`_MKX200`) that fit the frame. Tools that know only
+  whole spheres write that mark into any VR file, and nobody names a 360
+  `_180_LR`. A `180` alone may be a title's ("Turn 180"), so it doesn't count
+  against the mark.
+
+A lens's name on a file marked VR180 leaves the mark standing: such a file
+may as well be a lens's film turned into a VR180 that kept its old name. If it
+is not, it opens bent, and only its name or its mark can mend that.
 
 ### By its pictures
 
@@ -128,11 +139,45 @@ forgets these choices when it quits, as it forgets its playlist; what it keeps a
 settings for every file (the window, the volume, mute, the automatic Fit,
 the playlist panel).
 
-A file that is none of these plays as stored. V shows it flat anyway, by
-its name's tags if it has some, else by its shape: 2:1 as VR180 side by
-side, 1:1 as 360 top and bottom, 1:2 as VR180 top and bottom, 4:1 as 360
-side by side. Taking an ordinary wide film for VR would be worse than
-missing a VR file, which one key fixes.
+### V on a file that doesn't say
+
+A file that is none of these plays as stored. Taking an ordinary wide film
+for VR would be worse than missing a VR file, which one key fixes: V shows
+it flat, as the first of these that says how (`VrFinder::flatView()`):
+
+1. The tags that end its name, if the frame's shape fits them.
+2. Its pictures, for the two shapes that two kinds of VR share. They are
+   the ones the look above has seen, or, where it hasn't looked (a file under
+   1400 pixels high, or 1:1) or hasn't ended, those it sees now. V then comes
+   on once it has: 0.2 to 1.3 s on the test clips. After 3 s what was seen
+   by then has to do. V pressed again before that leaves the view off.
+   - 2:1: two eyes, as above; else one whole sphere if the picture goes on
+     across its middle or from its right edge round to its left, and its
+     halves are alike by less than 0.65; else VR180.
+   - 1:1: a 360 top and bottom if the two halves are two eyes'; one eye's
+     VR180 if they are clearly not (alike by less than 0.55).
+3. A `360` or `180` anywhere in its name ("Title 360 VR 4K", "Title_360
+   (1)"), with its stereo tag if it has one. In 16:9 a 360 is YouTube's
+   equi-angular cube map: no whole sphere has that shape.
+4. Its shape alone: 2:1 as VR180 side by side, 1:1 as 360 top and bottom,
+   1:2 as VR180 top and bottom, 4:1 as 360 side by side.
+
+(Where the pictures haven't been looked at yet, a number in the name that
+says something else than the shape does answers at once, without the look.) Such a number doesn't open a file flat by itself,
+as "The.360.Show" and "Making of 360 4K" are ordinary films.
+
+**Whole or cut.** The step in grey from one column of the 256 x 128 picture
+to the next is compared with the two steps beside it: up to 1.5 times their
+mean, the picture goes on there. Columns with no detail, or in the dark where
+a VR180's edges fade out, say nothing; if none says anything, neither does
+the picture. Measured on the eight photographed whole spheres that come with
+Blender (1024 x 512, each turned to 32 directions, at two brightnesses): of
+512 whole spheres all go on, and of 512 VR180 pictures cut from them 508 are
+cut, 2 say nothing and 2 go on. A VR180 whose two sides look alike goes on
+too (the drawn room of the tester's clips does), so halves alike by 0.65 or
+more count as two eyes here; the whole spheres' were alike by 0.08 to 0.65,
+0.33 at the median. The middle alone isn't enough: the test clip has
+an edge of its own exactly there. It hasn't been tried on real 360 films.
 
 Not shown flat: meshes (`mshp`, Matroska's type 3), Apple's immersive lens
 (`prim`), whose lens needs its own model, and Matroska files whose eyes are
