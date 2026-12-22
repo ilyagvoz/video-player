@@ -1,8 +1,8 @@
 # Check 0.7.0 on the PC: the fixes since 0.6.0, and Setup with a player open
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 035e1c674b2ac06a0adab2f449c5cfa92ec3cfdf
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
@@ -128,3 +128,242 @@ step 3 shows exit code 5, the player still open, and a clean second run; and
 step 4 says `Full test run: no new failures`.
 
 ## Replies
+
+### Windows, 22 Dec 2026
+
+Checked commit 035e1c6, on Windows 11 with Windows PowerShell 5.1. All of it
+came out as the "Good result" above says: the summary is PASS, the installer is
+kept, Setup stopped with exit code 5 and left the open player alone, and the
+full run had no new failures. One `tst_window` function failed once in the full
+run and then passed (see step 4).
+
+**Installer kept: yes**, `~\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe`:
+
+- size: 63263623 bytes
+- SHA-256: `982B5DC0FB688F398F6353F0708DD9F0D80621A7883E42FF421207744B09C5D6`
+
+It is the installer that step 2 made and that steps 2 and 3 installed. 0.7.0 is
+now the copy installed on this PC. `~\VideoPlayer-0.6.0\` was left as it is.
+Nothing was tagged, uploaded or published.
+
+**PowerShell version:** 5.1.26100.10248
+
+**Step 2, the summary** (exit code 0, run once):
+
+```
+Video Player local build: PASS
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 035e1c6 Version 0.7.0, with its release notes so far (#647)
+Version: 0.7.0
+Date: 2026-12-22 14:14
+
+Check the tools                                             PASS (1 s)
+Set up the C++ compiler (MSVC x64)                          PASS (2 s)
+Python tools (aqtinstall, CMake, Ninja)                     PASS (25 s)
+Qt 6.10.1 (win64_msvc2022_64)                               PASS (58 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)  PASS (4 s)
+Configure (CMake)                                           PASS (10 s)
+Build                                                       PASS (93 s)
+Tests (ctest)                                               PASS (1,107 s)
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: commandQuestionMarkOpensTheKeyList (macOS only: elsewhere no system key is in the way (tst_window presses the list's key))
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (16 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Install into stage\ (Qt, libmpv, MSVC runtime)              PASS (3 s)
+Make the installer (Inno Setup)                             PASS (48 s)
+Smoke test (install over your copy, play 3 files, keep it)  PASS (19 s)
+Window-size test on the desktop                             PASS (178 s)
+    not tested: tst_window_size: controlsOverThePictureLookAsQtDrawsThem (Needs X11: the screen's own pixels, mpv's window among them)
+    not tested: tst_window_size: fitOnAPhoneVideoKeepsVolumeInReach (This screen is wide enough for the slider beside a fitted phone video)
+    not tested: tst_window_size: resizeWhileFitLooksForBarsWins, aFitDroppedInItsLookIsOver (2 rows) (the stand-in for a slow network drive is for Linux)
+    not tested: tst_window_size: automaticFitWaitsForTheNormalFrame (4 rows), automaticFitWaitsForTheFrameItGetsBack (3 rows), fitUsesTheFrameItGetsBackWhenItComes (7 rows), whatThePersonDoesBeforeTheLateFrameWins (5 rows), whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight (5 rows), aMonitorU...
+    not tested: tst_window_size: aFrameThatStaysCountsOnceTheWindowIsPlaced (2 rows) (plays an X11 window manager that keeps a maximised window's frame: Linux only)
+    note: tst_window_size: Keys: the system made the window active; key presses went to it
+4K decoding: decoder and processor use                      SKIPPED (FFmpeg not installed: winget install --id Gyan.FFmpeg --exact --source winget --disable-interactivity)
+VR flat view: speed                                         PASS (113 s): 8K VR180 side by side, 60 fps HEVC 10-bit: found VR180 side by side; decoder hardware (nvdec); 60.0 of 60 frames a second drawn, 0 of 479 dropped; a turn, paused half a second after a key frame: 2 ms middle, 3 ms slowest of 8; turning while playing: 59.9 frames a second drawn, 0 dropped (details: dist\vr-speed\vr-speed.md)
+Format test (~100 clips)                                    SKIPPED (-SkipFormats)
+Install this build for you                                  PASS (the smoke test installed it over your copy, in ~\AppData\Local\Programs\Video Player\)
+Total time: 28 min
+Full log: ~\video-player\work\check-0.7.0\dist\local-build-log.txt
+```
+
+From `build\window-size-output.txt`:
+
+```
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(said by its container, turned off)
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(found by its pictures, turned off)
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(one wide picture, turned on)
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(raw frames, turned on)
+PASS   : TestWindowSize::theViewersChoiceIsNotForAnotherFilePutInItsPlace(MP4 turned on, then a 16:9 film)
+PASS   : TestWindowSize::theViewersChoiceIsNotForAnotherFilePutInItsPlace(raw frames turned on, then a 16:9 film)
+PASS   : TestWindowSize::theViewersChoiceIsNotForAnotherFilePutInItsPlace(raw frames found VR, turned off, then a 2:1 film)
+SKIP   : TestWindowSize::aFitDroppedInItsLookIsOver(resized) the stand-in for a slow network drive is for Linux
+SKIP   : TestWindowSize::aFitDroppedInItsLookIsOver(maximised) the stand-in for a slow network drive is for Linux
+PASS   : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen)
+PASS   : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from maximised)
+Totals: 125 passed, 0 failed, 34 skipped, 0 blacklisted, 177385ms
+```
+
+From `build\ctest-output.txt`:
+
+```
+ 2/47 Test  #1: tst_player .......................   Passed  561.41 sec
+100% tests passed, 0 tests failed out of 47
+```
+
+**Step 3, Setup with a player open.** The installer's exit code was 5 (the smoke
+test script itself ended with 1). My player, process 5504, was running from the
+installed folder before Setup and was still running after it, with the same
+process id. `VideoPlayer.exe` there had the same hash before and after; I
+didn't compare the folder's other files. Setup's log shows it had put a new
+`unins000.exe` in place as a temporary file before it came to
+`VideoPlayer.exe`, then rolled back. The player then closed by itself when
+asked to. The smoke test's last 30 lines (empty lines left out):
+
+```
+2026-12-22 14:15:40.547   DeleteFile: The existing file appears to be in use (5). Retrying.
+2026-12-22 14:15:41.551   DeleteFile: The existing file appears to be in use (5). Retrying.
+2026-12-22 14:15:42.566   DeleteFile: The existing file appears to be in use (5). Retrying.
+2026-12-22 14:15:43.584   Defaulting to Abort for suppressed message box (Abort/Retry/Ignore):
+                          ~\AppData\Local\Programs\Video Player\VideoPlayer.exe
+                          An error occurred while trying to replace the existing file:
+                          DeleteFile failed; code 5.
+                          Access is denied.
+2026-12-22 14:15:43.584   User canceled the installation process.
+2026-12-22 14:15:43.584   Rolling back changes.
+2026-12-22 14:15:43.587   Starting the uninstallation process.
+2026-12-22 14:15:43.590   Uninstallation process succeeded.
+2026-12-22 14:15:43.590   Deinitializing Setup.
+2026-12-22 14:15:43.596   Log closed.
+powershell.exe : Setup stopped, and did not close the Video Player that is open from
+~\AppData\Local\Programs\Video Player
+At ~\AppData\Local\Temp\claude\s\192140344751\scratchpad\step3.ps1:18 char:1
++ & powershell.exe @smoke *> "$Out\smoke1.txt"
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Setup stopped, ...s\Video Player :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+(process 5504, ~\AppData\Local\Programs\Video Player\VideoPlayer.exe): the installed copy is as it was
+(installer exit code 5)
+At ~\video-player\work\check-0.7.0\packaging\windows\smoke-test.ps1:152 char:13
++             throw "Setup stopped, and did not close the Video Player  ...
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (Setup stopped, ...er exit code 5):String) [], RuntimeException
+    + FullyQualifiedErrorId : Setup stopped, and did not close the Video Player that is open from ~\AppDa
+   ta\Local\Programs\Video Player (process 5504, ~\AppData\Local\Programs\Video Player\VideoPlayer.exe):
+   the installed copy is as it was (installer exit code 5)
+```
+
+The second run, with no player open: PASS, exit code 0, and the installed
+`VideoPlayer.exe` is this build's. Its last lines:
+
+```
+ok: played everything in 3 s
+ok: this build is installed in ~\AppData\Local\Programs\Video Player (it replaced the copy there; not uninstalled)
+```
+
+**Step 4, the full run** (exit code 0):
+
+```
+  tst_mixed_folder         27 s  ok
+  tst_vanished_files       36 s  ok
+  tst_big_folder           41 s  ok
+  tst_container_crop        0 s  ok
+  tst_cloud_files           7 s  ok
+  tst_iamf_mix              0 s  ok
+  tst_keep_awake            7 s  ok
+  tst_black_bars           27 s  ok
+  tst_manifest              0 s  ok
+  tst_matroska_start        3 s  ok
+  tst_media_keys            2 s  ok
+  tst_launch               26 s  ok
+  tst_hdr_colour           37 s  ok
+  tst_no_opengl            24 s  ok
+  tst_open_size             3 s  ok
+  tst_playback              0 s  ok
+[h264 @ 000002d8c5174740] NVDEC requires 33 decode surfaces, exceeding the hardware limit of 32; capping to 32. Decoding may fail for this stream.
+[h264 @ 000002d8b00d83c0] NVDEC requires 33 decode surfaces, exceeding the hardware limit of 32; capping to 32. Decoding may fail for this stream.
+  tst_odd_names            17 s  ok
+  tst_screens               0 s  ok
+  tst_shipped              31 s  ok
+  tst_open_files           50 s  ok
+  tst_single_instance       3 s  ok
+  tst_sizing                1 s  ok
+  tst_ts_joins              1 s  ok
+  tst_vr_view               1 s  ok
+  tst_startup_trace         8 s  ok
+  tst_playlist            109 s  ok
+  tst_player              556 s  ok
+Now the tests that need the keyboard: please leave mouse and keyboard alone.
+  tst_seek                 44 s  ok
+  tst_access                8 s  ok
+  tst_window              277 s  FAILED
+  tst_window_size         178 s  ok
+
+Failed once, then passed alone: tst_window seekBarTimeTipFollowsANewLength
+Full test run: no new failures, 1069 s
+
+```
+
+`seekBarTimeTipFollowsANewLength` failed in the full `tst_window` run and
+passed when the script ran it again. Its output:
+
+```
+FAIL!  : TestWindow::seekBarTimeTipFollowsANewLength() 'tip() && tip()->text() == timeThere()' returned FALSE. ()
+tests\tst_window.cpp(5930) : failure location
+```
+
+It then passed 20 of 20 alone. Line 5930 is its first wait for the tip, right
+after it moves the real mouse pointer onto the bar. It is also known to fail here
+while the PC is locked, but a check every 5 seconds never found it locked during
+the run. A touch of the mouse, or another window under the pointer, would fit,
+but I have no evidence for either, so the cause is not known.
+
+From `build\test-logs\tst_window.txt` (the first run, with that failure):
+
+```
+SKIP   : TestWindow::dropFromAnotherAppTakesTheKeyboard(on the picture) Needs X11 and tests/tools/drop_source (Linux)
+SKIP   : TestWindow::dropFromAnotherAppTakesTheKeyboard(on the open playlist) Needs X11 and tests/tools/drop_source (Linux)
+SKIP   : TestWindow::dropFromAnotherAppTakesTheKeyboard(on the open playlist's hint) Needs X11 and tests/tools/drop_source (Linux)
+SKIP   : TestWindow::previousAsAFilmEndsOnASlowDriveRestartsIt(at once) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousAsAFilmEndsOnASlowDriveRestartsIt(late in a slow load) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(Next) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(picked) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(Next as the film ended) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(Next, film time unread) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(last bytes missing, Next on a slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(last bytes missing, Next on a busy computer, slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a slow drive, mpv late to it) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer, slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next before the cut, slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::dragInPanelMakesAFileTheNextOne() The test drives a real drag with the mouse on X11 (Linux) only
+SKIP   : TestWindow::draggingThePlayingFileKeepsItPlaying() The test drives a real drag with the mouse on X11 (Linux) only
+SKIP   : TestWindow::draggingSeveralFilesAboveThePlayingOne() The test drives a real drag with the mouse on X11 (Linux) only
+Totals: 211 passed, 1 failed, 18 skipped, 0 blacklisted, 276722ms
+```
+
+**Not checked:** 4K decoding (no FFmpeg on this PC), the format test (left out by
+`-SkipFormats`, as asked), and what the "not tested" lines above name.
