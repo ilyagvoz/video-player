@@ -371,6 +371,7 @@ MainWindow::MainWindow(QWidget *parent)
         if (playAgain)
             m_player->play();
     });
+    connect(m_controls, &ControlBar::seekBarHeld, m_player, &MpvPlayer::setSeekBarHeld);
     // The wheel over the seek bar: Right or Left, a press a notch.
     connect(m_controls, &ControlBar::seekStepsRequested, this, [this](int steps) { seekBy(steps * kShortSeek); });
     connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);

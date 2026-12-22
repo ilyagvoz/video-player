@@ -199,6 +199,18 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   the skip; and a file still being written has holds of its own (below). A
   song is as before: paused and taken to its end it ends, and the next file
   waits paused (`tst_window` `aSongPausedAtItsEndLeavesTheNextPaused`).
+- **While the seek bar is held with the mouse, the file stays**, playing or
+  paused, film or song: the hand may still go back into it. Dragged to the
+  end of a playing film and held there, the bar let the next file start, and
+  the way back moved through that one. The bar now takes the hold above as it
+  is pressed (`MpvPlayer::setSeekBarHeld()`, `staysAtItsEnd()`), so a film
+  that plays on to its end under a still hand waits there too. Let go at the
+  end, a playing file ends and the next one plays, and a paused film stays.
+  A click at the end counts as it is let go. The end met under the hold isn't
+  said in the last file of a list either, until it is let go: there, a
+  paused `.ts`, `.mpg` or FLV film counted as played to its end by the drag
+  itself (a keyframe seek past its last keyframe), and moving the bar on
+  played it (`tst_window` `aFilmStaysWhileTheSeekBarIsHeldAtItsEnd`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code

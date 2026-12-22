@@ -140,6 +140,9 @@ signals:
     /// Seek to `seconds`; `exact` is false while the handle is dragged (fast
     /// keyframe seeks) and true when it is let go or clicked.
     void seekRequested(double seconds, bool exact);
+    /// The seek bar is held with the mouse, or let go again: said before the
+    /// seek of the press, and before that of letting go.
+    void seekBarHeld(bool held);
     /// The wheel over the seek bar: this many steps forward (back if
     /// negative), each as far as a press of Right (SeekSlider::wheelSteps()).
     void seekStepsRequested(int steps);

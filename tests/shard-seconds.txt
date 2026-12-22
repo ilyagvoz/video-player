@@ -339,6 +339,7 @@ tst_window autoAdvanceToTheEnd 1.55
 tst_window filesFromTwoFoldersMakeANewListInAnyOrder 1.48
 tst_window dropPlaysAVideoNamedAsText 1.47
 tst_window nowPlayingReadsAtEveryWidth 1.46
+tst_window aFilmStaysWhileTheSeekBarIsHeldAtItsEnd 1.45
 tst_window systemMediaKeysPlayPauseAndSkip 1.43
 tst_window clearingThePlaylistCanBeUndone 1.39
 tst_window droppedFilesTakeTheirPlaceByName 1.38

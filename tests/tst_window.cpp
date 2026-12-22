@@ -4425,6 +4425,74 @@ private slots:
         QCOMPARE(loads.count(third), 0);
     }
 
+    // The seek bar dragged to the end of a film and held there, with the
+    // mouse: the film stays, and the way back goes through it, not through
+    // the next file. Playing, it plays on there, and let go at the end it
+    // ends, and the next file plays. Paused, it stays paused all the while,
+    // the last of a list too (a keyframe seek past the last keyframe met the
+    // end, which counted as played to, and the bar moved on from there played
+    // it). With a recording whose keyframes are 10 s apart, whose end such a
+    // seek meets at once; mpv's cache off, as for any file on the computer's
+    // own disk (reviewPausedJumpIntoTheLastSecondKeepsThePause).
+    void aFilmStaysWhileTheSeekBarIsHeldAtItsEnd_data()
+    {
+        QTest::addColumn<bool>("paused");
+        QTest::newRow("playing, more files after it") << false;
+        QTest::newRow("paused, the last of the list") << true;
+    }
+
+    void aFilmStaysWhileTheSeekBarIsHeldAtItsEnd()
+    {
+        QFETCH(bool, paused);
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));
+        const QString film = data("seek_gop10s.ts");
+        const QString next = data("clip_160x90.mp4");
+        m_window->openFiles(paused ? QStringList{film} : QStringList{film, next});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 20 && player->position() > 0.1, 10000);
+        if (paused)
+            player->pause();
+        QTRY_COMPARE(player->isPaused(), paused);
+        m_window->showControls();
+        auto *bar = m_window->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(bar && bar->isEnabled());
+        LoadsSince loads(*player);
+        // Through the window, as the system's mouse comes. Past the bar's
+        // right end, as a hand overshoots.
+        QWindow *window = m_window->windowHandle();
+        const auto on = [&](double part) {
+            return bar->mapTo(m_window.get(), QPoint(int(part * bar->width()), bar->height() / 2));
+        };
+        const auto atTheEnd = [&] { return player->getMpvProperty(QStringLiteral("eof-reached")).toBool(); };
+        const auto stays = [&] { return loads.spy().isEmpty() && holdmpv::sameFile(player->currentFile(), film); };
+
+        QTest::mousePress(window, Qt::LeftButton, {}, on(0.5));
+        QVERIFY(bar->isSliderDown());
+        QTest::mouseMove(window, on(0.9));   // past the last keyframe, at 20 s of 25
+        QTRY_VERIFY_WITH_TIMEOUT(atTheEnd() || !stays(), 5000);
+        QTest::mouseMove(window, on(1.01));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() || !stays(), 5000);
+        QTest::qWait(100);   // for a move on that would still come
+        QVERIFY2(stays(), "held at the film's end, the bar left the film");
+        QCOMPARE(player->isPaused(), paused);
+
+        QTest::mouseMove(window, on(0.3));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() < 11, 5000);
+        QTest::qWait(100);   // for a Play that would still come
+        QVERIFY2(stays(), "on the way back, the bar moved through another file");
+        QCOMPARE(player->isPaused(), paused);
+
+        QTest::mouseMove(window, on(1.01));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, on(1.01));
+        if (paused) {
+            QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd(), 5000);   // the list has finished
+            QVERIFY(player->isPaused());
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(loads.count(next) == 1, 5000);
+            QVERIFY(!player->isPaused());
+        }
+    }
+
     void undoIsOfferedForAFewSecondsOnly()
     {
         const QuickerMessages quicker;

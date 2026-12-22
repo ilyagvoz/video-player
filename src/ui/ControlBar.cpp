@@ -124,7 +124,9 @@ ControlBar::ControlBar(QWidget *parent)
     access::makeKeyboardSlider(m_seek, false);   // Left and Right seek anyway
     // A click beside the handle seeks once, on the press; letting go seeks
     // again only if the handle was dragged (a second exact seek to the same
-    // place would decode it all over again).
+    // place would decode it all over again), or is at the end: held, the
+    // file stays there, and only let go does a seek to the end end it.
+    connect(m_seek, &SeekSlider::holdBegins, this, [this] { emit seekBarHeld(true); });
     connect(m_seek, &QSlider::sliderPressed, this, [this] { m_seekDragged = false; });
     connect(m_seek, &QSlider::sliderMoved, this, [this](int ms) {
         m_seekDragged = true;
@@ -133,7 +135,9 @@ ControlBar::ControlBar(QWidget *parent)
         emit seekRequested(m_position, false);
     });
     connect(m_seek, &QSlider::sliderReleased, this, [this] {
-        if (m_seekDragged)
+        emit seekBarHeld(false);
+        const bool atTheEnd = m_seek->maximum() > 0 && m_seek->sliderPosition() == m_seek->maximum();
+        if (m_seekDragged || atTheEnd)
             emit seekRequested(seekBarSeconds(m_seek->sliderPosition()), true);
         m_seekDragged = false;
     });
