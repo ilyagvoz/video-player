@@ -106,7 +106,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURE
       -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
 cmake --build build
 cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
-packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.7.0-macos.dmg --min-macos 13.0
+packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.8.0-macos.dmg --min-macos 13.0
 ```
 
 `make-dmg.sh` names the app "Video Player.app", drops the Intel code from
@@ -174,26 +174,46 @@ none). Before tagging: `scripts/local/test.sh --full` (or `test.ps1 -Full`)
 and the format test pass on that commit. Then attach the installers (not
 `macos-bundle-report.txt`, which names folders on the computer that built
 it), with their SHA-256 in the notes. Each release's notes are written
-ahead in `docs/release-notes/<version>.md`, for example:
+ahead in `docs/release-notes/<version>.md`.
+
+Take the installers that the check of the release's commit kept in
+`~/VideoPlayer-<version>/`, not those in `dist/`, which the next build
+replaces. The notes name the SHA-256 that each check wrote down. On the Mac,
+from an up-to-date `main` (whose own version is already the next one), with the
+release's version and its checked commit, the hash in full:
 
 ```sh
-cp docs/release-notes/0.7.0.md notes.md
-(cd dist && shasum -a 256 VideoPlayer-0.7.0-macos.dmg) >> notes.md
-gh release create v0.7.0 dist/VideoPlayer-0.7.0-macos.dmg \
-    --title "Video Player 0.7.0" --notes-file notes.md
+version=1.2.3
+commit=0123456789abcdef0123456789abcdef01234567
+dmg=~/VideoPlayer-$version/VideoPlayer-$version-macos.dmg
+notes=docs/release-notes/$version.md
+sum=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
+grep -F "${sum:?}" "$notes" &&
+    gh release create "v$version" "$dmg" --target "$commit" \
+        --title "Video Player $version" --notes-file "$notes"
 ```
 
-A Windows installer made later from the same tag joins it with
-`gh release upload v0.7.0 dist/VideoPlayer-0.7.0-windows-x64-setup.exe`.
+If `grep` prints nothing, that file isn't the one that was checked, and
+nothing is published. Without `--target`, GitHub tags the newest `main`.
+If `gh release list` shows a draft for the tag already, don't create a second
+release: see that the draft's target is the checked commit, and add the file
+to it with `gh release upload`.
+
+The Windows installer, kept on the PC, joins it with
+`gh release upload v<version> "$HOME\VideoPlayer-<version>\VideoPlayer-<version>-windows-x64-setup.exe"`,
+once `Get-FileHash` gives the SHA-256 in the notes for it too.
 Publishing a draft through the API needs its tag said again
-(`-f tag_name=v0.7.0 -F draft=false`): without it, GitHub published 0.6.0
+(`-f tag_name=v<version> -F draft=false`): without it, GitHub published 0.6.0
 under the draft's stand-in tag, `untagged-...`.
-The next release raises the version first (`project(VERSION)`; the
-installers, the app's About box, the Mac's Info.plist and the build
-scripts all read it from there), and adds its notes. Until then, the
-notes for changes since the last release gather in
-`docs/release-notes/next.md`, which becomes `<version>.md` when the version
-is raised.
+
+**As soon as a release's commit is chosen, raise the version on `main`**,
+before anything else is merged, so that no later build can be taken for that
+release: `project(VERSION)` (the installers, the app's About box, the Mac's
+Info.plist and the build scripts all read it from there), and the file names
+in the examples in this file, `BUILDING-ON-YOUR-COMPUTER.md` and
+`windows/smoke-test.ps1`. The same change starts
+`docs/release-notes/<version>.md` for the new version, where the notes for
+what is merged from then on gather.
 
 ## Licences and third-party notices
 
