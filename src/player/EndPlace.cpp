@@ -3,6 +3,7 @@
 #include <mpv/client.h>
 
 #include <chrono>
+#include <utility>
 
 namespace endplace {
 
@@ -86,6 +87,7 @@ void Watch::run()
     int64_t entry = -1;
     double speed = 1.0;
     std::optional<std::chrono::steady_clock::time_point> asked;
+    bool sought = true;   // since its last time
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN)
@@ -93,9 +95,11 @@ void Watch::run()
         if (event->event_id == MPV_EVENT_START_FILE) {
             entry = static_cast<const mpv_event_start_file *>(event->data)->playlist_entry_id;
             asked.reset();
+            sought = true;
         } else if (event->event_id == MPV_EVENT_SEEK) {
             // It reads elsewhere now: asked again with the next time.
             asked.reset();
+            sought = true;
             const std::lock_guard<std::mutex> lock(m_mutex);
             if (const auto it = m_places.find(entry); it != m_places.end())
                 it->second.readTo = -1;
@@ -104,7 +108,10 @@ void Watch::run()
             if (prop->format == MPV_FORMAT_DOUBLE && prop->data && entry >= 0) {
                 const std::lock_guard<std::mutex> lock(m_mutex);
                 Place &place = m_places[entry];
-                place.time = *static_cast<const double *>(prop->data);
+                const double time = *static_cast<const double *>(prop->data);
+                if (!std::exchange(sought, false) && time > place.time)
+                    place.step = time - place.time;
+                place.time = time;
                 place.speed = speed;
                 while (m_places.size() > kKept)
                     m_places.erase(m_places.begin());   // the oldest entry

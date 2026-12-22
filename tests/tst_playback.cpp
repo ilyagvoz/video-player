@@ -154,20 +154,25 @@ private slots:
         QTest::addColumn<double>("length");
         QTest::addColumn<qlonglong>("readTo");
         QTest::addColumn<qlonglong>("size");
+        QTest::addColumn<double>("step");
         QTest::addColumn<ReadStops::End>("end");
         using End = ReadStops::End;
-        QTest::newRow("disk gone at 0:08") << 8.0 << 40.0 << 220LL << 1000LL << End::Stopped;
-        QTest::newRow("a quiet end left, of few bytes") << 6600.0 << 7200.0 << 960000LL << 1000000LL << End::Stopped;
-        QTest::newRow("played to its end") << 40.0 << 40.0 << 1000LL << 1000LL << End::Whole;
-        QTest::newRow("at its end, its index after it") << 39.9 << 40.0 << 900LL << 1000LL << End::Whole;
-        QTest::newRow("states a few seconds too many") << 7190.0 << 7200.0 << 985000LL << 1000000LL << End::Whole;
-        QTest::newRow("cut short") << 8.0 << 40.0 << 1000LL << 1000LL << End::Whole;
-        QTest::newRow("states twice its length") << 40.0 << 80.0 << 985LL << 1000LL << End::Whole;
-        QTest::newRow("still being written") << 8.0 << 40.0 << 1000LL << 990LL << End::Whole;
-        QTest::newRow("no length") << 8.0 << 0.0 << 220LL << 1000LL << End::Whole;
-        QTest::newRow("no size") << 8.0 << 40.0 << 220LL << -1LL << End::Unsure;
-        QTest::newRow("a skip near its end") << 39.0 << 40.0 << -1LL << 1000LL << End::Whole;
-        QTest::newRow("place not known") << 8.0 << 40.0 << -1LL << 1000LL << End::Unsure;
+        QTest::newRow("disk gone at 0:08") << 8.0 << 40.0 << 220LL << 1000LL << 0.04 << End::Stopped;
+        QTest::newRow("a quiet end left, of few bytes") << 6600.0 << 7200.0 << 960000LL << 1000000LL << 0.04 << End::Stopped;
+        QTest::newRow("played to its end") << 40.0 << 40.0 << 1000LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("at its end, its index after it") << 39.9 << 40.0 << 900LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("states a few seconds too many") << 7190.0 << 7200.0 << 985000LL << 1000000LL << 0.04 << End::Whole;
+        QTest::newRow("cut short") << 8.0 << 40.0 << 1000LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("states twice its length") << 40.0 << 80.0 << 985LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("still being written") << 8.0 << 40.0 << 1000LL << 990LL << 0.04 << End::Whole;
+        QTest::newRow("no length") << 8.0 << 0.0 << 220LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("no size") << 8.0 << 40.0 << 220LL << -1LL << 0.04 << End::Unsure;
+        QTest::newRow("a skip near its end") << 39.0 << 40.0 << -1LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("place not known") << 8.0 << 40.0 << -1LL << 1000LL << 0.04 << End::Unsure;
+        QTest::newRow("the last minutes of a big film") << 7000.0 << 7200.0 << 3900000000LL << 4000000000LL << 0.04 << End::Stopped;
+        QTest::newRow("a slide show, its last picture") << 12.0 << 15.0 << 780LL << 1000LL << 3.0 << End::Whole;
+        QTest::newRow("a slide show, ended as that came") << 9.0 << 15.0 << 780LL << 1000LL << 3.0 << End::Whole;
+        QTest::newRow("a slide show, disk gone at 0:03") << 3.0 << 15.0 << 380LL << 1000LL << 3.0 << End::Stopped;
     }
     void aFileThatEndsWithMuchOfItUnreadWasStopped()
     {
@@ -175,7 +180,8 @@ private slots:
         QFETCH(double, length);
         QFETCH(qlonglong, readTo);
         QFETCH(qlonglong, size);
-        QTEST(ReadStops::howItEnded(endedAt, length, endplace::Place{endedAt, readTo, size}), "end");
+        QFETCH(double, step);
+        QTEST(ReadStops::howItEnded(endedAt, length, endplace::Place{endedAt, readTo, size, 1.0, step}), "end");
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the

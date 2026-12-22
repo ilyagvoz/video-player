@@ -45,6 +45,15 @@ public:
     /// last had it).
     static End howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place);
 
+    /// For the player. A skip that finds nothing to read lands for mpv as any
+    /// does, and on the file's end: its time is then that of the end, as if
+    /// played to it. So the place the last skip was asked to go to counts
+    /// until the film has played on from there.
+    void skipSent() { m_skipOpen = true; }
+    void playedAt(double seconds, double skippedTo, double length);
+    void forgetSkip() { m_skipOpen = false; }
+    bool skipOpen() const { return m_skipOpen; }
+
     /// Someone hears stopped(). With no one, a file that isn't known to have
     /// been stopped has ended.
     bool isHeard() const;
@@ -79,4 +88,5 @@ private:
     explicit ReadStops(QObject *player);
 
     bool m_takenAsEnd = false;   // while endTaken() is out
+    bool m_skipOpen = false;     // skipSent(), and not played on since
 };

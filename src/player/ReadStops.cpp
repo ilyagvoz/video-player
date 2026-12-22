@@ -20,6 +20,16 @@ namespace {
 // clock, as the last sound plays out.
 constexpr double kNearEndSeconds = 2.0;
 
+// So has one that ends this many pictures short of it, where a picture
+// stands for seconds (a slide show without sound): mpv's time is that of the
+// start of the last picture, or of the one before it, if it ends the file as
+// the last one comes (of a Matroska file it doesn't know for how long).
+constexpr double kNearEndPictures = 2.5;
+
+// A skip has played on once the time is this far past where it went: mpv says
+// that place too with nothing to show there.
+constexpr double kPlayedOnSeconds = 0.05;
+
 // The bytes left of a file whose disk stopped, as a part of what its time
 // left would take at the file's own rate: less than all of it, as a film's
 // end (its credits) can take fewer bytes.
@@ -28,8 +38,10 @@ constexpr double kBytesLeftPart = 0.25;
 // And at least this part of the file: what follows a whole file's last frame
 // (its index: a hundredth or two of a low-quality one) is less, and a whole
 // file can state a length some seconds too long. A film stopped in its last
-// few hundredths ends there, as if played.
+// few hundredths ends there, as if played. In a big one that would be
+// minutes, and its index is no longer in step: never more than so many bytes.
 constexpr double kLeastBytesLeft = 0.03;
+constexpr double kMostBytesLeft = 32.0 * 1024 * 1024;
 
 // How much is read to see whether the disk gives data again: more than mpv
 // holds between what it played last and where its read failed.
@@ -64,13 +76,24 @@ ReadStops *ReadStops::of(QObject *player)
 
 ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place)
 {
-    if (length <= 0 || length - endedAt <= kNearEndSeconds * std::max(1.0, place ? place->speed : 1.0))
+    const double nearEnd = place ? std::max(kNearEndSeconds * std::max(1.0, place->speed), kNearEndPictures * place->step)
+                                 : kNearEndSeconds;
+    if (length <= 0 || length - endedAt <= nearEnd)
         return End::Whole;
     if (!place || place->readTo < 0 || place->size <= 0)
         return End::Unsure;
     const double timeLeft = (length - std::max(0.0, endedAt)) / length;
-    const double bytesLeft = double(place->size - place->readTo) / double(place->size);
-    return bytesLeft > std::max(timeLeft * kBytesLeftPart, kLeastBytesLeft) ? End::Stopped : End::Whole;
+    const double size = double(place->size);
+    const double bytesLeft = size - double(place->readTo);
+    return bytesLeft > std::max(timeLeft * kBytesLeftPart * size, std::min(kLeastBytesLeft * size, kMostBytesLeft))
+               ? End::Stopped
+               : End::Whole;
+}
+
+void ReadStops::playedAt(double seconds, double skippedTo, double length)
+{
+    if (seconds > skippedTo + kPlayedOnSeconds && seconds < length - kNearEndSeconds)
+        m_skipOpen = false;
 }
 
 bool ReadStops::isHeard() const

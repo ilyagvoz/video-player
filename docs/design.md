@@ -614,15 +614,21 @@ part of its bytes unread, was stopped. The film waits there, its place
 kept, and the disk is tried once a second, off the window's thread: "2.mp4
 stopped at 0:08: its disk or network folder doesn't answer. It plays on
 once that does". When it answers, the file is opened again at that place,
-paused if it was. After 20 s the wait ends: the file is marked, the note
-says that its disk or network folder stopped answering, and the list goes
-on; the last film of a list stays there, and Play tries again. If the disk
-gives its data and the film still ends at the same place, the file is
-damaged: "2.mp4 ended early, at 0:08 of 0:40: the file may be damaged". A
-film stopped in the last 3% of its bytes ends as if played, since a whole
-file can hold its index there.
-Just after a skip mpv hasn't said how far it reads, so a film that ends
-there first has the disk tried: if it answers, that was the end, as before.
+paused if it was. A skip meanwhile (the keys, the bar, Previous) moves the
+place it goes on from, and Pause has it wait there: the window keeps both
+itself and asks nothing of mpv, which holds the last film of a list open
+where it stopped and goes to its end after a skip that finds nothing to
+show. After 20 s the wait ends: the file is marked, the note says that its
+disk or network folder stopped answering, and the list goes on; the last
+film of a list stays there, and Play or a skip tries the disk again. If the
+disk answers all along and the film ends at the same place once more, that
+is its end, as at any (a damaged file, or a slide show whose last picture
+stands much longer than the others): the list goes on without a word. A
+film stopped in the last 3% of its bytes (32 MB at most) ends as if played,
+since a whole file can hold its index there.
+After a skip that finds nothing to play, mpv's time is that of the file's
+end. So the place skipped to counts, and the disk is tried first: if it
+answers, that was the end, as before.
 `tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state

@@ -2245,6 +2245,7 @@ void MpvPlayer::sendSeek(double target, bool exact)
     m_atEnd = false;
     m_endBySeek = false;
     m_seeking = true;
+    ReadStops::of(this)->skipSent();
     m_seekExact = exact;
     m_ownSeekWatch = false;
     m_ownSeekRan = false;
@@ -4967,6 +4968,8 @@ void MpvPlayer::applyTimePos(double v)
     if (v == m_position)
         return;
     m_position = v;
+    if (!m_seeking)
+        ReadStops::of(this)->playedAt(v, m_seekTarget, m_duration);
     // Read on from the end of what had come of a download (onDownloadEdge()):
     // it plays again, or a seek has taken it elsewhere.
     if (m_saidWaiting && !m_waitingAtEdge && std::abs(position() - m_waitingSaidAt) > kPlaysOnFromEdgeSeconds)
@@ -5480,6 +5483,7 @@ void MpvPlayer::handleEvent(const mpv_event &event)
         m_loopEntry = -1;   // the last file's (MPV_EVENT_LOG_MESSAGE)
         m_lastStop = StoppedEnd{};
         resetSeeking();
+        ReadStops::of(this)->forgetSkip();
         m_seekHoldLetGo = false;   // the last file's (holdEndForSeek())
 #ifdef VP_TEST_HOOKS
         if (const auto held = g_testHolds.find(this); held != g_testHolds.end())
@@ -5635,7 +5639,9 @@ void MpvPlayer::handleEvent(const mpv_event &event)
 
     case MPV_EVENT_END_FILE: {
         const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
-        const std::optional<double> seekingTo = m_seeking ? std::optional<double>(m_seekTarget) : std::nullopt;
+        const std::optional<double> skippedTo = m_seeking || ReadStops::of(this)->skipOpen()
+                                                    ? std::optional<double>(m_seekTarget)
+                                                    : std::nullopt;
         resetSeeking();
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
@@ -5714,11 +5720,11 @@ void MpvPlayer::handleEvent(const mpv_event &event)
                               && (((m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - kCutShortSeconds))
                                   || (m_soundCutStated > 0 && endedAt < m_soundCutStated - kCutShortSeconds));
         // Its disk stopped giving its data (ReadStops.h): at the place a skip
-        // went to, if one was on its way. Not of a file found cut short or
+        // went to, if it hasn't played on from there. Not of a file found cut short or
         // still being written, whose end is told as above, nor of one whose
         // length is a guess, or played as sound alone, whose sound may be
         // shorter than its picture.
-        const double stoppedAt = seekingTo.value_or(endedAt);
+        const double stoppedAt = skippedTo.value_or(endedAt);
         const bool mayBeStopped = reason == EndReason::Eof && m_fileWasLoaded && !kept && !foundCut && m_soundCutStated < 0
                                   && !m_tsRecording && !m_durationEstimated && !m_pictureOff;
         const ReadStops::End howEnded = mayBeStopped ? ReadStops::howItEnded(stoppedAt, length, mpvEnd)
@@ -6064,10 +6070,13 @@ void MpvPlayer::applyEndReached(bool v)
     if (v && !m_atEnd && m_fileWasLoaded && !m_endLookKept && m_cutShortStated < 0 && m_soundCutStated < 0
         && !m_tsRecording && !m_durationEstimated && !m_pictureOff && m_endPlaces) {
         const std::optional<endplace::Place> place = m_endPlaces->last(m_playingEntry);
-        const ReadStops::End how = ReadStops::howItEnded(position(), m_duration, place);
+        // The newest of the time the window has read and mpv's own, as there.
         ReadStops *stops = ReadStops::of(this);
+        const double at = m_seeking || stops->skipOpen() ? m_seekTarget
+                                                         : std::max(position(), place ? place->time : 0.0);
+        const ReadStops::End how = ReadStops::howItEnded(at, m_duration, place);
         if (how != ReadStops::End::Whole && !stops->takenAsEnd() && stops->isHeard()) {
-            emit stops->stopped(m_currentFile, position(), how == ReadStops::End::Stopped ? place->readTo : -1);
+            emit stops->stopped(m_currentFile, at, how == ReadStops::End::Stopped ? place->readTo : -1);
             return;
         }
     }

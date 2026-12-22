@@ -806,9 +806,16 @@ private slots:
         QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
         QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), last));
         constexpr int kStopsAtByte = 16 * 1024;   // of 130 KB: a few seconds in
+        // And one with little to play, on a disk that answers.
+        constexpr int kPlaysToByte = 8 * 1024;
+        const QString noMore = m_dir->path() + QStringLiteral("/0 no more.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), noMore));
+        QFile rest(noMore);
+        QVERIFY(rest.open(QIODevice::ReadWrite) && rest.seek(kPlaysToByte));
+        QVERIFY(rest.write(QByteArray(rest.size() - kPlaysToByte, '\0')) > 0);
+        rest.close();
 
         STEP(openWindow());
-        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
         MpvPlayer *player = m_window->player();
         // A little read at a time, as in driveGoesWhileAFilePlays().
         player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
@@ -828,8 +835,8 @@ private slots:
         };
         // The film `name`, opened as the `load`th, stops where the disk does,
         // and plays on from there once that answers. A skip to `skipTo` while
-        // it waits, where the disk gives nothing either, doesn't end it, and
-        // Pause pressed then has it wait there, paused.
+        // it waits has it play on from there, and Pause pressed then has it
+        // wait there, paused.
         const auto stopsAndPlaysOn = [&](const QString &name, int load, int skipTo = 0) {
             QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(name + QStringLiteral(" stopped at 0:0")),
                                       qPrintable(watch.allNotes()), 8000);
@@ -841,9 +848,9 @@ private slots:
             const double stoppedAt = time->text().mid(2, 2).toDouble();
             QVERIFY2(stoppedAt >= 1, qPrintable(time->text()));
             if (skipTo > 0) {
-                player->seek(skipTo);
-                QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(name + QStringLiteral(" stopped at 0:%1").arg(skipTo)),
-                                          qPrintable(watch.allNotes()), 5000);
+                emit m_window->controls()->seekRequested(skipTo, true);
+                QTest::qWait(100);   // what mpv makes of it, if it was asked
+                QCOMPARE(time->text(), QStringLiteral("0:%1 / 0:30").arg(skipTo));
                 QVERIFY2(!player->isAtEnd(), qPrintable(name));
                 press(Qt::Key_MediaPause);
             }
@@ -854,42 +861,53 @@ private slots:
                 press(Qt::Key_MediaPlay);
             }
             QCOMPARE(playing(), name);
-            QTRY_VERIFY_WITH_TIMEOUT(player->position() > stoppedAt + 1.5, 5000);
-            QVERIFY2(player->position() < std::max<double>(stoppedAt, skipTo) + 6, qPrintable(QString::number(player->position())));
+            const double from = skipTo > 0 ? skipTo : stoppedAt;
+            QTRY_VERIFY_WITH_TIMEOUT(player->position() > from + 1.5, 5000);
+            QVERIFY2(player->position() < from + 6, qPrintable(QString::number(player->position())));
             QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);   // mpv says so a moment after the skip
             QVERIFY2(!m_window->controls()->message().contains(QStringLiteral("stopped at")),
                      qPrintable(m_window->controls()->message()));
             QVERIFY(m_window->playlist()->failureOf(share + QLatin1Char('/') + name).isEmpty());
         };
+        // Opened again where it ended, it ends there again: the list goes on,
+        // with no word of a disk or of damage (it may be a whole file).
         slowdrive::failReads(share, kStopsAtByte);
-        m_window->openFiles({film, last});
-        STEP(stopsAndPlaysOn(QStringLiteral("1 film.mkv"), 1));
+        m_window->openFiles({noMore, film, last});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 8000);
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        QCOMPARE(QFileInfo(loaded.at(1).first().toString()).fileName(), QStringLiteral("0 no more.mkv"));
+        QVERIFY2(!watch.sawNote(QStringLiteral("0 no more.mkv")), qPrintable(watch.allNotes()));
+        STEP(stopsAndPlaysOn(QStringLiteral("1 film.mkv"), 3));
 
         // It stops again, for longer than it is waited for, as the person
-        // skips to 0:20: the film is marked, with where it stopped (there, or
-        // where it was, if mpv made nothing of the skip), and the next one
-        // comes.
+        // skips to 0:20: the film is marked, with where it stopped, and the
+        // next one comes.
         uitiming::setScaleForTests(0.01);
         slowdrive::failReads(share, kStopsAtByte);
         player->seek(20);
-        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 5, 10000);
         QCOMPARE(playing(), QStringLiteral("2 last.mkv"));
         uitiming::setScaleForTests(0.1);
         const QString why = m_window->playlist()->failureOf(film);
-        QVERIFY2((why.startsWith(QStringLiteral("it stopped at 0:20")) || why.startsWith(QStringLiteral("it stopped at 0:0")))
+        QVERIFY2(why.startsWith(QStringLiteral("it stopped at 0:20"))
                      && why.endsWith(QStringLiteral("its disk or network folder stopped answering")),
                  qPrintable(why));
 
-        STEP(stopsAndPlaysOn(QStringLiteral("2 last.mkv"), 3, 15));
+        STEP(stopsAndPlaysOn(QStringLiteral("2 last.mkv"), 5, 15));
 
         // And again, on a disk that no longer answers at all, not even
-        // whether the file is there: said when the wait is over.
+        // whether the file is there: said when the wait is over. Play then
+        // tries again, and it plays on from there.
         uitiming::setScaleForTests(0.01);
         slowdrive::failReads(share, kStopsAtByte);
         slowdrive::hold(share, 20000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(last).isEmpty(), 10000);
         slowdrive::letGo();
-        QCOMPARE(loaded.count(), 4);
+        QCOMPARE(loaded.count(), 6);
+        uitiming::setScaleForTests(0.1);
+        press(Qt::Key_MediaPlay);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 7, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 16 && !player->isPaused(), 5000);
         QCOMPARE(atEnd.count(), 0);
         QVERIFY2(!watch.sawNote(QStringLiteral("cut short")), qPrintable(watch.allNotes()));
         STEP(checkCalm(watch));

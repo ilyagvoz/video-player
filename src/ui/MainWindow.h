@@ -542,19 +542,32 @@ private:
     /// tried once a second. (`readTo` -1: it may be so, and the disk's first
     /// answer decides.) Once it answers, the file is opened again there
     /// and plays on; if it doesn't within kDiskWaitMs, that is said, and the
-    /// list goes on as past a file that can't be read.
+    /// list goes on as past a file that can't be read. The last of the list
+    /// stays there, until Play or a skip has its disk tried again.
+    ///
+    /// mpv has ended the file by then, or holds it, the last of the list,
+    /// where it can only go to its end. So from the stop on the place and
+    /// the pause are the window's own (m_stopped), and the keys and the bar
+    /// change those: nothing is asked of mpv until the file is opened again.
     void onReadStopped(const QString &path, double at, qint64 readTo);
+    void waitForDisk();
+    /// The film shown is one whose disk stopped: waited for, or no longer.
+    bool keepsStoppedPlace() const;
+    /// Where the film is: its own place, or mpv's.
+    double place() const;
+    void showStoppedPlace();
+    void showPaused();
+    /// A skip there; false if the film's disk hasn't stopped.
+    bool goToWhileStopped(double seconds);
+    /// Pause or Play there.
+    void pauseWhileStopped(bool paused);
     void tryStoppedDisk();
     void onStoppedDiskTried(bool reads);
     void playOnFromStop();
-    /// The wait is over with nothing more to play of the file.
-    void giveUpOnStopped();
-    /// The disk gives the data of a file that ended just after a skip, short
-    /// of its length: that was its end, and goes on as any.
+    void giveUpOnStopped();   // the wait is over
+    /// The disk gives its data, and there is no more of the file to play:
+    /// that was its end, and goes on as any.
     void takeStopAsEnd();
-    /// The last file waits, paused, where it stopped short of its length,
-    /// with no more of it to play (giveUpOnStopped()).
-    bool heldWhereItEndsEarly() const;
     /// The wait is of no use now (another file is asked for).
     void endStoppedWait();
     void sayStopped();
@@ -759,9 +772,10 @@ private:
     struct StoppedRead
     {
         QString path;             // empty: none
-        double at = 0.0;          // where it stopped, of how long
+        double at = 0.0;          // where it goes on: where it stopped, or was asked for since
+        double stoppedAt = 0.0;
         double length = 0.0;
-        qint64 readTo = 0;        // and how many bytes into it: -1, not known
+        qint64 readTo = 0;        // how many bytes into it that is: -1, not known
         bool unsure = false;      // it may have ended there: the disk's first answer decides
         bool cutShort = false;    // unsure, and mpv calls it cut short (onFileIncomplete())
         bool paused = false;      // by the person, as it stopped or since
@@ -769,15 +783,16 @@ private:
         bool ended = false;       // mpv has ended the file: the list waits too
         bool diskFailed = false;  // a try found the disk not answering
         bool reopened = false;    // opened again at `at` since
-        bool over = false;        // opened again, it stopped there again, the disk answering
+        bool over = false;        // no longer waited for (giveUpOnStopped())
         QString message;          // the note while it waits
-        QElapsedTimer since;      // since it stopped
+        QElapsedTimer since;      // since it stopped, or the person's last press
         QElapsedTimer loaded;     // since it loaded, opened again
     };
     StoppedRead m_stopped;
     QTimer *m_stoppedTimer = nullptr;   // tries the disk again
     quint64 m_diskTry = 0;              // the newest try: an older one's answer is of no use
     bool m_diskTryRuns = false;
+    QElapsedTimer m_diskTrySince;
     QElapsedTimer m_pausedSince;        // since the player paused
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     // The card of a file of sound alone (its name, "Audio") is what shows:

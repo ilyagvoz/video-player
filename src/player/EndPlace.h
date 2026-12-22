@@ -39,13 +39,14 @@ struct Place
     double time = 0.0;
     /// How far into the file mpv had played, in bytes, and the file's size,
     /// as mpv has them (its stream-pos and file-size), read a few times a
-    /// second: -1 if mpv hasn't said, since the last seek too. A file whose disk stops giving its data
-    /// ends for mpv as one played to its end does, with no word of why
-    /// (stream_file.c takes a failed read for the end): these tell the two
-    /// apart (ReadStops.h).
+    /// second: -1 if mpv hasn't said, since the last seek too. A file whose
+    /// disk stops giving its data ends for mpv as one played to its end
+    /// does, with no word of why (stream_file.c takes a failed read for the
+    /// end): these tell the two apart (ReadStops.h).
     int64_t readTo = -1;
     int64_t size = -1;
     double speed = 1.0;   // its time runs this much faster than the clock
+    double step = 0.0;    // its last time was this long after the one before (a picture's, without sound)
 };
 
 class Watch
