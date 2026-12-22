@@ -1591,8 +1591,10 @@ private slots:
     // as on Linux): one eye of a VR180 with fine upright stripes, in views
     // smaller and larger than the file's own size. It keeps the stripes a
     // view can show; those too fine for it come out as an even grey as
-    // bright as they are, not as false stripes. Both ways that VR_REACH
-    // gives: the app has one, compare_vr_view.py tries the other. 0.4 s.
+    // bright as they are, not as false stripes. And bright bars on a dark
+    // ground get no darker line beside them, and no brighter one inside.
+    // Both ways that VR_REACH gives: the app has one, compare_vr_view.py
+    // tries the other. 0.4 s.
     void flatVrViewKeepsFineDetailAndMakesNoneUp_data()
     {
         QTest::addColumn<QByteArray>("reach");
@@ -1619,7 +1621,7 @@ private slots:
         QOffscreenSurface surface;
         surface.setFormat(format);
         surface.create();
-        if (!context.create() || !context.makeCurrent(&surface))
+        if (!context.create() || !context.makeCurrent(&surface) || context.format().version() < qMakePair(3, 2))
             VP_SKIP("No OpenGL 3.2 on this machine");
         QOpenGLExtraFunctions *gl = context.extraFunctions();
         QOpenGLVertexArrayObject none;
@@ -1643,12 +1645,18 @@ private slots:
         constexpr int kEye = 512;
         // The middle row's middle third in a view `width` wide, of stripes
         // `fine` times as fine as the file can hold, `high` above and below
-        // the middle grey: their mean and their height (of even waves).
+        // the middle grey: their mean and their height (of even waves), and
+        // the darkest and brightest place there. With `fine` 0, of bars.
+        constexpr float kDark = 0.15f, kBright = 0.9f;
+        struct Shown {
+            double mean, height, darkest, brightest;
+        };
         const auto draw = [&](int width, double fine, double high) {
             const int height = width * vrview::kShapeH / vrview::kShapeW;
             QList<float> pixels(kEye * kEye * 4, 1.0f);
             for (int i = 0; i < kEye * kEye; ++i)
-                std::fill_n(pixels.begin() + 4 * i, 3, float(0.5 + high * std::sin(M_PI * fine * (i % kEye))));
+                std::fill_n(pixels.begin() + 4 * i, 3, fine > 0 ? float(0.5 + high * std::sin(M_PI * fine * (i % kEye)))
+                                                       : i % kEye / 20 % 2 ? kBright : kDark);
             GLuint textures[2], target = 0;
             gl->glGenTextures(2, textures);
             for (int i = 0; i < 2; ++i) {
@@ -1671,32 +1679,42 @@ private slots:
             gl->glReadPixels(0, height / 2, width, 1, GL_RGBA, GL_FLOAT, row.data());
             gl->glDeleteFramebuffers(1, &target);
             gl->glDeleteTextures(2, textures);
-            double sum = 0, squares = 0;
+            double sum = 0, squares = 0, darkest = 1, brightest = 0;
             const int from = width / 3, count = width - 2 * from;
             for (int x = from; x < from + count; ++x) {
                 sum += row[4 * x];
                 squares += double(row[4 * x]) * row[4 * x];
+                darkest = std::min(darkest, double(row[4 * x]));
+                brightest = std::max(brightest, double(row[4 * x]));
             }
             const double mean = sum / count;
-            return std::pair(mean, std::sqrt(2 * std::max(0.0, squares / count - mean * mean)));
+            return Shown{mean, std::sqrt(2 * std::max(0.0, squares / count - mean * mean)), darkest, brightest};
         };
-        const auto says = [](const std::pair<double, double> &shown) {
-            return QStringLiteral("mean %1, stripes %2 high").arg(shown.first).arg(shown.second);
+        const auto says = [](const Shown &shown) {
+            return QStringLiteral("mean %1, stripes %2 high, %3 to %4")
+                .arg(shown.mean).arg(shown.height).arg(shown.darkest).arg(shown.brightest);
         };
         // The file's own size is a view 388 wide.
         const auto larger = draw(800, 0.6, 0.2);
-        QVERIFY2(larger.second > 0.17, qPrintable(says(larger)));
+        QVERIFY2(larger.height > 0.17, qPrintable(says(larger)));
         const auto smaller = draw(320, 0.6, 0.2);
-        QVERIFY2(smaller.second > 0.15, qPrintable(says(smaller)));
+        QVERIFY2(smaller.height > 0.15, qPrintable(says(smaller)));
         // A third as large: a view with a pixel for each three of the file's.
         // (Stripes three of its pixels wide: finer ones as strong as these
         // beat with the file's own pixels, and as light that is really there.)
         const auto third = draw(120, 2.0 / 3.0, 0.5);
-        QVERIFY2(third.second < 0.05, qPrintable(says(third)));
+        QVERIFY2(third.height < 0.05, qPrintable(says(third)));
         double light = 0;
         for (int i = 0; i < 3; ++i)
             light += std::pow(0.5 + 0.5 * std::sin(2 * M_PI * i / 3), 2.4) / 3;
-        QVERIFY2(std::abs(third.first - std::pow(light, 1 / 2.4)) < 0.03, qPrintable(says(third)));
+        QVERIFY2(std::abs(third.mean - std::pow(light, 1 / 2.4)) < 0.03, qPrintable(says(third)));
+        // Bars, in views smaller than the file, about its own size and larger.
+        for (int width : {120, 240, 320, 400, 800}) {
+            const auto bars = draw(width, 0, 0);
+            QVERIFY2(bars.darkest < 0.2 && bars.brightest > 0.8, qPrintable(says(bars)));
+            QVERIFY2(bars.darkest > kDark - 0.005 && bars.brightest < kBright + 0.005,
+                     qPrintable(QStringLiteral("%1 wide: %2").arg(width).arg(says(bars))));
+        }
         QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
         qInfo("larger: %s; smaller: %s; a third: %s", qPrintable(says(larger)), qPrintable(says(smaller)),
               qPrintable(says(third)));

@@ -165,6 +165,15 @@ would go dim. The second comes in gradually, whole from two of the file's
 pixels to one of the window's: nearer the file's own size it would cut dark
 notches in bright lines.
 
+A spline also draws a dark line round a bright thing on a dark ground (a
+sign at night), and a glowing one inside it: a black one, where light is
+averaged. That looks like a film sharpened by its maker, and the view is
+there to judge the film by. So a pixel is never darker or brighter than the
+file's pixels around its place, as far as the window's next pixel, at any
+size of window. On an HLG test card, the
+glowing lines also made mpv take the picture for a brighter one, and dim all
+of it.
+
 The layout and the direction are its parameters (`glsl-shader-opts`), so a
 turn changes two numbers and nothing is rebuilt. The frames never leave the
 graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
@@ -326,9 +335,9 @@ isn't in the file's scene. (Software drawing by the Mac build's mpv.)
 | View's width | Drawn at | 10-30 % | 30-50 % | 50-70 % | 70-85 % | 85-100 % | False |
 |---|---|---|---|---|---|---|---|
 | 3840 | the file's size, scaled | 100 | 101 | 96 | 80 | 53 | 14 |
-| 3840 | **the window's size** | 100 | 100 | 98 | **88** | **65** | 13 |
+| 3840 | **the window's size** | 99 | 99 | 96 | **85** | **64** | 13 |
 | 2560 | the file's size, scaled | 95 | 84 | 67 | 48 | - | 17 |
-| 2560 | **the window's size** | 100 | **100** | **92** | **69** | - | 13 |
+| 2560 | **the window's size** | 100 | **99** | **91** | **69** | - | 13 |
 | 1280 | the file's size, scaled | 84 | 55 | 32 | - | - | 14 |
 | 1280 | **the window's size** | **97** | **78** | 41 | - | - | 13 |
 
@@ -336,11 +345,36 @@ isn't in the file's scene. (Software drawing by the Mac build's mpv.)
 window's size, never widened, keeps 79 % at 70-85 % in a 2560 window, but
 with 26 false, and 62 false at 1280.
 
-It costs more than before: a whole drawing of that 8K frame took 35 to 50 %
-longer in software at 3840, and 15 to 30 % at 2560. No graphics chip has
-been timed with it yet. The lighter way, for one that can't keep up, is
-spline16 (`#define VR_REACH 2` in `VrShader.cpp`): about the time it took
-before, and 93, 79 and 59 % from 50 % up at 3840, 84 and 62 % at 2560.
+Dark lines round bright things: letters, discs, dots and lines at 0.92 on a
+ground of 0.15 (0 black, 1 white), and how much of the ground is over 0.02
+too dark, with its darkest place. Near: how near all of it is to a true
+picture of the same card, in dB (more is nearer).
+
+| View's width | At the file's size, scaled | Near | At the window's size, the spline alone | Near | **Never past the file's pixels** | Near |
+|---|---|---|---|---|---|---|
+| 1280 | 0.01 %, 0.126 | 31.8 | 4.14 %, 0 | 29.8 | **none** | **33.2** |
+| 1920 | 0.31 %, 0.091 | 31.0 | 2.19 %, 0 | 32.3 | **none** | **33.1** |
+| 2560 | 0.65 %, 0.052 | 30.1 | 1.57 %, 0 | 31.4 | **none** | **31.7** |
+| 3840 | 1.49 %, 0.004 | 29.9 | 1.55 %, 0 | 29.9 | **none** | **30.1** |
+
+(Dark things on a bright ground come out alike. A texture like leaves was up
+to 0.6 dB nearer at the file's size, scaled, in views up to 3108 wide: a true
+picture averages over each pixel, so it is as soft.)
+
+What that costs is some contrast in strong, even stripes from 50 to 70 % as
+fine as the file can hold, in a window finer than the file: such stripes at
+60 %, alone, keep 88 % at 3840, where the file's size, scaled, kept 98. (The
+first table's are 40 faint ones mixed, as fine detail in a film is.) Letting the spline
+past the file's pixels there, by degrees, won back 1 to 8 of those and
+brought the dark lines back with them (0.6 to 1.6 % of the ground), and the
+card was a little further from the true one. So it is never let past.
+
+It costs more time than before: a whole drawing of that 8K frame took 43 to
+47 % longer in software at 3840, 31 to 35 % at 2560 and 24 % at 1920. No
+graphics chip has been timed with it yet. The lighter way, for one that can't
+keep up, is spline16 (`#define VR_REACH 2` in `VrShader.cpp`): at most 8 %
+more time than before, and 92, 78 and 59 % from 50 % up at 3840, 84 and 62 %
+at 2560.
 
 The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
 8K VR180 frame (8192 x 4096) to its 3108 x 1748 view:
@@ -399,7 +433,8 @@ grey level of 255 on average (tests below).
   each layout. (`flatVrViewKeepsFineDetailAndMakesNoneUp`): the shader
   alone, so on Linux too: fine stripes stay in a view larger and smaller
   than the file's own, and in one too small for them become an even grey as
-  bright as they are. (`unlabelledVrIsFoundByItsPictures`): the clips with
+  bright as they are, and bright bars get no dark or glowing line at their
+  edges. (`unlabelledVrIsFoundByItsPictures`): the clips with
   no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures
@@ -420,6 +455,7 @@ grey level of 255 on average (tests below).
   the window once the shader's file has been removed from the temporary folder.
 - By hand, on the same computers (`tests/formats/compare_vr_view.py --app
   PATH/TO/VideoPlayer`, about 2 min, not on CI): the view is sharper than the
-  one before (`vr_view_before.glsl`) and loses no more frames, in a window as
-  large as the screen; if it does, whether the lighter way passes.
+  one before (`vr_view_before.glsl`), draws no lines round a bright disc and
+  loses no more frames, in a window as large as the screen, from 1280 wide up;
+  if it loses frames, whether the lighter way passes.
   `compare_vr_view_check` (CI) tests what it counts and says.

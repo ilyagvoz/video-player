@@ -39,6 +39,12 @@ constexpr char kPitch[] = "vr_pitch";
 // as mpv scales any video down: else small bright points go dim. (A little
 // averaging, little of that: near the file's own size spline36's dips below
 // zero would cut dark notches in it.)
+//
+// Those dips also draw a dark line round a bright thing on a dark ground (a
+// sign at night), a black one where light is averaged, and a glowing one
+// inside it. The file has no such lines, and they pass for a sharpened film,
+// so a pixel is never darker or brighter than the file's pixels around its
+// place, as far as the window's next pixel.
 constexpr char kShader[] = R"(//!PARAM vr_projection
 //!DESC 0: whole sphere, 1: half sphere, 2: fisheye
 //!TYPE DYNAMIC int
@@ -157,7 +163,7 @@ vec4 hook()
 
     vec2 reach = float(VR_REACH) * wide;
     ivec2 first = ivec2(ceil(place - reach)), last = ivec2(floor(place + reach));
-    vec4 sum = vec4(0.0), lit = vec4(0.0);
+    vec4 sum = vec4(0.0), lit = vec4(0.0), low = vec4(1e6), high = vec4(-1e6);
     float all = 0.0;
     for (int j = first.y; j <= last.y; j++) {
         float y = clamp(float(j), 0.0, eye.y - 1.0);
@@ -171,10 +177,16 @@ vec4 hook()
             if (light > 0.0)
                 lit += w * linearize(pixel);
             all += w;
+            if (abs(float(i) - place.x) < wide.x && abs(float(j) - place.y) < wide.y) {
+                low = min(low, pixel);
+                high = max(high, pixel);
+            }
         }
     }
     sum /= all;
-    return light > 0.0 ? mix(sum, delinearize(max(lit / all, 0.0)), light) : sum;
+    if (light > 0.0)
+        sum = mix(sum, delinearize(max(lit / all, 0.0)), light);
+    return clamp(sum, low, high);
 }
 )";
 

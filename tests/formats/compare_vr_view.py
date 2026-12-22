@@ -11,18 +11,22 @@ large as the screen, and compares them:
 - lighter: the app's own with one line of src/player/VrShader.cpp changed
   (LIGHTER, below), for a graphics chip that can't keep up with it.
 
-1. Sharpness: a still 8K VR180 chart of stripes, 45, 60, 75 and 90 % as fine
-   as the file can hold. Counted in the window's own picture: how much of
-   each one's contrast is left, and how much is there that isn't in the
-   chart. PASS: of the finest stripes that the window's pixels can show, at
-   least 4 points more is left than before; of the others, at most 5 points
-   less (the lighter view: 8); and, on average, at most 3 points more isn't
-   in the chart.
+1. Sharpness: a still 8K VR180 chart, counted in the window's own picture.
+   - Stripes, 30, 45, 60, 75 and 90 % as fine as the file can hold: how much
+     of each one's contrast is left, and how much is there that isn't in the
+     chart. PASS: as much is left as the view should keep, for stripes that
+     fine in a window that large (LEAST, below; the lighter view: 5 less);
+     of the finest that the window can show, more than before; little is
+     there that isn't in the chart; and those too fine for the window come
+     out nearly as an even grey, not as other stripes.
+   - A bright disc on a dark ground: PASS: the ground beside it is nowhere
+     darker than the rest of it, and the disc nowhere brighter.
 2. Speed: measure_vr.py's 8K clip, 60 frames a second, 3 s of it with each
-   view, three times in turn. PASS: at most 1 % of the frames lost, or at
-   most 1 % more than before. Where the view before loses over 3 % too, as on
-   a slow display or with a slow decoder, that shows nothing about the view:
-   not checked, unless the view now loses none.
+   view, three times in turn; the middle one of the three counts, so that one
+   hiccup of the computer doesn't. PASS: at most 1 % of the frames lost, or
+   at most 1 % more than before. Where the view before loses over 3 % too, as
+   on a slow display or with a slow decoder, that shows nothing about the
+   view: not checked, unless the view now loses at most 1 %.
 
 One run answers for both the view now and the lighter one. The last line is
 the verdict on the view now: PASS (exit code 0), "FAIL: <why>" or "NOT
@@ -66,9 +70,11 @@ LIGHTER_FILE = "src/player/VrShader.cpp"
 LIGHTER = ("#define VR_REACH 3", "#define VR_REACH 2")
 
 EYE = 4096                    # the chart's eye, across and down
-SHARES = (.45, .6, .75, .9)   # of the finest stripes an eye can hold
+SHARES = (.3, .45, .6, .75, .9)   # of the finest stripes an eye can hold
 HIGH = 70                     # the stripes' height above and below GREY, of 16 to 235
 GREY = 126
+DISC = (0, 8, 1)              # degrees right, degrees up, and its radius; the ground is a square 6 degrees wide
+DARK, BRIGHT = 50, 220
 ACROSS = math.tan(math.radians(50))   # half the view's width, 1 ahead (vrview::kAcrossDegrees)
 SPEED_FROM, SPEED_FOR = 1.0, 3.0
 SETTINGS = "[window]\nversion=1\nx=100\ny=100\nwidth=960\nheight=540\nmaximized=true\n"
@@ -82,14 +88,14 @@ class NotChecked(Exception):
 
 def patches():
     """(degrees right, degrees up, share, whether its stripes lie level)."""
-    return [((i - 1.5) * 5, up, share, level)
+    return [((i - 2) * 5, up, share, level)
             for up, level in ((3, False), (-3, True)) for i, share in enumerate(SHARES)]
 
 
 def make_chart(path):
     """Two frames a minute apart, uncompressed in Matroska (no encoder
     needed; a kind of file whose name the app goes by): grey, with a square
-    4 degrees wide for each patch, the same for both eyes."""
+    4 degrees wide for each patch, and the disc; the same for both eyes."""
     def at(degrees):
         return int(EYE / 2 + degrees * EYE / 180)
 
@@ -99,6 +105,13 @@ def make_chart(path):
             row = rows.setdefault(y, bytearray([GREY]) * EYE)
             for x in range(at(right - 2), at(right + 2)):
                 row[x] = round(GREY + HIGH * math.sin(math.pi * share * (y if level else x)))
+    right, up, radius = DISC
+    for y in range(at(-up - 3), at(-up + 3)):
+        row = rows.setdefault(y, bytearray([GREY]) * EYE)
+        for x in range(at(right - 3), at(right + 3)):
+            off = math.hypot(x + .5 - EYE / 2 - right * EYE / 180, y + .5 - EYE / 2 + up * EYE / 180)
+            inside = min(max(radius * EYE / 180 + .5 - off, 0), 1)   # its edge as smooth as a camera's
+            row[x] = round(DARK + (BRIGHT - DARK) * inside)
     plain = bytes([GREY]) * (2 * EYE)
     frame = b"".join(bytes(rows[y]) * 2 if y in rows else plain for y in range(EYE)) \
         + bytes([128]) * (EYE * EYE)   # both colour planes, a quarter each
@@ -138,18 +151,31 @@ def solve(rows, values):
     return [m[i][n] / m[i][i] for i in range(n)]
 
 
+def fineness(share, W, H):
+    """How fine a patch's stripes are for the window: 1 is the finest that its
+    pixels can show, in the middle of the view."""
+    f = min(W, H * 16 / 9) / 2 / ACROSS   # pixels to a radian there
+    return share * EYE / math.pi / f
+
+
 def read_chart(grey, W, H):
-    """For each share: the contrast left, and what isn't in the chart, in
-    percent of the chart's contrast; None for stripes finer than the window's
-    pixels. `grey(x, y)`: the picture's brightness there, 0 to 255."""
+    """What a window W x H shows of the chart. `grey(x, y)`: the picture's
+    brightness there, 0 to 255. In percent of the chart's contrast, for each
+    share: `left`, what is left of it (None: too fine for the window), and
+    `false`, what isn't in the chart (None: just at the window's limit). And
+    `outline`: how much darker than the ground the ground beside the disc
+    gets, and how much brighter than the disc the disc, at most, of 255."""
     w = min(W, H * 16 / 9)   # the view: 16:9, in the middle of the window
     f = w / 2 / ACROSS       # pixels to a radian, in its middle
+
+    def middle(right, up):
+        return W / 2 + f * math.tan(math.radians(right)), \
+            H / 2 - f * math.tan(math.radians(up)) / math.cos(math.radians(right))
+
     left, false = {}, {}
     for right, up, share, level in patches():
-        if share * EYE / 2 / math.pi > .95 * f / 2:   # stripes to a radian, against half its pixels
-            left[share] = false[share] = None
-            continue
-        cx, cy = W / 2 + f * math.tan(math.radians(right)), H / 2 - f * math.tan(math.radians(up))
+        seen = fineness(share, W, H) < .95
+        cx, cy = middle(right, up)
         r = min(int(f * math.radians(1.5)), 45)
         rows, values = [], []
         for y in range(int(cy) - r, int(cy) + r):
@@ -157,41 +183,72 @@ def read_chart(grey, W, H):
                 px, py = (x + .5 - W / 2) / f, (H / 2 - y - .5) / f
                 lon, lat = math.atan(px), math.asin(py / math.sqrt(px * px + py * py + 1))
                 a = math.pi * share * (EYE * (.5 - lat / math.pi if level else .5 + lon / math.pi) - .5)
-                rows.append((1, math.sin(a), math.cos(a)))
+                rows.append((1, math.sin(a), math.cos(a)) if seen else (1,))
                 values.append(grey(x, y))
         c = solve(rows, values)
         full = HIGH * 255 / 219
         rest = [v - sum(a * b for a, b in zip(c, q)) for v, q in zip(values, rows)]
-        left.setdefault(share, []).append(100 * math.hypot(c[1], c[2]) / full)
-        false.setdefault(share, []).append(100 * math.sqrt(2 * sum(q * q for q in rest) / len(rest)) / full)
-    return tuple({s: v and sum(v) / len(v) for s, v in d.items()} for d in (left, false))
+        left.setdefault(share, []).append(100 * math.hypot(c[1], c[2]) / full if seen else None)
+        false.setdefault(share, []).append(None if .95 <= fineness(share, W, H) < 1.1 else
+                                           100 * math.sqrt(2 * sum(q * q for q in rest) / len(rest)) / full)
+
+    cx, cy = middle(*DISC[:2])
+    r = f * math.radians(1)
+    near = [(math.hypot(x + .5 - cx, y + .5 - cy) / r, grey(x, y))
+            for y in range(int(cy - 2.5 * r), int(cy + 2.5 * r)) for x in range(int(cx - 2.5 * r), int(cx + 2.5 * r))]
+    ground = sorted(v for d, v in near if d > 2)
+    disc = sorted(v for d, v in near if d < .5 * DISC[2])
+    outline = (ground[len(ground) // 2] - min(v for _, v in near), max(v for _, v in near) - disc[len(disc) // 2])
+    return tuple({s: None if None in v else sum(v) / len(v) for s, v in d.items()} for d in (left, false)) + (outline,)
 
 
 # ----------------------------------------------------------- the verdicts --
 
-def judge_sharpness(before, view, less=5):
-    """What is wrong with `view`; each (left, false) of read_chart()."""
-    (b, bf), (n, nf) = before, view
+# The contrast, in percent, that has to be left of stripes that fine. From what
+# the view and wrong ones keep at 23 sizes of window (compare_vr_view_test.py
+# has three): spline36 5 to 27 more; one drawn a fifth softer, or as before,
+# less than this somewhere.
+LEAST = ((0, 90), (.5, 90), (.6, 76), (.7, 74), (.75, 67), (.95, 44))
+
+
+def least(share, W, H):
+    """What LEAST says of a patch's stripes, by the file's limit or the
+    window's, whichever is nearer."""
+    x = max(share, fineness(share, W, H))
+    (a, high), (b, low) = next(p for p in zip(LEAST, LEAST[1:]) if x <= p[1][0])
+    return high + (low - high) * (x - a) / (b - a)
+
+
+def judge_sharpness(before, view, W, H, less=0):
+    """What is wrong with `view`; each what read_chart() says of it. `less`:
+    how much less than least() may be left."""
+    (b, _, _), (n, false, outline) = before, view
     seen = [s for s in SHARES if b[s] is not None]
     if not seen:
         raise NotChecked("the window is too small to show the file's fine detail")
-    if b[seen[0]] < 40:   # about 60 in a window 1920 wide, more in a larger one
+    if b[seen[0]] < 40:   # about 65 at the least, in a window 1920 wide or larger
         raise NotChecked(f"the view before does not show the chart as it did (stripes at {100 * seen[0]:.0f} % "
                          f"keep {b[seen[0]]:.0f} %)")
-    why = []
-    if n[seen[-1]] < b[seen[-1]] + 4:
+    why = [f"stripes at {100 * s:.0f} % keep {n[s]:.0f} %, not {least(s, W, H) - less:.0f}"
+           for s in seen if n[s] < least(s, W, H) - less]
+    if n[seen[-1]] < b[seen[-1]] + 2:
         why.append(f"the finest stripes keep {n[seen[-1]]:.0f} %, before {b[seen[-1]]:.0f} %")
-    why += [f"stripes at {100 * s:.0f} % keep {n[s]:.0f} %, before {b[s]:.0f} %"
-            for s in seen[:-1] if n[s] < b[s] - less]
-    extra, had = (sum(d[s] for s in seen) / len(seen) for d in (nf, bf))
-    if extra > had + 3:
-        why.append(f"{extra:.0f} % isn't in the chart, before {had:.0f} %")
+    why += [f"stripes at {100 * s:.0f} % come with others that aren't in the chart ({false[s]:.0f} %)"
+            for s in seen if false[s] > (25 if max(s, fineness(s, W, H)) < .8 else 50)]   # at most 20, and 36
+    why += [f"stripes at {100 * s:.0f} %, too fine for the window, come out as others ({false[s]:.0f} %)"
+            for s in SHARES if s not in seen and (false[s] or 0) > 55]
+    why += [f"a {line} line round a bright disc ({by:.0f} of 255)"
+            for line, by in zip(("dark", "bright"), outline) if by > 3]
     return why
+
+
+def middle_of(values):
+    return sorted(values)[len(values) // 2]
 
 
 def judge_speed(lost, lighter_faults=None):
     """What is wrong with the view now. `lost`: percent of the frames, by
-    view; `lighter_faults`: judge_sharpness() of the lighter one, or None if
+    view, in the middle one of its rounds; `lighter_faults`: judge_sharpness() of the lighter one, or None if
     that wasn't looked at."""
     def slow(view):
         return lost[view] > 1 and lost[view] > lost["before"] + 1
@@ -294,14 +351,15 @@ def sharpness(app, box):
                 pixels = im.convert("RGB").load()
             got[view] = read_chart(lambda x, y: sum(pixels[x, y]) / 3, *size)
             left, false = ("  ".join(f"{100 * s:.0f}%: " + ("-" if d[s] is None else f"{d[s]:.0f}") for s in SHARES)
-                           for d in got[view])
-            print(f"  {view:8s} at {size[0]}x{size[1]}: contrast left {left} | not in the chart {false}", flush=True)
+                           for d in got[view][:2])
+            print("  {:8s} at {}x{}: contrast left {} | not in the chart {} | lines round the disc: dark {:.0f}, bright {:.0f}"
+                  .format(view, *size, left, false, *got[view][2]), flush=True)
     finally:
         run.end()
-    lighter = judge_sharpness(got["before"], got["lighter"], less=8) if "lighter" in got else None
+    lighter = judge_sharpness(got["before"], got["lighter"], *size, less=5) if "lighter" in got else None
     if lighter is not None:
         print("  lighter: " + ("; ".join(lighter) or "sharp enough"), flush=True)
-    return judge_sharpness(got["before"], got["now"]), lighter
+    return judge_sharpness(got["before"], got["now"], *size), lighter
 
 
 def speed(app, box, args, lighter_faults):
@@ -310,7 +368,7 @@ def speed(app, box, args, lighter_faults):
     if problem:
         raise NotChecked(f"no clip to play: {problem}")
     run = open_app(app, clip)
-    lost, frames = {}, {}
+    lost = {}
     try:
         views = Views(run, box)
         order = list(views.views)
@@ -328,12 +386,11 @@ def speed(app, box, args, lighter_faults):
             n = round((p1 - p0) * vr.FPS)
             # A frame never drawn is lost too, whoever left it out. (Two may be on their way.)
             gone = max(x1 - x0, n - (d1 - d0) - 2, 0)
-            frames[view] = frames.get(view, 0) + n
-            lost[view] = lost.get(view, 0) + gone
+            lost.setdefault(view, []).append(100 * gone / n)
             print(f"  {view:8s}: {(d1 - d0) / (t1 - t0):.1f} of {vr.FPS} frames a second drawn, {gone} of {n} lost", flush=True)
     finally:
         run.end()
-    return judge_speed({view: 100 * lost[view] / frames[view] for view in lost}, lighter_faults)
+    return judge_speed({view: middle_of(rounds) for view, rounds in lost.items()}, lighter_faults)
 
 
 def main():
