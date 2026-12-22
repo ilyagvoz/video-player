@@ -31,13 +31,13 @@ from tracker music), so OneDrive fetched them all.
 - **Downloading** (`cloudfiles::Download`, `CloudFiles.mm`): the app asks
   macOS for the file (`NSFileManager startDownloadingUbiquitousItemAtURL:`,
   or a file coordinator's read for other providers) and follows its progress
-  (`NSProgress`). The picture area shows "Downloading <name> from iCloud
-  Drive" with a bar (`EmptyState::showFetching()`); the list shows ☁︎ beside
-  the size. When the file is here, it plays where it was picked, paused or
-  not as before. A download macOS reports as failed is reported as a file
-  that can't be played, and the list moves on. One with no progress for
-  15 s (`kStalledMs`) keeps waiting, and the card asks whether the Mac is
-  online.
+  (`NSProgress`). The picture area shows "Downloading <name> from iCloud"
+  (just "Downloading <name>" for another provider's file) with a bar
+  (`EmptyState::showFetching()`); the list shows ☁︎ beside the size. When
+  the file is here, it plays where it was picked, paused or not as before. A
+  download macOS reports as failed is reported as a file that can't be
+  played, and the list moves on. One with no progress for 15 s
+  (`kStalledMs`) keeps waiting, and the card asks whether the Mac is online.
   On Windows (`CloudFilesWindows.cpp`) a thread of its own reads the file
   through, which is what has Windows fetch it, and stops as soon as the file
   is no longer only in the cloud (if Windows still marks it so a moment
