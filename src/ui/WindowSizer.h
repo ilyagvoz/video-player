@@ -53,6 +53,9 @@ class QWidget;
 /// a while to get there (macOS animates full screen). Until the system
 /// reports the state, or kStateChangeTimeoutMs passes, the change counts as
 /// unconfirmed: the window's geometry is not saved, and a Fit waits.
+/// On a Mac, a state asked for while full screen animates is lost: Qt never
+/// passes it on. It is asked for again once the animation has ended
+/// (askAgainForLostState()), so the window ends as the person asked last.
 ///
 /// Frames: the system may report the state before the window has the
 /// frame of that state. Leaving maximised, an X11 window manager (openbox)
@@ -239,6 +242,9 @@ public:
     /// confirms a change, so a test can make confirmation slower than the
     /// check after a monitor change, as macOS's animations are.
     void setStateChangeTimeoutForTests(int ms) { m_stateTimeout.setInterval(ms); }
+    /// For tests only: on Linux, treats a state change as on a Mac, where
+    /// one asked for during full screen's animation is lost.
+    void setFullScreenAnimationLosesStatesForTests(bool loses) { m_animationLosesStates = loses; }
 
     /// Writes a placement change that is still waiting for kSaveDelayMs.
     /// Call before the window is destroyed.
@@ -316,7 +322,8 @@ private:
     void onTrimReady();
     void cancelFit(const char *why);
     void onWindowStateChanged(const QEvent *event);
-    void onSystemStateReported();
+    void onSystemStateReported(const QEvent *event);
+    void askAgainForLostState();
     void confirmState(const char *how);
     void save();
     void checkFramebuffer();
@@ -404,6 +411,7 @@ private:
     mutable qreal m_shownPixelsRatio = 0;
     Qt::WindowStates m_requestedState;   // of an unconfirmed change
     bool m_stateUnconfirmed = false;
+    bool m_animationLosesStates;         // macOS (askAgainForLostState())
     // The window's state as its last WindowStateChange event gave it. The
     // widget records a state the program asks for before it tells anyone;
     // macOS can report reaching it in between (onSystemStateReported()).

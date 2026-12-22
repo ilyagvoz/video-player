@@ -37,6 +37,7 @@ WindowSizer::WindowSizer(QWidget *window, QWidget *videoArea, MpvPlayer *player)
     , m_videoArea(videoArea)
     , m_player(player)
     , m_trim(new PictureTrim(player, this))
+    , m_animationLosesStates(QGuiApplication::platformName() == QLatin1String("cocoa"))
 {
     // Fit's look for black bars in the picture is done: fit, if a Fit waits
     // for it; else one still waiting for the window state fits what shows now.
@@ -760,7 +761,7 @@ void WindowSizer::onWindowStateChanged(const QEvent *event)
         QTimer::singleShot(event->spontaneous() ? kStateChangeTimeoutMs : 0, this, &WindowSizer::fitAutomatically);
 }
 
-void WindowSizer::onSystemStateReported()
+void WindowSizer::onSystemStateReported(const QEvent *event)
 {
     // The state the window system has reached (QWindow keeps the reported
     // one; the widget may still show the one asked for).
@@ -780,10 +781,40 @@ void WindowSizer::onSystemStateReported()
     }
     if (!m_stateUnconfirmed)
         return;
-    if ((handle->windowStates() & kSizeStates) == m_requestedState)
+    const Qt::WindowStates reached = handle->windowStates() & kSizeStates;
+    if (reached == m_requestedState) {
         confirmState("the window system reported it");
+        return;
+    }
     // Else a step on the way (macOS can go through maximised when leaving
-    // full screen): keep waiting.
+    // full screen): keep waiting. Unless full screen has just ended, or
+    // begun, against what was asked for since.
+    const Qt::WindowStates before = static_cast<const QWindowStateChangeEvent *>(event)->oldState();
+    if (m_animationLosesStates && ((before ^ reached) & Qt::WindowFullScreen)
+        && ((reached ^ m_requestedState) & Qt::WindowFullScreen))
+        askAgainForLostState();
+}
+
+void WindowSizer::askAgainForLostState()
+{
+    // macOS animates into and out of full screen. Until the animation ends,
+    // Qt goes by the state the window had before it, and takes a request for
+    // that state as met: macOS never hears of it (Qt 6.10.1,
+    // QCocoaWindow::applyWindowState()). As the animation ends, Qt reports
+    // the state reached and drops the request. So Fit pressed in full
+    // screen, then full screen again at once, left a normal window, which
+    // the Fit then resized; and Fit pressed as the window went into full
+    // screen was dropped (the Mac's check of 0.7.0, 22 December 2026).
+    // Asked for once more, after the report: the window takes it in first.
+    QTimer::singleShot(0, this, [this, asked = m_requestedState] {
+        const Qt::WindowStates state = m_window->windowState();
+        if (!m_stateUnconfirmed || m_requestedState != asked || (state & kSizeStates) == asked
+            || (state & Qt::WindowMinimized))
+            return;   // another change since
+        qInfo("Window: asked to %s full screen during the system's animation; asking again now that it has ended",
+              asked & Qt::WindowFullScreen ? "go into" : "leave");
+        m_window->setWindowState((state & ~kSizeStates) | asked);
+    });
 }
 
 void WindowSizer::confirmState(const char *how)
@@ -1531,7 +1562,7 @@ bool WindowSizer::eventFilter(QObject *watched, QEvent *event)
         if (event->type() == QEvent::Resize && m_checkFramebuffer)
             checkFramebuffer();
     } else if (event->type() == QEvent::WindowStateChange && watched == m_window->windowHandle()) {
-        onSystemStateReported();
+        onSystemStateReported(event);
     }
     return QObject::eventFilter(watched, event);
 }

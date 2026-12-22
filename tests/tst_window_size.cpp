@@ -435,6 +435,54 @@ private:
     std::function<void()> m_then;
 };
 
+/// Plays macOS's animated full screen for a window that no window manager
+/// answers for, as Qt's own code for macOS tells it to the window (6.10.1,
+/// qcocoawindow.mm):
+///  - it goes by the state of the last animation that ended, so a state asked
+///    for during one is taken for the state the window has, and never reaches
+///    macOS (applyWindowState());
+///  - as the animation ends, the window is told the state it has got to, also
+///    when full screen was asked for meanwhile (windowDidExitFullScreen()),
+///    or left (windowDidEnterFullScreen()).
+/// Only full screen and normal: a window maximised after full screen isn't
+/// played.
+class PlaysMacFullScreen : public QObject
+{
+public:
+    static constexpr int kAnimationMs = 100;
+
+    explicit PlaysMacFullScreen(QWindow *window)
+        : m_window(window)
+        , m_fullScreen(window->windowStates() & Qt::WindowFullScreen)
+    {
+        m_animation.setSingleShot(true);
+        m_animation.setInterval(kAnimationMs);
+        connect(window, &QWindow::windowStateChanged, this, [this](Qt::WindowState asked) {
+            if (!m_reporting && !m_animation.isActive() && (asked == Qt::WindowFullScreen) != m_fullScreen)
+                m_animation.start();
+        });
+        connect(&m_animation, &QTimer::timeout, this, [this] {
+            const Qt::WindowStates before = m_fullScreen ? Qt::WindowFullScreen : Qt::WindowNoState;
+            m_fullScreen = !m_fullScreen;
+            m_reporting = true;
+            m_window->setWindowStates(m_fullScreen ? Qt::WindowFullScreen : Qt::WindowNoState);
+            m_reporting = false;
+            QWindowStateChangeEvent event(before);
+            QSpontaneKeyEvent::setSpontaneous(&event);
+            QApplication::instance()->notify(m_window, &event);
+        });
+    }
+
+    /// The state of the last animation that ended: what is on the screen.
+    bool isFullScreen() const { return m_fullScreen; }
+
+private:
+    QWindow *m_window;
+    QTimer m_animation;
+    bool m_fullScreen;
+    bool m_reporting = false;
+};
+
 /// The sizes the player itself gives `window` (setGeometry(), resize()):
 /// its Resize events that don't come from the window system.
 class OwnResizes : public QObject
@@ -3366,7 +3414,9 @@ private slots:
             m_window->toggleFullscreen();
         else
             m_window->showMaximized();
-        QTRY_COMPARE_WITH_TIMEOUT(fitted.drops().size(), 1, WindowSizer::kStateChangeTimeoutMs + 2000);
+        // On a Mac, once the window is out of full screen and back in it:
+        // two animations.
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.drops().size(), 1, 2 * WindowSizer::kStateChangeTimeoutMs + 2000);
         const QString dropped = QStringLiteral("the window was %1 while waiting for it to be a normal window")
                                     .arg(QLatin1String(fullScreen ? "made full screen" : "maximised"));
         QCOMPARE(fitted.drops().constFirst(), dropped);
@@ -3398,6 +3448,56 @@ private slots:
         m_window->undoFit();
         QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), theirs, 5000);
         QVERIFY(!m_window->isMaximized() && !m_window->isFullScreen());
+    }
+
+    // On a Mac, full screen is animated, and Qt loses what is asked for
+    // during the animation (PlaysMacFullScreen): Fit pressed as the window
+    // went into full screen was dropped, and full screen pressed again as
+    // Fit took the window out of it left a normal window, which the Fit
+    // then resized (the Mac's check of 0.7.0, 22 December 2026). The window
+    // ends as the person asked last. On a Mac with its own animations; on
+    // Linux, where there is no window manager to answer, with played ones.
+    void theLastAskedInFullScreensAnimationWins()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        WindowSizer *sizer = m_window->sizer();
+#ifndef Q_OS_MACOS
+        if (QGuiApplication::platformName() != QLatin1String("xcb") || hasWindowManager())
+            VP_SKIP("macOS's full screen: played only on Linux with no window manager");
+        PlaysMacFullScreen mac(m_window->windowHandle());
+        sizer->setFullScreenAnimationLosesStatesForTests(true);
+        sizer->setStateChangeTimeoutForTests(2000);   // macOS's
+#endif
+        STEP(play("color_1920x804.mp4", {1920, 804}));
+        FitSpy fitted(sizer);
+
+        // Into full screen, and Fit at once: out again, and fitted.
+        m_window->toggleFullscreen();
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, 2 * WindowSizer::kStateChangeTimeoutMs + fitwait::kButtonMs);
+        QVERIFY(!m_window->isFullScreen());
+        QTRY_VERIFY_WITH_TIMEOUT(!sizer->checkAfterFitPending(), WindowSizer::kVerifyDelayMs + 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), sizer->lastFit().geometry, 5000);
+
+        // Fit in full screen, and full screen again at once: it stays full
+        // screen, and the Fit is dropped.
+        STEP(enterState(true));
+        const int fits = fitted.count();
+        m_window->fitWindowToVideo();
+        m_window->toggleFullscreen();
+        QTRY_COMPARE_WITH_TIMEOUT(fitted.drops().size(), 1, 2 * WindowSizer::kStateChangeTimeoutMs + 2000);
+        QCOMPARE(fitted.drops().constFirst(),
+                 QStringLiteral("the window was made full screen while waiting for it to be a normal window"));
+        QCOMPARE(fitted.count(), fits);
+        QVERIFY(m_window->isFullScreen() && !sizer->stateChangePending());
+#ifndef Q_OS_MACOS
+        QVERIFY(mac.isFullScreen());
+#endif
+
+        m_window->toggleFullscreen();
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->isFullScreen() && !sizer->stateChangePending(),
+                                 WindowSizer::kStateChangeTimeoutMs + 2000);
     }
 
     // ---------------------------------------------------------------------
