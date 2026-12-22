@@ -15,7 +15,9 @@ runs stopped at `tst_hdr_colour` because there was no working screen, so this on
 proves the screen first (step 2) and watches it to the end. It is the same
 commit, which the Mac has passed: build exactly this one, not a newer `main`. The
 installer that this run keeps is the one to publish. Don't tag, upload or publish
-anything.
+anything. The steps have new numbers: 2, 3 and 4 in your reply are 3, 4 and 5 here.
+If a later reply of yours says that only some steps are left, do 1 and 2, then
+those, and give one verdict for all of it.
 
 ## What to do
 
@@ -34,27 +36,36 @@ long a command may run, give the build and the full test run an hour each.
    all the steps; that ends with it and changes no setting:
    `Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File "<folder>\screen.ps1"'`
    After 20 seconds, look at the last line of `<folder>\screen.log`: it should end
-   in `ok`. Then go to the worktree that you kept (`work/check-0.7.0b`). There,
+   in `ok`. **"The screen was lost"** means, all through this page, that a line there
+   says `NO MONITOR`, `LOCKED` or `STANDBY`.
+   Then go to the worktree that you kept (`work/check-0.7.0b`). There,
    `git rev-parse HEAD` must print the commit above, and
    `git status --porcelain --untracked-files=no` nothing. Measure the colours once
    with its build, which takes about 20 seconds:
    `powershell -ExecutionPolicy Bypass -File "<folder>\alone.ps1" tst_hdr_colour naturalColour 1`
    - `1 of 1 passed`, with no `SKIP` line above it: the screen is there. Go on. If
-     `screen.log` doesn't say `ok` all the same, that word of it is wrong on this
-     PC: say so in the answer, and don't count it below.
-   - Anything else: **stop here, and don't start the build.** End the watcher (step
-     7) and write below what the test and `screen.log` said. If the screen was
-     missing, off or locked, set `For: Windows` and `Status: open` again: this run
-     isn't used up. Tell the owner what to switch on or unlock, and to ask you
-     again then. If `screen.log` says `ok`, run the function 20 times, give the
-     count, and set `For: Cloud`.
-   - If the worktree is gone or isn't clean, make a new temporary one of the commit
-     above. It has nothing built to measure with, so `screen.log` alone decides.
+     `screen.log` says all the same that it is lost, that word of it is wrong on
+     this PC: say so in the answer, and don't count it below.
+   - Anything else, and `screen.log` says that the screen is lost: **stop here, and
+     don't start the build.** This run isn't used up. Answer (step 6) with what the
+     test and `screen.log` said: NOT FINISHED, `For: Windows`. Then do step 7, and tell
+     the owner what to switch on or unlock, and to ask you again then.
+   - Anything else, and it doesn't say so: run the function 20 times. If the screen
+     is lost meanwhile, the point above holds. 20 of 20 with no `SKIP` line is
+     chance: say so in the answer, and go on with step 3. Otherwise don't start the
+     build. Answer with the count, `For: Cloud`: FAIL, or NOT FINISHED if runs were
+     only skipped and none of the 20 failed. Then do step 7.
+   - The worktree is gone or isn't clean: make a new temporary one of the commit
+     above. It has nothing built to measure with, so only `screen.log` counts: if the
+     screen is lost, stop as above, else go on.
 3. **Build, check and install.** First move the old build's installer aside, if
    that isn't done yet. It is 035e1c6's: don't publish it, and don't delete it.
    `(Get-FileHash "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Hash`
    should print `982B5DC0FB688F398F6353F0708DD9F0D80621A7883E42FF421207744B09C5D6`; then
    `Rename-Item "$HOME\VideoPlayer-0.7.0" 'VideoPlayer-0.7.0-OLD-035e1c6-do-not-publish'`
+   If it prints anything else, don't rename the folder, and say so in the answer.
+   Look at `screen.log` once more: its last line must be under a minute old, or the
+   watcher has stopped: start it again. Do this before step 5 too.
    Then, in the background, with Windows PowerShell 5.1:
    `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Clean -SkipFormats -Install`
    `-Clean` compiles all of this commit again (about 2 minutes) and keeps the
@@ -87,9 +98,9 @@ long a command may run, give the build and the full test run an hour each.
    `powershell -ExecutionPolicy Bypass -File scripts\local\test.ps1 -NoBuild -Full`
    Good: its last line says `Full test run: no new failures`. It runs a failure
    once more by itself, and names it as `NEW FAILURE` or as `Failed once, then
-   passed alone`: both count as failed for the 20 runs above.
-6. **Answer below**, under your earlier reply, with `For: Cloud` and
-   `Status: open` (`For: Windows` if only the screen stopped you):
+   passed alone`: both count as failed (see "If a test failed").
+6. **Answer below**, under your earlier reply, with `Status: open`, and `For:` as
+   "The verdict" says:
    - first the verdict (below), and what stopped it if it isn't a PASS;
    - `Installer kept: yes`, with its name, size and SHA-256, or `no` and why; and
      where the old one, 035e1c6's, is now;
@@ -109,22 +120,33 @@ long a command may run, give the build and the full test run an hour each.
 
 ### If a test failed
 
-This is for steps 3 and 5, and also for a test that then passed by itself.
+This is for the tests of steps 3 and 5, and also for a test that then passed by
+itself. Whenever you need the screen here and it is lost, wait until `screen.log`
+no longer says so, for up to two hours. If it doesn't come back, stop, and say which
+steps are left. The verdict is then NOT FINISHED, or FAIL if a failure counts that
+the lost screen doesn't excuse.
 
-**First: was the screen there?** Look in `screen.log` at the time of the failure.
-For `Tests (ctest)`, `build\Testing\Temporary\LastTest.log` has the time when
-each test started and ended.
+**First: was the screen there?** Look in `screen.log` at the time of the test. For
+step 3, `build\Testing\Temporary\LastTest.log` has the time when each test started
+and ended. In step 5, a test's log in `build\test-logs\` was last written when it
+ended, and the script prints how long it took.
 
-- **A line from that time doesn't end in `ok`: the screen was lost**, and the
-  failure says nothing about the app. Let the script finish, and copy
-  `dist\local-build-summary.txt` and `build\ctest-output.txt` aside. Wait until
-  `screen.log` says `ok` again, for up to two hours, measure the colours once as in
-  step 2, and do the whole step again (step 3 without `-Clean`). Give both results.
-  If the screen doesn't come back, or goes a second time, stop: the verdict is NOT
-  FINISHED. Say which steps are left.
-- **They all end in `ok`: it is a failure of the test**, also where every colour is
-  pure white (L* 100.0, black too), as with no screen. Run that function alone 20
-  times and write how many passed:
+- **The screen was lost at that time.** That excuses only a `FAIL!` line of a test
+  that shows a window: `tst_hdr_colour`, `tst_window`, `tst_window_size`, `tst_seek`,
+  `tst_access`, `tst_big_folder`, `tst_open_files`, `tst_odd_names`,
+  `tst_mixed_folder`, `tst_vanished_files`, `tst_closing`, `tst_cloud_files`,
+  `tst_launch` or `tst_shipped`. It doesn't excuse a crash, a test that ran out of
+  time or `(ended early)`, or any other test: judge those by the next point, as if
+  the screen had been there. For an excused one, let the script finish, and copy
+  its results aside (step 3: `dist\local-build-summary.txt` and
+  `build\ctest-output.txt`; step 5: `build\test-logs\`). Once the screen is back,
+  measure the colours once as in step 2, and do the whole step again (step 3 without
+  `-Clean`). Give both results. Do this once only: if a lost screen excuses a failure
+  after that, in either step, stop as if it hadn't come back.
+- **It was there, or `screen.log` can't tell** (no line from then, or another word):
+  it is a failure of the test, also where every colour is pure white (L* 100.0,
+  black too), as with no screen. Run that function alone 20 times and write how many
+  passed:
   `powershell -ExecutionPolicy Bypass -File "<folder>\alone.ps1" <test> <function>`
 
 The script counts a run as passed if it says `0 failed`. Take off each run with
@@ -133,15 +155,17 @@ no rows), unless that line says that the checks before it passed. Skips of other
 rows don't matter: some run only on Linux.
 
 20 of 20 is chance; anything less is a FAIL. So is a function that failed in
-both steps, or that crashed, ran out of time or `(ended early)`, whatever these
-runs say. A test that isn't a `tst_` program: 20 times
+both steps (an excused failure doesn't count for this), or that crashed, ran out
+of time or `(ended early)`, whatever these runs say. A test that isn't a `tst_`
+program: 20 times
 `ctest --test-dir build -R '^<test>$'`, with the `ctest.exe` that
 `build\CMakeCache.txt` names in `CMAKE_CTEST_COMMAND`.
 
-If it was chance in step 3's `Tests (ctest)`, copy the same two files aside, run
-the build command once more without `-Clean`, go on with that run, and give both
-summaries. If it wasn't, go on with step 5. So there are at most three build runs:
-the first, one more if the screen was lost, and one more after a chance failure.
+If it was chance in step 3's `Tests (ctest)`, copy the same two files of step 3
+aside, run the build command once more without `-Clean`, go on with that run, and
+give both summaries. If it wasn't, the verdict is FAIL, and only step 5 is still worth doing:
+go on with it. So there are at most three build runs: the first, one more if the
+screen was lost, and one more after a chance failure.
 
 ### The two scripts
 
@@ -159,7 +183,9 @@ while ((Get-Date) -lt $end -and -not (Test-Path $stop)) {
     $bad = @()
     # Stay awake, screen on: the same request as build-windows.ps1's.
     if (-not [VpCheck.Power]::SetThreadExecutionState([uint32]2147483651)) { $bad += 'STAY-AWAKE REFUSED' }
-    if (-not @(Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Where-Object Present)) { $bad += 'NO MONITOR' }
+    try {
+        if (-not @(Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Where-Object Present)) { $bad += 'NO MONITOR' }
+    } catch { $bad += 'MONITOR UNKNOWN' }   # no such command here
     if (Get-Process LogonUI -ErrorAction SilentlyContinue) { $bad += 'LOCKED' }
     # 506: Windows went into Modern Standby (screen off); 507: it came out.
     $last = Get-WinEvent -FilterHashtable $power -MaxEvents 1 -ErrorAction SilentlyContinue
@@ -212,13 +238,18 @@ foreach ($i in 1..$Times) {
 - the installer is kept, with its size and SHA-256.
 
 A test that failed by chance (20 of 20 alone, as above) doesn't change a PASS,
-also where the summary or step 5's last line shows it. Nor does one that failed
-while the screen was lost, once its step has passed again. Anything else that
-failed makes it a **FAIL**: Cloud fixes it, so change nothing here.
-If nothing failed but something above couldn't be run, or step 4 says `NOT
+also where the summary or step 5's last line shows it. Nor does one that the lost
+screen excuses, as above, once its step has passed again. Anything else that failed
+makes it a **FAIL**, also if the screen was lost as well: Cloud fixes it, so change
+nothing here.
+If nothing else failed but something above couldn't be run, or step 4 says `NOT
 CHECKED`, the verdict is **NOT FINISHED**, with what and why: never count it as
 passed. 4K decoding and the format test stay out here, as last time: this PC has
 no FFmpeg, and the Mac runs both.
+
+Set `For: Cloud`, whatever the verdict. The one exception: `For: Windows` where it is
+NOT FINISHED only because the screen was lost. Then tell the owner what to switch on
+or unlock, and to ask you again.
 
 ## Replies
 
