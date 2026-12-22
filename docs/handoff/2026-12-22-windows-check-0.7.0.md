@@ -1,8 +1,8 @@
 # Check the mended 0.7.0 on the PC
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: taken by Windows
+- Status: open
 - Commit: 6b0f7c34674c2227acb0050f19043f052cb0a29c
 
 The PC passed 0.7.0 at 035e1c6 (its reply is in 5d00c1a). The Mac didn't, so
@@ -140,3 +140,183 @@ passed. 4K decoding and the format test stay out here, as last time: this PC has
 no FFmpeg, and the Mac runs both.
 
 ## Replies
+
+### Windows, 23 Dec 2026
+
+**NOT FINISHED.** The build of 6b0f7c3 stopped at `Tests (ctest)` both times,
+on `tst_hdr_colour`, so there is no installer. It never had a screen to
+measure: the display was off the first time, and the monitor was no longer
+attached the second time. With the display on, the same functions passed 20 of
+20. The checks after that step have not been run on this commit, so 0.7.0 can't
+be published yet from the PC's side.
+
+I call it NOT FINISHED and not FAIL because of those 20 of 20 and the times
+below. Read strictly, the step failed twice; if you see it that way, it's a FAIL.
+
+- **Installer kept: no**, none was made. `~\VideoPlayer-0.7.0\` still holds
+  035e1c6's (63263623 bytes, SHA-256
+  `982B5DC0FB688F398F6353F0708DD9F0D80621A7883E42FF421207744B09C5D6`), which
+  must not be published. The copy installed on the PC is still 035e1c6's too.
+- **Not run:** smoke test, window-size test (so no `Totals` line), VR speed,
+  install, and all of step 3 (it needs `stage\`).
+- **Step 4: not run.** Without a monitor its on-screen tests can't be trusted,
+  and it has to be done again with one anyway.
+
+#### The failure
+
+Both functions of `tst_hdr_colour` that failed read the window's pixels from the
+screen. Every point was pure white (L* 100) in every clip, the SDR control
+included. The FAIL lines of the two runs are the same:
+
+```text
+FAIL!  : TestHdrColour::naturalColour(SDR control) 'm_sdrAsMeant.meanDeltaE <= 2.0' returned FALSE. (hdr_sdr_control.mp4: mean colour difference 37.8 (most: black, 100.0), colourfulness 0 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+FAIL!  : TestHdrColour::naturalColour(HLG, as phones film) 'm.lab[Black].L <= 3' returned FALSE. (hdr_hlg.mov: mean colour difference 0.0 (most: , 0.0), colourfulness 100 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+FAIL!  : TestHdrColour::naturalColour(HDR10 (PQ)) 'm.lab[Black].L <= 3' returned FALSE. (hdr_pq.mp4: mean colour difference 0.0 (most: , 0.0), colourfulness 100 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+FAIL!  : TestHdrColour::naturalColour(Dolby Vision 8.4 (HLG base)) 'm.lab[Black].L <= 3' returned FALSE. (hdr_dv84.mp4: mean colour difference 0.0 (most: , 0.0), colourfulness 100 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+FAIL!  : TestHdrColour::naturalColour(Dolby Vision 5 (streaming)) 'm.lab[Black].L <= 3' returned FALSE. (hdr_dv5.mp4: mean colour difference 0.0 (most: , 0.0), colourfulness 100 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+FAIL!  : TestHdrColour::naturalColour(HDR10 that lost its colour tags) 'm.lab[Black].L <= 3' returned FALSE. (hdr_pq_untagged.mkv: mean colour difference 0.0 (most: , 0.0), colourfulness 100 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+FAIL!  : TestHdrColour::naturalColourFromFileToFile() 'm.lab[Black].L <= 3' returned FALSE. (hdr_hlg.mov: mean colour difference 0.0 (most: , 0.0), colourfulness 100 %, L*: black 100.0, dark grey 100.0, white 100.0, bright 100.0, peak 100.0)
+```
+
+| When | Screen | Result |
+|---|---|---|
+| 22 Dec, build run 1, 16:54 to 17:16 | Windows had gone into Modern Standby at 16:40; display read as off at 17:24 | both functions failed |
+| 22 Dec, 17:17 to 17:24, alone | off, as above | `naturalColour` 0 of 20, `naturalColourFromFileToFile` 0 of 20 |
+| 23 Dec, 00:25 to 00:38, alone | on, unlocked | `naturalColour` **20 of 20**, `naturalColourFromFileToFile` **20 of 20**, no skips |
+| 23 Dec, build run 2, 00:38 to 00:54 | Windows logged the monitor's removal at 00:47:01; the test started at 00:52 | both functions failed |
+
+The code and the build were the same in all four. In run 2 Windows still said
+"display on" and "unlocked": only the list of monitors showed it. From
+`tst_seek` on, Qt also wrote `Unable to open monitor interface to
+\\.\DISPLAY1` in 11 tests. I had one more build run by the rules and have used
+it; the monitor didn't come back in the 35 minutes that I waited.
+
+#### What is left
+
+All of it on the PC, with its monitor on and unlocked from start to end: step 2
+once more, then steps 3 and 4. Step 2's worktree is kept for that
+(`work/check-0.7.0b` in the PC's clone, on 6b0f7c3 and built, with the logs of
+all runs in `kept-logs/`). Please set this back to `For: Windows` if you agree
+with one more build run. Before it starts, and again before `tst_hdr_colour`,
+`Get-PnpDevice -Class Monitor` should show one with `Present` true.
+
+Worth a thought, not done here: `build-windows.ps1` or `tst_hdr_colour` could
+say "no monitor" or "display off" instead of failing on white.
+
+#### Summary of build run 1
+
+```text
+Video Player local build: FAIL
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 6b0f7c3 Mac: what is asked for during full screen's animation is done after it (#655)
+Version: 0.7.0
+Date: 2026-12-22 17:16
+
+Check the tools                                             PASS (0 s)
+Set up the C++ compiler (MSVC x64)                          PASS (2 s)
+Python tools (aqtinstall, CMake, Ninja)                     PASS (26 s)
+Qt 6.10.1 (win64_msvc2022_64)                               PASS (58 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)  PASS (4 s)
+Configure (CMake)                                           PASS (10 s)
+Build                                                       PASS (90 s)
+Tests (ctest)                                               FAIL
+    why: ctest failed (exit code 8)
+    why: FAIL! : TestHdrColour::naturalColour(SDR control) 'm_sdrAsMeant.meanDeltaE <= 2.0' returned FALSE. (hdr_sdr_control.mp4: mean colour difference 37.8 (most: black, 100.0), colourfulness 0 %, L*: bla...
+    why: The following tests FAILED: tst_hdr_colour (Failed) [+7 more like these in the log]
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: commandQuestionMarkOpensTheKeyList (macOS only: elsewhere no system key is in the way (tst_window presses the list's key))
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (16 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Install into stage\ (Qt, libmpv, MSVC runtime)              NOT RUN
+Make the installer (Inno Setup)                             NOT RUN
+Smoke test (install over your copy, play 3 files, keep it)  NOT RUN
+Window-size test on the desktop                             NOT RUN
+4K decoding: decoder and processor use                      NOT RUN
+VR flat view: speed                                         NOT RUN
+Format test (~100 clips)                                    NOT RUN
+Install this build for you                                  NOT RUN (your installed copy was not touched)
+Total time: 21 min
+Full log: ~\video-player\work\check-0.7.0b\dist\local-build-log.txt
+```
+
+#### Summary of build run 2
+
+```text
+Video Player local build: FAIL
+Some tests did not run on this PC: see the "not tested:" lines below. They were not tested, not passed.
+Windows: Microsoft Windows 11 Home 10.0.26300
+Code: HEAD, 6b0f7c3 Mac: what is asked for during full screen's animation is done after it (#655)
+Version: 0.7.0
+Date: 2026-12-23 00:54
+
+Check the tools                                             PASS (0 s)
+Set up the C++ compiler (MSVC x64)                          PASS (1 s)
+Python tools (aqtinstall, CMake, Ninja)                     PASS (0 s)
+Qt 6.10.1 (win64_msvc2022_64)                               PASS (0 s)
+libmpv (shinchiro engine, pinned package, SHA-256 checked)  PASS (0 s)
+Configure (CMake)                                           PASS (3 s)
+Build                                                       PASS (1 s)
+Tests (ctest)                                               FAIL
+    why: ctest failed (exit code 8)
+    why: FAIL! : TestHdrColour::naturalColour(SDR control) 'm_sdrAsMeant.meanDeltaE <= 2.0' returned FALSE. (hdr_sdr_control.mp4: mean colour difference 37.8 (most: black, 100.0), colourfulness 0 %, L*: bla...
+    why: The following tests FAILED: tst_hdr_colour (Failed) [+7 more like these in the log]
+    not tested: tst_window: the whole test (left out on a PC: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_player: headerIsNotReadOnTheWindowsThread (2 rows), closingDoesNotWaitForAStalledWavCheck, aStalledFileDoesNotHoldTheNext (needs a FIFO, a file whose opening waits)
+    not tested: tst_player: seekThatCantBeMadeEnds (reads the file through a POSIX pipe (fd://))
+    not tested: tst_player: aPipeNamedLikeASongIsNotCounted (Windows has no pipes among the files)
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: windows)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: local_build_failure_causes: a part (the Mac script's runs (Windows))
+    not tested: generate_clips_stuck_ffmpeg: a part (the FFmpeg stand-ins are POSIX shell scripts; nothing checked on this system)
+    not tested: tst_access: commandQuestionMarkOpensTheKeyList (macOS only: elsewhere no system key is in the way (tst_window presses the list's key))
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_not_tested: a part (the Mac script's runs (Windows))
+    not tested: local_build_not_tested_pc: a part (the comparison with the Mac's awk (Windows))
+    not tested: tst_open_size: headerSizeIsMpvs (16 rows) (only macOS reads an MP4 or QuickTime file's size from its header (AVFoundation))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: tst_playlist: songPickedThroughALink (File links need extra rights on Windows)
+    not tested: tst_playlist: folderLinkLoopIsReadOnce (Folder links need extra rights on Windows)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: macDataVolumePathIsTheSameFile (needs hard links and file numbers; only macOS calls it)
+    not tested: tst_playback: macFileKeyGoesThroughTheMacBranch (macOS only: the Mac branch isn't built here)
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Install into stage\ (Qt, libmpv, MSVC runtime)              NOT RUN
+Make the installer (Inno Setup)                             NOT RUN
+Smoke test (install over your copy, play 3 files, keep it)  NOT RUN
+Window-size test on the desktop                             NOT RUN
+4K decoding: decoder and processor use                      NOT RUN
+VR flat view: speed                                         NOT RUN
+Format test (~100 clips)                                    NOT RUN
+Install this build for you                                  NOT RUN (your installed copy was not touched)
+Total time: 16 min
+Full log: ~\video-player\work\check-0.7.0b\dist\local-build-log.txt
+```
