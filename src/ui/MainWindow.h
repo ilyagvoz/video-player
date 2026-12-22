@@ -262,8 +262,11 @@ public slots:
     /// is the only caller, so the setting holds only the person's choice.
     void setAutoFit(bool on);
     /// V: the video playing now shown as a VR video's flat view, or as
-    /// stored (MpvPlayer::setVrView(), docs/vr.md).
+    /// stored (MpvPlayer::setVrView(), docs/vr.md). Pressed before a file
+    /// that was asked for shows its picture, it counts once it does
+    /// (toggleVrViewIfAsked()); pressed again before then, it doesn't.
     void toggleVrView();
+    void toggleVrViewIfAsked();
     /// Turns the flat VR view (J, L, I, K) and says where it looks.
     void turnVrView(double right, double up);
     /// The mouse on the flat VR view, pressed, moved or let go: a drag
@@ -624,6 +627,7 @@ private:
     QTimer *m_vrSizeWait = nullptr;
     quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
     bool m_fitAfterVrSize = false;   // Fit was pressed while waiting
+    bool m_vrToggleAsked = false;    // V was pressed before the file's picture showed
     // V's choice, noted once mpv has said the size of the file's frames
     // (noteVrChoice()).
     vrview::Layout m_vrChoice;

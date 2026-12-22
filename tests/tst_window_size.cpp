@@ -1837,6 +1837,81 @@ private slots:
         player->stop();   // so the copy can go
     }
 
+    // V pressed after the next film was asked for and before its picture
+    // shows is for that film, and waits for it: its view is made from its
+    // own frames, not in the last film's shape and size, which it kept (an
+    // 8K film drawn at 820x460). Fit pressed then waits too, a second V
+    // takes the first one back, and a film seen flat before is shown as
+    // stored, as by a V a moment later.
+    void vRightAfterNextIsForTheNextFilm()
+    {
+        QTemporaryDir dir;
+        const auto film = [&dir](int i) { return dir.filePath(QStringLiteral("film%1.mp4").arg(i)); };
+        for (int i = 0; i < 3; ++i)
+            QVERIFY(QFile::copy(data("vrname_walk_360.mp4"), film(i)));
+        const QString before = data("h264_640x360.mp4");
+        STEP(openWindow(false, true));
+        MpvPlayer *player = m_window->player();
+        QAction *item = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Flat VR View"))
+                item = a;
+        }
+        QVERIFY(item);
+        m_window->openFiles({before, film(0), film(1), film(2)});
+        const auto shows = [&](const QString &path, const QSize &size) {
+            return QTest::qWaitFor([&] {
+                return player->currentFile() == path && player->isVideoSizeSettled() && player->videoSize() == size;
+            }, 10000);
+        };
+        const auto goTo = [&](const QString &path) { m_window->playRow(int(m_window->playlist()->files().indexOf(path))); };
+        QTRY_COMPARE(m_window->playlist()->count(), 4);
+        goTo(before);
+        QVERIFY(shows(before, QSize(640, 360)));
+
+        // As the film is asked for; mpv still plays the last one.
+        goTo(film(0));
+        QVERIFY(item->isEnabled());
+        item->trigger();
+        QVERIFY(!item->isChecked());
+        QVERIFY(shows(film(0), vrViewSize()));
+        QVERIFY(player->isVrViewOn());
+        QVERIFY(item->isChecked());
+
+        // As it has loaded, before its first picture, with Fit.
+        goTo(before);
+        QVERIFY(shows(before, QSize(640, 360)));
+        FitSpy fitted(m_window->sizer());
+        bool early = false;
+        const auto loaded = connect(player, &MpvPlayer::fileLoaded, this, [&] {
+            early = !player->isVideoSizeSettled() && !player->setVrView(true);
+            item->trigger();
+            m_window->fitWindowToVideo();
+        });
+        goTo(film(1));
+        QVERIFY(shows(film(1), vrViewSize()));
+        disconnect(loaded);
+        QVERIFY(early);
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        const sizing::FitResult fit = m_window->sizer()->lastFit();
+        QVERIFY(fit.valid && sizing::mpvFillsFramebuffer(vrViewSize(), fit.framebuffer, player->videoSourceHeight()));
+
+        // Twice: as the film opens.
+        goTo(film(2));
+        item->trigger();
+        item->trigger();
+        QVERIFY(shows(film(2), QSize(1024, 512)));
+        QVERIFY(!player->isVrViewOn());
+
+        // Back to one seen flat.
+        goTo(film(0));
+        item->trigger();
+        QVERIFY(shows(film(0), QSize(1024, 512)));
+        QTRY_VERIFY(!player->isVrViewOn());
+        QVERIFY(!item->isChecked());
+        player->stop();   // so the copies can go
+    }
+
     // V's choice is for the file it was made for: another put in its place
     // under the same name while the player runs, with frames of another
     // size, opens as it says itself. An ordinary 16:9 film over a file the

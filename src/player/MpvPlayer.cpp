@@ -781,6 +781,11 @@ MpvPlayer::MpvPlayer(Mode mode, QObject *parent)
     m_pictureTrimCheck->setSingleShot(true);
     m_pictureTrimCheck->setInterval(kPictureTrimCheckMs);
     connect(m_pictureTrimCheck, &QTimer::timeout, this, &MpvPlayer::checkPictureTrim);
+    // The flat view turned before its file's first picture (lookVrView()).
+    connect(this, &MpvPlayer::videoSizeSettled, this, [this] {
+        if (isVrViewOn() && m_vrShaderLayout.isVr() && m_vrLook != vrview::Look())
+            writeVrLook();
+    });
 
     m_seekWatchdog = new QTimer(this);
     m_seekWatchdog->setSingleShot(true);
@@ -6201,7 +6206,9 @@ void MpvPlayer::setVrLayout(const vrview::Layout &layout)
 
 bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)
 {
-    if (!m_fileWasLoaded || m_starting || !m_videoFrameSize.isValid() || !m_videoSize.isValid())
+    // Until this file's first picture shows, the sizes known are the last
+    // file's: a view made from them would be of its shape, and stay so.
+    if (!m_fileWasLoaded || m_starting || !m_videoSizeSettled || !m_videoFrameSize.isValid() || !m_videoSize.isValid())
         return false;
     if (on == isVrViewOn())
         return true;
@@ -6351,8 +6358,10 @@ bool MpvPlayer::lookVrView(const vrview::Look &look)
         return false;
     m_vrLook = look;
     if (byShader) {
-        // Two numbers of the shader's: the next drawing has them.
-        if (!m_starting)
+        // Two numbers of the shader's: the next drawing has them. They go
+        // with the view's size, made from the frames' (writeVrLook()): once
+        // that is this file's, as its first picture shows.
+        if (!m_starting && m_videoSizeSettled)
             writeVrLook();
         return true;
     }
