@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.21)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS version")
 
 project(VideoPlayer
-    VERSION 0.7.0
+    VERSION 0.8.0
     DESCRIPTION "Cross-platform desktop video player (Qt 6 + libmpv)"
     LANGUAGES CXX)
 if(APPLE)
