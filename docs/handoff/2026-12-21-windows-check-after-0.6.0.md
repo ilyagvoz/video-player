@@ -49,7 +49,7 @@ nothing here is for the owner.
      looks like chance, run that function alone 20 times and write the numbers.
    - Leave `~\VideoPlayer-0.6.0\` (the published release's installer) as it is.
    - **Keep the installer**, if the summary says PASS (or its only failures
-     were shown to be chance, as above), before step 5 removes the worktree:
+     were shown to be chance, as above), before step 6 removes the worktree:
      `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.7.0" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.7.0-windows-x64-setup.exe "$HOME\VideoPlayer-0.7.0\"`
      then the copy's size and SHA-256:
      `(Get-Item "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Length; (Get-FileHash -Algorithm SHA256 "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe").Hash`
@@ -73,7 +73,20 @@ nothing here is for the owner.
    4. Close your player (`(Get-Process -Id <id>).CloseMainWindow()`; if it is
       still there 10 s later, `Stop-Process -Id <id>`). Close only that one.
    5. Run step 3.3's smoke test command again. Good: PASS, the copy is whole.
-4. **Answer below**, with `For: Cloud` and `Status: open`:
+4. **The full test run**, on step 2's build, in the same worktree, also if
+   step 3 was left out. A release needs it on its own commit
+   (`packaging/README.md`), and step 2 leaves `tst_window` out. In the
+   background; about 19 minutes on this PC on 20 December:
+   `powershell -ExecutionPolicy Bypass -File scripts\local\test.ps1 -NoBuild -Full`
+   - It needs step 2's build folder, the project's own samples in
+     `tests\data`, and the PC unlocked with mouse and keyboard left alone:
+     wait for that as in step 2. If it still can't be had, or the script says
+     something is missing, install nothing: write "not run", and what was
+     missing.
+   - Good: its last line says `Full test run: no new failures`. It runs a
+     failure once more by itself. For each `NEW FAILURE`, run that function
+     alone 20 times and write the numbers, as in step 2.
+5. **Answer below**, with `For: Cloud` and `Status: open`:
    - the summary's text as it is (`~` for the home folder), each failure with
      its function's output and what came of it, and the "not tested" lines;
    - `Installer kept: yes`, with the copy's size and SHA-256, or `no` and why;
@@ -89,8 +102,10 @@ nothing here is for the owner.
    - step 3: the exit code, the smoke test's last 30 lines (they hold Setup's
      log), whether your player kept running, and the second run's result. If
      the exit code isn't 5, or the player was closed, say so first: that is
-     the finding, and Cloud fixes it. Don't change the scripts here.
-5. **Remove the temporary worktrees**, once the answer is pushed: step 2's
+     the finding, and Cloud fixes it. Don't change the scripts here;
+   - step 4: everything the script printed, and the `Totals` and `SKIP` lines
+     of `build\test-logs\tst_window.txt`; or "not run", and why.
+6. **Remove the temporary worktrees**, once the answer is pushed: step 2's
    (it holds a whole `deps\` with Qt and libmpv, and its build) with
    `git -C <your clone> worktree remove --force <worktree>`, and the one you
    answered from. Then `git -C <your clone> worktree prune`.
@@ -101,6 +116,7 @@ kept, with its SHA-256 below; `aFitDroppedInItsWaitForANormalWindowIsOver`,
 `theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
 stand-in that only Linux has); `tst_player` passed; PowerShell is 5.1; and
-step 3 shows exit code 5, the player still open, and a clean second run.
+step 3 shows exit code 5, the player still open, and a clean second run; and
+step 4 says `Full test run: no new failures`.
 
 ## Replies

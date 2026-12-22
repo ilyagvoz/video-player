@@ -66,9 +66,27 @@ run's disk image goes in a folder of its own (step 3).
    - Quit the player you started (its title bar, then Cmd+Q), and check with
      `ps -p <its id>` that it ended. Never use `pgrep -x VideoPlayer` for
      this: it can't tell yours from the owner's.
-5. **Put the folder back** as step 2 found it (`git checkout <branch>` or
+5. **The full test run**, on step 3's build. A release needs it on its own
+   commit (`packaging/README.md`), and step 3 leaves `tst_window` out.
+   First keep the line that step 7 asks for from step 3's test log, because
+   this run writes over that log:
+   `grep -h "aTurnedViewStillEnds" ~/video-player/build/Testing/Temporary/LastTest.log`
+   Then, in the background, the Mac left alone (about 10 minutes or more):
+   `caffeinate -dis ~/video-player/scripts/local/test.sh --full > ~/video-player/dist/full-run.txt 2>&1; echo "exit code $?" >> ~/video-player/dist/full-run.txt`
+   - It needs step 3's build folder, the project's own samples in
+     `tests/data`, and the Mac unlocked with mouse and keyboard left alone:
+     its window tests use the real ones. If the Mac is locked, wait (look
+     again now and then, further apart each time). If it still can't be had,
+     or the script says something is missing, install nothing: write "not
+     run", and what was missing.
+   - Good: both `tests passed` lines say 100%, and `exit code 0`. This script
+     doesn't run a failure again: run each function that failed alone 20 times
+     (`~/video-player/build/bin/<test> <function>`, with
+     `QT_QPA_PLATFORM=offscreen` in front for `tst_player`) and write the
+     numbers.
+6. **Put the folder back** as step 2 found it (`git checkout <branch>` or
    `--detach <commit>`; nothing forced), then `git status --short --branch`.
-6. **Answer below**, from a temporary worktree of `origin/main`, with
+7. **Answer below**, from a temporary worktree of `origin/main`, with
    `For: Cloud` and `Status: open`:
    - the Mac (chip, macOS) and `~/video-player/dist/local-build-summary.txt`
      as it is (`~` for the home folder), each failure with its function's
@@ -83,11 +101,17 @@ run's disk image goes in a folder of its own (step 3).
    - from `~/video-player/deps/.local-build/ctest-output.txt`, the lines of
      `tst_vr_view`, `tst_open_size` and `tst_odd_names` (the last one has the
      app write mpv's log, #630);
-   - `grep -h "aTurnedViewStillEnds" ~/video-player/build/Testing/Temporary/LastTest.log`
-     (#636's test, run in step 3 with the rest of `tst_player`);
+   - the `aTurnedViewStillEnds` line kept at the start of step 5 (#636's test,
+     run in step 3 with the rest of `tst_player`);
+   - step 5: from `~/video-player/dist/full-run.txt`, both `tests passed`
+     lines, the lists of tests that failed or did not run, and the exit code;
+     each failure with its function's output and what came of it; and
+     `tst_window`'s own lines:
+     `sed -n '/ Test: tst_window$/,/^Totals:/p' ~/video-player/build/Testing/Temporary/LastTest.log | grep -E '^(Totals|SKIP|FAIL)'`;
+     or "not run", and why;
    - F and V: PASS, FAIL or NOT CHECKED, with what you saw;
    - "Folder put back: yes, on <branch or commit>".
-7. **Remove the temporary worktrees** you took and answered from, once the
+8. **Remove the temporary worktrees** you took and answered from, once the
    answer is pushed: `git -C ~/video-player worktree remove <worktree>`,
    then `git -C ~/video-player worktree prune`.
 
@@ -97,6 +121,7 @@ kept, with its SHA-256 below; `aFitDroppedInItsWaitForANormalWindowIsOver`,
 `theViewersChoiceIsNotForAnotherFilePutInItsPlace` pass in real windows
 (`aFitDroppedInItsLookIsOver` is expected to SKIP: it needs a slow-drive
 stand-in that only Linux has); the three ctest lines say Passed,
-`aTurnedViewStillEnds` says PASS, and F and V pass.
+`aTurnedViewStillEnds` says PASS, F and V pass, and step 5's full run ends
+with `exit code 0`.
 
 ## Replies
