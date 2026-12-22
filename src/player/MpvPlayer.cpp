@@ -466,6 +466,10 @@ constexpr double kMaxDemuxerOffset = 60.0;
 // 10 and 20 s) showed 10 s each time, and stayed there, 1 s late (tst_player
 // exactSeekInTransportStreamPastItsLastKeyframeLands).
 constexpr int kMaxLateRetries = 6;
+// A seek to before this in a file whose places FFmpeg finds by the clock
+// (MpvPlayer::sendSeek()) starts from the file's first byte, so it can't land
+// late, and no retry is made there.
+constexpr double kNearTheStart = 1.0;
 // An exact seek in MPEG-TS that showed a picture well before its target
 // (MpvPlayer::endSeek()), or one to its end that showed none at all
 // (MpvPlayer::checkOwnSeek()): seeks again from further back this many
@@ -2362,10 +2366,32 @@ void MpvPlayer::sendSeek(double target, bool exact)
     } else {
         m_seekedFromElsewhere = true;
     }
+    // To the start, or within a second of it, in MPEG-TS and MPEG-PS: from
+    // the file's first byte. FFmpeg finds a place there by the time each
+    // picture is decoded, which in a film with B-frames comes before the
+    // time it is shown: for the start's own time it finds the second or
+    // third picture, past the first keyframe, and mpv shows the next
+    // keyframe. B, the bar, or Play at the end started such a film 10 s in
+    // where its keyframes are 10 s apart, up to 1 s in in a TV recording
+    // (tst_player backToTheStartShowsTheFirstPicture). Sought before the
+    // file's first time, FFmpeg gives its first byte, and mpv decodes a
+    // second at most from there. As far before as an offset goes: a film of
+    // one picture a second decodes its first one seconds before it shows.
+    // The offset is this seek's alone (endSeek()). A keyframe seek (the bar
+    // held at its start) takes no offset, so there it goes as an exact one.
+    const bool fromFirstByte
+        = m_seekTarget < kNearTheStart && (isMpegTs() || m_fileFormat == QLatin1String("mpeg"));
+    if (fromFirstByte && m_demuxerOffset < kMaxDemuxerOffset) {
+        if (m_offsetBeforeEarly < 0)
+            m_offsetBeforeEarly = m_demuxerOffset;
+        m_demuxerOffset = kMaxDemuxerOffset;
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    }
     // A keyframe seek goes to the keyframe at or before the target going
     // back, and at or after it going forward (mpv picks that from where the
     // picture is), so the picture always moves the way it was asked to.
-    const QString flags = exact ? QStringLiteral("absolute+exact") : QStringLiteral("absolute+keyframes");
+    const QString flags = exact || fromFirstByte ? QStringLiteral("absolute+exact")
+                                                 : QStringLiteral("absolute+keyframes");
     m_sentSeekTarget = targetText;   // sent again as it was, if mpv loses it (seekAgainAfterFallback())
     m_sentSeekFlags = flags;
     // Its playback-restart is the first one after mpv runs it
@@ -2591,7 +2617,7 @@ void MpvPlayer::endSeek(bool landed)
     // An exact seek that landed on a later keyframe: start further back and
     // seek again (see kLateSeek). The position stays the target meanwhile.
     if (landed && m_seekExact && !m_seekPending && m_position - m_seekTarget > kLateSeek
-        && m_seekTarget >= 1.0 && m_lateRetries < kMaxLateRetries && m_demuxerOffset < kMaxDemuxerOffset
+        && m_seekTarget >= kNearTheStart && m_lateRetries < kMaxLateRetries && m_demuxerOffset < kMaxDemuxerOffset
         && (m_duration <= 0 || m_seekTarget < m_duration - 1.0)) {
         const double late = m_position - m_seekTarget;
         m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(late + 1.0)));
@@ -2605,6 +2631,14 @@ void MpvPlayer::endSeek(bool landed)
     // MPEG-TS (seekAgainIfEarly()).
     if (landed && (seekAgainIfEarly() || seekAgainIfNoPicture()))
         return;
+    // One to the start went from the file's first byte (sendSeek()): the
+    // offset for that goes with it. mpv makes exact seeks of its own as the
+    // film plays on (a filter or a track changed), which would decode a
+    // minute with it.
+    if (m_offsetBeforeEarly >= 0 && m_seekTarget < kNearTheStart) {
+        m_demuxerOffset = std::exchange(m_offsetBeforeEarly, -1);
+        mpv_set_property(m_mpv, "hr-seek-demuxer-offset", MPV_FORMAT_DOUBLE, &m_demuxerOffset);
+    }
     // At the end, the seek may have shown no picture at all, though its
     // restart said the target: mpv then seeks its last frame on its own
     // (playing, the bar to the end of a TV recording showed 0.7 s short),

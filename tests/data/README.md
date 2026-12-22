@@ -64,6 +64,18 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
        -c:v libx264 -preset veryslow -crf 51 -g 100 -keyint_min 100 \
        -sc_threshold 0 -pix_fmt yuv420p -an -f mpegts seek_gop10s.ts
 
+# 20 s MPEG-TS of one picture a second, with B-frames, and 4 s MPEG-PS, a
+# keyframe every 10 s and 2 s (tst_player: back to the start shows the
+# first picture, not the next keyframe's)
+ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=1:duration=20" \
+       -c:v libx264 -preset veryslow -crf 40 -g 10 -keyint_min 10 \
+       -sc_threshold 0 -bf 4 -pix_fmt yuv420p -an \
+       -f mpegts -fflags +bitexact slides_1fps.ts
+ffmpeg -f lavfi -i "testsrc2=size=64x48:rate=25:duration=4" \
+       -c:v mpeg2video -g 50 -bf 2 -sc_threshold 1000000000 -q:v 2 \
+       -pix_fmt yuv420p -an -f mpeg -fflags +bitexact -flags:v +bitexact \
+       ps_gop2s.mpg
+
 # 12 s MPEG-TS, HEVC 160x90, 25 fps, x265's open GOPs: an IDR picture, then
 # a CRA picture every 2 s, with RASL pictures before each (tst_player: an
 # exact seek between two shows the film, not grey blocks; tst_ts_joins: the
@@ -487,6 +499,8 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| slides_1fps.ts | MPEG-TS, H.264 64x36, one picture a second with B-frames, no audio, 20 s, a keyframe every 10 s (17 KB) |
+| ps_gop2s.mpg | MPEG-PS, MPEG-2 64x48 25 fps with B-frames, no audio, 4 s, a keyframe every 2 s (20 KB) |
 | ts_sound_past_picture.ts | MPEG-TS whose sound runs on past its picture: H.264 160x90 25 fps with B-frames, a keyframe every 5 s, 10 s; MP2 mono, 13 s (120 KB) |
 | seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |

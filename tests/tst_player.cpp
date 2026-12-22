@@ -3149,6 +3149,51 @@ private slots:
         }
     }
 
+    // Back to the start of an MPEG-TS or MPEG-PS film, or to just after it:
+    // the film's own picture there, not the next keyframe's (2 or 10 s in).
+    // By an exact seek (B, a click on the bar, Play at the end) and by a
+    // keyframe seek (the bar held at its start). Once it has landed, seeks
+    // elsewhere start no further back than before.
+    void backToTheStartShowsTheFirstPicture_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::newRow("MPEG-TS") << QStringLiteral("seek_gop10s.ts");
+        QTest::newRow("MPEG-TS, one picture a second") << QStringLiteral("slides_1fps.ts");
+        QTest::newRow("MPEG-PS") << QStringLiteral("ps_gop2s.mpg");
+    }
+
+    void backToTheStartShowsTheFirstPicture()
+    {
+        QFETCH(QString, file);
+        const QString path = media(file.toUtf8().constData());
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 3 && !restarted.isEmpty(), kTimeoutMs);
+        const Picture first = shownPicture(player.handle());
+        QVERIFY(!first.bgr0.isEmpty());
+        const auto offset = [&] {
+            return player.getMpvProperty(QStringLiteral("hr-seek-demuxer-offset")).toDouble();
+        };
+        for (const auto &[target, exact] : {std::pair{0.0, true}, {0.0, false}, {0.5, true}}) {
+            player.seekTo(1.5, false);   // to the next keyframe
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY(pictureDifference(shownPicture(player.handle()), first) > 2.0);
+            player.seekTo(target, exact);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            // At 0.5 s, the picture of that place: in the film of one a
+            // second, the one before it or after it.
+            const double at = player.getMpvProperty(QStringLiteral("time-pos")).toDouble();
+            const double off = pictureDifference(shownPicture(player.handle()), first);
+            QVERIFY2(target > 0 ? std::abs(at - target) < 0.55 : off >= 0 && off < 2.0,
+                     qPrintable(QStringLiteral("to %1 s, %2: mpv's time is %3 s, the picture %4 from the film's first")
+                                    .arg(target).arg(exact ? "exact" : "keyframe").arg(at).arg(off)));
+            QCOMPARE(offset(), 0.0);
+        }
+    }
+
     // An exact seek past the last keyframe of an MPEG-TS film whose
     // keyframes are 10 s apart (0, 10 and 20 s in): FFmpeg finds no
     // keyframe after the place it seeks to, nothing can be decoded from
