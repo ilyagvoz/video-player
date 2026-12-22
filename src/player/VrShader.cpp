@@ -190,19 +190,25 @@ QString file()
     // would then show the frame in the view's shape, squashed, with the view
     // said to be on. mpv's renderer keeps each shader it read, by its path,
     // while it lives, and one it found missing too: so it is there before
-    // each use.
+    // each use, and under a new name each time it is written, should mpv
+    // have looked for the last one just after it went. (That one is gone by
+    // then: the folder never holds more than one.)
     static std::mutex mutex;
     static std::unique_ptr<QTemporaryDir> dir;
+    static QString path;   // the last one written
+    static int number = 0;
     const std::lock_guard<std::mutex> lock(mutex);
     if (!dir)
         dir = std::make_unique<QTemporaryDir>();
-    QFile out(dir->filePath(QStringLiteral("flat-vr-view.glsl")));
-    if (dir->isValid() && out.exists())
-        return out.fileName();
+    if (QFile::exists(path))
+        return path;
+    QFile out(dir->filePath(QStringLiteral("flat-vr-view-%1.glsl").arg(++number)));
     const QByteArray text = shader();
     if (dir->isValid() && QDir().mkpath(dir->path()) && out.open(QIODevice::WriteOnly) && out.write(text) == text.size()
-        && out.flush())
-        return out.fileName();
+        && out.flush()) {
+        path = out.fileName();
+        return path;
+    }
     qWarning("VR: could not write the flat view's shader (%s): drawn by the filter", qPrintable(out.errorString()));
     out.remove();   // not a part of it, for mpv to read
     return {};
