@@ -4278,6 +4278,47 @@ private slots:
         QCOMPARE(m_window->controls()->message(), QString());
     }
 
+    // What the bar says of a film goes with it: V twice on a VR video, then N,
+    // and "Flat VR view: drag to look around" stood for up to 6 s over the
+    // ordinary film after it, in place of its name. Also from under a
+    // briefer message (the volume), which stays. So does what is said on the
+    // way to the next film: that a file can't be played.
+    void whatIsSaidOfAFilmGoesWithIt()
+    {
+        const QString vr = data("vrmeta_hemi_sbs.mp4");
+        MpvPlayer *player = m_window->player();
+        ControlBar *bar = m_window->controls();
+        m_window->openFiles({vr, data("clip_160x90.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
+        QCOMPARE(m_window->playlist()->current(), vr);
+        QTRY_VERIFY_WITH_TIMEOUT(player->setVrView(false), 10000);
+        QVERIFY(player->setVrView(true));
+        const QString hint = bar->message();
+        QVERIFY2(hint.startsWith(QStringLiteral("Flat VR view: ")), qPrintable(hint));
+        m_window->playNext();
+        QCOMPARE(bar->message(), QString());
+        QCOMPARE(bar->nowPlaying(), QStringLiteral("2 of 2 \u00b7 clip_160x90.mp4"));
+        // mpv's word on the film before, read only now.
+        emit player->soundUndecodable(vr);
+        QCOMPARE(bar->message(), QString());
+
+        // The same under the volume.
+        bar->showFilmMessage(hint);
+        m_window->changeVolume(-5);
+        const QString volume = bar->message();
+        QVERIFY2(volume.startsWith(QStringLiteral("Volume ")), qPrintable(volume));
+        m_window->playRow(0);
+        QCOMPARE(bar->message(), volume);
+        bar->endMessage(volume);
+        QCOMPARE(bar->message(), QString());
+
+        const QString cantPlay = QStringLiteral("Can't play broken.mkv: no video or audio");
+        bar->showMessage(cantPlay);
+        m_window->playNext();
+        QCOMPARE(bar->message(), cantPlay);
+        m_window->setVolumeLevel(100);
+    }
+
     void clearingThePlaylistCanBeUndone()
     {
         MpvPlayer *player = m_window->player();

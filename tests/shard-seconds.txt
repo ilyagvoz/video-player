@@ -377,6 +377,7 @@ tst_window hintsNeverStartALineWithADot 0.50
 tst_window dropSaysWhichFilesAreNotMedia 0.46
 tst_window keyboard 0.44
 tst_window playNearTheEndOfAFileThatIsNotLastPlaysOn 0.44
+tst_window whatIsSaidOfAFilmGoesWithIt 0.44
 tst_window mediaPlayStartsAStoppedList 0.43
 tst_window keyboardShortcutsListFitsTheScreen 0.43
 tst_window macWindowItemsGreyWithNoWindowInFront 0.40

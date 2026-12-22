@@ -67,6 +67,13 @@ public:
     /// ("75 %" for "Volume 75 %").
     void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString(),
                      const QString &shortText = QString());
+    /// The same, for a message about the film on screen ("Looking 30° right"):
+    /// it goes with that film (endFilmMessages()).
+    void showFilmMessage(const QString &text, int ms = kMessageMs, const QString &name = QString(),
+                         const QString &shortText = QString());
+    /// Another film is asked for: takes away what showFilmMessage() said,
+    /// showing or waiting under a briefer one. Other messages stay.
+    void endFilmMessages();
     /// The volume level said briefly: "Volume 75 %" ("75 %" where that
     /// alone fits), or "Muted". The slider always leaves room for it.
     void showVolume(int level, bool muted);
@@ -192,6 +199,7 @@ private:
     void updateVolumeIcon();
     void updateInfo();
     void clearMessage();
+    void dropHeldMessage();
 
     SeekSlider *m_seek;
     QToolButton *m_previous;
@@ -233,6 +241,9 @@ private:
     bool m_volumeMessage = false;   // the message is showVolume()'s
     bool m_sayingVolume = false;    // showVolume() is showing it now
     bool m_heldVolume = false;      // the held one is
+    bool m_filmMessage = false;     // the message is showFilmMessage()'s
+    bool m_sayingFilm = false;      // showFilmMessage() is showing it now
+    bool m_heldFilm = false;        // the held one is
     int m_messageRoom = 0;      // room made for the message showing
     int m_messageNeedRoom = 0;  // readableRoom() of the message, for:
     int m_messageNeedFitted = 0;   // ...as fitControlsToWidth() last used it
