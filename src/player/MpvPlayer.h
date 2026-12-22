@@ -791,8 +791,11 @@ private:
     /// end on its own meanwhile (dropReadAhead()).
     void holdOpenForADrop(bool hold);
     /// mpv holds the file open at its end while an exact seek that may find
-    /// no keyframe to decode from runs (sendSeek(), m_seekHoldsEnd).
+    /// no keyframe to decode from runs (sendSeek(), m_seekHoldsEnd), and
+    /// from any seek in a film paused, until Play (staysAtItsEnd()).
     void holdEndForSeek(bool hold);
+    /// Paused in a film: a seek that meets its end stays there.
+    bool staysAtItsEnd() const;
     /// Drops what mpv read ahead (mpv's drop-buffers, then the commands in
     /// `then`, "; ..." in one list), only if a file is there, and nothing
     /// this window queued for mpv can still end it: within a hold
@@ -834,6 +837,9 @@ private:
     void onSeekDone();
     void endSeek(bool landed);
     bool isMpegTs() const;
+    /// An exact seek here may land with no picture, or one well before its
+    /// target, and goes again from further back then.
+    bool mayMissItsPicture() const;
     void checkOwnSeek();
     bool seekAgainIfEarly();   // in MPEG-TS, an exact seek that landed well short: again from further back
     bool seekAgainIfNoPicture();   // in MPEG-TS, an exact seek into sound alone that decoded no picture: again
@@ -951,7 +957,8 @@ private:
     // lands (holdEndForSeek()). Past the last keyframe of a film whose
     // keyframes are far apart, FFmpeg's seek finds none to decode from,
     // and mpv met the file's end: with nothing to hold it, the file ended,
-    // and the list went on to the next one.
+    // and the list went on to the next one. Paused in a film, from any
+    // seek until Play (staysAtItsEnd()): it stays on its last picture.
     bool m_seekHoldsEnd = false;
     // That hold let go, with nothing else holding the end, in this file:
     // mpv ends the file at an end it says from now on (applyEndReached()).

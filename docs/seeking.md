@@ -162,20 +162,42 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   not paused there; it goes back to the last picture, and the seek goes
   again from further back, as above, until it lands. The end it met isn't
   said, and the hold goes as the seek lands, so the film plays on to its
-  own end as before. A seek to the end itself, or past it, is unchanged
+  own end as before
   (`tst_player` `exactSeekInTransportStreamPastItsLastKeyframeLands`,
-  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`). So is
-  one into the file's last second (where a late landing isn't sought
-  again), or in a film with one keyframe, more than a minute past it: mpv
-  ends the file there, as before. The end it met then is left to mpv, not
-  said as an end held: the window took that for a film played to its end
-  and played the next file, though paused, where it had waited paused
-  (`tst_player` `exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore`,
-  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`). On a
-  network drive mpv keeps what it has read in its cache and finds the
-  keyframe there: once it has read to the film's end, such a seek lands and
-  the film stays, paused
-  (`tst_player` `exactSeekIntoTheLastSecondOfACachedTransportStreamLands`).
+  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`).
+  **Playing**, a seek to the end itself, or past it, ends the film there
+  and the next file plays, as in any film. So does one into the file's last
+  second (where a late landing isn't sought again), or in a film with one
+  keyframe, more than a minute past it. The end it met then is left to mpv,
+  not said as an end held: the window took that for a film played to its
+  end and moved on by itself too (`tst_player`
+  `exactSeekIntoTheLastSecondOfATransportStream`). On a network drive mpv
+  keeps what it has read in its cache and finds the keyframe there: once it
+  has read to the film's end, such a seek lands (`tst_player`
+  `exactSeekIntoTheLastSecondOfACachedTransportStreamLands`).
+- **Paused in a film, a skip near its end or to it stays in that film**, on
+  its last picture (or the one asked for), whatever the format and the way
+  of skipping (an arrow key pressed or held, the bar clicked or dragged, the
+  wheel over it), with more files after it in the list too. Play then
+  finishes it, and the next file plays. mpv does so by itself only while it
+  has a picture on the screen (`handle_eof()` in its `playloop.c`): an MP4 or
+  Matroska film stayed. Where FFmpeg's seek found no keyframe after the
+  place, mpv ended the film, and the next file came, waiting paused at 0:00.
+  With 51 films in the real window (Linux, mpv 0.37), the bar or Right to
+  the end did so in nearly every MPEG-TS, with sound too, and in some
+  `.mpg`, `.vob` and FLV files. Now the hold above is taken by any seek made
+  while paused in a film, and stays past its landing until Play
+  (`MpvPlayer::staysAtItsEnd()`); the end mpv meets meanwhile isn't said, or
+  the window would move on and play (the review of #573;
+  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`). There an
+  exact seek into the last second goes again from further back until the
+  picture is there, as in a TS file at its very end (below), in MPEG-PS and
+  FLV too (`MpvPlayer::mayMissItsPicture()`, `tst_player`
+  `pausedDragToTheEndStaysOnTheLastPicture`). Two limits: more than a minute
+  past a film's only keyframe the film stays, but on the picture from before
+  the skip; and a file still being written has holds of its own (below). A
+  song is as before: paused and taken to its end it ends, and the next file
+  waits paused (`tst_window` `aSongPausedAtItsEndLeavesTheNextPaused`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code
@@ -319,7 +341,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   `tsSeekToTheEndShowsTheLastPicture`, which compares the picture shown
   with the last one decoded from the file's start). Seeks elsewhere
   in a TS file, and other formats, are unchanged (the format check's 18
-  TS clips play as before). In an HEVC TS the offset that goes back is
+  TS clips play as before; MPEG-PS and FLV films paused at their end came
+  later, above). In an HEVC TS the offset that goes back is
   the one the look at its keyframes (above) set, also when that look
   answers while the retries run: else the seeks after the jump started
   from where the file opened, and showed grey blocks again
