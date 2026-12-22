@@ -4404,6 +4404,16 @@ private slots:
         bar->endMessage(cantPlay);
         QVERIFY2(!says("No sound: "), qPrintable(bar->message()));
         bar->endAllMessages();
+        // Also as one of these shows: what waits under it is read later.
+        bar->showFailure(broken, cantPlay);
+        bar->showMessage(QStringLiteral("Added 3 files"), ControlBar::kMessageMs, QString(), QString(),
+                         SayWhen::AfterFailure);
+        bar->showFilmMessage(QStringLiteral("Looking 30° right"));
+        emit player->loadFailed(vr, QStringLiteral("damaged"));
+        QVERIFY2(says("Can't play vrmeta_hemi_sbs.mp4"), qPrintable(bar->message()));
+        bar->endMessage(bar->message());
+        QCOMPARE(bar->message(), QStringLiteral("Added 3 files"));
+        bar->endAllMessages();
 
         // V answers at once, off and on.
         bar->showFailure(broken, cantPlay);

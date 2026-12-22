@@ -3368,11 +3368,13 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
     m_anyFailed = true;
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
+    m_controls->showFailure(path, tr("Can't play %1: %2").arg(shown, message), shown);
     // The list's last film: no other one's start takes away what was still to
     // be said of it. (Of a film before it, a slow drive can say so late.)
+    // Only now: ended first, one that shows gave way to what waits under it
+    // ("Added 3 files"), which this failure then replaced before it was read.
     if (path == m_playlist->current())
         m_controls->endFilmMessages();
-    m_controls->showFailure(path, tr("Can't play %1: %2").arg(shown, message), shown);
     m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
     // Gone, not just unreadable: the files after it may be gone with it (a
