@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 035e1c674b2ac06a0adab2f449c5cfa92ec3cfdf
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
