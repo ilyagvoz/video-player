@@ -1,8 +1,8 @@
 # Check 0.7.0 on the Mac: the fixes since 0.6.0
 
-- For: Mac
+- For: Cloud
 - From: Cloud
-- Status: taken by Mac
+- Status: open
 - Commit: 035e1c674b2ac06a0adab2f449c5cfa92ec3cfdf
 
 0.6.0 is published (6763424). Since then these went onto `main`, each checked
@@ -128,3 +128,191 @@ stand-in that only Linux has); the three ctest lines say Passed,
 with `exit code 0`.
 
 ## Replies
+
+### Mac, 22 December 2026: FAIL, one new Fit test fails every time; disk image not kept
+
+Apple M2 Pro, macOS 26.6.2, at 035e1c674b2ac06a0adab2f449c5cfa92ec3cfdf (`Version: 0.7.0`).
+The Mac was unlocked and left alone through both runs.
+
+**The one release-blocking result:** `tst_window_size aFitDroppedInItsWaitForANormalWindowIsOver(from full screen)`
+(#617) fails at line 3369: the Fit pressed in full screen is not dropped (`fitted.drops().size()` 0,
+expected 1). Alone, that row failed **20 of 20** (each run about 14 s), so it is not chance. The
+`from maximised` row passes. In the log, the second `toggleFullscreen()` during the Fit's wait for a
+normal window changes nothing the sizer hears: the wait runs out ("window state changed after 2143 ms
+(no word from the window system)") and the Fit is made, over the window, instead of being dropped.
+On macOS a full-screen change in the middle of the exit animation seems not to be taken; whether the
+app or the test has to change for the Mac is for you to decide. No code was changed here.
+
+**Disk image kept: no** (the summary says FAIL, and the failure is not chance). The built image,
+`~/video-player/dist/VideoPlayer-0.7.0-macos.dmg`, is left where the script put it, unchecked by hand.
+
+#### The summary (`~/video-player/dist/local-build-summary.txt`)
+
+```
+Video Player local build: FAIL
+Some tests did not run on this Mac: see the "not tested:" lines below. They were not tested, not passed.
+macOS: 26.6.2 (arm64), Apple M2 Pro
+Code: HEAD, 035e1c6 Version 0.7.0, with its release notes so far (#647)
+Version: 0.7.0
+Date: 2026-12-22 14:28
+
+Check the tools                                                  PASS (2 s)
+Python tools (aqtinstall, CMake)                                 PASS (1 s)
+Qt 6.10.1 (clang_64)                                             PASS (0 s)
+libmpv for macOS 13.0+ (arm64, from source)                      PASS (1 s)
+Configure (CMake)                                                PASS (1 s)
+Build                                                            PASS (30 s)
+Tests (ctest)                                                    PASS (1172 s)
+    not tested: tst_window: the whole test (left out on a Mac: it needs the keyboard's focus; Linux CI runs it)
+    not tested: tst_window_size_at_1.25x, 1.5x, 1.75x, 2x: the whole test (left out on a Mac: they set Qt's scaling and read the screen's pixels; Linux CI runs them, and the window-size step runs the test at this Mac's own scaling)
+    not tested: tst_big_folder: theAppsOwnThreadsStarvingTheReaderCount (a thread's waits for a CPU are told apart on Linux only)
+    not tested: tst_big_folder: theStallReportNamesWhatTheWindowWaitedIn (the calls a thread waits in are told on Linux only)
+    not tested: tst_big_folder: aFilmOnASlowNetworkDriveDoesNotHoldTheWindow, aFileThatFailsOnASlowNetworkDriveDoesNotHoldTheWindow (3 rows), theLastFileFailingOnASlowNetworkDriveSaysSoOnScreen (2 rows), aFileSlowToStartDoesNotShowTheOneBeforeOnScreen (2 rows), aFileSlowToStartAfterAStopDoesNotShowTh...
+    not tested: tst_screens: the whole test (needs X11 (RandR monitors), here: cocoa)
+    not tested: tst_shipped: freshInstallKeepsTheWindowSize, everyVideoFitsWithAutomaticFitOn, keptSizeWithAutomaticFitOff (Needs X11 (libxcb) to see the window from outside)
+    not tested: tst_access: barStaysWhileTheKeyboardIsOnIt (the keyboard's checks passed; that Tab brings faded controls back was not tested: it needs the pointer moved off the bar, which a test does only on Linux (X11))
+    not tested: local_build_open_player: a part (no PowerShell here (GitHub's Linux machines have pwsh))
+    not tested: local_build_replace_question: a part (no PowerShell here (GitHub's Linux machines have pwsh))
+    not tested: tst_media_keys: noSessionBusLeavesDBusAlone (MPRIS (Linux) only)
+    not tested: tst_playlist: firstFileOfAHugeFolderCostsLittleWork (The thread's CPU time is measured on Linux only)
+    not tested: tst_playback: windowsFileKeyFindsLongPaths (Windows only: the Windows branch isn't built here)
+    not tested: tst_startup_trace: windowsOpenPathIsFull (Windows only: elsewhere the log opens by its own path)
+    not tested: tst_startup_trace: aCopyThatWaitsTooLongKeepsItsLines (2 rows) (Windows only: elsewhere each line goes whole without a turn (O_APPEND))
+    not tested: pc_kit_explorer_open: the whole test, skipped by ctest (SKIPPED: no C# compiler here (Mono's mcs, or PowerShell 7's pwsh))
+    not tested: local_build_replace_question: the whole test, skipped by ctest (SKIP: no PowerShell here (GitHub's Linux machines have pwsh))
+    not tested: local_build_open_player: the whole test, skipped by ctest (SKIP: no PowerShell here (GitHub's Linux machines have pwsh))
+    note: tst_seek: Keys: the system made the window active; key presses went to it
+    note: tst_access: Keys: the system made the window active; key presses went to it
+    note: tst_hdr_colour: Measuring the window's pixels on the screen
+Make the .dmg                                                    PASS (27 s)
+Smoke test (install the .dmg, play 5 files, open one as Finder)  PASS (17 s)
+    not tested: Finder's Open With list: the whole check (Launch Services doesn't know this copy at <temp> Player.app; it knows /Applications/Video Player.app)
+Decoding: hardware, ProRes start-up time                         PASS: H.264 in hardware (videotoolbox); ProRes 1 s clip: first 2.1 s, again 2.1 s, hardware decoding off 2.1 s, third file 2.0 s; app said: first: hardware (videotoolbox), hardware tried; again: hardware (videotoolbox), hardware tried; third: hardware (videotoolbox), hardware tried
+Quit at once while it still counts a file's length               PASS (6 s)
+Window-size test on the desktop                                  FAIL
+    why: FAIL! : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Compared values are not the same; Actual (fitted.drops().size()): 0; Expected (1) : 1
+    why: Totals: 125 passed, 1 failed, 33 skipped, 0 blacklisted, 205692ms
+    why: error: tst_window_size exited with code 1
+    not tested: tst_window_size: controlsOverThePictureLookAsQtDrawsThem (Needs X11: the screen's own pixels, mpv's window among them)
+    not tested: tst_window_size: resizeWhileFitLooksForBarsWins, aFitDroppedInItsLookIsOver (2 rows) (the stand-in for a slow network drive is for Linux)
+    not tested: tst_window_size: automaticFitWaitsForTheNormalFrame (4 rows), automaticFitWaitsForTheFrameItGetsBack (3 rows), fitUsesTheFrameItGetsBackWhenItComes (7 rows), whatThePersonDoesBeforeTheLateFrameWins (5 rows), whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight (5 rows), aMonitorU...
+    not tested: tst_window_size: aFrameThatStaysCountsOnceTheWindowIsPlaced (2 rows) (plays an X11 window manager that keeps a maximised window's frame: Linux only)
+    note: tst_window_size: Keys: the system made the window active; key presses went to it
+4K decoding: decoder and processor use                           PASS (107 s): 4K HEVC 10-bit: hardware (videotoolbox) 19% CPU, 0 dropped (software 66%, 0 dropped); 4K AV1: software 64% CPU, 0 dropped (software 64%, 0 dropped); 4K 60 fps HEVC 10-bit: hardware (videotoolbox) 33% CPU, 1 of 600 frames dropped; 1080p 120 fps H.264: hardware (videotoolbox) 30% CPU, 8 of 1200 frames dropped (details: dist/decoding-4k/decoding.md)
+VR flat view: speed                                              PASS (21 s): 8K VR180 side by side, 60 fps HEVC 10-bit: found VR180 side by side; decoder hardware (videotoolbox); 59.9 of 60 frames a second drawn, 0 of 479 dropped; a turn, paused half a second after a key frame: 10 ms middle, 10 ms slowest of 8; turning while playing: 59.5 frames a second drawn, 0 dropped (details: dist/vr-speed/vr-speed.md)
+Format test (~100 clips)                                         PASS (688 s): 238 of 238 formats passed (details: dist/format-results/results.md)
+Total time: 42 min
+Full log: ~/video-player/dist/local-build-log.txt
+```
+
+#### The failed function's output (step 3)
+
+```
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Screen kept on while a video plays by: macos
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Playing 1/1: ~/video-player/tests/data/color_1920x804.mp4
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) mpv info: [player] video decoder: hardware (videotoolbox)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Screen kept on: a video plays
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: looking for black bars in the picture (frames 1920x804)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: bars: 1 frames in 51 ms: trim 0,0,0,0 (no bar can be: each edge shows picture in a frame)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: picture ready (no bars to trim)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: 1920x804 video -> window 0,199 1292x541 on Built-in Retina Display (picture 2584x1082 physical pixels, no bars; frame shown 0,32,0,0)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: bars: done after 1 frames, 61 ms (no trim)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: undone, back to 40,90 820x380
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Full screen: 0,30 1352x848
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: window state changed after 2143 ms (no word from the window system)
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Fit: 1920x804 video -> window 0,199 1292x541 on Built-in Retina Display (picture 2584x1082 physical pixels, no bars; frame shown 0,32,0,0)
+FAIL!  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Compared values are not the same
+QINFO  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Screen may sleep again
+```
+
+#### The window-size step's lines
+
+```
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(said by its container, turned off)
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(found by its pictures, turned off)
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(one wide picture, turned on)
+PASS   : TestWindowSize::theViewersChoiceStandsWhenTheFileOpensAgain(raw frames, turned on)
+PASS   : TestWindowSize::theViewersChoiceIsNotForAnotherFilePutInItsPlace(MP4 turned on, then a 16:9 film)
+PASS   : TestWindowSize::theViewersChoiceIsNotForAnotherFilePutInItsPlace(raw frames turned on, then a 16:9 film)
+PASS   : TestWindowSize::theViewersChoiceIsNotForAnotherFilePutInItsPlace(raw frames found VR, turned off, then a 2:1 film)
+SKIP   : TestWindowSize::aFitDroppedInItsLookIsOver(resized) the stand-in for a slow network drive is for Linux
+SKIP   : TestWindowSize::aFitDroppedInItsLookIsOver(maximised) the stand-in for a slow network drive is for Linux
+FAIL!  : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from full screen) Compared values are not the same
+PASS   : TestWindowSize::aFitDroppedInItsWaitForANormalWindowIsOver(from maximised)
+Totals: 125 passed, 1 failed, 33 skipped, 0 blacklisted, 205692ms
+```
+
+ctest (step 3):
+
+```
+20/57 Test #51: tst_odd_names ....................   Passed    9.39 sec
+22/57 Test  #7: tst_vr_view ......................   Passed    0.83 sec
+34/57 Test #15: tst_open_size ....................   Passed    2.24 sec
+PASS   : TestPlayer::aTurnedViewStillEnds()
+```
+
+#### Step 5: the full run (`test.sh --full`)
+
+```
+100% tests passed, 0 tests failed out of 17
+95% tests passed, 2 tests failed out of 42
+	 27 - pc_kit_explorer_open (Skipped)
+	 30 - local_build_replace_question (Skipped)
+	 31 - local_build_open_player (Skipped)
+	 47 - tst_window (Failed)
+	 48 - tst_window_size (Failed)
+exit code 1
+```
+
+Did not run (skipped by ctest): `pc_kit_explorer_open`, `local_build_open_player`, `local_build_replace_question`.
+
+`tst_window`'s own lines:
+
+```
+SKIP   : TestWindow::dropFromAnotherAppTakesTheKeyboard(on the picture) Needs X11 and tests/tools/drop_source (Linux)
+SKIP   : TestWindow::dropFromAnotherAppTakesTheKeyboard(on the open playlist) Needs X11 and tests/tools/drop_source (Linux)
+SKIP   : TestWindow::dropFromAnotherAppTakesTheKeyboard(on the open playlist's hint) Needs X11 and tests/tools/drop_source (Linux)
+SKIP   : TestWindow::altEnterInThePlaylistIsFullscreen() Alt+Enter is a Windows and Linux key
+SKIP   : TestWindow::previousAsAFilmEndsOnASlowDriveRestartsIt(at once) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousAsAFilmEndsOnASlowDriveRestartsIt(late in a slow load) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(Next) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(picked) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(Next as the film ended) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::previousRightAfterNextOnASlowDriveGoesBack(Next, film time unread) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(last bytes missing, Next on a slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(last bytes missing, Next on a busy computer, slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a slow drive, mpv late to it) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next on a busy computer, slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+SKIP   : TestWindow::wholeFilmThatWarnsIsNotCutShortAfterNext(half missing, Next before the cut, slow drive) A drive slow to close a file can be made on Linux only (SlowDrive.h)
+FAIL!  : TestWindow::seekBarTimeTipLeavesTheTimeAndNameClear() 'tip()' returned FALSE. ()
+FAIL!  : TestWindow::seekBarTimeTipFollowsANewLength() 'tip() && tip()->text() == timeThere()' returned FALSE. ()
+SKIP   : TestWindow::pictureDrawnDirectlyWithTheControlsOverIt() This system drops mouse moves over a window that lets the mouse through (macOS): the controls never go over mpv's own window here (pointerOverAPlayingPictureBringsTheControlsBack)
+SKIP   : TestWindow::controlsComeOverAPausedPicture() This system drops mouse moves over a window that lets the mouse through (macOS): the controls never go over mpv's own window here (pointerOverAPlayingPictureBringsTheControlsBack)
+FAIL!  : TestWindow::directDrawingCanBeLimited(off) 'QTest::qWaitFor([&] { return moves.count > movesBefore; }, 5000)' returned FALSE. ()
+SKIP   : TestWindow::volumePopupGivesTheWholeDelayHoweverTheLeavingIsSeen() The pointer can't be moved here (on a Mac: Terminal may not control this computer)
+SKIP   : TestWindow::volumePopupGivesTheWholeDelayAfterComingBack() The pointer can't be moved here (on a Mac: Terminal may not control this computer)
+SKIP   : TestWindow::dragInPanelMakesAFileTheNextOne() The test drives a real drag with the mouse on X11 (Linux) only
+SKIP   : TestWindow::draggingThePlayingFileKeepsItPlaying() The test drives a real drag with the mouse on X11 (Linux) only
+SKIP   : TestWindow::draggingSeveralFilesAboveThePlayingOne() The test drives a real drag with the mouse on X11 (Linux) only
+Totals: 204 passed, 3 failed, 23 skipped, 0 blacklisted, 290551ms
+```
+
+Each failure run alone 20 times (`~/video-player/build/bin/<test> <function>`):
+
+- `tst_window_size aFitDroppedInItsWaitForANormalWindowIsOver:from full screen`: 0 of 20 passed (above).
+- `tst_window seekBarTimeTipLeavesTheTimeAndNameClear`: 20 of 20 passed.
+- `tst_window directDrawingCanBeLimited`: 20 of 20 passed.
+- `tst_window seekBarTimeTipFollowsANewLength`: 1 of 20 passed, then 1 of 20 again (2 of 40). Each
+  failure is at its first check, line 5930: no tool tip shows after `QCursor::setPos()` onto the
+  seek bar (`'tip() && tip()->text() == timeThere()' returned FALSE`), after about 15 s. Nothing in
+  `src/ui/ControlBar*` or this test changed since 0.6.0 (6763424), so this is not new in 0.7.0; it
+  may be how macOS reports a pointer moved by a program. A passing run takes under 1 s.
+
+#### F and V by hand
+
+NOT CHECKED, both: the build's own player was started as step 4 says, but the request to control its
+window got no answer, so nothing was clicked or pressed. The player I started (its own id) was ended
+by its id, and `ps -p` showed it gone.
+
+Folder put back: yes, on `main`.
