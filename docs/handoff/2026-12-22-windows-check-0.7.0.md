@@ -14,19 +14,21 @@ There is nothing else to do.
 runs stopped at `tst_hdr_colour` because there was no working screen, so this one
 proves the screen first (step 2) and watches it to the end. It is the same
 commit, which the Mac has passed: build exactly this one, not a newer `main`. The
-installer that this run keeps is the one to publish. Don't tag, upload or publish
-anything. The steps have new numbers: 2, 3 and 4 in your reply are 3, 4 and 5 here.
+installer that this run keeps is the one to publish. After a PASS you put it into a
+draft release (step 6). Don't publish anything, and don't make a tag. The steps
+have new numbers: 2, 3 and 4 in your reply are 3, 4 and 5 here.
 If a later reply of yours says that only some steps are left, do 1 and 2, then
 those, and give one verdict for all of it.
 
 ## What to do
 
 Rules: change no code and no setting of the PC, and install no tools; push
-nothing but this file. Only the project's own sample files. Never close a Video
-Player you didn't start. Leave `~\VideoPlayer-0.6.0\` as it is. Windows open and
-close by themselves from step 2 on: say so before it. The commands are for
-PowerShell, not Git Bash, from the worktree's top folder. If your shell limits how
-long a command may run, give the build and the full test run an hour each.
+nothing but this file, and change nothing else on GitHub but step 6's draft. Only
+the project's own sample files. Never close a Video Player you didn't start. Leave
+`~\VideoPlayer-0.6.0\` as it is. Windows open and close by themselves from step 2
+on: say so before it. The commands are for PowerShell, not Git Bash, from the
+worktree's top folder. If your shell limits how long a command may run, give the
+build and the full test run an hour each.
 
 1. **Take it** (`Status: taken by Windows`, pushed). If `main` has a newer
    handoff for the PC, read that first.
@@ -37,7 +39,7 @@ long a command may run, give the build and the full test run an hour each.
    `Start-Process powershell -WindowStyle Hidden -ArgumentList '-ExecutionPolicy Bypass -File "<folder>\screen.ps1"'`
    After 20 seconds, look at the last line of `<folder>\screen.log`: it should end
    in `ok`. **"The screen was lost"** means, all through this page, that a line there
-   says `NO MONITOR`, `LOCKED` or `STANDBY`.
+   from the time in question says `NO MONITOR`, `LOCKED` or `STANDBY`.
    Then go to the worktree that you kept (`work/check-0.7.0b`). There,
    `git rev-parse HEAD` must print the commit above, and
    `git status --porcelain --untracked-files=no` nothing. Measure the colours once
@@ -47,14 +49,14 @@ long a command may run, give the build and the full test run an hour each.
      `screen.log` says all the same that it is lost, that word of it is wrong on
      this PC: say so in the answer, and don't count it below.
    - Anything else, and `screen.log` says that the screen is lost: **stop here, and
-     don't start the build.** This run isn't used up. Answer (step 6) with what the
-     test and `screen.log` said: NOT FINISHED, `For: Windows`. Then do step 7, and tell
+     don't start the build.** This run isn't used up. Answer (step 7) with what the
+     test and `screen.log` said: NOT FINISHED, `For: Windows`. Then do step 8, and tell
      the owner what to switch on or unlock, and to ask you again then.
    - Anything else, and it doesn't say so: run the function 20 times. If the screen
      is lost meanwhile, the point above holds. 20 of 20 with no `SKIP` line is
      chance: say so in the answer, and go on with step 3. Otherwise don't start the
      build. Answer with the count, `For: Cloud`: FAIL, or NOT FINISHED if runs were
-     only skipped and none of the 20 failed. Then do step 7.
+     only skipped and none of the 20 failed. Then do step 8.
    - The worktree is gone or isn't clean: make a new temporary one of the commit
      above. It has nothing built to measure with, so only `screen.log` counts: if the
      screen is lost, stop as above, else go on.
@@ -99,11 +101,38 @@ long a command may run, give the build and the full test run an hour each.
    Good: its last line says `Full test run: no new failures`. It runs a failure
    once more by itself, and names it as `NEW FAILURE` or as `Failed once, then
    passed alone`: both count as failed (see "If a test failed").
-6. **Answer below**, under your earlier reply, with `Status: open`, and `For:` as
+6. **Put the installer into a draft release**, only if the verdict (below) is PASS.
+   A draft isn't public. Never publish it, and touch no other release: the old
+   draft `v0.5.0` stays as it is. The file is the copy in `~\VideoPlayer-0.7.0\`:
+   its SHA-256 must be the one that you noted in step 3, and never 035e1c6's.
+   - Look at the releases:
+     `gh api "repos/ilyagvoz/video-player/releases?per_page=100" --jq '.[] | [.id, .tag_name, .draft, .target_commitish] | @tsv'`
+   - No line says `v0.7.0`: create the draft, once. The command prints its number,
+     ID below:
+     `gh api repos/ilyagvoz/video-player/releases -f tag_name=v0.7.0 -f target_commitish=6b0f7c34674c2227acb0050f19043f052cb0a29c -f "name=Video Player 0.7.0" -f "body=This release is being prepared." -F draft=true -F prerelease=false --jq .id`
+   - One line says `v0.7.0`, `true` and the full commit above: use that draft, and
+     its number is ID. Any other line with `v0.7.0`, or more than one: leave them
+     all alone, upload nothing, and say so in the answer.
+   - Upload, once, with the longest time limit you have (not if the draft already
+     holds a file of that name: then only compare it, as below):
+     `gh api -X POST "https://uploads.github.com/repos/ilyagvoz/video-player/releases/ID/assets?name=VideoPlayer-0.7.0-windows-x64-setup.exe" -H "Content-Type: application/octet-stream" --input "$HOME\VideoPlayer-0.7.0\VideoPlayer-0.7.0-windows-x64-setup.exe" --jq '[.name, .size, .state] | @tsv'`
+   - See what GitHub holds now:
+     `gh api repos/ilyagvoz/video-player/releases/ID --jq '.html_url, .draft, .target_commitish, (.assets[] | [.name, .size, .state, .digest] | @tsv)'`
+     It must still be a draft (`true`) of the commit above, and the installer must be
+     `uploaded`, with your file's size and SHA-256 (large or small letters are the
+     same).
+
+   If any of this fails, or something doesn't match, or `gh` is missing or not
+   signed in, don't try again or another way, and delete nothing. After a failed
+   create or upload, only look once at what GitHub holds. The verdict stays PASS, and
+   the installer stays in its folder.
+7. **Answer below**, under your earlier reply, with `Status: open`, and `For:` as
    "The verdict" says:
    - first the verdict (below), and what stopped it if it isn't a PASS;
    - `Installer kept: yes`, with its name, size and SHA-256, or `no` and why; and
      where the old one, 035e1c6's, is now;
+   - step 6: `In the draft: yes`, with the draft's address and number, and the size
+     and SHA-256 that GitHub shows; or `no`, and what happened, word for word;
    - the first and last line of `screen.log`, and those between them that don't
      end in `ok` (of many alike, the first and the last);
    - the summary's text as it is (`~` for the home folder), and the `Totals`
@@ -112,7 +141,7 @@ long a command may run, give the build and the full test run an hour each.
    - step 5: everything the script printed, and the `Totals` line of
      `build\test-logs\tst_window.txt`; or "not run", and why;
    - each failed function's output, and its count out of 20.
-7. **Clean up.** End the watcher: `New-Item "<folder>\screen.stop"`. Once the
+8. **Clean up.** End the watcher: `New-Item "<folder>\screen.stop"`. Once the
    answer is pushed, remove step 3's worktree (it holds a whole `deps\` and its
    build) with `git -C <your clone> worktree remove --force <worktree>`, and the
    one you answered from, then `git -C <your clone> worktree prune`. If something
@@ -124,7 +153,8 @@ This is for the tests of steps 3 and 5, and also for a test that then passed by
 itself. Whenever you need the screen here and it is lost, wait until `screen.log`
 no longer says so, for up to two hours. If it doesn't come back, stop, and say which
 steps are left. The verdict is then NOT FINISHED, or FAIL if a failure counts that
-the lost screen doesn't excuse.
+the lost screen doesn't excuse. A failure of step 4, the smoke test or the VR speed
+always counts: if the screen was lost then, say so in the answer.
 
 **First: was the screen there?** Look in `screen.log` at the time of the test. For
 step 3, `build\Testing\Temporary\LastTest.log` has the time when each test started
@@ -135,8 +165,8 @@ ended, and the script prints how long it took.
   that shows a window: `tst_hdr_colour`, `tst_window`, `tst_window_size`, `tst_seek`,
   `tst_access`, `tst_big_folder`, `tst_open_files`, `tst_odd_names`,
   `tst_mixed_folder`, `tst_vanished_files`, `tst_closing`, `tst_cloud_files`,
-  `tst_launch` or `tst_shipped`. It doesn't excuse a crash, a test that ran out of
-  time or `(ended early)`, or any other test: judge those by the next point, as if
+  `tst_open_size`, `tst_launch` or `tst_shipped`. It doesn't excuse a crash, a test
+  that ran out of time or `(ended early)`, or any other test: judge those by the next point, as if
   the screen had been there. For an excused one, let the script finish, and copy
   its results aside (step 3: `dist\local-build-summary.txt` and
   `build\ctest-output.txt`; step 5: `build\test-logs\`). Once the screen is back,
@@ -239,13 +269,13 @@ foreach ($i in 1..$Times) {
 
 A test that failed by chance (20 of 20 alone, as above) doesn't change a PASS,
 also where the summary or step 5's last line shows it. Nor does one that the lost
-screen excuses, as above, once its step has passed again. Anything else that failed
-makes it a **FAIL**, also if the screen was lost as well: Cloud fixes it, so change
-nothing here.
+screen excuses, as above, once its step has passed again; if the step couldn't be
+done again, that is NOT FINISHED. Anything else that failed makes it a **FAIL**, also
+if the screen was lost as well: Cloud fixes it, so change nothing here.
 If nothing else failed but something above couldn't be run, or step 4 says `NOT
 CHECKED`, the verdict is **NOT FINISHED**, with what and why: never count it as
 passed. 4K decoding and the format test stay out here, as last time: this PC has
-no FFmpeg, and the Mac runs both.
+no FFmpeg, and the Mac runs both. Step 6 changes no verdict.
 
 Set `For: Cloud`, whatever the verdict. The one exception: `For: Windows` where it is
 NOT FINISHED only because the screen was lost. Then tell the owner what to switch on
