@@ -46,7 +46,7 @@ PictureTrim::PictureTrim(MpvPlayer *player, QObject *parent)
     connect(&m_probe, &BarProbe::revised, this, &PictureTrim::onRevised);
     connect(m_player, &MpvPlayer::videoSizeChanged, this, &PictureTrim::onVideoSize);
     // Another file: the look at the last one is of no more use. (Its trim
-    // ended in MpvPlayer::load().)
+    // ended with it: MpvPlayer::setPictureTrim().)
     connect(m_player, &MpvPlayer::fileLoaded, this, [this] {
         if (m_player->fileGeneration() == m_generation)
             return;
