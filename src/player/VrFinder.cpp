@@ -36,6 +36,9 @@ constexpr double kNotAlike = 0.55;
 // Too little to show a file as two eyes by itself, but once the viewer says
 // it is VR, more than one whole sphere's halves are (askedLayoutSeen()).
 constexpr double kRatherAlike = 0.65;
+// The blocks with detail that a dim or plain picture's halves are told apart
+// by then, where EyesSeen::kEnoughDetail is too much to ask.
+constexpr int kLittleDetail = 2;
 // A block found this well beside itself, in its own half, is the same all
 // along its row there, and doesn't count (eyesIn()).
 constexpr double kSameBeside = 0.8;
@@ -51,12 +54,13 @@ bool hasShape(const QSize &frame, double wide)
 }
 
 // The middle one of how alike the halves of the pictures with something to
-// compare are; -1 with fewer than three of those.
-double alikeSeen(const QVector<EyesSeen> &seen)
+// compare are (`detail` blocks of it or more); -1 with fewer than three of
+// those.
+double alikeSeen(const QVector<EyesSeen> &seen, int detail = EyesSeen::kEnoughDetail)
 {
     std::vector<double> alike;
     for (const EyesSeen &s : seen) {
-        if (s.informative())
+        if (s.detail >= detail)
             alike.push_back(s.alike);
     }
     if (alike.size() < 3)
@@ -344,8 +348,19 @@ Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame)
         goOn += s.joins == EyesSeen::Joins::GoOn;
         cut += s.joins == EyesSeen::Joins::Cut;
     }
-    if (goOn > cut && alikeSeen(seen) < kRatherAlike)
-        return {Projection::Equirect, Stereo::Mono, 0};
+    if (goOn > cut) {
+        // Two eyes in a plain room or at dusk seem to go on into each other
+        // too, one side being like the other. So a whole sphere's halves have
+        // to be seen to differ, by what little there is to compare if need
+        // be. If they aren't, so little says nothing: the name or the shape
+        // decides.
+        const double alike = alikeSeen(seen);
+        const double little = alike < 0 ? alikeSeen(seen, kLittleDetail) : alike;
+        if (little >= 0 && little < kRatherAlike)
+            return {Projection::Equirect, Stereo::Mono, 0};
+        if (alike < 0)
+            return {};
+    }
     return goOn + cut > 0 ? Layout{Projection::HalfEquirect, Stereo::SideBySide, 0} : Layout();
 }
 

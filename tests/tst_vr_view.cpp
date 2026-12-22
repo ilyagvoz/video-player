@@ -235,6 +235,7 @@ private slots:
         QTest::newRow("360 and 180: its shape") << "Title 360 180 4K.mp4" << QSize(4096, 2048) << kVr180Sbs;
         const Layout eac{Projection::EquiAngularCubemap, Stereo::Mono, 0};
         QTest::newRow("360 in 16:9: YouTube's cube map") << "Title 360 [abc123].mp4" << QSize(3840, 2160) << eac;
+        QTest::newRow("tagged 360 in 16:9: squeezed") << "Title_360.mp4" << QSize(1920, 1080) << k360Mono;
         QTest::newRow("360 in 16:9, two eyes") << "Title_360_TB.mp4" << QSize(3840, 2160) << k360Tb;
         QTest::newRow("no picture") << "a.mp4" << QSize() << Layout{};
     }
@@ -539,6 +540,34 @@ private slots:
         alike.alike = 0.66;
         if (layout == k360Mono)
             QVERIFY(askedLayoutSeen({alike, alike, alike}, frame) == kVr180Sbs);
+    }
+
+    // V on dim or plain pictures, that seem to go on across their middle as a
+    // whole sphere does: two eyes' do so too when one side is like the other.
+    // Too little detail to tell, and the name or the shape decides.
+    void aDimPictureIsAWholeSphereOnlyIfItsHalvesDiffer_data()
+    {
+        QTest::addColumn<int>("detail");
+        QTest::addColumn<double>("alike");
+        QTest::addColumn<Layout>("layout");
+        QTest::newRow("two eyes at dusk") << 7 << 0.95 << Layout{};
+        QTest::newRow("two eyes, somebody close") << 7 << 0.75 << Layout{};
+        QTest::newRow("a whole sphere at dusk") << 7 << 0.35 << k360Mono;
+        QTest::newRow("next to nothing to compare") << 1 << 0.0 << Layout{};
+        QTest::newRow("nothing") << 0 << 0.0 << Layout{};
+        QTest::newRow("enough, and alike") << 12 << 0.66 << kVr180Sbs;
+    }
+    void aDimPictureIsAWholeSphereOnlyIfItsHalvesDiffer()
+    {
+        QFETCH(int, detail);
+        QFETCH(double, alike);
+        QFETCH(Layout, layout);
+        EyesSeen seen;
+        seen.detail = detail;
+        seen.alike = alike;
+        seen.joins = EyesSeen::Joins::GoOn;
+        const Layout found = askedLayoutSeen({seen, seen, seen, seen}, QSize(3840, 1920));
+        QVERIFY2(found == layout, qPrintable(describe(found)));
     }
 
     // Two eyes' pictures side by side, told by the pictures alone

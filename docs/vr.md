@@ -154,12 +154,13 @@ it flat, as the first of these that says how (`VrFinder::flatView()`):
    do. V pressed again before that leaves the view off.
    - 2:1: two eyes, as above; else one whole sphere if the picture goes on
      across its middle or from its right edge round to its left, and its
-     halves are alike by less than 0.65; else VR180.
+     halves are seen to differ (alike by less than 0.65); else VR180.
    - 1:1: a 360 top and bottom if the two halves are two eyes'; one eye's
      VR180 if they are clearly not (alike by less than 0.55).
 3. A `360` or `180` anywhere in its name ("Title 360 VR 4K", "Title_360
-   (1)"), with its stereo tag if it has one. In 16:9 a 360 is YouTube's
-   equi-angular cube map: no whole sphere has that shape.
+   (1)"), with its stereo tag if it has one. In 16:9 such a 360 is YouTube's
+   equi-angular cube map: no whole sphere has that shape. (One that its tags
+   name, "Title_360", is a sphere squeezed into 16:9.)
 4. Its shape alone: 2:1 as VR180 side by side, 1:1 as 360 top and bottom,
    1:2 as VR180 top and bottom, 4:1 as 360 side by side.
 
@@ -181,6 +182,17 @@ too (the drawn room of the tester's clips does), so halves alike by 0.65 or
 more count as two eyes here; the whole spheres' were alike by 0.08 to 0.65,
 0.33 at the median. The middle alone isn't enough: the test clip has
 an edge of its own exactly there. It hasn't been tried on real 360 films.
+
+**Plain or dim pictures.** At dusk or in an even room one eye's right side is
+like the other's left, so two eyes go on into each other as well, and there may
+be fewer than the 12 blocks with detail that the look above asks for. V takes
+such pictures for a whole sphere only if the 2 blocks or more that they have
+show halves alike by less than 0.65; else they don't say, and the name or the
+shape decides, as if nobody had looked. Measured on 45 drawn rooms and fields,
+each as a VR180 and as a whole sphere, at seven lights from full to 8 %: no
+VR180 is shown as a whole sphere, and of the whole spheres 69 in 90 are seen
+as such at full light, 54 at 30 %, none at 8 %. Photographs dimmed the same
+way: no VR180 in 1536 wrong.
 
 Not shown flat: meshes (`mshp`, Matroska's type 3), Apple's immersive lens
 (`prim`), whose lens needs its own model, and Matroska files whose eyes are

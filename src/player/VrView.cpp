@@ -515,9 +515,10 @@ Layout forFlatView(const QString &path, const QSize &frame)
             layout.stereo = *tags.stereo;
             return layout;
         }
-        // A 360 in 16:9 is stored as YouTube stores them, a cube map: no
-        // whole sphere has that shape.
-        if (layout.projection == Projection::Equirect
+        // A 360 in 16:9: YouTube's cube map, as no whole sphere has that
+        // shape. But one tagged so ("Title_360", not "Title 360 [abc123]")
+        // is taken at its word: a sphere squeezed into 16:9.
+        if (!tags.projection && layout.projection == Projection::Equirect
             && std::abs(std::log(double(frame.width()) / frame.height() * 9 / 16)) <= kCloseFit)
             return {Projection::EquiAngularCubemap, Stereo::Mono, 0};
         layout.stereo = bestStereo(layout, frame, nullptr);
