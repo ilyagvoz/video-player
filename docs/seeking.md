@@ -150,6 +150,21 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   file's seeks land on the first try. With three tries (2, 4 and 8 s back)
   a seek to 9 s in a TS with a keyframe every 10 s showed 10 s, and stayed
   there.
+- **MPEG-TS and MPEG-PS, back to the start** (B, the bar, Play at the
+  end): FFmpeg finds the place by the time each picture is decoded. In a
+  film with B-frames that comes before the time it is shown, so at the
+  start's own time FFmpeg finds the second or third picture, past the first
+  keyframe, and the film started at the next one: 10 s in where keyframes
+  are 10 s apart, up to 1 s in in a TV recording, with mpv 0.37 and with the
+  Windows and Mac builds' alike. A `.mts` clip with one keyframe kept the
+  picture from before the seek. A seek to within a second of the start now
+  goes from the file's first byte (an offset of 60 s, until it has landed), so
+  it decodes a second at most and later seeks start no further back. So
+  does a keyframe seek there (the bar held at its start), sent as an exact
+  one, since keyframe seeks take no offset (`tst_player`
+  `backToTheStartShowsTheFirstPicture`). An offset of a second or two isn't
+  enough: a film of one picture a second decodes its first picture seconds
+  before it shows.
 - **MPEG-TS, past its last keyframe** (a screen recording, or a film made
   with FFmpeg's x264 defaults: a keyframe every 250 pictures, 10 s at 25 a
   second): FFmpeg reads on from the place it finds to the next keyframe,
