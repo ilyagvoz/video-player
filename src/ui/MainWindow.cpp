@@ -543,9 +543,9 @@ MainWindow::MainWindow(QWidget *parent)
         // On by itself as a VR file opens, or asked for: what it shows, and
         // how to look round it (off asked for: toggleVrView()).
         if (on)
-            m_controls->showMessage(tr("Flat VR view: %1. Drag to look around; V shows it as stored")
-                                        .arg(vrview::describe(m_player->vrLayout())),
-                                    ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
+            sayOfFilm(tr("Flat VR view: %1. Drag to look around; V shows it as stored")
+                          .arg(vrview::describe(m_player->vrLayout())),
+                      ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
         updateNowPlaying();
     });
     // A file found to have no picture, often with no change of size (sound
@@ -557,8 +557,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::soundUndecodable, this, [this](const QString &path) {
         const QString name = QFileInfo(path).fileName();
         const QString shown = name.isEmpty() ? path : name;
-        m_controls->showMessage(tr("No sound: this player can't decode the sound of %1").arg(shown),
-                                ControlBar::kMessageMs, shown);
+        sayOfFilm(tr("No sound: this player can't decode the sound of %1").arg(shown), ControlBar::kMessageMs, shown);
     });
     connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
     connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
@@ -2401,7 +2400,7 @@ void MainWindow::seekBy(double seconds)
         return;
     if (!m_player->canSeek()) {
         // Any seek would end playback in this file: it plays on, and says why.
-        m_controls->showMessage(tr("This file can't be skipped through"), kCantSeekMessageMs);
+        sayOfFilm(tr("This file can't be skipped through"), kCantSeekMessageMs);
         showControls();
         return;
     }
@@ -2801,7 +2800,7 @@ void MainWindow::toggleVrView()
     // docs/sizing.md); Fit fits it to the view. On, the player says so
     // (vrViewChanged()), and the window what it shows.
     if (!on)
-        m_controls->showMessage(tr("VR view off: shown as stored"));
+        sayOfFilm(tr("VR view off: shown as stored"), ControlBar::kMessageMs);
 }
 
 void MainWindow::noteVrChoice()
@@ -2822,8 +2821,8 @@ void MainWindow::turnVrView(double right, double up)
         return;
     const bool turned = m_player->turnVrView(right, up);
     const QString where = vrview::describe(m_player->vrLook());
-    m_controls->showMessage(turned ? tr("Looking %1").arg(where)
-                                   : tr("Looking %1: the picture goes no further").arg(where));
+    sayOfFilm(turned ? tr("Looking %1").arg(where) : tr("Looking %1: the picture goes no further").arg(where),
+              ControlBar::kMessageMs);
 }
 
 void MainWindow::dragVrView(const QMouseEvent *event)
@@ -2876,11 +2875,23 @@ void MainWindow::pictureClicked()
 // ---------------------------------------------------------------------------
 // Playback flow
 
+void MainWindow::sayOfFilm(const QString &text, int ms, const QString &name, const QString &shortText)
+{
+    // Another film was asked for since, or the list was cleared: mpv's word
+    // on the one before (that it opened as a VR video) can come after that.
+    if (m_loadPending || m_player->currentFile() != m_playlist->current())
+        return;
+    m_controls->showFilmMessage(text, ms, name, shortText);
+}
+
 void MainWindow::playCurrent()
 {
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    // What was said of the film before goes with it, and this one's name
+    // shows.
+    m_controls->endFilmMessages();
     // Whatever asks for a file now, it is not the list moving on by itself
     // (playCurrentAfterEnd() says so again after this).
     m_afterEnd = {};
@@ -3459,6 +3470,7 @@ void MainWindow::onCurrentRemoved()
     } else {
         m_loadPending = false;
         endDownloadWait();
+        m_controls->endFilmMessages();
         m_player->stop();
         settleIfIdle();
     }
