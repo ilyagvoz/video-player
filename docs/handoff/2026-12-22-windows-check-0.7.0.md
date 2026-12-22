@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 6b0f7c34674c2227acb0050f19043f052cb0a29c
 
 The PC passed 0.7.0 at 035e1c6 (its reply is in 5d00c1a). The Mac didn't, so
