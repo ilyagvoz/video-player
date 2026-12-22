@@ -313,17 +313,20 @@ How the time is kept down, all inside the one job:
   51.6-56.8 s against 42.3-43.0 s, the extra files taking the long files'
   places so that `tst_window.cpp` started later. That last build kept the
   4 cores 93 % busy: only fewer or cheaper files to compile shorten it.
-- **`MpvPlayer.h` includes as little as it can.** Half of the runs on
-  16-17 December 2026 compiled 31-47 files again (40-60 s of the job, the
-  cores busy throughout), and those runs had 18-82 s of room against
-  75-139 s for the others. `MpvPlayer.h` reaches 31 of the build's files,
-  the longest tests among them, and it included `MediaLength.h`, whose new
-  length counts (a new kind of file) came in every few changes. What it
-  needs of that header is in `MediaLengthTypes.h` now, so a change to
-  `MediaLength.h` alone compiles 7 files again, not 34 (on 4 cores here
-  15 s, not 33 s). A header that `MpvPlayer.h`, `MainWindow.h` or a test's
-  shared header includes costs the same: keep what changes often out of
-  them.
+- **`MpvPlayer.h` has only what the rest of the app can use.** 32 of the
+  build's files include it, the longest tests among them, and it changed in
+  58 of the 422 commits of 12-22 December 2026: each time, those 32 were
+  compiled again (35-63 s of the job on GitHub, the cores busy throughout),
+  and that took the first runs of #660 and #661 to the tests' stop. 34 of
+  the 58 touched only its private part, which is in `MpvPlayerPrivate.h`
+  now (`MpvPlayer::Private`): only `MpvPlayer.cpp` includes that, so a
+  change there compiles 2 files again (`MpvPlayer.cpp`, once for the app
+  and once with the test hooks). Held to 2 cores here, each build in a new
+  folder as on CI, 22 December 2026: 37 s, not 113 s (31 s with nothing to
+  compile); on 4 cores 20 s, not 55 s. A change to `MpvPlayer.h` itself
+  still compiles all 32. A header that `MpvPlayer.h`, `MainWindow.h` or a
+  test's shared header includes costs the same: keep what changes often out
+  of them.
 - **The shares get even seconds.** A function `tests/shard-seconds.txt`
   times at 0 s counts as 0 when the shares are made, not as the program's
   average: as the average, `tst_seek`'s `measure` gave one share 4 s more
