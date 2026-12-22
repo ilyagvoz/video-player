@@ -348,7 +348,9 @@ first, then fits the window to the picture that is left.
   (`PictureTrim`, `BarProbe`). Later presses for that file use what was
   found and fit at once. The trim stays while the file plays (the window
   resized by hand, full screen and back) and ends when another file starts,
-  the same file is opened again, or playback stops. No setting, no menu.
+  the same file is opened again, or playback stops: it is set for that one
+  file (`file-local-options/video-crop`), so mpv takes it off as the file
+  ends, whatever was pressed in between. No setting, no menu.
 - **The person's size wins.** If the window is resized, moved or
   maximised (or made full screen, or minimised) while the look still runs
   (up to 2 s, 4 s on a busy computer, or longer on a drive slow to answer),

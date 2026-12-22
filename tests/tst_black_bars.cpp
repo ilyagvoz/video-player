@@ -770,6 +770,50 @@ private slots:
         QVERIFY(!player.isPictureTrimmed());
     }
 
+    // A trim belongs to one film: whatever is done with the flat VR view (V)
+    // before the next file starts, that file shows whole. (A trim set for all
+    // files came back as the view's own video-crop ended with its file: mpv
+    // put back what it had found, and every later film was cut.)
+    void trimNeverReachesAnotherFilm()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        player.pause();
+        const QRect pillarbox(81, 0, 477, 360);
+        const struct {
+            const char *name;
+            QByteArray keys;   // F: trimmed, as Fit does; V: the view on or off; ".": mpv shows it before going on
+        } orders[] = {
+            {"Fit, V, V, next", "F.V.V."},
+            {"Fit, V, next at once", "F.V"},
+            {"V, V, Fit, V, V, Fit, next", "V.V.F.V.V.F."},
+        };
+        for (const auto &order : orders) {
+            player.load(media("bars_pillarbox.mp4"));
+            QTRY_VERIFY2_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize() == k169, order.name, 10000);
+            QSize shown = k169;
+            for (const char key : order.keys) {
+                if (key == 'F') {
+                    QVERIFY2(player.setPictureTrim(pillarbox), order.name);
+                    shown = pillarbox.size();
+                } else if (key == 'V') {
+                    const bool on = !player.isVrViewOn();
+                    QVERIFY2(player.setVrView(on), order.name);
+                    QVERIFY2(!player.isPictureTrimmed(), order.name);
+                    shown = on ? vrview::flatSize(player.vrLayout(), k169) : k169;
+                } else {
+                    QTRY_VERIFY2_WITH_TIMEOUT(player.videoSize() == shown, order.name, 10000);
+                }
+            }
+            player.load(media("bars_letterbox.mp4"));
+            QTRY_VERIFY2_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), order.name, 10000);
+            const QString crop = player.getMpvProperty(QStringLiteral("video-crop")).toString();
+            QVERIFY2(crop.isEmpty() && player.videoSize() == k169 && player.videoCrop() == QRect(QPoint(0, 0), k169),
+                     qPrintable(QStringLiteral("%1: the next film is cut to %2 (video-crop \"%3\")")
+                                    .arg(QLatin1String(order.name), describe(player.videoCrop()), crop)));
+        }
+    }
+
     // Stopped while the second round still looks: it stops too (nothing
     // more read of the file), and the picture's trim ends with it.
     void lookEndsWhenPlaybackStops()

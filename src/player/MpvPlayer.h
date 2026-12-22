@@ -200,8 +200,9 @@ public:
     /// video-crop. Only for a file shown whole: video-crop takes the place
     /// of a crop of the file's own. mpv shows the next picture so cropped at
     /// once, paused too, and reports the new size (videoSizeChanged()). A
-    /// null `crop` shows the frames whole again. The trim ends by itself
-    /// when another file is loaded, or playback stops.
+    /// null `crop` shows the frames whole again. The trim is set for that
+    /// file alone (mpv's file-local-options), so mpv itself takes it off
+    /// as the file ends: it never reaches another file.
     /// Returns false, and changes nothing, for a trim of a file whose crop
     /// is set otherwise (isVideoCropSetForFile()).
     /// kPictureTrimCheckMs later, and again up to kPictureTrimChecks times,
@@ -555,6 +556,9 @@ private:
     void readStoredFrame();
     void noteStoredFrame(const QVariantMap &decoderParams, quint64 generation);
     void checkPictureTrim();
+    /// The file it was set for ends, or shows another picture: no trim of
+    /// the player's is in force any more. Writes nothing to mpv.
+    void forgetPictureTrim();
     /// The frame shown now again, as mpv shows it after a change of its
     /// settings while paused: an exact seek to where it is.
     void showFrameAgain();
