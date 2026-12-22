@@ -2,7 +2,7 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: taken by Windows
 - Commit: 6b0f7c34674c2227acb0050f19043f052cb0a29c
 
 **For the owner, until Claude says that it has ended (about an hour):** leave the
