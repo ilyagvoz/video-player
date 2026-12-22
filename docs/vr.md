@@ -149,9 +149,24 @@ on the processor.
 
 `src/player/VrShader.cpp` writes a small mpv user shader
 (`glsl-shaders`) that looks up, for each pixel of the window's picture,
-where the file holds that direction, with the same spline16 as below. The
-layout and the direction are its parameters (`glsl-shader-opts`), so a turn
-changes two numbers and nothing is rebuilt. The frames never leave the
+where the file holds that direction, and draws the pixels around it with
+spline36. It draws at the size the window shows it, on a scaled screen too,
+so mpv doesn't scale the view after it, which softened fine detail
+(Measured, below). Resizing the window draws it at the new size; nothing is
+rebuilt.
+
+Where the window is coarser than the file, the file has detail finer than
+the window's pixels can show. The spline as it is would let it through:
+fine lines and texture would turn into false stripes, and small bright
+points would blink as the picture moves. So it is widened there to what the
+window's pixel covers, each way by itself, and what it averages it averages
+as light, as mpv does when it scales a video down, or small bright points
+would go dim. The second comes in gradually, whole from two of the file's
+pixels to one of the window's: nearer the file's own size it would cut dark
+notches in bright lines.
+
+The layout and the direction are its parameters (`glsl-shader-opts`), so a
+turn changes two numbers and nothing is rebuilt. The frames never leave the
 graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
 (which the app picks for software OpenGL) runs no shaders, so the filter is
 used there. The frame keeps its stored size for mpv, shown at 16:9
@@ -190,8 +205,9 @@ v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:h_fov=100.000:
 - **100 degrees across, 16:9:** about what a headset shows at once, on a
   screen's shape. The height's angle keeps the pixels square; the height
   is rounded down, never taller than 16:9 (see Looking around).
-- **The file's own sharpness:** as many pixels per degree in the middle of
-  the view as the file has there (a VR180 eye 4096 pixels across has 22.8
+- **The file's own sharpness** (the filter only; the chip draws at the
+  window's size): as many pixels per degree in the middle of the view as
+  the file has there (a VR180 eye 4096 pixels across has 22.8
   a degree), so mpv scales the view to the window as it scales any video.
   An 8K VR180 file (8192 x 4096) gives 3108 x 1748; at most 3840 across.
 - **Interpolation:** `spline16`, which kept the most fine detail against an
@@ -292,13 +308,39 @@ With the filter a drag follows slowly, a step each time its tables are built.
 ## Measured
 
 On the owner's PC (NVIDIA RTX 4090, mpv after 0.42, decoding on the chip),
-the project's 8K VR180 clip (8192 x 4096, 60 frames a second, HEVC 10-bit):
+the project's 8K VR180 clip (8192 x 4096, 60 frames a second, HEVC 10-bit),
+while the chip still drew the view at the file's own size:
 
 | | On the graphics chip | FFmpeg's filter |
 |---|---|---|
 | Playing | 60.0 of 60 frames a second, none dropped | 6.8 |
 | A turn, paused | 2 ms | 2.0 to 3.2 s |
 | Turning while it plays | 60.0 of 60 | - |
+
+How much of fine stripes' contrast the chip's view keeps, drawn at the
+window's size and, as it was at first, at the file's own size and then
+scaled by mpv; an 8K VR180, stripes in all directions, by how fine they are
+(100 % is the finest the file can hold). False: how much is in the picture that
+isn't in the file's scene. (Software drawing by the Mac build's mpv.)
+
+| View's width | Drawn at | 10-30 % | 30-50 % | 50-70 % | 70-85 % | 85-100 % | False |
+|---|---|---|---|---|---|---|---|
+| 3840 | the file's size, scaled | 100 | 101 | 96 | 80 | 53 | 14 |
+| 3840 | **the window's size** | 100 | 100 | 98 | **88** | **65** | 13 |
+| 2560 | the file's size, scaled | 95 | 84 | 67 | 48 | - | 17 |
+| 2560 | **the window's size** | 100 | **100** | **92** | **69** | - | 13 |
+| 1280 | the file's size, scaled | 84 | 55 | 32 | - | - | 14 |
+| 1280 | **the window's size** | **97** | **78** | 41 | - | - | 13 |
+
+(-: finer than the window's own pixels can show.) FFmpeg's spline16 at the
+window's size, never widened, keeps 79 % at 70-85 % in a 2560 window, but
+with 26 false, and 62 false at 1280.
+
+It costs more than before: a whole drawing of that 8K frame took 35 to 50 %
+longer in software at 3840, and 15 to 30 % at 2560. No graphics chip has
+been timed with it yet. The lighter way, for one that can't keep up, is
+spline16 (`#define VR_REACH 2` in `VrShader.cpp`): about the time it took
+before, and 93, 79 and 59 % from 50 % up at 3840, 84 and 62 % at 2560.
 
 The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
 8K VR180 frame (8192 x 4096) to its 3108 x 1748 view:
@@ -354,8 +396,11 @@ grey level of 255 on average (tests below).
   stays the same size.
 - `tst_window_size` (`flatVrViewIsDrawnStraight`): the graphics chip's
   view, read back from the window, matches the scene, turned or not, for
-  each layout. (`unlabelledVrIsFoundByItsPictures`): the clips with no name
-  and no boxes to go by open flat, a single wide picture and a mesh don't.
+  each layout. (`flatVrViewKeepsFineDetailAndMakesNoneUp`): the shader
+  alone, so on Linux too: fine stripes stay in a view larger and smaller
+  than the file's own, and in one too small for them become an even grey as
+  bright as they are. (`unlabelledVrIsFoundByItsPictures`): the clips with
+  no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures
   made it VR, and in a kind of file whose boxes aren't read (raw frames).
@@ -373,3 +418,8 @@ grey level of 255 on average (tests below).
 - By hand, on a computer with a graphics chip (`tests/formats/vr_file_again.py
   --app PATH/TO/VideoPlayer`, 5 to 15 s, not on CI): the view comes back in
   the window once the shader's file has been removed from the temporary folder.
+- By hand, on the same computers (`tests/formats/compare_vr_view.py --app
+  PATH/TO/VideoPlayer`, about 2 min, not on CI): the view is sharper than the
+  one before (`vr_view_before.glsl`) and loses no more frames, in a window as
+  large as the screen; if it does, whether the lighter way passes.
+  `compare_vr_view_check` (CI) tests what it counts and says.

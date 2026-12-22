@@ -50,6 +50,11 @@
 #include <QImage>
 #include <QLabel>
 #include <QMap>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLVertexArrayObject>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -61,6 +66,7 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QVector2D>
 #include <QtMath>
 #include <QTest>
 #include <QTimer>
@@ -1578,6 +1584,122 @@ private slots:
         QVERIFY(player->turnVrView(20, 10));
         QVERIFY2(matches(player->vrLook(), match), qPrintable(off(match)));
         qInfo("turned: %s", qPrintable(off(match)));
+    }
+
+    // The renderer's shader alone, drawn here by OpenGL with stand-ins for
+    // what mpv gives it (so also where mpv draws the view with the filter,
+    // as on Linux): one eye of a VR180 with fine upright stripes, in views
+    // smaller and larger than the file's own size. It keeps the stripes a
+    // view can show; those too fine for it come out as an even grey as
+    // bright as they are, not as false stripes. Both ways that VR_REACH
+    // gives: the app has one, compare_vr_view.py tries the other. 0.4 s.
+    void flatVrViewKeepsFineDetailAndMakesNoneUp_data()
+    {
+        QTest::addColumn<QByteArray>("reach");
+        QTest::newRow("spline36") << QByteArray("3");
+        QTest::newRow("spline16, the lighter one") << QByteArray("2");
+    }
+    void flatVrViewKeepsFineDetailAndMakesNoneUp()
+    {
+        QFETCH(QByteArray, reach);
+        QFile file(vrshader::file());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray text = file.readAll();
+        const QByteArray line("#define VR_REACH ");
+        QCOMPARE(text.count(line), 1);
+        text.replace(text.indexOf(line) + line.size(), 1, reach);
+        // At the window's size: mpv has nothing left to scale.
+        QVERIFY(text.contains("\n//!WIDTH OUTPUT.w\n//!HEIGHT OUTPUT.h\n"));
+
+        QSurfaceFormat format;
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        QOpenGLContext context;
+        context.setFormat(format);
+        QOffscreenSurface surface;
+        surface.setFormat(format);
+        surface.create();
+        if (!context.create() || !context.makeCurrent(&surface))
+            VP_SKIP("No OpenGL 3.2 on this machine");
+        QOpenGLExtraFunctions *gl = context.extraFunctions();
+        QOpenGLVertexArrayObject none;
+        QVERIFY(none.create());
+        none.bind();
+        QOpenGLShaderProgram program;
+        QVERIFY(program.addShaderFromSourceCode(QOpenGLShader::Vertex,
+            "#version 150\nout vec2 at;\nvoid main() { at = vec2(gl_VertexID / 2, gl_VertexID % 2) * 2.0;"
+            " gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }"));
+        QVERIFY2(program.addShaderFromSourceCode(QOpenGLShader::Fragment,
+            "#version 150\nin vec2 at;\nout vec4 colour;\nuniform sampler2D frame;\nuniform vec2 target_size;\n"
+            "#define HOOKED_pos at\n#define HOOKED_size vec2(textureSize(frame, 0))\n"
+            "#define HOOKED_tex(p) textureLod(frame, p, 0.0)\n"
+            "vec4 linearize(vec4 c) { return pow(max(c, 0.0), vec4(2.4)); }\n"
+            "vec4 delinearize(vec4 c) { return pow(max(c, 0.0), vec4(1.0 / 2.4)); }\n"
+            "#define vr_projection 1\n#define vr_stereo 0\n#define vr_fov 180.0\n#define vr_yaw 0.0\n"
+            "#define vr_pitch 0.0\n" + text.mid(text.indexOf("#define VR_PI")) + "void main() { colour = hook(); }"),
+            qPrintable(program.log()));
+        QVERIFY2(program.link(), qPrintable(program.log()));
+
+        constexpr int kEye = 512;
+        // The middle row's middle third in a view `width` wide, of stripes
+        // `fine` times as fine as the file can hold, `high` above and below
+        // the middle grey: their mean and their height (of even waves).
+        const auto draw = [&](int width, double fine, double high) {
+            const int height = width * vrview::kShapeH / vrview::kShapeW;
+            QList<float> pixels(kEye * kEye * 4, 1.0f);
+            for (int i = 0; i < kEye * kEye; ++i)
+                std::fill_n(pixels.begin() + 4 * i, 3, float(0.5 + high * std::sin(M_PI * fine * (i % kEye))));
+            GLuint textures[2], target = 0;
+            gl->glGenTextures(2, textures);
+            for (int i = 0; i < 2; ++i) {
+                gl->glBindTexture(GL_TEXTURE_2D, textures[i]);
+                gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, i ? width : kEye, i ? height : kEye, 0, GL_RGBA, GL_FLOAT,
+                                 i ? nullptr : pixels.constData());
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            }
+            gl->glGenFramebuffers(1, &target);
+            gl->glBindFramebuffer(GL_FRAMEBUFFER, target);
+            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
+            gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+            gl->glViewport(0, 0, width, height);
+            program.bind();
+            program.setUniformValue("frame", 0);
+            program.setUniformValue("target_size", QVector2D(width, height));
+            gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+            QList<float> row(width * 4);
+            gl->glReadPixels(0, height / 2, width, 1, GL_RGBA, GL_FLOAT, row.data());
+            gl->glDeleteFramebuffers(1, &target);
+            gl->glDeleteTextures(2, textures);
+            double sum = 0, squares = 0;
+            const int from = width / 3, count = width - 2 * from;
+            for (int x = from; x < from + count; ++x) {
+                sum += row[4 * x];
+                squares += double(row[4 * x]) * row[4 * x];
+            }
+            const double mean = sum / count;
+            return std::pair(mean, std::sqrt(2 * std::max(0.0, squares / count - mean * mean)));
+        };
+        const auto says = [](const std::pair<double, double> &shown) {
+            return QStringLiteral("mean %1, stripes %2 high").arg(shown.first).arg(shown.second);
+        };
+        // The file's own size is a view 388 wide.
+        const auto larger = draw(800, 0.6, 0.2);
+        QVERIFY2(larger.second > 0.17, qPrintable(says(larger)));
+        const auto smaller = draw(320, 0.6, 0.2);
+        QVERIFY2(smaller.second > 0.15, qPrintable(says(smaller)));
+        // A third as large: a view with a pixel for each three of the file's.
+        // (Stripes three of its pixels wide: finer ones as strong as these
+        // beat with the file's own pixels, and as light that is really there.)
+        const auto third = draw(120, 2.0 / 3.0, 0.5);
+        QVERIFY2(third.second < 0.05, qPrintable(says(third)));
+        double light = 0;
+        for (int i = 0; i < 3; ++i)
+            light += std::pow(0.5 + 0.5 * std::sin(2 * M_PI * i / 3), 2.4) / 3;
+        QVERIFY2(std::abs(third.first - std::pow(light, 1 / 2.4)) < 0.03, qPrintable(says(third)));
+        QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
+        qInfo("larger: %s; smaller: %s; a third: %s", qPrintable(says(larger)), qPrintable(says(smaller)),
+              qPrintable(says(third)));
     }
 
     // The mouse on the flat view: a drag turns it, the picture going with

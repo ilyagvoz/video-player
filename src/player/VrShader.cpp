@@ -24,14 +24,21 @@ constexpr char kStereo[] = "vr_stereo";
 constexpr char kFov[] = "vr_fov";
 constexpr char kYaw[] = "vr_yaw";
 constexpr char kPitch[] = "vr_pitch";
-constexpr char kWidth[] = "vr_width";
-constexpr char kHeight[] = "vr_height";
 
 // For each point of the view: the direction it looks in (as VrView.cpp's
 // inPicture(): tilted, then turned about the up axis), where the picture of
-// one eye has that direction, and the sixteen pixels around that place,
-// weighted by spline16, the filter's interpolation too (docs/vr.md).
-// Read within the eye's half: at its edge, never the other eye's pixels.
+// one eye has that direction, and the pixels around that place, weighted by
+// spline36. Read within the eye's half: at its edge, never the other eye's
+// pixels.
+//
+// Drawn at the size the window shows it (OUTPUT), so nothing scales it again
+// and softens it. Where the file is coarser than the window that takes 36
+// pixels; where it is finer, spline36 is widened to what one of the window's
+// pixels covers of the file, or fine detail would come out as false stripes
+// that crawl as the picture moves. What is averaged so is averaged as light,
+// as mpv scales any video down: else small bright points go dim. (A little
+// averaging, little of that: near the file's own size spline36's dips below
+// zero would cut dark notches in it.)
 constexpr char kShader[] = R"(//!PARAM vr_projection
 //!DESC 0: whole sphere, 1: half sphere, 2: fisheye
 //!TYPE DYNAMIC int
@@ -67,39 +74,46 @@ constexpr char kShader[] = R"(//!PARAM vr_projection
 //!MAXIMUM 90.0
 0.0
 
-//!PARAM vr_width
-//!TYPE DYNAMIC int
-//!MINIMUM 2
-//!MAXIMUM 16384
-1920
-
-//!PARAM vr_height
-//!TYPE DYNAMIC int
-//!MINIMUM 2
-//!MAXIMUM 16384
-1080
-
 //!HOOK MAIN
 //!BIND HOOKED
-//!WIDTH vr_width
-//!HEIGHT vr_height
+//!WIDTH OUTPUT.w
+//!HEIGHT OUTPUT.h
 //!DESC flat VR view
 
 #define VR_PI 3.14159265358979
+// Pixels read on each side of a place: 3 is spline36. 2 is spline16, for
+// graphics chips that can't keep up: it reads less than half as many and
+// shows fine detail a little weaker (docs/vr.md, "Measured").
+#define VR_REACH 3
+// At most this many of the file's pixels to one of the window's, each way: a
+// whole 8K view in a window 200 wide has 15, a place near straight up or
+// down in a 360 any number.
+#define VR_WIDEST 16.0
 
-vec4 vr_weights(float t)
+// The spline's weight, `t` pixels away.
+float vr_weight(float t)
 {
-    // spline16, at 1+t, t, 1-t and 2-t from the pixels around.
-    float s = 1.0 - t;
-    return vec4(((-1.0 / 3.0 * t + 4.0 / 5.0) * t - 7.0 / 15.0) * t,
-                ((t - 9.0 / 5.0) * t - 1.0 / 5.0) * t + 1.0,
-                ((s - 9.0 / 5.0) * s - 1.0 / 5.0) * s + 1.0,
-                ((-1.0 / 3.0 * s + 4.0 / 5.0) * s - 7.0 / 15.0) * s);
+#if VR_REACH == 3
+    if (t < 1.0)
+        return ((13.0 / 11.0 * t - 453.0 / 209.0) * t - 3.0 / 209.0) * t + 1.0;
+    if (t < 2.0) {
+        t -= 1.0;
+        return ((-6.0 / 11.0 * t + 270.0 / 209.0) * t - 156.0 / 209.0) * t;
+    }
+    t -= 2.0;
+    return t < 1.0 ? ((1.0 / 11.0 * t - 45.0 / 209.0) * t + 26.0 / 209.0) * t : 0.0;
+#else
+    if (t < 1.0)
+        return ((t - 9.0 / 5.0) * t - 1.0 / 5.0) * t + 1.0;
+    t -= 1.0;
+    return t < 1.0 ? ((-1.0 / 3.0 * t + 4.0 / 5.0) * t - 7.0 / 15.0) * t : 0.0;
+#endif
 }
 
-vec4 hook()
+// Where the picture of one eye, `eye` pixels in size, has what the view
+// shows at `at` (0 to 1 from its top left corner), in pixels.
+vec2 vr_place(vec2 at, vec2 eye)
 {
-    vec2 at = HOOKED_pos;
     float across = tan(radians(VR_ACROSS / 2.0));
     vec2 plane = vec2((at.x * 2.0 - 1.0) * across, (1.0 - at.y * 2.0) * across * VR_SHAPE);
     vec3 d = normalize(vec3(plane, 1.0));
@@ -108,7 +122,6 @@ vec4 hook()
     float ahead = -d.y * sin(pitch) + d.z * cos(pitch);
     d = vec3(d.x * cos(yaw) + ahead * sin(yaw), up, -d.x * sin(yaw) + ahead * cos(yaw));
 
-    // Where one eye's picture has it, 0 to 1 from its top left corner.
     vec2 uv;
     if (vr_projection == 2) {
         float off = length(d.xy);
@@ -118,29 +131,50 @@ vec4 hook()
         float round = vr_projection == 0 ? 2.0 * VR_PI : VR_PI;
         uv = vec2(0.5 + atan(d.x, d.z) / round, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / VR_PI);
     }
+    return uv * eye - 0.5;
+}
 
+vec4 hook()
+{
     vec2 eye = HOOKED_size;
     if (vr_stereo == 1)
         eye.x = floor(eye.x / 2.0);
     else if (vr_stereo == 2)
         eye.y = floor(eye.y / 2.0);
 
-    vec2 place = uv * eye - 0.5;
-    vec2 base = floor(place);
-    vec4 wx = vr_weights(place.x - base.x), wy = vr_weights(place.y - base.y);
-    vec4 sum = vec4(0.0);
-    for (int j = 0; j < 4; j++) {
-        float y = clamp(base.y + float(j - 1), 0.0, eye.y - 1.0);
-        vec4 row = vec4(0.0);
-        for (int i = 0; i < 4; i++) {
-            float x = base.x + float(i - 1);
-            // A whole sphere goes on at its other side.
-            x = vr_projection == 0 ? mod(x + eye.x, eye.x) : clamp(x, 0.0, eye.x - 1.0);
-            row += wx[i] * HOOKED_tex((vec2(x, y) + 0.5) / HOOKED_size);
-        }
-        sum += wy[j] * row;
+    // How many of the file's pixels one of the window's covers, each way:
+    // from here to the next one's place. Less than one counts as one.
+    vec2 place = vr_place(HOOKED_pos, eye);
+    vec2 right = vr_place(HOOKED_pos + vec2(1.0 / target_size.x, 0.0), eye) - place;
+    vec2 below = vr_place(HOOKED_pos + vec2(0.0, 1.0 / target_size.y), eye) - place;
+    if (vr_projection == 0) {
+        // Across the seam of a whole sphere, the short way.
+        right.x -= eye.x * floor(right.x / eye.x + 0.5);
+        below.x -= eye.x * floor(below.x / eye.x + 0.5);
     }
-    return sum;
+    vec2 wide = clamp(sqrt(right * right + below * below), 1.0, VR_WIDEST);
+    float light = clamp(max(wide.x, wide.y) - 1.0, 0.0, 1.0);
+
+    vec2 reach = float(VR_REACH) * wide;
+    ivec2 first = ivec2(ceil(place - reach)), last = ivec2(floor(place + reach));
+    vec4 sum = vec4(0.0), lit = vec4(0.0);
+    float all = 0.0;
+    for (int j = first.y; j <= last.y; j++) {
+        float y = clamp(float(j), 0.0, eye.y - 1.0);
+        float wy = vr_weight(abs(float(j) - place.y) / wide.y);
+        for (int i = first.x; i <= last.x; i++) {
+            // A whole sphere goes on at its other side.
+            float x = vr_projection == 0 ? mod(float(i) + eye.x, eye.x) : clamp(float(i), 0.0, eye.x - 1.0);
+            float w = wy * vr_weight(abs(float(i) - place.x) / wide.x);
+            vec4 pixel = HOOKED_tex((vec2(x, y) + 0.5) / HOOKED_size);
+            sum += w * pixel;
+            if (light > 0.0)
+                lit += w * linearize(pixel);
+            all += w;
+        }
+    }
+    sum /= all;
+    return light > 0.0 ? mix(sum, delinearize(max(lit / all, 0.0)), light) : sum;
 }
 )";
 
@@ -216,8 +250,7 @@ QString file()
 
 QString options(const vrview::Layout &layout, const QSize &frame, const vrview::Look &look)
 {
-    const QSize view = vrview::flatSize(layout, frame);
-    if (!view.isValid() || !knows(layout.projection))
+    if (frame.isEmpty() || !knows(layout.projection))
         return {};
     const int projection = layout.projection == vrview::Projection::Equirect       ? 0
                            : layout.projection == vrview::Projection::HalfEquirect ? 1
@@ -233,9 +266,7 @@ QString options(const vrview::Layout &layout, const QSize &frame, const vrview::
                        one(kStereo, QString::number(stereo)),
                        one(kFov, number(layout.projection == vrview::Projection::Fisheye ? layout.fov : 180.0)),
                        one(kYaw, number(look.yaw)),
-                       one(kPitch, number(look.pitch)),
-                       one(kWidth, QString::number(view.width())),
-                       one(kHeight, QString::number(view.height()))}
+                       one(kPitch, number(look.pitch))}
         .join(QLatin1Char(','));
 }
 
