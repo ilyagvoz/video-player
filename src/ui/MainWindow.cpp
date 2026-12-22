@@ -309,6 +309,7 @@ MainWindow::MainWindow(QWidget *parent)
     // goes with the size known after a few seconds (a view as large as the
     // picture stored, or a computer far behind).
     m_vrSizeWait = new QTimer(this);
+    m_vrSizeWait->setObjectName(QStringLiteral("VrSizeWait"));
     m_vrSizeWait->setSingleShot(true);
     m_vrSizeWait->setInterval(3000);
     const auto fitAfterVrSize = [this] {

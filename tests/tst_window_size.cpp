@@ -1851,12 +1851,19 @@ private slots:
         QVERIFY(finder);
         finder->setLeastHeight(512);   // the clips are small
         MpvPlayer *player = m_window->player();
+        if (!layout.isVr() && !mesh)   // seen to the end, not cut short
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral(
+                                                "its pictures show no two eyes .* ms, (sure|all looked at)\\)$")));
         m_window->openFiles({plain});
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(1024, 512), 10000);
         if (!layout.isVr()) {
-            if (!mesh)
-                QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
-            QTest::qWait(3000);
+            if (mesh) {
+                QTest::qWait(3000);
+            } else {
+                // However long the look takes on this machine.
+                QTRY_VERIFY(player->isVideoSizeSettled());
+                QVERIFY(QTest::qWaitFor([&] { return !finder->isLooking(); }, VrFinder::kLongestMs));
+            }
             QVERIFY(!player->isVrViewOn());
             return;
         }
@@ -1869,19 +1876,28 @@ private slots:
     // V on a file that says nothing and wasn't looked at as it opened (a
     // small one): its pictures are looked at then, and it comes on as they
     // are stored (VrFinder::flatView()). V again before that: it stays off.
+    // The look has 3 s in the app, and so has Fit's wait for the view's size
+    // after it. A slow machine can need longer for these small pictures: here
+    // both have all the time they need, so what is shown is what the look
+    // saw. In the last row the look has no time, and the file is shown as its
+    // shape alone says: 2:1 as VR180, also one that is a whole sphere.
     void vLooksAtAFileNotLookedAtYet_data()
     {
         QTest::addColumn<QString>("file");
         QTest::addColumn<vrview::Layout>("layout");
+        QTest::addColumn<bool>("inTime");
         using vrview::Projection, vrview::Stereo;
-        QTest::newRow("one whole sphere") << "vrname_walk_360.mp4" << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
-        QTest::newRow("VR180") << "vrmeta_hemi_sbs.mp4" << vrview::Layout{Projection::HalfEquirect, Stereo::SideBySide, 0};
-        QTest::newRow("one eye's VR180") << "square.y4m" << vrview::Layout{Projection::HalfEquirect, Stereo::Mono, 0};
+        const vrview::Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("one whole sphere") << "vrname_walk_360.mp4" << vrview::Layout{Projection::Equirect, Stereo::Mono, 0} << true;
+        QTest::newRow("VR180") << "vrmeta_hemi_sbs.mp4" << vr180 << true;
+        QTest::newRow("one eye's VR180") << "square.y4m" << vrview::Layout{Projection::HalfEquirect, Stereo::Mono, 0} << true;
+        QTest::newRow("one whole sphere, out of time") << "vrname_walk_360.mp4" << vr180 << false;
     }
     void vLooksAtAFileNotLookedAtYet()
     {
         QFETCH(QString, file);
         QFETCH(vrview::Layout, layout);
+        QFETCH(bool, inTime);
         QTemporaryDir dir;
         const QString path = dir.filePath(file.endsWith(QLatin1String(".y4m")) ? "plain.y4m" : "plain.mp4");
         QFile copy(path);
@@ -1912,6 +1928,16 @@ private slots:
                 item = a;
         }
         QVERIFY(finder && item);
+        QCOMPARE(finder->longestAsked(), 3000);   // the app's
+        constexpr int kAllItNeedsMs = 60000;
+        finder->setLongestAsked(inTime ? kAllItNeedsMs : 1);
+        auto *sizeWait = m_window->findChild<QTimer *>(QStringLiteral("VrSizeWait"));
+        QVERIFY(sizeWait);
+        sizeWait->setInterval(kAllItNeedsMs);
+        // What decided: the pictures, or the clock. (A VR180 comes on either way.)
+        QTest::ignoreMessage(QtInfoMsg, QRegularExpression(
+            inTime ? QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$").arg(vrview::describe(layout))
+                   : QStringLiteral("\\(V: not said; .* ms, it took too long\\)$")));
         m_window->openFiles({path});
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);
         QTRY_VERIFY(item->isEnabled());
@@ -1924,8 +1950,9 @@ private slots:
         FitSpy fitted(m_window->sizer());
         item->trigger();
         m_window->fitWindowToVideo();   // Fit at once waits for the view, and fits that
-        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
-        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        QVERIFY(QTest::qWaitFor([&] { return !finder->isAsked(); }, kAllItNeedsMs + 5000));
+        QVERIFY(player->isVrViewOn());
+        VP_TRY_FITS(fitted, 1, kAllItNeedsMs + 5000);
         QVERIFY(player->videoSize() != stored);
         QVERIFY(sizing::mpvFillsFramebuffer(player->videoSize(), m_window->sizer()->lastFit().framebuffer,
                                             player->videoSourceHeight()));
