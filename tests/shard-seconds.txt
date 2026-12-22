@@ -414,6 +414,7 @@ tst_window nowPlayingShowsPlaceInList 0.19
 tst_window addToPlaylistSaysWhereFilesGo 0.19
 tst_window dropOnEmptyPlayerStartsPlaying 0.18
 tst_window openAndAddDialogsOfferMediaFirst 0.18
+tst_window heldSeekBarLetsGoWhenItGoesOutOfSight 0.18
 tst_window aboutBoxReadsInLightAndDarkMode 0.17
 tst_window keyboardShortcutsListEveryKey 0.17
 tst_window playingRowStaysOrangeWhenSelected 0.17

@@ -211,6 +211,10 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   paused `.ts`, `.mpg` or FLV film counted as played to its end by the drag
   itself (a keyframe seek past its last keyframe), and moving the bar on
   played it (`tst_window` `aFilmStaysWhileTheSeekBarIsHeldAtItsEnd`).
+  The bar also lets go when it goes out of sight, the window minimised or
+  hidden under the hand: that release may never come, and the file would wait
+  at its end (`SeekSlider::hideEvent()`,
+  `tst_window` `heldSeekBarLetsGoWhenItGoesOutOfSight`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code

@@ -4491,6 +4491,14 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(loads.count(next) == 1, 5000);
             QVERIFY(!player->isPaused());
         }
+
+        // The window may go with the bar held: it lets go as it is hidden,
+        // and must not seek in a window half gone (that crashed).
+        QTRY_VERIFY_WITH_TIMEOUT(bar->isEnabled(), 5000);
+        QTest::mousePress(window, Qt::LeftButton, {}, on(0.5));
+        QTest::mouseMove(window, on(0.6));
+        QVERIFY(bar->isSliderDown());
+        m_window.reset();
     }
 
     void undoIsOfferedForAFewSecondsOnly()
@@ -9196,6 +9204,69 @@ private slots:
         QCOMPARE(seekAsked.last().at(1).toBool(), true);
         QVERIFY2(std::abs(seekAsked.last().first().toDouble() - at / 1000.0) < 0.01,
                  qPrintable(QString::number(seekAsked.last().first().toDouble())));
+    }
+
+    void heldSeekBarLetsGoWhenItGoesOutOfSight_data()
+    {
+        heldSeekBarDoesntFollowAMoveWithNoButton_data();
+    }
+
+    void heldSeekBarLetsGoWhenItGoesOutOfSight()
+    {
+        // The window minimised (or hidden) while the seek bar is held, and
+        // the button let go outside it: that release never comes. The bar
+        // counted as held until the mouse was over the window again, and
+        // the film stayed at its end meanwhile, with the next file waiting.
+        QFETCH(bool, macStyle);
+        ClickSetsSliderStyle clickSets;
+        QWidget host;
+        host.resize(1000, 300);
+        auto *bar = new ControlBar(&host);
+        bar->setGeometry(0, host.height() - bar->sizeHint().height(), 1000, bar->sizeHint().height());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        bar->setDuration(600);
+        bar->setSeekable(true);
+        bar->setPosition(60);
+        auto *seek = bar->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(seek);
+        if (macStyle)
+            seek->setStyle(&clickSets);
+        QSignalSpy held(bar, &ControlBar::seekBarHeld);
+        QSignalSpy seekAsked(bar, &ControlBar::seekRequested);
+        const auto on = [&](double part) {
+            return seek->mapTo(&host, QPoint(int(part * seek->width()), seek->height() / 2));
+        };
+        QTest::mousePress(host.windowHandle(), Qt::LeftButton, {}, on(0.25));
+        QTest::mouseMove(host.windowHandle(), on(0.5));
+        QVERIFY(seek->isSliderDown());
+        QCOMPARE(held, QList<QVariantList>{{true}});
+        const int at = seek->sliderPosition();
+        seekAsked.clear();
+
+        host.hide();
+        QVERIFY2(!seek->isSliderDown(), "still held");
+        QCOMPARE(held, (QList<QVariantList>{{true}, {false}}));
+        // As a release there: one exact seek to where the hand was.
+        QCOMPARE(seekAsked.count(), 1);
+        QCOMPARE(seekAsked.first().at(1).toBool(), true);
+        QVERIFY2(std::abs(seekAsked.first().first().toDouble() - at / 1000.0) < 0.01,
+                 qPrintable(QString::number(seekAsked.first().first().toDouble())));
+
+        // Back again, the bar is really let go: the pointer passing over it
+        // seeks nowhere, with the button up or still down from before.
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        for (const Qt::MouseButton button : {Qt::LeftButton, Qt::NoButton}) {
+            const QPoint to = on(button == Qt::NoButton ? 0.75 : 0.8);
+            QTestPrivate::qtestMouseButtons = button;
+            QTest::lastMouseTimestamp += 20;
+            qt_handleMouseEvent(host.windowHandle(), to, host.windowHandle()->mapToGlobal(to), button, Qt::NoButton,
+                                QEvent::MouseMove, Qt::NoModifier, QTest::lastMouseTimestamp);
+            QCoreApplication::processEvents();
+        }
+        QCOMPARE(seekAsked.count(), 1);
+        QCOMPARE(seek->sliderPosition(), at);
     }
 
     void heldVolumeStaysWhereTheHandLeftIt_data()

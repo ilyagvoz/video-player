@@ -210,6 +210,10 @@ void SeekSlider::leaveEvent(QEvent *event)
 void SeekSlider::hideEvent(QHideEvent *event)
 {
     JumpSlider::hideEvent(event);
+    // Held while the window is minimised or hidden: let go here, where the
+    // hand is. The release may go elsewhere and never come, and the film
+    // waits at its end for as long as the bar is held.
+    endLostHold();
     dropTip();
 }
 
