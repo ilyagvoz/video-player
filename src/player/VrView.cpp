@@ -143,6 +143,7 @@ struct NameTags {
     std::optional<Layout> projection;   // projection (and fisheye fov) only
     bool conflict = false;              // two projections named
     bool needsTwoEyes = false;          // named by a word for any lens's picture
+    std::optional<Layout> number;       // "180" or "360" (not both) anywhere, a title's too
     std::optional<Stereo> stereo;
     bool stereoConflict = false;
 };
@@ -172,6 +173,8 @@ NameTags tagsOf(const QString &path)
         {"360", Projection::Equirect, 0, false},
         {"vr360", Projection::Equirect, 0, true},
         {"360x180", Projection::Equirect, 0, true},
+        {"mono360", Projection::Equirect, 0, true},
+        {"360mono", Projection::Equirect, 0, true},
         {"f180", Projection::Fisheye, 180, true},
         {"180f", Projection::Fisheye, 180, true},
         {"fisheye", Projection::Fisheye, 180, false, true},
@@ -220,6 +223,9 @@ NameTags tagsOf(const QString &path)
     while (ending > 0 && (projectionTag(words.at(ending - 1)) || stereoTag(words.at(ending - 1))))
         --ending;
     NameTags tags;
+    const bool has180 = words.contains(QLatin1String("180")), has360 = words.contains(QLatin1String("360"));
+    if (has180 != has360)
+        tags.number = Layout{has180 ? Projection::HalfEquirect : Projection::Equirect, Stereo::Mono, 0};
     for (qsizetype i = 0; i < words.size(); ++i) {
         if (const ProjectionTag *t = projectionTag(words.at(i)); t && (t->anywhere || i >= ending)) {
             const Layout found{t->projection, Stereo::Mono, t->fov};
@@ -462,17 +468,33 @@ Layout fromFileName(const QString &path, const QSize &frame)
     return miss <= kCloseFit ? layout : Layout();
 }
 
+namespace {
+
+// Whether `path`'s name says exactly what the container's word, one picture
+// of the whole sphere, can't be: two eyes' halves ("_180_LR"), or a lens's
+// ("_MKX200"). That word is what tools that know only whole spheres write
+// into any VR file, and nobody names a 360 so by chance; a "180" alone may
+// be a title's ("Turn 180"), and says nothing against the container.
+bool nameBeatsWholeSphere(const Layout &said, const QString &path, const Layout &named)
+{
+    return said == Layout{Projection::Equirect, Stereo::Mono, 0} && named.stereo != Stereo::Mono
+           && (named.projection == Projection::Fisheye
+               || (named.projection == Projection::HalfEquirect && tagsOf(path).stereo));
+}
+
+} // namespace
+
 Layout decide(const Metadata &metadata, const QString &path, const QSize &frame)
 {
     if (metadata.marked && metadata.layout.isVr()) {
+        const Layout named = fromFileName(path, frame);
+        if (nameBeatsWholeSphere(metadata.layout, path, named))
+            return named;
         // Said to be what the frame's shape can't be, and named as what it
         // is: a VR180 marked by a tool that knows only whole spheres
         // ("equirectangular, left-right", in eyes as high as they are wide).
-        if (shapeMiss(metadata.layout, frame) > kLooseFit) {
-            const Layout named = fromFileName(path, frame);
-            if (named.isVr() && shapeMiss(named, frame) <= kCloseFit)
-                return named;
-        }
+        if (shapeMiss(metadata.layout, frame) > kLooseFit && named.isVr() && shapeMiss(named, frame) <= kCloseFit)
+            return named;
         return metadata.layout;
     }
     if (metadata.flat)
@@ -485,12 +507,21 @@ Layout forFlatView(const QString &path, const QSize &frame)
     if (frame.width() <= 0 || frame.height() <= 0)
         return {};
     const NameTags tags = tagsOf(path);
-    if (tags.projection && !tags.conflict) {
-        Layout layout = *tags.projection;
-        if (tags.stereo && !tags.stereoConflict)
+    // Its tags; else a "180" or "360" anywhere in it. As a file opens that
+    // may be a film's title, but the viewer has said now that this is VR.
+    if (const std::optional<Layout> named = tags.projection ? tags.projection : tags.number; named && !tags.conflict) {
+        Layout layout = *named;
+        if (tags.stereo && !tags.stereoConflict) {
             layout.stereo = *tags.stereo;
-        else
-            layout.stereo = bestStereo(layout, frame, nullptr);
+            return layout;
+        }
+        // A 360 in 16:9: YouTube's cube map, as no whole sphere has that
+        // shape. But one tagged so ("Title_360", not "Title 360 [abc123]")
+        // is taken at its word: a sphere squeezed into 16:9.
+        if (!tags.projection && layout.projection == Projection::Equirect
+            && std::abs(std::log(double(frame.width()) / frame.height() * 9 / 16)) <= kCloseFit)
+            return {Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        layout.stereo = bestStereo(layout, frame, nullptr);
         return layout;
     }
     // By its shape alone: the layout of these four whose frame it is

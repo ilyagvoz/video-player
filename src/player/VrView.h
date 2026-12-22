@@ -104,9 +104,9 @@ Layout fromFileName(const QString &path, const QSize &frame);
 Layout decide(const Metadata &metadata, const QString &path, const QSize &frame);
 
 /// The layout to show a file flat in when asked to (the V key), whatever
-/// it says: its name's projection, with its stereo tag or the stereo its
-/// shape fits best; else a guess from the shape alone (2:1 VR180 side by
-/// side, 1:1 360 top-bottom, 1:2 VR180 top-bottom, 4:1 360 side by side).
+/// it says: its name's projection (a "360" anywhere in it too) and stereo,
+/// or the stereo its shape fits best; else a guess from its shape (2:1 VR180
+/// side by side, 1:1 360 top-bottom, 1:2 VR180 top-bottom, 4:1 360 side by side).
 Layout forFlatView(const QString &path, const QSize &frame);
 
 // --------------------------------------------------------- showing it --
