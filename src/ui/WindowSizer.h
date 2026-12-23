@@ -183,7 +183,8 @@ public:
     bool canUndoFit() const;
     /// Puts the window back as it was before that Fit: its normal size and
     /// place, maximised again if it was (full screen is not put back, as
-    /// at a restart). That is then the remembered placement (rule 3).
+    /// at a restart). That is then the remembered placement (rule 3). A
+    /// picture trimmed of its bars shows whole again.
     /// Nothing if !canUndoFit(). The first-use walk of 14 December: one
     /// Fit on a phone video left a narrow window for every film after it,
     /// and after a restart, with no way back but dragging its edges.

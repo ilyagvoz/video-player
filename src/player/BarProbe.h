@@ -71,6 +71,11 @@ public:
     /// The closer look at a clip with few keyframes (above).
     static constexpr int kClipFrames = kFirstRound + kSecondRound;
     static constexpr double kClipLongestS = 60;
+    /// At so many frames a second, the closer look leaves out those that no
+    /// other is made from (at 4K it takes about 0.45 s longer with them):
+    /// up to three in a row, so no more than kLeftOutLongestS at a time.
+    static constexpr double kManyPerSecond = 10;
+    static constexpr double kLeftOutLongestS = 4 / kManyPerSecond;
     /// It is through the clip if its last frame is at most this far from the
     /// clip's end, and one part of the clip further (it takes a frame in each):
     /// the sound often lasts a little longer than the picture.
@@ -127,6 +132,8 @@ private:
     void endReply(const mpv_event &event);
     /// Which of the closer look's frames is at `position` (0 the first).
     static int frameNumber(double position);
+    /// Its time in the clip, in seconds.
+    static double ownTime(double position);
     /// The closer look scanned every one of its frames, up to the clip's end.
     bool sawAllOfTheClip() const;
     void decideFirst();
@@ -147,6 +154,8 @@ private:
     QString m_file;
     QByteArray m_filters;          // mpv's "vf" chain for this look
     double m_duration = 0;         // seconds; 0 if not known
+    double m_rate = 0;             // frames a second, as the file says; 0 if it doesn't
+    bool m_leavesOut = false;      // the closer look leaves frames out
     bool m_closer = false;         // the closer look runs, or is over
     int m_keyframeScans = 0;       // of m_scans, those from before it
     double m_position = -1;        // of the closer look's frame: its number, and its time as a fraction

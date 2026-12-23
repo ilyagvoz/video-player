@@ -16,7 +16,6 @@
 //
 // No display needed.
 
-#include "Skip.h"
 #include "SlowDrive.h"
 #include "player/BarProbe.h"
 #include "player/MpvPlayer.h"
@@ -753,7 +752,7 @@ private slots:
         QCOMPARE(probe.decision().trim, QMargins());
     }
 
-    // Clips of 4 s with one keyframe, or five: the ten places of the first
+    // Clips of 40 frames with one keyframe, or five: the ten places of the first
     // round show the same few pictures again and again, which say nothing
     // for certain. The closer look at the frames between them does.
     void probeLooksCloserAtAShortClip_data()
@@ -765,6 +764,13 @@ private slots:
         QTest::newRow("letterbox, one keyframe") << "bars_short.mp4" << bars << bars;
         // Not one frame of the clip may show picture in a bar.
         QTest::newRow("0.3 s fill the top, one keyframe") << "bars_short_change.mp4" << none << none;
+        // At one frame a second, each frame counts, also those that no other
+        // is made from. One of them fills the frame in the second clip, whose
+        // file says that it has 25 a second.
+        QTest::newRow("letterbox, one frame a second") << "bars_short_slow.mp4" << bars << bars;
+        QTest::newRow("one frame of 1 s fills the frame") << "bars_short_change_says_25.mkv" << none << none;
+        // Time jumps back in the middle; the 0.3 s come after that.
+        QTest::newRow("0.3 s fill the top, joined end to end") << "bars_short_change_joined.ts" << none << none;
         // Here the keyframes are enough for a trim, and none shows the 0.3 s.
         QTest::newRow("0.3 s fill the frame, five keyframes")
             << "bars_short_change_5_keyframes.mp4" << bars << none;
@@ -793,12 +799,14 @@ private slots:
         QCOMPARE(revised.count(), first == last ? 0 : 1);
     }
 
+    // (Linux only, as SlowDrive.h is. Left out elsewhere rather than skipped:
+    // scripts/wine/check-wine.py lets none of these tests skip.)
+#ifdef Q_OS_LINUX
     // The drive can't keep up: the look has scanned a third of the clip
     // when it has to wait for the rest, for a quarter of a second.
     void probeLooksAtAllOfAClipOnASlowDrive()
     {
-        if (!slowdrive::available())
-            VP_SKIP("no slow drive to be had here (SlowDrive.h)");
+        QVERIFY2(slowdrive::available(), "the stand-in for a slow drive doesn't work in this build");
         const QString path = media("bars_short.mp4");
         BarProbe probe;
         QSignalSpy finished(&probe, &BarProbe::finished);
@@ -823,6 +831,7 @@ private slots:
         qInfo("%d of %d frames, %s", probe.framesScanned(), allFrames, qPrintable(probe.decision().why));
         QCOMPARE(probe.decision().trims(), probe.framesScanned() == allFrames);
     }
+#endif
 
     // A clip that is still being downloaded, or that a disk error cuts short:
     // it ends early for mpv, and what is to come may fill the frame, as here.

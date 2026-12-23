@@ -3593,6 +3593,39 @@ private slots:
         QCOMPARE(fitted.count(), fits);
     }
 
+    // Undo after a Fit that trimmed shows the whole picture again, in the
+    // window from before: whoever finds the picture cut has a way back
+    // without opening the file again. Fit pressed after that trims again,
+    // even at once, while mpv still shows the picture trimmed.
+    void undoFitShowsTheWholePicture()
+    {
+        STEP(openWindow());
+        STEP(setUserGeometry());
+        const QRect own = m_window->geometry();
+        STEP(play("bars_letterbox.mp4", {640, 360}));
+        MpvPlayer *player = m_window->player();
+        WindowSizer *sizer = m_window->sizer();
+        FitSpy fitted(sizer);
+        STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
+        QTRY_VERIFY_WITH_TIMEOUT(sizer->canUndoFit(), 5000);
+        const QMargins bars = sizer->trim()->trim();
+        QVERIFY(player->isPictureTrimmed() && !bars.isNull());
+
+        m_window->undoLast();
+        QVERIFY(!player->isPictureTrimmed());
+        STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
+        QTRY_VERIFY_WITH_TIMEOUT(sizer->canUndoFit(), 5000);
+        QCOMPARE(sizer->trim()->trim(), bars);
+
+        m_window->undoLast();
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), own, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(640, 360), 5000);
+        QCOMPARE(player->videoCrop(), QRect(0, 0, 640, 360));
+        QVERIFY(!player->isPictureTrimmed());
+        QCOMPARE(sizer->trim()->trim(), QMargins());
+        QVERIFY(!sizer->trim()->isStillLooking());   // for a smaller trim
+    }
+
     // The automatic Fit, as a video opens, fits the picture as stored: it
     // never looks for bars in it, nor trims them; only the Fit button does.
     // (A night view from a still camera, black above, was once cut.)
