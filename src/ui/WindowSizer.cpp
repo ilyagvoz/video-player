@@ -450,8 +450,21 @@ void WindowSizer::showFittedTo(const QSize &video)
     showRestored();
 }
 
+void WindowSizer::opensAgain()
+{
+    m_againLoad = m_player->loadSerial();
+    m_trim->keepForOpeningAgain();
+}
+
+bool WindowSizer::hasOpenedAgain() const
+{
+    return m_player->loadSerial() == m_againLoad;
+}
+
 void WindowSizer::fitAhead(const QSize &video)
 {
+    if (hasOpenedAgain())
+        return;
     // Only where the automatic Fit will fit it anyway, as it is now: a normal
     // window, no state change or Fit of the button's under way. Not after a
     // Fit that trimmed bars, which leaves the next episode where the person
@@ -900,7 +913,8 @@ void WindowSizer::onVideoSizeSettled()
                                             qPrintable(how));
                                       return;
                                   }
-                                  fitAutomatically();
+                                  if (!hasOpenedAgain())
+                                      fitAutomatically();
                               });
 }
 

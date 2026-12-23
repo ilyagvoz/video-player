@@ -45,5 +45,6 @@ inline constexpr const char kStreamRouteName[] = "look:route";
 inline constexpr const char kPictureSizeName[] = "look:picture";
 inline constexpr const char kCutGrowthName[] = "look:grown";
 inline constexpr const char kKeyframesName[] = "look:keyframes";
+inline constexpr const char kStoppedReadName[] = "look:stopped";
 
 } // namespace disklooks

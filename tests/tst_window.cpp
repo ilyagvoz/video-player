@@ -4176,6 +4176,33 @@ private slots:
         }
     }
 
+    // The other side of that look: a good film stays, though a skip into its
+    // last minute, sent as it opened, had mpv meet its end with nothing
+    // decoded. FFmpeg can find a place in a recording after its last
+    // keyframe, from which nothing decodes, until mpv goes back for the last
+    // picture by itself. On a slow disk, or a busy computer, the skip runs
+    // before the film's first picture; here mpv starts it past that keyframe,
+    // so there is none. (cache: as reviewPausedJumpIntoTheLastSecondKeepsThePause.)
+    void aSkipNearTheEndAsAGoodFilmOpensKeepsIt()
+    {
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));
+        player->setMpvProperty(QStringLiteral("start"), QStringLiteral("24.9"));
+        const QString recording = data("seek_gop10s.ts");
+        const auto skip = connect(player, &MpvPlayer::fileLoaded, this, [player] { player->seek(24.9); });
+        for (int round = 0; round < 5; ++round) {
+            QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+            m_window->openFiles({recording});
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(player->isIdle() || !player->isSeeking(), 10000);
+            QTest::qWait(150);   // for mpv to end it, if it was let go of
+            const QString why = m_window->playlist()->failureOf(recording);
+            QVERIFY2(why.isEmpty(), qPrintable(why));
+            QVERIFY2(!player->isIdle(), "the film was taken away at its end");
+        }
+        disconnect(skip);
+    }
+
     void failedLastFileKeepsTheListOnScreen()
     {
         // The everyday walk: the last file of a list of seven couldn't be

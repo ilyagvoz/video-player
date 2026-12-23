@@ -896,7 +896,8 @@ if(VP_UI_TESTS)
     # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
     # tst_window_size's (Fit still looking for bars when the person
     # resizes), tst_window's (a film's file slow to close as it ends) and
-    # tst_vanished_files' (a disk slow to say that a file changed):
+    # tst_vanished_files' (one whose reads fail for a while, and one slow to
+    # say that a file changed):
     # the C library's file calls defined in the test program itself, which
     # Qt's and mpv's calls reach only if the program exports them (Linux).
     foreach(name tst_big_folder tst_window_size tst_window tst_vanished_files)

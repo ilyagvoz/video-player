@@ -2,6 +2,7 @@
 
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
+#include "player/ReadStops.h"
 #include "player/VideoProbe.h"
 #include "player/VrFinder.h"
 #include "player/StartupTrace.h"
@@ -97,6 +98,22 @@ constexpr int kBringForwardMs = 300;
 // (onWaitingForDownload()), and goes as it plays on or ends: as good as for
 // ever, a while that a download still growing may take.
 constexpr int kWaitingForDownloadMessageMs = 60 * 60 * 1000;
+// A film whose disk or network folder stopped giving its data waits this
+// long for it (onReadStopped()): longer than Wi-Fi takes to come back, or a
+// sleeping disk to wake.
+constexpr int kDiskWaitMs = 20000;
+constexpr int kDiskTryMs = 1000;
+// A try that takes longer than this has found the disk not answering: a busy
+// computer, or a disk that wakes, may take a second over one.
+constexpr int kDiskSlowMs = 3000;
+// Its note goes as the wait ends, which a skip begins anew: as good as for ever.
+constexpr int kDiskWaitMessageMs = 60 * 60 * 1000;
+// Opened again, it plays on once it is this far past where it stopped. Short
+// of that, it stopped there again: a damaged file can also end before the
+// place it was taken to, or play up to it from its start.
+constexpr double kSameStopSeconds = 1.0;
+// Played this long again, it is waited for afresh.
+constexpr int kPlayedAgainMs = 3000;
 // How long the disk is asked whether the files after one that is gone are
 // there too (only those in its own folder, which has just answered), before
 // the rest is left to mpv (missing::findRun(), off the window's thread).
@@ -333,7 +350,8 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         m_vrSizeLoad = m_player->loadSerial();
         m_vrSizeWait->start();
-        if (m_actAutoFit->isChecked() && !isMaximized() && !isFullScreen() && !isMinimized())
+        if (m_actAutoFit->isChecked() && !isMaximized() && !isFullScreen() && !isMinimized()
+            && !m_sizer->hasOpenedAgain())
             m_fitAfterVrSize = true;
     });
     // V was pressed, and how the file is stored had to be looked at first.
@@ -368,7 +386,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_controls, &ControlBar::previousClicked, this, &MainWindow::playPrevious);
     connect(m_controls, &ControlBar::nextClicked, this, &MainWindow::playNext);
     connect(m_controls, &ControlBar::seekRequested, this, [this](double seconds, bool exact) {
-        if (m_player->isIdle())
+        if (goToWhileStopped(seconds) || m_player->isIdle())
             return;
         const bool playAgain = playsOnFromTheEnd(seconds);
         m_resumedAt = 0.0;
@@ -469,6 +487,13 @@ MainWindow::MainWindow(QWidget *parent)
             m_loadPending = false;
             settleIfIdle();
         }
+        // So too the file whose disk is waited for.
+        if (m_stopped.waiting && m_playlist->current() != m_stopped.path) {
+            if (m_stopped.ended)
+                m_loadPending = false;
+            endStoppedWait();
+            settleIfIdle();
+        }
         if (nothingLoaded())
             updatePictureState();
     });
@@ -479,8 +504,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_empty, &EmptyState::openFolderClicked, this, &MainWindow::showOpenFolderDialog);
 
     // --- player -----------------------------------------------------------
-    connect(m_player, &MpvPlayer::pausedChanged, this, [this](bool paused) {
-        m_controls->setPaused(paused || m_player->isIdle());
+    connect(m_player, &MpvPlayer::pausedChanged, this, [this] {
+        showPaused();
         showControls();
     });
     // What the system's media panel shows: the file, playing or paused,
@@ -506,14 +531,17 @@ MainWindow::MainWindow(QWidget *parent)
         // or ends (onFileLoaded(), onEndOfFile()).
         m_idleTimer->stop();
         m_pictureTimer->start();
-        m_controls->setPaused(m_player->isPaused());
+        showPaused();
         updatePictureState();
         updateNavigation();
         updateTitle();
         updateNowPlaying();
         showControls();
     });
-    connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
+    connect(m_player, &MpvPlayer::durationChanged, this, [this](double seconds) {
+        if (!keepsStoppedPlace())
+            m_controls->setDuration(seconds);
+    });
     connect(m_player, &MpvPlayer::durationChanged, this, &MainWindow::startOverIfPastTheEnd);
     connect(m_player, &MpvPlayer::videoTrackKnown, this, [this] {
         // Of the file loaded, not of one before the file now asked for.
@@ -523,6 +551,17 @@ MainWindow::MainWindow(QWidget *parent)
         updatePictureState();
     });
     connect(m_player, &MpvPlayer::positionChanged, this, [this](double seconds) {
+        // The bar keeps the place of a film whose disk stopped. mpv's is of no
+        // use then: it may have let go of the file, and holding the last of
+        // the list, it goes to the file's end after a skip that found nothing
+        // to show (seek_to_last_frame() in its player/playloop.c).
+        if (keepsStoppedPlace())
+            return;
+        // Opened again, it plays on: a stop from now on is another. (Not told
+        // by a time from before it was: a film held where its disk stopped
+        // may stand at its end for mpv.)
+        if (m_stopped.reopened && m_stopped.loaded.isValid() && seconds > m_stopped.at + kSameStopSeconds)
+            m_stopped = {};
         // Whether it waits at its end first: the time then reads as all of
         // the length, from the first report there on (ControlBar::setAtEnd()).
         m_controls->setAtEnd(heldAtEnd());
@@ -584,6 +623,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
     connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
     connect(m_player, &MpvPlayer::fileIncomplete, this, &MainWindow::onFileIncomplete);
+    connect(ReadStops::of(m_player), &ReadStops::stopped, this, &MainWindow::onReadStopped);
+    m_stoppedTimer = new QTimer(this);
+    connect(m_stoppedTimer, &QTimer::timeout, this, &MainWindow::tryStoppedDisk);
     connect(m_player, &MpvPlayer::waitingForDownloadChanged, this, &MainWindow::onWaitingForDownload);
     connect(m_player, &MpvPlayer::logMessage, this, [](const QString &level, const QString &text) {
         if (level == QLatin1String("error") || level == QLatin1String("fatal") || level == QLatin1String("warn"))
@@ -591,7 +633,7 @@ MainWindow::MainWindow(QWidget *parent)
         else
             qInfo("mpv %s: %s", qPrintable(level), qPrintable(text));
     });
-    m_controls->setPaused(m_player->isPaused() || m_player->isIdle());
+    showPaused();
 
     // Files opened before the video surface was ready: each open as it
     // came, the first in place of the list if it was to replace it.
@@ -746,13 +788,19 @@ void MainWindow::createActions()
     // flag comes back from mpv a moment later, so a second press before
     // then (a double tap, a busy PC) would switch it back.
     m_actPlay = make(tr("Play"), [this] {
-        if (nothingLoaded() || heldAtEnd())
+        if (keepsStoppedPlace())
+            pauseWhileStopped(false);
+        else if (nothingLoaded() || heldAtEnd())
             togglePlayPause();   // start the list, or the last file again
         else
             m_player->play();
     }, {Qt::Key_MediaPlay});
-    m_actPause = make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
-                      {Qt::Key_MediaPause});
+    m_actPause = make(tr("Pause"), [this] {
+        if (m_stopped.waiting)
+            pauseWhileStopped(true);
+        else if (!nothingLoaded())
+            m_player->pause();
+    }, {Qt::Key_MediaPause});
     m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
     m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
     QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
@@ -2270,6 +2318,8 @@ bool MainWindow::playsOnFromTheEnd(double target) const
 
 bool MainWindow::heldAtEnd() const
 {
+    if (keepsStoppedPlace())
+        return false;   // its disk stopped, whatever mpv calls it
     // Within this of the end, paused, Play starts the file again: a seek
     // past the end while paused stops on the last frame without mpv calling
     // it the end, and there is nothing left to play.
@@ -2287,6 +2337,10 @@ bool MainWindow::heldAtEnd() const
 
 void MainWindow::togglePlayPause()
 {
+    if (keepsStoppedPlace()) {
+        pauseWhileStopped(m_stopped.waiting && !m_stopped.paused);
+        return;
+    }
     // Paused near the counted end of a recording that has been written past
     // since (a raw video film, its length counted from what was there):
     // not its end. The length is an estimate again, and Play plays on.
@@ -2316,6 +2370,14 @@ void MainWindow::togglePlayPause()
         // list was emptied by hand meanwhile, Play works once more is in.)
         if (!filesStillComing() && !m_filesOnTheWay)
             showOpenDialog();
+        return;
+    }
+    if (m_stopped.over && m_playlist->current() == m_stopped.path) {
+        // The last of the list, whose disk stopped again as it opened there,
+        // so that mpv no longer holds it: Play tries again, from its place.
+        m_stopped.ended = true;
+        m_loadPending = true;
+        pauseWhileStopped(false);
         return;
     }
     startAfresh();
@@ -2356,6 +2418,9 @@ void MainWindow::playPrevious()
         playCurrentBack(from);
         return;
     }
+    // A film whose disk stopped: as while it played, from its place.
+    if ((place() > kRestartThreshold || !m_playlist->hasPrevious()) && goToWhileStopped(0))
+        return;
     const bool loaded = !m_player->isIdle();
     if (listFinished()) {
         // The list has finished on the last file's last frame: Previous
@@ -2368,7 +2433,7 @@ void MainWindow::playPrevious()
             playFromStart();
         return;
     }
-    if (loaded && m_player->position() > kRestartThreshold) {
+    if (loaded && place() > kRestartThreshold) {
         if (m_player->canSeek())
             m_player->seek(0);
         else
@@ -2436,6 +2501,8 @@ void MainWindow::playNewVersion(double from)
             m_newVersionWaits = true;
             return;
         }
+        if (keepsStoppedPlace())
+            return;   // its disk stopped: opened again as that answers (playOnFromStop())
         qInfo("Changed since it was opened, so it is opened again: %s", qPrintable(path));
         // On a slow disk the old one may have played on from there by now, or
         // be at its end again, or have failed there.
@@ -2454,7 +2521,15 @@ void MainWindow::startOverIfPastTheEnd(double length)
 {
     if (length <= 0 || m_player->isStarting() || m_player->isLengthEstimated())
         return;   // not said yet
-    if (std::exchange(m_resumedAt, 0.0) < length)
+    const double at = std::exchange(m_resumedAt, 0.0);
+    if (at > 0 && m_stopped.reopened) {
+        // A stop from now on is one of this version, with its own length.
+        ReadStops::of(m_player)->opensAgain({}, 0.0);
+        m_stopped.length = length;
+        if (at >= length)
+            m_stopped = {};
+    }
+    if (at < length)
         return;
     // Shorter than the version before, which ended, or was at that place:
     // there is no such place in it.
@@ -2474,6 +2549,10 @@ void MainWindow::playRow(int row)
 
 void MainWindow::seekBy(double seconds)
 {
+    if (goToWhileStopped(place() + seconds)) {
+        showControls();
+        return;
+    }
     if (m_loadPending && m_resumeAt >= 0 && m_resumePath == m_playlist->current()) {
         // The file is being opened again, to play on from a place of its own
         // (Left twice at the end of one that changed): from that place.
@@ -2685,8 +2764,8 @@ void MainWindow::clearPlaylist()
     m_cleared.files = m_playlist->files();
     m_cleared.current = m_playlist->currentIndex();
     m_cleared.loaded = loaded;
-    m_cleared.position = loaded && !m_player->isIdle() ? m_player->position() : 0.0;
-    m_cleared.paused = loaded && m_player->isPaused();
+    m_cleared.position = loaded && (keepsStoppedPlace() || !m_player->isIdle()) ? place() : 0.0;
+    m_cleared.paused = loaded && (keepsStoppedPlace() ? m_stopped.paused : m_player->isPaused());
     m_clearedUntil = QDeadlineTimer(uitiming::ms(ControlBar::kUndoMs), Qt::PreciseTimer);
     m_loadPending = false;
     endDownloadWait();
@@ -3015,6 +3094,7 @@ void MainWindow::playCurrent()
     ++m_goneCheck;
     m_goneCheckPath.clear();
     m_goneCheckWaits = false;
+    endStoppedWait();
     ++m_versionLook;
     m_openedVersion.reset();
     m_waitingForMore = false;
@@ -3107,6 +3187,7 @@ void MainWindow::waitForDownload(const QString &path)
     connect(m_download, &cloudfiles::Download::failed, this, [this, path](const QString &why) {
         endDownloadWait();
         m_loadPending = false;
+        m_stopped = {};   // opened again after its disk stopped: no longer waited for
         onLoadFailed(path, tr("it couldn't be downloaded (%1)").arg(why));
         settleIfIdle();
         if (!moveOnBack(path))
@@ -3214,11 +3295,11 @@ MainWindow::MoveBack MainWindow::moveBackFrom() const
     // that is stopped, or that couldn't play: that stays so.
     if (m_player->requestedFile() == from.from && (m_loadPending || !m_player->isIdle())) {
         from.playing = true;
-        from.paused = m_player->isPaused();
+        from.paused = keepsStoppedPlace() ? m_stopped.paused : m_player->isPaused();
         // Where it stands, once it has loaded (until then the place is
         // the last file's).
-        if (!m_loadPending && m_player->currentFile() == from.from)
-            from.fromAt = m_player->position();
+        if (keepsStoppedPlace() || (!m_loadPending && m_player->currentFile() == from.from))
+            from.fromAt = place();
     }
     return from;
 }
@@ -3341,6 +3422,8 @@ void MainWindow::onFileLoaded(const QString &path)
     }
     m_resumeAt = -1;
     m_resumePath.clear();
+    if (m_stopped.reopened && path == m_stopped.path)
+        m_stopped.loaded.start();
     // Whether a picture is to come at all, if mpv has said yet (else
     // videoTrackKnown(), a moment later): a song shows its card at once
     // (updatePictureState()).
@@ -3359,6 +3442,8 @@ void MainWindow::onReachedEnd()
     // The file played to its end and stays on its last frame (MpvPlayer's
     // hold at end, set for the last file of the list): files may have been
     // added after it since.
+    if (keepsStoppedPlace())
+        return;   // its disk stopped, and a skip had mpv go to the end (onStoppedDiskTried())
     if (m_playlist->hasNext() && m_player->currentFile() == m_playlist->current()) {
         advanceOrFinish();
         return;
@@ -3399,10 +3484,10 @@ void MainWindow::updateMediaKeys()
         const QString path = m_playlist->current();
         const QString name = QFileInfo(path).fileName();
         now.title = name.isEmpty() ? path : name;
-        now.playing = !m_player->isPaused();
+        now.playing = m_stopped.waiting ? !m_stopped.paused : !m_player->isPaused();
         now.video = m_keepAwake->state().movingPicture;
-        now.duration = m_player->duration();
-        now.position = m_player->position();
+        now.duration = keepsStoppedPlace() ? m_stopped.length : m_player->duration();
+        now.position = place();
     }
     now.canPlay = now.loaded || !m_playlist->isEmpty();
     now.hasNext = m_actNext->isEnabled();
@@ -3436,6 +3521,28 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     // that was stopped again, and on a busy computer mpv's word that it
     // stopped can come after that. It says nothing of the file asked for.
     const bool ofCurrent = path == m_playlist->current() && !m_player->isStarting();
+    if (ofCurrent && reason == MpvPlayer::EndReason::Eof && m_stopped.waiting && m_stopped.path == path) {
+        // Its disk stopped giving its data: nothing moves on until that
+        // answers, or the wait is over (onReadStopped()). A file is on its
+        // way meanwhile, as far as the window shows.
+        m_stopped.ended = true;
+        m_loadPending = true;
+        return;
+    }
+    if (ofCurrent && reason == MpvPlayer::EndReason::Error && isWaitedFor()) {
+        // The disk answered, and stopped again before the film had opened,
+        // or before it had a picture or sound to play (its stop may have
+        // been said already, onReadStopped()): the same wait goes on, from
+        // the next try.
+        qInfo("It could not be opened again yet: %s", qPrintable(path));
+        if (!m_stopped.waiting)
+            m_stopped.paused = m_player->isPauseAsked();
+        m_stopped.ended = true;
+        m_stopped.diskFailed = true;
+        m_loadPending = true;
+        waitForDisk(false);
+        return;
+    }
     if (ofCurrent) {
         m_loadPending = false;
         settleIfIdle();
@@ -3472,6 +3579,9 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
 
 void MainWindow::onLoadFailed(const QString &path, const QString &message)
 {
+    // Its disk stopped again as it opened: it waits on (onEndOfFile()).
+    if (isWaitedFor() && path == m_stopped.path && !m_player->isStarting())
+        return;
     m_anyFailed = true;
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
@@ -3497,11 +3607,358 @@ void MainWindow::onFileIncomplete(const QString &path)
     // went away while it played (a USB stick pulled out, a network share
     // that dropped, the folder moved), which mpv sees the same way. The
     // disk says which (onGoneChecked()).
+    if (m_stopped.waiting && m_stopped.path == path) {
+        m_stopped.cutShort = true;   // or its disk stopped: that is asked first
+        return;
+    }
+    m_stopped = {};   // an earlier stop's words are not for this
     if (path == m_playlist->current() && !m_player->isStarting() && missing::isLocal(path)) {
         checkGone(path, true);
         return;
     }
     showCutShort(path);
+}
+
+void MainWindow::onReadStopped(const QString &path, double at, qint64 readTo)
+{
+    if (!missing::isLocal(path)) {
+        // No disk to try: a link ends there (saysDiskStopped()).
+        if (readTo >= 0)
+            showCutShort(path);
+        return;
+    }
+    if (path != m_playlist->current() || m_player->isStarting() || keepsStoppedPlace())
+        return;
+    // Opened again and stopped before it played on, the tries go on as
+    // before; else it is a stop of its own.
+    if (!m_stopped.reopened || m_stopped.path != path || at > m_stopped.at + kSameStopSeconds) {
+        m_stopped = {};
+        m_stopped.path = path;
+        m_stopped.length = m_player->duration();
+        m_stopped.version = m_openedVersion;
+        m_stopped.since.start();
+    } else if (m_stopped.loaded.isValid() && m_stopped.loaded.elapsed() > uitiming::ms(kPlayedAgainMs)
+               && !std::exchange(m_stopped.waitedAfresh, true)) {
+        // Once: on a disk so slow that only opening it takes that long, a
+        // damaged film would be opened again without end.
+        m_stopped.since.start();
+    }
+    // mpv pauses the last of the list, held where it ends, by itself.
+    m_stopped.paused = m_player->isPauseAsked()
+                       && (m_playlist->hasNext() || ReadStops::of(m_player)->wasPauseAsked());
+    // (Opened again and stopped before its place: that place stays. mpv takes
+    // it to an earlier one if the disk stopped before its length was read.)
+    m_stopped.at = m_stopped.reopened ? std::max(at, m_stopped.at) : at;
+    m_stopped.stoppedAt = m_stopped.at;
+    m_stopped.readTo = readTo;
+    m_stopped.unsure = readTo < 0;
+    m_stopped.cutShort = false;
+    m_stopped.ended = false;   // until mpv says so (onEndOfFile())
+    qWarning("Stopped at %.1f s of %.1f s, its data no longer given: %s", at, m_stopped.length, qPrintable(path));
+    waitForDisk();
+}
+
+void MainWindow::waitForDisk(bool tryNow)
+{
+    m_stopped.waiting = true;
+    m_stopped.over = false;
+    // Neither a try still on its way nor the look after the last wait
+    // (giveUpOnStopped()) says anything of this one.
+    m_diskTryRuns = false;
+    ++m_goneCheck;
+    m_goneCheckPath.clear();
+    m_goneCheckWaits = false;
+    showPaused();
+    showStoppedPlace();
+    m_stoppedTimer->start(uitiming::ms(kDiskTryMs));
+    if (tryNow)
+        tryStoppedDisk();
+    else
+        sayStopped();
+}
+
+bool MainWindow::keepsStoppedPlace() const
+{
+    return m_stopped.waiting
+           || (m_stopped.over && !m_player->isIdle() && !m_loadPending && m_playlist->current() == m_stopped.path);
+}
+
+double MainWindow::place() const
+{
+    return keepsStoppedPlace() || isOpeningFromStop() ? m_stopped.at : m_player->position();
+}
+
+void MainWindow::showStoppedPlace()
+{
+    m_controls->setAtEnd(false);
+    m_controls->setDuration(m_stopped.length);
+    m_controls->setPosition(m_stopped.at);
+    m_mediaKeysTimer->start();
+}
+
+void MainWindow::showPaused()
+{
+    m_controls->setPaused(m_stopped.waiting ? m_stopped.paused : m_player->isPaused() || m_player->isIdle());
+}
+
+bool MainWindow::isWaitedFor() const
+{
+    return (m_stopped.waiting || m_stopped.reopened) && m_playlist->current() == m_stopped.path;
+}
+
+bool MainWindow::isOpeningFromStop() const
+{
+    return m_stopped.reopened && !m_stopped.waiting && !m_stopped.loaded.isValid()
+           && m_playlist->current() == m_stopped.path;
+}
+
+bool MainWindow::goToWhileStopped(double seconds)
+{
+    if (isOpeningFromStop()) {
+        // On its way: it plays on from there instead (onFileLoaded()).
+        m_stopped.at = std::clamp(seconds, 0.0, std::max(0.0, m_stopped.length));
+        m_resumeAt = m_stopped.at;
+        return true;
+    }
+    if (!keepsStoppedPlace()) {
+        // Opened again, and skipped in: wherever it stops now, that is
+        // another stop.
+        if (m_stopped.reopened)
+            m_stopped = {};
+        return false;
+    }
+    const double from = m_stopped.at;
+    m_stopped.at = std::clamp(seconds, 0.0, std::max(0.0, m_stopped.length));
+    m_stopped.readTo = -1;   // the disk is tried about there
+    // Not known to have stopped, its disk still asked, and nothing to play
+    // was found there: nor is there further on. So if the disk answers, that
+    // is its end still, and a whole film isn't opened again for it (the bar
+    // dragged on, past the last keyframe of a recording).
+    if (m_stopped.waiting && m_stopped.unsure && !m_stopped.diskFailed && m_stopped.at >= from) {
+        m_stopped.skippedOn = true;
+        showStoppedPlace();
+        return true;
+    }
+    // Wherever it ended, it is to play from there.
+    m_stopped.unsure = false;
+    m_stopped.reopened = false;
+    m_stopped.since.start();
+    if (m_stopped.waiting)
+        showStoppedPlace();
+    else
+        waitForDisk();
+    return true;
+}
+
+void MainWindow::pauseWhileStopped(bool paused)
+{
+    m_stopped.paused = paused;
+    if (m_stopped.waiting) {
+        showPaused();
+        m_mediaKeysTimer->start();
+    } else if (!paused) {
+        m_stopped.since.start();
+        waitForDisk();
+    }
+    showControls();
+}
+
+void MainWindow::tryStoppedDisk()
+{
+    if (!m_stopped.waiting)
+        return;
+    if (m_stopped.since.elapsed() > uitiming::ms(kDiskWaitMs)) {
+        giveUpOnStopped();
+        return;
+    }
+    // Said once a try has failed, or hasn't answered for a while: a film that
+    // plays on at once needs no word.
+    if (m_diskTryRuns) {
+        if (m_diskTrySince.elapsed() > uitiming::ms(kDiskSlowMs)) {
+            m_stopped.diskFailed = true;
+            sayStopped();
+        }
+        return;
+    }
+    m_diskTryRuns = true;
+    m_diskTrySince.start();
+    m_stopped.changed = false;   // until it says so
+    missing::versionLater(this, m_stopped.path, [this, number = ++m_diskTry](const std::optional<missing::Version> &now) {
+        if (number != m_diskTry)
+            return;
+        m_stopped.changed = now && now->there && m_stopped.version && !(*now == *m_stopped.version);
+        const double part = m_stopped.length > 0 ? m_stopped.at / m_stopped.length : 0.0;
+        ReadStops::tryLater(this, m_stopped.path, m_stopped.readTo, part, [this, number](bool reads) {
+            if (number == m_diskTry)
+                onStoppedDiskTried(reads);
+        });
+    });
+}
+
+void MainWindow::onStoppedDiskTried(bool reads)
+{
+    m_diskTryRuns = false;
+    if (!m_stopped.waiting || m_playlist->current() != m_stopped.path)
+        return;
+    if (!reads) {
+        m_stopped.diskFailed = true;
+        sayStopped();
+        return;
+    }
+    // It may have ended there; or, opened again there, with the disk answering
+    // all along, it ended there again: there is no more of it to play. (One
+    // that is damaged, or whose last picture stands for longer than those
+    // before it.) Not where the file was written over: what was opened ends
+    // anywhere then, and the new version plays on (but not out of the hand
+    // that drags the bar: playNewVersion()).
+    const bool newVersion = m_stopped.changed && !m_stopped.reopened && !m_seekBarHeld;
+    if ((m_stopped.unsure || m_stopped.reopened) && !m_stopped.diskFailed && !newVersion)
+        takeStopAsEnd();
+    else
+        playOnFromStop();
+}
+
+void MainWindow::sayStopped()
+{
+    const QString name = QFileInfo(m_stopped.path).fileName();
+    if (!m_stopped.message.isEmpty())
+        return;
+    m_stopped.message = (m_stopped.changed
+                             ? tr("%1 stopped at %2: its file has changed and can't be played yet. It plays on once it can")
+                             : tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does"))
+                            .arg(name, ControlBar::formatTime(m_stopped.stoppedAt));
+    // Until it plays on or the wait is over (endStoppedWait()).
+    m_controls->showMessage(m_stopped.message, kDiskWaitMessageMs, name);
+    showControls();
+}
+
+void MainWindow::playOnFromStop()
+{
+    // Opened again, not only sought in: the system's hold on a file of a
+    // network folder that dropped can be dead for good.
+    StoppedRead stopped = m_stopped;
+    qInfo("The disk answers again: %s plays on from %.1f s", qPrintable(stopped.path), stopped.at);
+    playCurrent();   // ends the wait
+    m_sizer->opensAgain();
+    ReadStops::of(m_player)->opensAgain(stopped.path, stopped.length);
+    m_resumeAt = stopped.at;
+    m_resumePath = stopped.path;
+    m_resumeInNewVersion = stopped.changed;
+    if (stopped.paused)
+        m_player->pause();
+    stopped.waiting = false;
+    stopped.ended = false;
+    stopped.reopened = true;
+    stopped.loaded.invalidate();
+    stopped.message.clear();
+    m_stopped = std::move(stopped);
+    // If it stops there again, by whether the disk fails again.
+    m_stopped.diskFailed = false;
+}
+
+void MainWindow::sayDiskStopped()
+{
+    const QString name = QFileInfo(m_stopped.path).fileName();
+    const QString at = ControlBar::formatTime(m_stopped.stoppedAt);
+    m_anyFailed = true;
+    const QString why = m_stopped.changed ? tr("its file has changed and can't be played as it is now")
+                                          : tr("its disk or network folder stopped answering");
+    m_playlist->setFailed(m_stopped.path, tr("it stopped at %1: %2").arg(at, why));
+    m_controls->showFailure(m_stopped.path, tr("%1 stopped at %2: %3").arg(name, at, why), name);
+    qWarning("Stopped at %.1f s, %s: %s", m_stopped.stoppedAt,
+             m_stopped.changed ? "changed, and not to be played" : "its disk no longer answers", qPrintable(m_stopped.path));
+}
+
+void MainWindow::giveUpOnStopped()
+{
+    StoppedRead stopped = m_stopped;
+    const bool noAnswer = m_diskTryRuns;   // the last try, a second ago or more, still waits for the disk
+    endStoppedWait();
+    m_endedPaused = stopped.paused;   // as in onEndOfFile()
+    if (stopped.ended) {
+        m_loadPending = false;
+        settleIfIdle();
+    }
+    // (Held as the last of the list, it goes on to what came after it since,
+    // as at its end: onReachedEnd().)
+    const bool advance = std::exchange(stopped.ended, false) || m_playlist->hasNext() || isReadingFolders() || m_exitOnEnd;
+    stopped.waiting = false;
+    stopped.over = true;
+    stopped.reopened = false;
+    stopped.diskFailed = true;
+    stopped.message.clear();
+    m_stopped = std::move(stopped);
+    showPaused();
+    if (noAnswer) {
+        // Nor would it say whether the file is still there.
+        sayDiskStopped();
+        if (advance)
+            advanceOrFinish();
+        return;
+    }
+    // The disk may be gone, and the files after this one with it.
+    checkGone(m_stopped.path, true);
+    m_goneCheckWaits = advance;
+}
+
+void MainWindow::takeStopAsEnd()
+{
+    // The bar let go further on as its disk was asked, and mpv, its hold on
+    // the film's end gone with it, has ended the film: opened again, it goes
+    // there, as it would have at once.
+    if (m_stopped.ended && m_stopped.skippedOn && !m_stopped.reopened) {
+        playOnFromStop();
+        return;
+    }
+    const StoppedRead stopped = m_stopped;
+    endStoppedWait();
+    // Pause or Play pressed while its disk was asked holds, as at any end.
+    // Play lets go of an end that is held, so it comes once that is said.
+    const bool pausedBefore = ReadStops::of(m_player)->wasPauseAsked();
+    if (stopped.paused && !pausedBefore)
+        m_player->pause();
+    const auto playIfAsked = [this, play = !stopped.paused && pausedBefore] {
+        if (play)
+            m_player->play();
+    };
+    showPaused();
+    m_controls->setDuration(m_player->duration());
+    if (!stopped.ended && stopped.skippedOn) {
+        // Nor is a skip further on lost (the bar let go there): mpv, which
+        // still holds the film, goes where it would have gone at once, and
+        // plays on from there unless the person paused it (the last of the
+        // list was paused by mpv, as it held its end).
+        m_player->seekTo(stopped.at, true);
+        if (!stopped.paused)
+            m_player->play();
+        return;
+    }
+    if (!stopped.ended) {
+        m_controls->setPosition(m_player->position());
+        if (m_player->isAtEnd()) {
+            m_controls->setAtEnd(heldAtEnd());
+            onReachedEnd();   // said while its disk was asked
+        } else {
+            ReadStops::of(m_player)->takeAsEnd();   // onReachedEnd()
+        }
+        playIfAsked();
+        return;
+    }
+    playIfAsked();
+    m_controls->setPosition(m_player->position());
+    if (stopped.cutShort)
+        onFileIncomplete(stopped.path);
+    onEndOfFile(MpvPlayer::EndReason::Eof, stopped.path);
+}
+
+void MainWindow::endStoppedWait()
+{
+    m_stoppedTimer->stop();
+    ++m_diskTry;
+    m_diskTryRuns = false;
+    if (!m_stopped.message.isEmpty())
+        m_controls->endMessage(m_stopped.message);
+    m_stopped = {};
 }
 
 void MainWindow::onWaitingForDownload(bool waiting, bool atEnd)
@@ -3575,8 +4032,12 @@ void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QSt
     // is now. The files after it are those that still follow it.
     const int row = m_playlist->currentIndex();
     const QString name = QFileInfo(path).fileName();
-    if (whilePlaying && !run.gone)
+    const bool diskStopped = whilePlaying && m_stopped.path == path && m_stopped.over;   // giveUpOnStopped()
+    if (diskStopped && !run.gone) {
+        sayDiskStopped();
+    } else if (whilePlaying && !run.gone) {
         showCutShort(path);
+    }
     if (whilePlaying && run.gone) {
         m_playlist->setFailed(path, tr("it stopped: the file is no longer there"));
         qWarning("Stopped, the file is no longer there: %s", qPrintable(path));
@@ -3653,7 +4114,7 @@ void MainWindow::updateTitle()
 
 void MainWindow::updateNavigation()
 {
-    const bool loaded = !m_player->isIdle();
+    const bool loaded = !m_player->isIdle() || keepsStoppedPlace();
     m_controls->setHasNext(m_playlist->hasNext());
     m_controls->setHasPrevious(loaded || m_playlist->hasPrevious());
     m_actNext->setEnabled(m_playlist->hasNext());
@@ -3672,8 +4133,9 @@ bool MainWindow::nothingLoaded() const
 
 bool MainWindow::listFinished() const
 {
-    // The last file played to its end and is held on its last frame.
-    return !m_player->isIdle() && !m_loadPending && m_player->isAtEnd();
+    // The last file played to its end and is held on its last frame, or
+    // where its disk stopped, no longer waited for.
+    return !m_player->isIdle() && !m_loadPending && !m_stopped.waiting && (m_player->isAtEnd() || keepsStoppedPlace());
 }
 
 bool MainWindow::hasPicture() const

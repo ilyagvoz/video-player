@@ -11,6 +11,9 @@
 //     (an unfinished download?)": the note says it is no longer there;
 //   - a file marked as gone plays again once it is back (the stick plugged
 //     in again): nothing stops for good;
+//   - a file whose disk stops giving its data for a moment (its reads fail,
+//     made by SlowDrive.h on Linux) waits where it stopped and plays on from
+//     there; mpv takes that for the file's end.
 //   - a file that changes while the player has it open (saved over, still
 //     being recorded, deleted, emptied) plays as it now is, once it is
 //     played again from its end.
@@ -32,19 +35,24 @@
 #include "SlowDrive.h"
 #include "player/DiskLooks.h"
 #include "player/MpvPlayer.h"
+#include "player/ReadStops.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
+#include "ui/UiTiming.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QLabel>
 #include <QLocale>
 #include <QProcess>
 #include <QScopeGuard>
@@ -57,9 +65,12 @@
 #include <QTest>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -270,6 +281,32 @@ bool truncateTo(const QString &path, qint64 bytes)
     return file.resize(bytes);
 }
 
+/// Does `then` once, just before the window asks for a film again whose disk
+/// answers (it says so there: MainWindow::playOnFromStop()).
+class AsItOpensAgain
+{
+public:
+    explicit AsItOpensAgain(std::function<void()> then)
+    {
+        s_then = std::move(then);
+        s_before = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &context, const QString &text) {
+            if (s_then && text.startsWith(QLatin1String("The disk answers again")))
+                std::exchange(s_then, nullptr)();
+            s_before(type, context, text);
+        });
+    }
+    ~AsItOpensAgain()
+    {
+        qInstallMessageHandler(s_before);
+        s_then = nullptr;
+    }
+    bool done() const { return !s_then; }
+
+private:
+    static inline std::function<void()> s_then;
+    static inline QtMessageHandler s_before = nullptr;
+};
+
 } // namespace
 
 // Runs a helper, and ends the test function too if it failed.
@@ -304,6 +341,8 @@ private slots:
     {
         g_letGo = true;   // holdTheShare()
         missing::setExistsForTest(nullptr);
+        slowdrive::reset();
+        uitiming::setScaleForTests(1.0);
         m_window.reset();
         m_dir.reset();
     }
@@ -804,6 +843,665 @@ private slots:
         QVERIFY(m_window->playlist()->failureOf(folder + QStringLiteral("/1 cut short.mp4")).isEmpty());
     }
 
+    // A disk or network folder stops giving its data while a film on it
+    // plays, and gives it again a moment later. mpv takes the failed read for
+    // the film's end, and says nothing. The film waits where it stopped, the
+    // bar on that place and a note saying why, and plays on from there: with
+    // a film after it, which doesn't start, and as the last of the list, held
+    // there, which isn't at its end. If the disk doesn't answer in time, the
+    // film is marked, with where it stopped, and the list goes on.
+    void aDiskThatStopsForAMomentDoesNotEndTheFilm()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString share = m_dir->path() + QStringLiteral("/Share");
+        QVERIFY(QDir().mkpath(share));
+        const QString film = share + QStringLiteral("/1 film.mkv");
+        const QString last = share + QStringLiteral("/2 last.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), last));
+        constexpr int kStopsAtByte = 16 * 1024;   // of 130 KB: a few seconds in
+        // And one with little to play, on a disk that answers.
+        constexpr int kPlaysToByte = 8 * 1024;
+        const QString noMore = m_dir->path() + QStringLiteral("/0 no more.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), noMore));
+        QFile rest(noMore);
+        QVERIFY(rest.open(QIODevice::ReadWrite) && rest.seek(kPlaysToByte));
+        QVERIFY(rest.write(QByteArray(rest.size() - kPlaysToByte, '\0')) > 0);
+        rest.close();
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy atEnd(player, &MpvPlayer::reachedEnd);
+        const auto playing = [&loaded] { return QFileInfo(loaded.last().first().toString()).fileName(); };
+        const auto *time = m_window->controls()->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        Watch watch(m_window.get());
+        // What the key does, whether or not the window is the active one.
+        const auto press = [this](Qt::Key key) {
+            for (QAction *action : m_window->findChildren<QAction *>()) {
+                if (action->shortcuts().contains(QKeySequence(key)))
+                    action->trigger();
+            }
+        };
+        // The film `name`, opened as the `load`th, stops where the disk does,
+        // and plays on from there once that answers. A skip to `skipTo` while
+        // it waits has it play on from there, and Pause pressed then has it
+        // wait there, paused.
+        const auto stopsAndPlaysOn = [&](const QString &name, int load, int skipTo = 0) {
+            QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(name + QStringLiteral(" stopped at 0:0")),
+                                      qPrintable(watch.allNotes()), 8000);
+            QCOMPARE(loaded.count(), load);   // no other film has started
+            QCOMPARE(playing(), name);
+            QVERIFY2(!player->isAtEnd(), qPrintable(name));
+            QVERIFY2(time->text().startsWith(QStringLiteral("0:0")) && time->text().endsWith(QStringLiteral("0:30")),
+                     qPrintable(time->text()));
+            const double stoppedAt = time->text().mid(2, 2).toDouble();
+            QVERIFY2(stoppedAt >= 1, qPrintable(time->text()));
+            if (skipTo > 0) {
+                emit m_window->controls()->seekRequested(skipTo, true);
+                QTest::qWait(100);   // what mpv makes of it, if it was asked
+                QCOMPARE(time->text(), QStringLiteral("0:%1 / 0:30").arg(skipTo));
+                QVERIFY2(!player->isAtEnd(), qPrintable(name));
+                press(Qt::Key_MediaPause);
+            }
+            slowdrive::letGo();
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), load + 1, 5000);
+            if (skipTo > 0) {
+                QVERIFY(player->isPauseAsked());
+                press(Qt::Key_MediaPlay);
+            }
+            QCOMPARE(playing(), name);
+            const double from = skipTo > 0 ? skipTo : stoppedAt;
+            QTRY_VERIFY_WITH_TIMEOUT(player->position() > from + 1.5, 5000);
+            QVERIFY2(player->position() < from + 6, qPrintable(QString::number(player->position())));
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);   // mpv says so a moment after the skip
+            QVERIFY2(!m_window->controls()->message().contains(QStringLiteral("stopped at")),
+                     qPrintable(m_window->controls()->message()));
+            QVERIFY(m_window->playlist()->failureOf(share + QLatin1Char('/') + name).isEmpty());
+        };
+        // Opened again where it ended, it ends there again: the list goes on,
+        // with no word of a disk or of damage (it may be a whole file).
+        slowdrive::failReads(share, kStopsAtByte);
+        m_window->openFiles({noMore, film, last});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 8000);
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        QCOMPARE(QFileInfo(loaded.at(1).first().toString()).fileName(), QStringLiteral("0 no more.mkv"));
+        QVERIFY2(!watch.sawNote(QStringLiteral("0 no more.mkv")), qPrintable(watch.allNotes()));
+        STEP(stopsAndPlaysOn(QStringLiteral("1 film.mkv"), 3));
+
+        // It stops again, for longer than it is waited for, as the person
+        // skips to 0:20: the film is marked, with where it stopped, and the
+        // next one comes.
+        uitiming::setScaleForTests(0.01);
+        slowdrive::failReads(share, kStopsAtByte);
+        player->seek(20);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 5, 10000);
+        QCOMPARE(playing(), QStringLiteral("2 last.mkv"));
+        uitiming::setScaleForTests(0.1);
+        const QString why = m_window->playlist()->failureOf(film);
+        QVERIFY2(why.startsWith(QStringLiteral("it stopped at 0:20"))
+                     && why.endsWith(QStringLiteral("its disk or network folder stopped answering")),
+                 qPrintable(why));
+
+        STEP(stopsAndPlaysOn(QStringLiteral("2 last.mkv"), 5, 15));
+
+        // And again, on a disk that no longer answers at all, not even
+        // whether the file is there: said when the wait is over. Play then
+        // tries again, and it plays on from there.
+        uitiming::setScaleForTests(0.01);
+        slowdrive::failReads(share, kStopsAtByte);
+        slowdrive::hold(share, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(last).isEmpty(), 10000);
+        slowdrive::letGo();
+        QCOMPARE(loaded.count(), 6);
+        uitiming::setScaleForTests(0.1);
+        press(Qt::Key_MediaPlay);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 7, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 16 && !player->isPaused(), 5000);
+        QCOMPARE(atEnd.count(), 0);
+        QVERIFY2(!watch.sawNote(QStringLiteral("cut short")), qPrintable(watch.allNotes()));
+        STEP(checkCalm(watch));
+    }
+
+    // A film is paused, its disk stops giving its data, and the person skips:
+    // the film stays at the place skipped to, a note says why, and it opens
+    // there again, paused, once the disk answers. It went to its end, 0:30 /
+    // 0:30, with no word: a skip in a paused film holds the film's end
+    // (MpvPlayer::Private::staysAtItsEnd()), and the end that mpv says of a
+    // failed read was held as the film's own. A skip pressed while it opens
+    // again counts too, a stop after one more skip is a stop of its own, at
+    // its own place, and the window keeps the size the person gave it, also
+    // with "Fit Every Video Automatically" on.
+    void aPausedSkipAsTheDiskStopsKeepsItsPlace_data()
+    {
+        QTest::addColumn<bool>("filmAfterIt");
+        QTest::newRow("the last film") << false;
+        QTest::newRow("with a film after it") << true;
+    }
+    void aPausedSkipAsTheDiskStopsKeepsItsPlace()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        QFETCH(bool, filmAfterIt);
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.mkv");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy atEnd(player, &MpvPlayer::reachedEnd);
+        const auto *time = m_window->controls()->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        Watch watch(m_window.get());
+        m_window->openFiles(filmAfterIt ? QStringList{film, next} : QStringList{film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1 && player->videoSize().isValid(), 10000);
+        player->pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
+        const auto fitOff = qScopeGuard([this] { m_window->setAutoFit(false); });
+        const QRect asGiven = m_window->geometry();
+        m_window->setAutoFit(true);   // fits it at once
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->size() != asGiven.size(), 5000);
+        m_window->setGeometry(asGiven);
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->geometry(), asGiven, 5000);
+        watch.otherSizes.clear();
+
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(15, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 film.mkv stopped at 0:15")),
+                                  qPrintable(watch.allNotes() + time->text()), 5000);
+        QTest::qWait(100);   // what mpv makes of its end
+        QCOMPARE(time->text(), QStringLiteral("0:15 / 0:30"));
+        QCOMPARE(loaded.count(), 1);
+        const AsItOpensAgain skip([this] {
+            QTimer::singleShot(0, m_window.get(), [this] { emit m_window->controls()->seekRequested(12, true); });
+        });
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("1 film.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->isPaused(), 5000);
+        QCOMPARE(time->text(), QStringLiteral("0:12 / 0:30"));
+        QCOMPARE(m_window->controls()->message(), QString());
+
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(9, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 film.mkv stopped at 0:09")),
+                                  qPrintable(watch.allNotes() + time->text()), 5000);
+        QCOMPARE(atEnd.count(), 0);
+        STEP(checkCalm(watch));
+    }
+
+    // The disk answers for a moment, and stops again before the film has
+    // opened: the same wait goes on, the film isn't marked, and it plays on
+    // from its place in the end. It was called damaged, and the next one
+    // played. And if the disk never comes back, the next film is paused, as
+    // the person had left this one.
+    void aDiskThatStopsAgainAsTheFilmOpensIsWaitedForStill()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString share = m_dir->path() + QStringLiteral("/Share");
+        QVERIFY(QDir().mkpath(share));
+        const QString film = share + QStringLiteral("/1 film.mkv");
+        const QString aside = share + QStringLiteral("/aside");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.2);   // the disk tried every 0.2 s, for 4 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        const auto *time = m_window->controls()->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        Watch watch(m_window.get());
+        m_window->openFiles({film, next});
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1 && player->videoSize().isValid(), 10000);
+        player->pause();
+        slowdrive::failReads(share, 0);
+        emit m_window->controls()->seekRequested(15, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 film.mkv stopped at 0:15")),
+                                  qPrintable(watch.allNotes()), 5000);
+        uitiming::setScaleForTests(0.5);   // time enough for what follows: 10 s
+        // It can be read there, and not opened.
+        QVERIFY(QFile::rename(film, aside));
+        QFile unreadable(film);
+        QVERIFY(unreadable.open(QIODevice::WriteOnly) && unreadable.resize(QFileInfo(aside).size()));
+        unreadable.close();
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(failed.count() > 0, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(time->text(), QStringLiteral("0:15 / 0:30"), 5000);
+        QVERIFY(QFile::remove(film) && QFile::rename(aside, film));
+        // A skip meanwhile moves the place, as before.
+        emit m_window->controls()->seekRequested(12, true);
+        QCOMPARE(time->text(), QStringLiteral("0:12 / 0:30"));
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("1 film.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->isPaused(), 5000);
+        QCOMPARE(time->text(), QStringLiteral("0:12 / 0:30"));
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+        QVERIFY2(!watch.sawNote(QStringLiteral("Can't play")), qPrintable(watch.allNotes()));
+
+        uitiming::setScaleForTests(0.01);   // waited for 0.2 s
+        slowdrive::failReads(share, 0);
+        emit m_window->controls()->seekRequested(20, true);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 5000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("2 next.mkv"));
+        QVERIFY(m_window->playlist()->failureOf(film).startsWith(QStringLiteral("it stopped at 0:20")));
+        QVERIFY(player->isPauseAsked());
+        STEP(checkCalm(watch));
+    }
+
+    // The disk answers, and stops again as the film has just opened, before
+    // its first picture or, of a transport stream, its length are known: the
+    // same wait goes on. It was said to have no picture, and the next one
+    // played, or, the last of the list, stood paused with no word.
+    void aDiskThatStopsAgainAsTheFilmHasOpenedIsWaitedForStill_data()
+    {
+        QTest::addColumn<bool>("filmAfterIt");
+        QTest::newRow("the last film") << false;
+        QTest::newRow("with a film after it") << true;
+    }
+    void aDiskThatStopsAgainAsTheFilmHasOpenedIsWaitedForStill()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        QFETCH(bool, filmAfterIt);
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.ts");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
+        QVERIFY(copy(QStringLiteral("screen_recording_gop10s.ts"), film));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
+        {   // Not one still being recorded, whose end is told apart.
+            QFile old(film);
+            QVERIFY(old.open(QIODevice::ReadWrite)
+                    && old.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
+        }
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.2);   // the disk tried every 0.2 s, for 4 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        Watch watch(m_window.get());
+        m_window->openFiles(filmAfterIt ? QStringList{film, next} : QStringList{film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1 && player->videoSize().isValid(), 10000);
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(15, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 film.ts stopped at 0:15")),
+                                  qPrintable(watch.allNotes()), 5000);
+        // Just before the film is asked for again (playOnFromStop() says so):
+        // its start can be read, and no more. (Seen a moment later, by a
+        // timer, all of so small a file has been read on a busy computer.)
+        const AsItOpensAgain failing([this] { slowdrive::failReads(m_dir->path(), 16 * 1024); });
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(failing.done() && slowdrive::readsFailed() > 0, 5000);
+        // Said again: it is waited for still.
+        QTRY_VERIFY2_WITH_TIMEOUT(m_window->controls()->message().startsWith(QStringLiteral("1 film.ts stopped at 0:15")),
+                                  qPrintable(watch.allNotes()), 5000);
+        slowdrive::letGo();
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 16 && !player->isPaused(), qPrintable(watch.allNotes()), 8000);
+        QVERIFY2(player->position() < 20, qPrintable(QString::number(player->position())));
+        for (int i = 0; i < loaded.count(); ++i)
+            QCOMPARE(QFileInfo(loaded.at(i).first().toString()).fileName(), QStringLiteral("1 film.ts"));
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+        QVERIFY2(!watch.sawNote(QStringLiteral("Can't play")), qPrintable(watch.allNotes()));
+        STEP(checkCalm(watch));
+    }
+
+    // The last film of a list has opened, and its disk stops before its first
+    // picture: an MP4 tells its length and tracks by its index, at its start,
+    // and none of what that lists can be read. Its end was then held as one
+    // with nothing in it to play (MpvPlayer::Private::endIfNothingPlayed()),
+    // and the film called damaged at once. It waits, and plays once the disk
+    // answers.
+    void aDiskThatStopsBeforeTheFirstPictureIsWaitedFor()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/film.mp4");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mp4"), film));
+        QFile file(film);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const qint64 indexEnds = file.readAll().indexOf("mdat") + 4;
+        file.close();
+        QVERIFY(indexEnds > 4 && indexEnds < 16 * 1024);
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        Watch watch(m_window.get());
+        slowdrive::failReads(m_dir->path(), indexEnds);
+        m_window->openFiles({film});
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("film.mp4 stopped at 0:00")) || failed.count() > 0,
+                                  qPrintable(watch.allNotes()), 10000);
+        QVERIFY2(failed.isEmpty(), qPrintable(watch.allNotes()));
+        QCOMPARE(loaded.count(), 1);
+        slowdrive::letGo();
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 0.5 && !player->isPaused(), qPrintable(watch.allNotes()), 5000);
+        QCOMPARE(loaded.count(), 2);
+        QVERIFY(failed.isEmpty() && m_window->playlist()->failureOf(film).isEmpty());
+        STEP(checkCalm(watch));
+    }
+
+    // The bar held past the last keyframe of a recording finds nothing to
+    // play there: its disk is asked whether it stopped. Moved on before the
+    // disk has answered, that is the film's end still. It was taken for a
+    // stop, and the whole film opened again under the hand that held the bar.
+    void aFilmHeldNearItsEndIsNotOpenedAgainAsItsDiskIsAsked()
+    {
+        if (!slowdrive::available())
+            QSKIP("a drive that answers slowly can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.ts");
+        QVERIFY(copy(QStringLiteral("seek_gop10s.ts"), film));   // 25 s, its last keyframe at 20 s
+        {   // Not one still being recorded, whose end is told apart.
+            QFile old(film);
+            QVERIFY(old.open(QIODevice::ReadWrite)
+                    && old.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
+        }
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);   // four times as fast, 22.5 s is near its end
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy asked(ReadStops::of(player), &ReadStops::stopped);
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 20 && player->position() > 0.1, 10000);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        // As the bar says while it moves (ControlBar): to a keyframe.
+        const auto dragTo = [&](double seconds) { emit m_window->controls()->seekRequested(seconds, false); };
+        slowdrive::hold(m_dir->path(), 5000);   // what is open can be read
+        dragTo(22.7);
+        QTRY_VERIFY_WITH_TIMEOUT(asked.count() == 1, 5000);
+        QVERIFY(slowdrive::waitUntilHeld());
+        dragTo(24);
+        QTest::qWait(50);
+        slowdrive::letGo();
+        QTest::qWait(400);   // for a film opened again
+        QCOMPARE(loaded.count(), 1);
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+
+        // And back: it goes there, paused.
+        dragTo(7.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() < 11, 5000);
+        QVERIFY(player->isPaused());
+        QCOMPARE(loaded.count(), 1);
+    }
+
+    // What the person presses while a film's disk is asked whether it stopped
+    // (above) counts once that has answered, as it would have at once: the
+    // bar let go further on has the film go there, not end, and Pause and
+    // Play hold for what comes next. On a network folder the answer can take
+    // seconds: the film's last part was passed over, and Play was lost.
+    void whatIsPressedAsTheDiskIsAskedCounts_data()
+    {
+        QTest::addColumn<bool>("paused");       // before
+        QTest::addColumn<QString>("pressed");   // as the disk is asked
+        QTest::addColumn<bool>("last");         // of the list: mpv holds it at its end, paused
+        QTest::newRow("the bar let go, playing") << false << QStringLiteral("bar") << false;
+        QTest::newRow("the bar let go, paused") << true << QStringLiteral("bar") << false;
+        QTest::newRow("the bar let go, playing, the last film") << false << QStringLiteral("bar") << true;
+        QTest::newRow("the bar let go, paused, the last film") << true << QStringLiteral("bar") << true;
+        QTest::newRow("Pause") << false << QStringLiteral("pause") << false;
+        QTest::newRow("Play") << true << QStringLiteral("play") << false;
+    }
+    void whatIsPressedAsTheDiskIsAskedCounts()
+    {
+        if (!slowdrive::available())
+            QSKIP("a drive that answers slowly can't be had here (SlowDrive.h)");
+        QFETCH(bool, paused);
+        QFETCH(QString, pressed);
+        QFETCH(bool, last);
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.ts");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
+        QVERIFY(copy(QStringLiteral("seek_gop10s.ts"), film));   // 25 s, its last keyframe at 20 s
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
+        {   // Not one still being recorded, whose end is told apart.
+            QFile old(film);
+            QVERIFY(old.open(QIODevice::ReadWrite)
+                    && old.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
+        }
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);   // four times as fast, 22.5 s is near its end
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy asked(ReadStops::of(player), &ReadStops::stopped);
+        m_window->openFiles(last ? QStringList{film} : QStringList{film, next});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 20 && player->position() > 0.1, 10000);
+        if (paused) {
+            player->pause();
+            QTRY_VERIFY(player->isPaused());
+        }
+        slowdrive::hold(m_dir->path(), 5000);   // what is open can be read
+        emit m_window->controls()->seekRequested(22.7, false);   // the bar moves
+        QTRY_VERIFY_WITH_TIMEOUT(asked.count() == 1, 5000);
+        QVERIFY(slowdrive::waitUntilHeld());
+        QTest::qWait(100);   // for mpv to end it, where it does
+        if (pressed == QLatin1String("bar")) {
+            emit m_window->controls()->seekRequested(22.8, true);
+        } else {
+            for (QAction *action : m_window->findChildren<QAction *>()) {
+                if (action->shortcuts().contains(QKeySequence(pressed == QLatin1String("play") ? Qt::Key_MediaPlay
+                                                                                                : Qt::Key_MediaPause)))
+                    action->trigger();
+            }
+        }
+        slowdrive::letGo();
+        if (pressed == QLatin1String("bar")) {
+            QTRY_VERIFY2_WITH_TIMEOUT(!player->isStarting() && !player->isSeeking() && player->position() > 22.5
+                                          && player->position() < 24.5,
+                                      qPrintable(QString::number(player->position())), 5000);
+            QCOMPARE(player->isPauseAsked(), paused);
+            QCOMPARE(QFileInfo(player->currentFile()).fileName(), QStringLiteral("1 film.ts"));
+            if (last && !paused)
+                QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->position() > 24, 5000);   // it plays on
+            return;
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("2 next.mkv"));
+        QCOMPARE(player->isPauseAsked(), pressed == QLatin1String("pause"));
+    }
+
+    // A damaged film, with little of it to play, on a disk so slow that each
+    // look at it counts as one not answered: the list goes on once the wait
+    // is over. It was opened again, and ended there again, without end.
+    void aDamagedFilmOnASlowDiskIsNotOpenedWithoutEnd()
+    {
+        if (!slowdrive::available())
+            QSKIP("a drive that answers slowly can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.mkv");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
+        constexpr int kPlaysToByte = 8 * 1024;
+        QFile rest(film);
+        QVERIFY(rest.open(QIODevice::ReadWrite) && rest.seek(kPlaysToByte));
+        QVERIFY(rest.write(QByteArray(rest.size() - kPlaysToByte, '\0')) > 0);
+        rest.close();
+        STEP(openWindow());
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        uitiming::setScaleForTests(0.005);   // waited for 0.1 s; a look of 15 ms is one not answered
+        slowdrive::slowDown(m_dir->path(), 60);
+        m_window->openFiles({film, next});
+        const auto playing = [&loaded] {
+            return loaded.isEmpty() ? QString() : QFileInfo(loaded.last().first().toString()).fileName();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(playing(), QStringLiteral("2 next.mkv"), 12000);
+        QVERIFY2(loaded.count() <= 5, qPrintable(QString::number(loaded.count())));
+    }
+
+    // A time mpv gave before the film was opened again, heard only then,
+    // doesn't end the wait: held where its disk stopped, a film may stand at
+    // its end for mpv. If the disk stops once more as it opens, it is waited
+    // for still. It was called damaged, and the next one played.
+    void aTimeHeardLateDoesNotEndTheWait()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.mkv");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.2);   // the disk tried every 0.2 s, for 4 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        Watch watch(m_window.get());
+        m_window->openFiles({film, next});
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1 && player->videoSize().isValid(), 10000);
+        player->pause();
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(15, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 film.mkv stopped at 0:15")),
+                                  qPrintable(watch.allNotes()), 5000);
+        const AsItOpensAgain late([this, player] {
+            slowdrive::failReads(m_dir->path(), 0);
+            QTimer::singleShot(0, player, [player] { emit player->positionChanged(30); });
+        });
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(late.done() && failed.count() > 0, 5000);
+        QTest::qWait(100);   // what the window makes of it
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("1 film.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->isPaused(), 5000);
+        QVERIFY2(player->position() > 14 && player->position() < 16, qPrintable(QString::number(player->position())));
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+    }
+
+    // The last film of a list, whose disk answered only for a moment, too
+    // short to open it again, and then not until the wait was over: mpv no
+    // longer holds it. Play tries again, from its place. It started the list
+    // again, from its first film.
+    void playTriesAgainAFilmThatCouldNotOpenAgain()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString first = m_dir->path() + QStringLiteral("/1 first.mkv");
+        const QString film = m_dir->path() + QStringLiteral("/2 film.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), first));
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.05);   // the disk tried every 0.05 s, for 1 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        Watch watch(m_window.get());
+        m_window->openFiles({first, film});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        m_window->playRow(1);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1 && player->videoSize().isValid(), 10000);
+        const AsItOpensAgain failing([this] { slowdrive::failReads(m_dir->path(), 0); });
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(15, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("2 film.mkv stopped at 0:15")),
+                                  qPrintable(watch.allNotes()), 5000);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(failing.done() && !m_window->playlist()->failureOf(film).isEmpty(), 10000);
+        QVERIFY(player->isIdle());
+        slowdrive::letGo();
+        for (QAction *action : m_window->findChildren<QAction *>()) {
+            if (action->shortcuts().contains(QKeySequence(Qt::Key_MediaPlay)))
+                action->trigger();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 5000);
+        QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("2 film.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > 14 && !player->isPaused(), 5000);
+    }
+
+    // A link whose data stops coming has no disk to wait for: it is said to
+    // be cut short, and that is its end.
+    void aLinkThatStopsEndsAsCutShort()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/film.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy atEnd(player, &MpvPlayer::reachedEnd);
+        Watch watch(m_window.get());
+        slowdrive::failReads(m_dir->path(), 16 * 1024);
+        m_window->playlist()->append({QStringLiteral("file://") + film});
+        m_window->playRow(0);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("cut short")), qPrintable(watch.allNotes()), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(atEnd.count(), 1, 1000);
+        QVERIFY2(!watch.sawNote(QStringLiteral("stopped at")), qPrintable(watch.allNotes()));
+    }
+
+    // Fit has trimmed a film's black bars, and its disk stops for a moment.
+    // Opened again, the film is trimmed as it was: it came back with its
+    // bars, and with more at its sides, in the window fitted to it without.
+    void aFilmThatFitTrimmedIsTrimmedAfterItsDiskStopped()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/film.mkv");
+        QVERIFY(copy(QStringLiteral("bars_edge_hevc10.mkv"), film));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);   // 6 s long: 3 s from its end must not be near it
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().isValid(), 10000);
+        player->pause();
+        const QSize stored = player->videoSize();
+        emit m_window->controls()->fitClicked();
+        QTRY_VERIFY_WITH_TIMEOUT(player->videoSize().height() < stored.height(), 15000);
+        const QSize trimmed = player->videoSize();
+        QTRY_VERIFY_WITH_TIMEOUT(m_window->controls()->message().contains(QStringLiteral("fitted")), 5000);
+        Watch watch(m_window.get());
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(3, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("film.mkv stopped at 0:03")),
+                                  qPrintable(watch.allNotes()), 5000);
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), trimmed, 5000);
+        QVERIFY(player->isPictureTrimmed());
+        STEP(checkCalm(watch));   // the window as it was
+    }
+
     // The file changes while the player has it open, and is played again
     // from its end: it plays as it now is, or says why it can't, in the
     // window as it was. (Before, one written over in place stood still at
@@ -984,6 +1682,108 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 29, 10000);
         QVERIFY(looksAnswered());
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1, 5000);
+        QCOMPARE(loaded.count(), 2);
+    }
+
+    // Saved over while it plays, as by a program that exports it once more:
+    // empty at first, which ends the film as a disk that stops does. It waits
+    // for the new version, and no disk is blamed; if that takes too long, it
+    // is marked, and Play tries again. That version is shorter than the place
+    // it had come to: it plays from its start, with its own length in the
+    // bar. (It was opened past its end, and stood there at the length of the
+    // old one, 0:30 / 0:30.)
+    void aFilmSavedOverAsItPlaysWaitsForItsNewVersion()
+    {
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/export.mp4");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mp4"), film));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.01);   // waited for for 0.2 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        const auto *time = m_window->controls()->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        Watch watch(m_window.get());
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 29 && player->position() > 0, 10000);
+        QVERIFY(looksAnswered());
+        player->seek(9);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > 9, 5000);
+        if (!writeOver(film, QByteArray())) {
+#ifdef Q_OS_WIN
+            QSKIP("Windows keeps a file that is open from being changed");
+#endif
+            QFAIL("the file couldn't be changed");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!m_window->playlist()->failureOf(film).isEmpty(), 10000);
+        const QString why = m_window->playlist()->failureOf(film);
+        QVERIFY2(why.startsWith(QStringLiteral("it stopped at 0:"))
+                     && why.endsWith(QStringLiteral("its file has changed and can't be played as it is now")),
+                 qPrintable(why));
+        QVERIFY2(watch.sawNote(QStringLiteral("its file has changed and can't be played yet")), qPrintable(watch.allNotes()));
+        QVERIFY2(!watch.sawNote(QStringLiteral("disk")), qPrintable(watch.allNotes()));
+
+        QVERIFY(writeOver(film, bytesOf(QStringLiteral("tv_mpeg2_8s.ts"))));   // too much to be read at once
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        m_window->togglePlayPause();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(time->text().startsWith(QStringLiteral("0:00 / 0:08")), qPrintable(time->text()), 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && !player->isPaused() && player->position() > 0
+                                     && player->position() < 3,
+                                 2000);
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
+        QCOMPARE(loaded.count(), 2);
+        STEP(checkCalm(watch));
+
+        // If its disk stops now, it does at its own place and length, not at
+        // those of the version before.
+        if (!slowdrive::available())
+            return;
+        slowdrive::Scope back;
+        slowdrive::failReads(m_dir->path(), 0);
+        player->seek(5);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("export.mp4 stopped at 0:05: its disk")),
+                                  qPrintable(watch.allNotes()), 5000);
+        QCOMPARE(time->text(), QStringLiteral("0:05 / 0:08"));
+    }
+
+    // Left at the end of a film that was saved over, and its disk stops just
+    // then: the new version plays once it answers, opened once. It stood
+    // paused, as mpv pauses by itself a film whose disk stopped.
+    void leftAtTheEndOfAChangedFilmAsItsDiskStopsPlaysIt()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/export.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        STEP(openWindow());
+        STEP(takeTheKeys());
+        uitiming::setScaleForTests(0.1);
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy stopped(ReadStops::of(player), &ReadStops::stopped);
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 29 && player->position() > 0, 10000);
+        player->seek(29.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 5000);
+        QVERIFY(looksAnswered());
+        QVERIFY(writeOver(film, bytesOf(QStringLiteral("clip_211f_30fps.mp4"))));
+        slowdrive::Scope back;
+        slowdrive::failReads(m_dir->path(), 0);   // first: it looks at the folder
+        slowdrive::hold(m_dir->path(), 20000);
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(stopped.count() > 0 && slowdrive::looks() > 1, 5000);
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.3 && !player->isPaused(), 5000);
+        QVERIFY2(player->position() < 3, qPrintable(QString::number(player->position())));
         QCOMPARE(loaded.count(), 2);
     }
 

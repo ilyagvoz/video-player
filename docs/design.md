@@ -617,6 +617,12 @@ checked against what else it holds:
   been unlocked and kept its old description: it plays. (A locked clip of a
   few tenths of a second can pass for that by chance: no message.)
 
+Two rare kinds of unlocked file are refused all the same. Both kept their old
+description and the records: a film in fragments with AAC sound (its movie box
+lists no pieces of sound to check), and a film or song with no AAC sound. A
+film whose start is unlocked, under the same description as the rest, mostly
+isn't opened either, so that start no longer plays.
+
 Not told, as nothing in the file is sure enough or it hasn't been looked into:
 a DVD copied as it is (its packs' "scrambled" bits can stay set in a copy that
 plays), and protected WebM, Matroska, Windows Media and transport streams.
@@ -642,6 +648,43 @@ about the next ones: "Can't play 2.mp4 or 1 more". The same for a
 transport stream, of which mpv never says so.) Rows added, removed or
 dragged while the answer is out don't stop the list: it goes on from
 where the file is then. A gone file plays again once it is back.
+
+A disk or network folder can also stop giving its data for a moment, the
+file still there. mpv takes a read that fails for the file's end, with
+no word of it, so the player looks at how much of the file was read by
+then (`ReadStops`): one that ends more than 2 s short of its length,
+with a good part of its bytes unread, was stopped. The film waits there,
+its place kept, and the disk is tried once a second, off the window's
+thread: "2.mp4 stopped at 0:08: its disk or network folder doesn't
+answer. It plays on once that does". When it answers, the file is opened
+again at that place, paused if it was, trimmed of its black bars if Fit
+had trimmed them, and in the window as it is, also with the automatic
+Fit on. If it can't be opened yet, the same wait goes on. A skip
+meanwhile (the keys, the bar, Previous) moves the place it goes on from,
+and Pause has it wait there: the window keeps both itself and asks
+nothing of mpv, which holds the last film of a list open where it
+stopped and goes to its end after a skip that finds nothing to show.
+After 20 s the wait ends: the file is marked, the note says that its
+disk or network folder stopped answering, and the list goes on; the last
+film of a list stays there, and Play or a skip tries the disk again. If
+the disk answers all along and the film ends at the same place once
+more, that is its end, as at any (a damaged file, or a slide show whose
+last picture stands much longer than the others): the list goes on
+without a word. A film stopped in the last 3% of its bytes (32 MB at
+most) ends as if played, since a whole file can hold its index there.
+After a skip that finds nothing to play, mpv's time is that of the file's
+end. So the place skipped to counts, and the disk is tried first: if it
+answers, that was the end, as before.
+
+A film saved over while it plays, as by a program that exports it once
+more, mostly ends the same way: what was opened is empty, or no longer a
+film from there on. So each try also asks whether the file is still the one
+that was opened (`missing::versionLater()`, as in section 7a). If it has
+changed, the new version is opened at the place kept, or plays from its
+start if it is shorter than that. While that can't be opened (an MP4's index
+comes last), the note says "2.mp4 stopped at 0:08: its file has changed and
+can't be played yet. It plays on once it can", and no disk is blamed; after
+the 20 s, that it can't be played as it is now.
 `tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state

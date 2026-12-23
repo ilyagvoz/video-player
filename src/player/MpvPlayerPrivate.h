@@ -73,6 +73,9 @@ public:
     /// mpv's eof-reached is now `reached`, as it says or as read
     /// (lookForAnEndNotSaid()).
     void applyEndReached(bool reached);
+    /// At an end mpv says: true, and said (ReadStops::stopped()), if the
+    /// file's disk stopped giving its data there, or may have.
+    bool saysDiskStopped();
     /// Playing again, or a hold on the file's end let go: whether mpv
     /// reached that end meanwhile, which it doesn't say on its own, or not
     /// again (applyEndReached()).
@@ -536,6 +539,7 @@ public:
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~Private)
     bool m_holdAtEnd = false;
     bool m_endLetGo = false;   // though m_holdAtEnd, until this file ends (endIfNothingPlayed())
+    quint64 m_nothingPlayedAskedOf = 0;   // the file (m_fileGeneration) whose disk was asked there
     int m_dropHolds = 0;   // holdOpenForADrop()
     // An exact seek in MPEG-TS (or a file whose format mpv hasn't said yet)
     // runs: mpv holds the file open at its end, not paused there, until it
