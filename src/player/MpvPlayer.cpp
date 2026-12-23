@@ -6486,14 +6486,6 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // the next decoder (in the end FFmpeg's own).
         if (std::strstr(msg->text, "Attempting next decoding method"))
             onLeftHardwareDecoding();
-        // Its sound's decoder didn't open, or gives sound with channels that
-        // mpv has no use for, a line for each piece of it.
-        if (std::strcmp(msg->prefix, "ad") == 0 && m_soundFailedFile != m_fileGeneration
-            && (std::strstr(msg->text, "Could not open codec")
-                || std::strstr(msg->text, "Converting libavcodec frame to mpv frame failed"))) {
-            m_soundFailedFile = m_fileGeneration;
-            sayIfSoundUnusable();
-        }
         // mpv stopped the file it plays as a playlist that names itself
         // (MPV_EVENT_END_FILE). mpv hands out its log after its other
         // events: the file's end may have come already, said as a stop and
@@ -6511,6 +6503,14 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
                 m_loopLoads = m_nextLoadToken;
                 m_loopStops = m_stops;
             }
+        }
+        // Its sound's decoder didn't open, or gives sound with channels that
+        // mpv has no use for, a line for each piece of it.
+        if (std::strcmp(msg->prefix, "ad") == 0 && m_soundFailedFile != m_fileGeneration
+            && (std::strstr(msg->text, "Could not open codec")
+                || std::strstr(msg->text, "Converting libavcodec frame to mpv frame failed"))) {
+            m_soundFailedFile = m_fileGeneration;
+            sayIfSoundUnusable();
         }
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),
