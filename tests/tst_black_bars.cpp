@@ -284,6 +284,13 @@ private slots:
         COMPARE_MARGINS(trimWith(5, 6, 30, specks), QMargins());
         COMPARE_MARGINS(trimWith(3, kSpill + 2, 30, specks), QMargins());
         COMPARE_MARGINS(trimWith(3, 6, 200, specks), QMargins());
+        // The same picture with a dark speck and with a bright one: two
+        // frames, though they differ in nothing else.
+        QVector<FrameScan> same = brightFrames(kLetterbox, 8);
+        same << specked(100, 6, 30) << specked(100, 6, 200);
+        QCOMPARE(same.at(8).signature, same.at(9).signature);
+        QCOMPARE(decide(same, specks).frames, 10);
+        COMPARE_MARGINS(decide(same, specks).trim, QMargins());
 
         // Subtitles in the bottom bar in 4 frames of 10, the tails of two
         // letters 6 rows lower than the rest: too narrow for clear picture

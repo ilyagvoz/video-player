@@ -309,7 +309,7 @@ Decision decide(const QVector<FrameScan> &all, const Rules &rules)
             continue;
         const bool repeat = std::any_of(frames.cbegin(), frames.cend(), [&f](const FrameScan &g) {
             return g.signature == f.signature && g.size == f.size && g.black == f.black && g.content == f.content
-                   && g.edge == f.edge && g.wide == f.wide && g.informative == f.informative;
+                   && g.bright == f.bright && g.edge == f.edge && g.wide == f.wide && g.informative == f.informative;
         });
         if (!repeat)
             frames.append(f);
