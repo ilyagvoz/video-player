@@ -8,6 +8,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMap>
 #include <QPointer>
 #include <QSet>
 
@@ -37,6 +38,22 @@ public:
     /// The player. Its functions work through `d`, so the constructor and
     /// destructor here, which run while it has none, call none of them.
     MpvPlayer *const q;
+
+    /// The engine (mpv's core, with the app's streams and watches on it), in
+    /// two steps: made, with the options it has from its start, and started.
+    void makeEngine();
+    void startEngine();
+    void makeTimers();
+    /// A file asked for, or a stop, and mpv still holds the file before it:
+    /// a read that its disk never answers keeps mpv from closing it, and so
+    /// from starting another (DiskHangs.h). That engine is left to close by
+    /// itself, once the disk answers, and a new one, set as it was, plays
+    /// what was asked for. For the player and the window it is as if mpv had
+    /// let go of the file now. Only an engine that answers is left (mpv does,
+    /// as it waits), as its picture can't be let go of otherwise.
+    void leaveStuckEngine();
+    /// The loadfile of `path`, the load() with this number.
+    void sendLoad(quint64 token, const QString &path);
 
     // The player's functions of the same names, whose steps are nearly all
     // on the state here: it only calls them.
@@ -458,6 +475,14 @@ public:
     // Where mpv says a file was as it took it down, read off this thread
     // (EndPlace.h): whether a file that warns it is cut short ended early.
     std::unique_ptr<endplace::Watch> m_endPlaces;
+
+    // leaveStuckEngine(): the file mpv has started and not yet ended (its
+    // playlist entry; -1: none), when to look whether it has let go of it,
+    // and what was set of mpv for all files (setMpvProperty()), for the next
+    // engine.
+    qint64 m_entryInMpv = -1;
+    QTimer *m_letGoTimer = nullptr;
+    QMap<QString, QVariant> m_setForAll;
 
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.

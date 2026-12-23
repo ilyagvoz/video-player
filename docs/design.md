@@ -676,6 +676,21 @@ After a skip that finds nothing to play, mpv's time is that of the file's
 end. So the place skipped to counts, and the disk is tried first: if it
 answers, that was the end, as before.
 
+A disk or network folder can hang instead: a read of it neither gives data
+nor fails, for minutes or for good. mpv waits for it, the picture standing
+still, and plays on by itself from there once it answers. So while a film
+stands still for a second where it should play, skip or open, its disk is
+asked for a few bytes of it, off the window's thread (`DiskHangs`). A slow
+disk gives them, and nothing is said. If none come for 3 s, the note above
+says so, or "2.mp4 can't open yet: its disk or network folder doesn't
+answer. It opens once that does", until the disk answers or another file is
+asked for. Next, Previous or a stop doesn't wait for that disk: mpv can't
+let go of the film before its read ends, so after a second (at once if the
+note shows) the player leaves that engine to close by itself, once the disk
+answers, and plays on with a new one, set as the old one was. At most four
+are left so at a time; then a film waits for one of them, as it would have.
+`tests/tst_closing` checks this.
+
 A film saved over while it plays, as by a program that exports it once
 more, mostly ends the same way: what was opened is empty, or no longer a
 film from there on. So each try also asks whether the file is still the one

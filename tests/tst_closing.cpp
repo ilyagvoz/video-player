@@ -28,6 +28,8 @@
 //     waits on a thread of its own, and closing doesn't wait for it, nor
 //     does its late answer do anything once the player is gone; the look
 //     is counted meanwhile (DiskLooks.h), so the app's end knows of it;
+//   - with the window open: that the disk hangs is said (DiskHangs.h), and
+//     Next, or a stop, leaves the film behind at once, engine and all;
 //   - with nothing stuck, closing is as before: the engine is gone when the
 //     window is (nothing left to finish), and quickly.
 // The whole app's close and quit with the same silent drive:
@@ -38,11 +40,13 @@
 
 #include "OwnSettings.h"
 #include "SlowDrive.h"
+#include "player/DiskHangs.h"
 #include "player/DiskLooks.h"
 #include "player/EngineClose.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
 #include "playlist/FolderScan.h"
+#include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
 
 #include <QDir>
@@ -74,6 +78,8 @@ constexpr QSize kUserSize(820, 380);
 // The film's byte from which reads wait: about 4 s into clip_30s.mp4 (its
 // header, then 2.1 KB a second), so it plays a little first.
 constexpr int kSilentAfterBytes = 12000;
+// About 2 s into it, the least with which it shows its first second.
+constexpr int kSoonSilentAfterBytes = 10000;
 
 // A close slower than this fails. A close with nothing stuck takes 10-60 ms
 // here; with the reader stuck, the player's wait for its engine
@@ -117,11 +123,13 @@ private slots:
     void cleanup()
     {
         serverBack();
+        DiskHangs::setTimesForTests(1000, 3000);   // as the app has it
         m_window.reset();
         if (m_timer.joinable())
             m_timer.join();
         // What a close left behind ends now that the reads go on.
         QVERIFY2(engineclose::waitForAll(30000), "an engine left to close never finished");
+        QVERIFY2(disklooks::waitForAll(30000), "a look at a file never ended");
         for (const char *name : {"VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_MARKER", "VP_SILENT_RELEASE"})
             qunsetenv(name);
         m_marker.clear();
@@ -249,6 +257,7 @@ private slots:
         constexpr int kLookMs = 2000;
         slowdrive::Scope drive;
         slowdrive::slowDown(share, kLookMs);
+        DiskHangs::setTimesForTests(-1, 0);   // its looks are of another kind: that one alone is counted here
         player->load(gone);
         // mpv's own try (its look at the path waits too), then its word
         // that it couldn't open it, just before the player's look starts.
@@ -275,6 +284,113 @@ private slots:
         QTest::qWait(kLookMs + 300);
         QVERIFY2(disklooks::waitForAll(10000), "the look never ended");
         QCOMPARE(disklooks::stillRunning(), 0);
+    }
+
+    // The film's reads wait as it plays, and the window stays open. That is
+    // said, and Next plays the next film while they still wait: mpv, which
+    // can't let go of the film before its read ends, is left to it with its
+    // engine, and another one plays on, set as that was. (Next played only
+    // once the server was back.) The film is there again then.
+    void nextLeavesAFilmWhoseDiskHangs()
+    {
+        const QString film = shareWithFilm(kSoonSilentAfterBytes);
+        QVERIFY(!film.isEmpty());
+        const QString next = QFileInfo(film).absolutePath() + QStringLiteral("/2 next.mp4");
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        auto *controls = m_window->findChild<ControlBar *>();
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy hangs(DiskHangs::of(player), &DiskHangs::hangs);
+        DiskHangs::setTimesForTests(300, 300);
+        player->setMpvProperty(QStringLiteral("speed"), 8.0);   // to the silent byte soon
+        player->setVolume(40);
+        player->setMuted(true);
+        m_window->openFiles({film, next});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(hangs.count(), 1, 15000);
+        QVERIFY(QFileInfo::exists(m_marker));
+        const QString said = controls->message();
+        QVERIFY2(said.startsWith(QLatin1String("1 film.mp4 stopped at 0:01: its disk or network folder doesn't answer")),
+                 qPrintable(said));
+        const QSize size = m_window->size();
+
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 2 && player->position() > 0, 5000);
+        QCOMPARE(player->currentFile(), next);
+        QCOMPARE(engineclose::stillClosing(), 1);   // still at its read
+        QVERIFY(!controls->message().contains(QLatin1String("answer")));
+        QCOMPARE(player->volume(), 40.0);
+        QVERIFY(player->isMuted());
+        QVERIFY(!player->isPaused());
+        QCOMPARE(player->getMpvProperty(QStringLiteral("speed")).toDouble(), 8.0);
+        QCOMPARE(m_window->size(), size);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 5000);
+        const QImage shown = video->grabFramebuffer();
+        QVERIFY2(shown.pixelColor(shown.rect().center()).value() > 0, "the new engine's picture isn't drawn");
+
+        serverBack();
+        QVERIFY2(engineclose::waitForAll(10000), "the engine left behind never finished");
+        m_window->playPrevious();
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 3 && player->position() > 0, 5000);
+        QCOMPARE(player->currentFile(), film);
+        QCOMPARE(engineclose::stillClosing(), 0);   // a file let go of as ever: the same engine
+    }
+
+    // A disk that is only slow isn't said to hang; and one that hangs, and
+    // answers after all, has the film play on from its place, in the same
+    // engine, and the message go.
+    void aFilmPlaysOnAsItsDiskAnswers()
+    {
+        const QString film = shareWithFilm(kSoonSilentAfterBytes);
+        QVERIFY(!film.isEmpty());
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy hangs(DiskHangs::of(player), &DiskHangs::hangs);
+        QSignalSpy over(DiskHangs::of(player), &DiskHangs::hangOver);
+        DiskHangs::setTimesForTests(100, 60000);
+        player->setMpvProperty(QStringLiteral("speed"), 8.0);
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_marker), 15000);
+        QTest::qWait(800);   // it stands still, and its disk is asked
+        QCOMPARE(hangs.count(), 0);
+        const double stoodAt = player->position();
+        DiskHangs::setTimesForTests(100, 100);
+        QTRY_COMPARE_WITH_TIMEOUT(hangs.count(), 1, 5000);
+        QCOMPARE(player->position(), stoodAt);
+        serverBack();
+        QTRY_COMPARE_WITH_TIMEOUT(over.count(), 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > stoodAt, 5000);
+        QVERIFY(player->position() < stoodAt + 10);   // not elsewhere
+        QCOMPARE(m_window->findChild<ControlBar *>()->message(), QString());
+        QCOMPARE(loaded.count(), 1);
+        QCOMPARE(engineclose::stillClosing(), 0);
+    }
+
+    // The list cleared while the film's reads wait: it goes, too. (It stood
+    // there until the server was back.)
+    void aStopLeavesAFilmWhoseDiskHangs()
+    {
+        const QString film = shareWithFilm(kSoonSilentAfterBytes);
+        QVERIFY(!film.isEmpty());
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        QSignalSpy ended(player, &MpvPlayer::endOfFile);
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_marker), 15000);
+        QVERIFY(!player->isIdle());
+        player->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        QCOMPARE(ended.count(), 1);
+        QCOMPARE(ended.at(0).at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+        QCOMPARE(engineclose::stillClosing(), 1);
     }
 
     // Nothing waits: the close is as it always was, the engine gone with
@@ -308,7 +424,7 @@ private slots:
 private:
     /// A temporary "share" with the film whose reads will wait, and a
     /// second file after it; the silent drive set to that film. Its path.
-    QString shareWithFilm()
+    QString shareWithFilm(int silentAfter = kSilentAfterBytes)
     {
         m_dir = std::make_unique<QTemporaryDir>();
         if (!m_dir->isValid())
@@ -322,7 +438,7 @@ private:
         m_release = m_dir->path() + QStringLiteral("/server-back");
         // Read by the silent drive at the film's first read.
         qputenv("VP_SILENT_FILE", QFile::encodeName(film));
-        qputenv("VP_SILENT_AFTER", QByteArray::number(kSilentAfterBytes));
+        qputenv("VP_SILENT_AFTER", QByteArray::number(silentAfter));
         qputenv("VP_SILENT_MARKER", QFile::encodeName(m_marker));
         qputenv("VP_SILENT_RELEASE", QFile::encodeName(m_release));
         return film;

@@ -56,6 +56,8 @@ add_library(vp_core_parts OBJECT
     player/PlaybackPolicy.h
     player/Ra144TimeFix.cpp
     player/Ra144TimeFix.h
+    player/DiskHangs.cpp
+    player/DiskHangs.h
     player/ReadStops.cpp
     player/ReadStops.h
     player/RealAudio1.cpp

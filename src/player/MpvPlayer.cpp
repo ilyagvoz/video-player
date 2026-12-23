@@ -4,6 +4,7 @@
 
 #include "player/AmigaSound.h"
 #include "player/CloudFiles.h"
+#include "player/DiskHangs.h"
 #include "player/DiskLooks.h"
 #include "player/DssEnd.h"
 #include "player/EngineClose.h"
@@ -137,6 +138,16 @@ constexpr quint64 kReachHopReply = quint64(1) << 46;
 // The read of mpv's decoders, for a file whose sound didn't play
 // (soundchoice::noSoundDecodable()), with its generation.
 constexpr quint64 kDecodersReplyTag = quint64(1) << 45;
+
+// mpv lets go of a file within milliseconds of being asked for another, or a
+// disk's read later: after so long, or less where the disk is known to hang,
+// it can't (leaveStuckEngine()). Looked at again as often as the third. Each
+// engine left keeps what it had read of its film until its disk answers, up
+// to a few hundred MB: no more than so many of them.
+constexpr int kLetGoMs = 1000;
+constexpr int kLetGoOfHangingMs = 100;
+constexpr int kLetGoAgainMs = 500;
+constexpr int kMostEnginesLeft = 4;
 // The reply to a new hr-seek-demuxer-offset (tellDemuxerOffset()): not looked at.
 constexpr quint64 kOffsetReply = quint64(1) << 44;
 
@@ -723,6 +734,28 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     : q(player)
     , m_mode(mode)
 {
+    makeEngine();
+    makeTimers();
+    startEngine();
+
+    if (mode == Mode::Render) {
+        // Codecs whose hardware decoder already failed on this computer go
+        // straight to software (PlaybackPolicy.h, hwdecmemory).
+        if (char *codecs = mpv_get_property_string(m_mpv, "hwdec-codecs")) {
+            m_defaultHwdecCodecs = QString::fromUtf8(codecs);
+            mpv_free(codecs);
+        }
+        QSettings settings;
+        m_hwdecFailedCodecs = playback::hwdecmemory::load(
+            settings, appVersion(), QDateTime::currentDateTimeUtc());
+        m_hwdecSuspects = playback::hwdecmemory::anySuspect(settings);
+        if (!m_hwdecFailedCodecs.isEmpty())
+            applyHwdecCodecs();
+    }
+}
+
+void MpvPlayer::Private::makeEngine()
+{
     // libmpv refuses to work with a non-C numeric locale, and Qt sets the
     // locale from the environment when the application object is created.
     std::setlocale(LC_NUMERIC, "C");
@@ -731,7 +764,7 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     if (!m_mpv)
         qFatal("mpv_create() failed");
 
-    if (mode == Mode::Render) {
+    if (m_mode == Mode::Render) {
         setOption(m_mpv, "vo", "libmpv");
         // A hardware decoder that fails must cost as little as possible
         // (PlaybackPolicy.h): one decoder mode on macOS, and software after
@@ -791,7 +824,10 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     // its enhancement layer along). Older mpv lacks the option: nothing to
     // show there.
     mpv_set_option_string(m_mpv, "show-dependent-tracks", "yes");
+}
 
+void MpvPlayer::Private::makeTimers()
+{
     m_pictureTrimCheck = new QTimer(q);
     m_pictureTrimCheck->setSingleShot(true);
     m_pictureTrimCheck->setInterval(kPictureTrimCheckMs);
@@ -850,6 +886,20 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     m_ownSeekTimer->setInterval(kOwnSeekLookMs);
     connect(m_ownSeekTimer, &QTimer::timeout, q, [this] { checkOwnSeek(); });
 
+    m_letGoTimer = new QTimer(q);
+    m_letGoTimer->setSingleShot(true);
+    connect(m_letGoTimer, &QTimer::timeout, q, [this] { leaveStuckEngine(); });
+
+    // Where mpv itself says a file ended (EndPlace.h): without it, the place
+    // the window last read counts (MPV_EVENT_END_FILE).
+    QObject::connect(ReadStops::of(q), &ReadStops::endTaken, q, [this] {
+        if (!m_atEnd && !m_seeking && m_fileWasLoaded && mpvHoldsTheEnd())
+            applyEndReached(true);
+    });
+}
+
+void MpvPlayer::Private::startEngine()
+{
     observeProperties();
 
     // VP_MPV_LOG=v (or debug, info, ...) shows more of mpv's log.
@@ -918,32 +968,11 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
                  "joined MPEG-TS files show the length of their last piece, and dictation (.dss) may end in "
                  "a burst, and Amiga sound's clock may stand still, and skips in TiVo recordings whose "
                  "clock rolls over go astray");
-    // Where mpv itself says a file ended (EndPlace.h): without it, the place
-    // the window last read counts (MPV_EVENT_END_FILE).
-    QObject::connect(ReadStops::of(q), &ReadStops::endTaken, q, [this] {
-        if (!m_atEnd && !m_seeking && m_fileWasLoaded && mpvHoldsTheEnd())
-            applyEndReached(true);
-    });
     m_endPlaces = std::make_unique<endplace::Watch>(m_mpv);
     if (!m_endPlaces->ok()) {
         m_endPlaces.reset();
         qWarning("mpv: could not watch where files end; on a busy computer a whole file that warns near "
                  "its end may be called cut short");
-    }
-
-    if (mode == Mode::Render) {
-        // Codecs whose hardware decoder already failed on this computer go
-        // straight to software (PlaybackPolicy.h, hwdecmemory).
-        if (char *codecs = mpv_get_property_string(m_mpv, "hwdec-codecs")) {
-            m_defaultHwdecCodecs = QString::fromUtf8(codecs);
-            mpv_free(codecs);
-        }
-        QSettings settings;
-        m_hwdecFailedCodecs = playback::hwdecmemory::load(
-            settings, appVersion(), QDateTime::currentDateTimeUtc());
-        m_hwdecSuspects = playback::hwdecmemory::anySuspect(settings);
-        if (!m_hwdecFailedCodecs.isEmpty())
-            applyHwdecCodecs();
     }
 }
 
@@ -1331,11 +1360,13 @@ void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
     else if (name == QLatin1String("mute"))
         d->m_muteAskedKnown = false;
     // mpv's own log file can stop the app for good (MpvLogFile.h): the
-    // app writes it.
+    // app writes it. (Of the first engine only: leaveStuckEngine().)
     if (name == QLatin1String("log-file")) {
         mpvlogfile::start(d->m_mpv, value.toString());
         return;
     }
+    if (name != QLatin1String("pause") && !name.startsWith(QLatin1String("file-local-options/")))
+        d->m_setForAll[name] = value;
     NodeBuilder node(value);
     mpv_set_property_async(d->m_mpv, kOtherReply, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
 }
@@ -1651,6 +1682,8 @@ void MpvPlayer::Private::load(const QString &path)
     m_seeksBeforeFile = m_seekSerial;
     if (std::exchange(m_endLetGo, false))
         applyKeepOpen(false);   // for this file, before it can end (endIfNothingPlayed())
+    m_letGoTimer->start(DiskHangs::of(q)->isHanging() ? kLetGoOfHangingMs : kLetGoMs);
+    DiskHangs::of(q)->asked(path);
     if (m_preload.state == PreloadState::Held) {
         if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
             // Taken over as it is: as below, without asking mpv again.
@@ -1686,7 +1719,6 @@ void MpvPlayer::Private::load(const QString &path)
     // one starts as stored.
     forgetPictureTrim();
     const quint64 token = m_nextLoadToken++;
-    m_pendingLoads.insert(token, path);
     m_lastRequested = path;
     if (const auto failing = m_failing.find(path); failing != m_failing.end())
         failing->lastLoad = token;   // asked for again while its failure is looked at
@@ -1696,6 +1728,12 @@ void MpvPlayer::Private::load(const QString &path)
     m_videoSizeSettled = false;   // the size known is the last file's
     m_startedSinceLoad = false;
     m_shownSinceStart = false;
+    sendLoad(token, path);
+}
+
+void MpvPlayer::Private::sendLoad(quint64 token, const QString &path)
+{
+    m_pendingLoads.insert(token, path);
     const QString target = targetForMpv(path);
     startuptrace::mark("file asked of mpv", path);
     NodeBuilder node(QVariantList{QStringLiteral("loadfile"), target, QStringLiteral("replace")});
@@ -1710,6 +1748,75 @@ void MpvPlayer::Private::load(const QString &path)
             failLoad(path, err);
         }, Qt::QueuedConnection);
     }
+}
+
+void MpvPlayer::Private::leaveStuckEngine()
+{
+    if (m_entryInMpv < 0 && !m_starting)
+        return;   // stopped, and gone
+    const bool answers = !m_pendingLoads.contains(m_lastLoadToken) && m_stopsQueued == 0 && !m_eventsHeld
+                         && m_readAhead == 0;
+    // (A file opened ahead, or again from its start, has mpv's events read
+    // in ways of their own: those wait, as ever.)
+    if (m_entryInMpv < 0 || !answers || m_preload.state != PreloadState::None || m_reopen.token != 0
+        || engineclose::stillClosing() >= kMostEnginesLeft) {
+        m_letGoTimer->start(kLetGoAgainMs);
+        return;
+    }
+    const qint64 entry = std::exchange(m_entryInMpv, -1);
+    qWarning("mpv can't let go of %s, whose disk doesn't answer: a new engine plays on",
+             qPrintable(QFileInfo(m_entryPaths.value(entry, m_startedFile)).fileName()));
+
+    // The old one goes, as in the destructor.
+    mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
+    if (m_endPlaces)
+        m_endPlaces->stopAsking();
+    emit DiskHangs::of(q)->engineGoes();
+    engineclose::close(std::exchange(m_mpv, nullptr), std::move(m_localStreams), std::move(m_endPlaces), 0);
+
+    // The new one is set as it was.
+    makeEngine();
+    for (auto it = m_setForAll.cbegin(); it != m_setForAll.cend(); ++it) {
+        NodeBuilder node(it.value());
+        mpv_set_property(m_mpv, it.key().toUtf8().constData(), MPV_FORMAT_NODE, node.node());
+    }
+    setOption(m_mpv, "pause", q->isPauseAsked() ? "yes" : "no");
+    startEngine();
+    if (!m_hwdecFailedCodecs.isEmpty())
+        applyHwdecCodecs();
+
+    // What the old one had still to answer, it doesn't: nothing it was
+    // asked of is left. And its files' numbers say nothing of the new one's.
+    m_pauseAsksQueued = 0;
+    m_keepOpenChangesQueued = 0;
+    m_stoppedFileMayBeThere = false;
+    m_pauseComingBack = false;
+    m_reachPausesUnread = false;
+    m_reachPauseBacksQueued = 0;
+    m_adoptedReply = 0;
+    m_offsetTold = 0.0;
+    m_loopEntry = -1;
+    applyKeepOpen(false);
+    for (auto &[id, read] : std::exchange(m_reads, {})) {
+        if (read.context)
+            QMetaObject::invokeMethod(read.context, [done = std::move(read.done)] { done(QVariant()); }, Qt::QueuedConnection);
+    }
+    emit DiskHangs::of(q)->engineCame();
+
+    // As mpv says when it lets go of a file.
+    mpv_event_end_file ended{};
+    ended.reason = MPV_END_FILE_REASON_STOP;
+    ended.playlist_entry_id = entry;
+    mpv_event event{};
+    event.event_id = MPV_EVENT_END_FILE;
+    event.data = &ended;
+    handleEvent(event);
+    m_entryPaths.clear();
+    m_lastStop = StoppedEnd{};
+    m_playingEntry = -1;
+    m_lastLoadEntry = -1;
+    if (m_starting)
+        sendLoad(m_lastLoadToken, m_lastRequested);
 }
 
 void MpvPlayer::load(const QString &path)
@@ -1919,6 +2026,8 @@ void MpvPlayer::stop()
     d->resetSeeking();       // nothing waiting is sent once the file is gone (load())
     d->m_starting = false;   // nothing asked for starts now
     ++d->m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
+    d->m_letGoTimer->start(DiskHangs::of(this)->isHanging() ? kLetGoOfHangingMs : kLetGoMs);
+    DiskHangs::of(this)->over();
     d->sendStop();
 }
 
@@ -5595,6 +5704,9 @@ void MpvPlayer::Private::noteQueuedEnds(const mpv_event &event)
         break;
     case MPV_EVENT_START_FILE:
     case MPV_EVENT_END_FILE:
+        m_entryInMpv = event.event_id == MPV_EVENT_START_FILE
+                           ? static_cast<const mpv_event_start_file *>(event.data)->playlist_entry_id
+                           : -1;
         if (m_stopsQueued == 0)
             m_stoppedFileMayBeThere = false;
         break;
@@ -5942,6 +6054,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         m_endedAtEof = false;
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
             m_starting = false;
+        if (!m_starting)
+            m_letGoTimer->stop();
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_playingEntry = sf->playlist_entry_id;
         m_loopEntry = -1;   // the last file's (MPV_EVENT_LOG_MESSAGE)
@@ -6064,6 +6178,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         startuptrace::mark("mpv: file opened");
         m_currentFile = m_startedFile;
         m_fileWasLoaded = true;
+        if (!m_starting)
+            DiskHangs::of(q)->opened();
         // A file that has loaded plays from its start: it is neither idle
         // nor at its end. mpv says so too, but only once all its other
         // events are read (it sends property changes last), and on a busy
@@ -6110,6 +6226,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
             path = m_startedFile;
+        if (!m_starting)
+            DiskHangs::of(q)->over();
         EndReason reason = toEndReason(mpv_end_file_reason(ef->reason));
         int error = ef->error;
         // A file that mpv reads as a list of other files (a playlist, or an

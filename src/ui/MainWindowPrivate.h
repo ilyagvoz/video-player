@@ -332,6 +332,12 @@ public:
     /// change those: nothing is asked of mpv until the file is opened again.
     void onReadStopped(const QString &path, double at, qint64 readTo);
     void waitForDisk(bool tryNow = true);
+    /// The disk of the film that plays, or is to open, doesn't answer at all
+    /// (DiskHangs): that is said until it does. mpv waits for it, and plays
+    /// on from there by itself.
+    void onDiskHangs(const QString &path, double at, bool opened);
+    void endHangMessage();
+    QString stoppedAtText(const QString &name, double at) const;
     /// The film shown is one whose disk stopped: waited for, or no longer.
     bool keepsStoppedPlace() const;
     /// Where the film is: its own place, or mpv's.
@@ -553,6 +559,7 @@ public:
     // waits for it to go on.
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
+    QString m_hangMessage;      // onDiskHangs(), while it shows
     QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
     QString m_vrMessage;        // sayVrViewOn()'s, until the view changes
     bool m_goneCheckWaits = false;

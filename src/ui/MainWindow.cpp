@@ -3,6 +3,7 @@
 
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
+#include "player/DiskHangs.h"
 #include "player/ReadStops.h"
 #include "player/VideoProbe.h"
 #include "player/VrFinder.h"
@@ -641,6 +642,10 @@ void MainWindow::Private::setUp()
         onLoadFailed(path, message);
     });
     connect(m_player, &MpvPlayer::fileIncomplete, q, [this](const QString &path) { onFileIncomplete(path); });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangs, q, [this](const QString &path, double at, bool opened) {
+        onDiskHangs(path, at, opened);
+    });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangOver, q, [this] { endHangMessage(); });
     connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
         onReadStopped(path, at, readTo);
     });
@@ -3718,8 +3723,34 @@ void MainWindow::Private::onReadStopped(const QString &path, double at, qint64 r
     waitForDisk();
 }
 
+void MainWindow::Private::onDiskHangs(const QString &path, double at, bool opened)
+{
+    if (path != m_playlist->current() || keepsStoppedPlace())
+        return;
+    const QString name = QFileInfo(path).fileName();
+    endHangMessage();
+    m_hangMessage = opened ? stoppedAtText(name, at)
+                           : tr("%1 can't open yet: its disk or network folder doesn't answer. It opens once that does")
+                                 .arg(name);
+    m_controls->showFilmMessage(m_hangMessage, kDiskWaitMessageMs, name);
+    showControls();
+}
+
+void MainWindow::Private::endHangMessage()
+{
+    if (!m_hangMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_hangMessage, QString()));
+}
+
+QString MainWindow::Private::stoppedAtText(const QString &name, double at) const
+{
+    return tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does")
+        .arg(name, ControlBar::formatTime(at));
+}
+
 void MainWindow::Private::waitForDisk(bool tryNow)
 {
+    endHangMessage();   // it answered, with an error: its own message says so
     m_stopped.waiting = true;
     m_stopped.over = false;
     // Neither a try still on its way nor the look after the last wait
@@ -3885,8 +3916,8 @@ void MainWindow::Private::sayStopped()
         return;
     m_stopped.message = (m_stopped.changed
                              ? tr("%1 stopped at %2: its file has changed and can't be played yet. It plays on once it can")
-                             : tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does"))
-                            .arg(name, ControlBar::formatTime(m_stopped.stoppedAt));
+                                   .arg(name, ControlBar::formatTime(m_stopped.stoppedAt))
+                             : stoppedAtText(name, m_stopped.stoppedAt));
     // Until it plays on or the wait is over (endStoppedWait()).
     m_controls->showMessage(m_stopped.message, kDiskWaitMessageMs, name);
     showControls();
