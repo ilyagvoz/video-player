@@ -53,7 +53,7 @@ a desktop), so each workflow keeps a clock from the job's first step:
   stop to 4 min 40 s, as for `ci.yml`. The step prints how long before the
   stop the lanes ended ("room"), and warns under 40 s. To prove the slowest
   start, raise the version in the compiler cache's and the clips' cache
-  names (`-v7` in `formats.yml`): both then start empty.
+  names (`-v8` and `-v9` in `formats.yml`): both then start empty.
 
 Each job's `timeout-minutes` (5 for both) stays the hard cap behind them.
 
@@ -144,16 +144,18 @@ How the time is kept down, all inside the one job:
   `-DVP_TEST_OWN_DISPLAY=ON`); if Xvfb doesn't start, it prints Xvfb's own
   error output and starts it once more before the test fails (when both
   starts hang, measured 23 s lost on an idle machine and about 29 s under
-  heavy CPU load). `tst_window_size` and `tst_big_folder`,
-  mostly real-time waits, run as three processes each that share out their
-  test functions (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=3`), and
+  heavy CPU load). `tst_big_folder`, mostly real-time waits, runs as
+  three processes that share out its test functions
+  (`tests/tools/qtest-shard.sh`, `-DVP_TEST_SHARDS=3`), and
   `tst_window`, the longest (about 356 s of functions beside the others on
   CI), as five: in three, one of its shares ended the busy part on CI
   (160 s on the slower runners, against 132-136 s for the other two) and
   the timing tests waited for it (here, one or two window shares ran alone
   for 10-14 s, the cores 10-40 % busy); in five they end with the other busy
   tests (the tests took 137-138 s on 4 cores here against `main`'s
-  150-169 s, the same CPU time, 18 December 2026). Each share runs
+  150-169 s, the same CPU time, 18 December 2026). `tst_window_size` runs
+  as five too since 22 December 2026: in three, its shares had become the
+  last to end. Each share runs
   with its own home folder so saved settings stay apart; together they run
   every function. The shares get about the same seconds each, by how long
   each function took in a whole run (`tests/shard-seconds.txt`, written by
@@ -342,7 +344,8 @@ How the time is kept down, all inside the one job:
 - **The window tests that aren't about the window's size draw half the
   pixels.** On displays of their own (`VP_TEST_OWN_DISPLAY`: CI and
   `scripts/local/linux.sh`), the windows of `tst_window`, `tst_seek` and
-  `tst_access` start 300 px tall at their usual width (`ShortWindow.h`,
+  `tst_access` start 300 px tall (200 px since 22 December 2026, below) at
+  their usual width (`ShortWindow.h`,
   `VP_TEST_WINDOW_HEIGHT` in `tests/CMakeLists.txt`). Mesa's software
   OpenGL draws every video frame and every change to the window pixel by
   pixel, so its CPU follows the window's area: on 4 cores here (14 December
@@ -395,7 +398,10 @@ How the time is kept down, all inside the one job:
   - In a chained Ogg recording, FFmpeg files each packet among those of the
     pieces before and moves the later ones along. So two tests of a
     2.5-hour one have four short pieces before a long one, not five of 30
-    minutes.
+    minutes. One case of one of them
+    (`longChainedOggSeekAsItLoadsWaitsForTheReading`, a skip right after a
+    drag of the bar) keeps five of 30 minutes: it needs mpv to read for
+    longer than the player's 1.5 s seek watchdog waits.
   - `sizing/BlackBars.cpp` reads every pixel of a frame, so a Debug build
     optimises it too.
   - A test that takes the best of three rounds stops at the first round
