@@ -64,7 +64,7 @@ QString data(const QString &name)
     return kData + QLatin1Char('/') + name;
 }
 
-constexpr QSize kUserSize(820, 380);
+constexpr QSize kUserSize(820, 220);
 
 QStringList names(const QList<QList<QVariant>> &reports)
 {

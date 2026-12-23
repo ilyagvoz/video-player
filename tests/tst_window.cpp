@@ -5484,7 +5484,9 @@ private slots:
         QTest::addColumn<bool>("up");
         QTest::addColumn<int>("row");   // where the list ends up: 0 the file before, 1 the one that ended
         QTest::newRow("Previous, long file") << data("clip_30s.mp4") << 28.0 << false << 1;
-        QTest::newRow("Previous, short file") << data("color_160x90.mp4") << 0.0 << false << 0;
+        // 2 s at 25 pictures a second: it ends at 1.96 s, not at the start of a
+        // long last picture, so a limit lowered from 3 s shows.
+        QTest::newRow("Previous, short file") << data("crop_mp4_clap.mp4") << 0.0 << false << 0;
         QTest::newRow("Up") << data("clip_30s.mp4") << 28.0 << true << 0;
     }
 
@@ -7538,6 +7540,7 @@ private slots:
         m_window->openFiles({dir.filePath("Holiday")});
         QTRY_COMPARE_WITH_TIMEOUT(names(m_window->playlist()), folder, 10000);
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 0, 10000);
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QVERIFY(view->isVisible());
@@ -8359,6 +8362,11 @@ private slots:
         auto *video = m_window->findChild<MpvVideoWidget *>();
         MpvPlayer *player = m_window->player();
         ControlBar *bar = m_window->controls();
+        // The mouse moves far from the controls: right above them, as in the
+        // short window, a bar that comes back only for a pointer close by
+        // comes back too.
+        shortwindow::roomForRows(m_window.get());
+        QVERIFY(bar->y() - 90 > bar->height());
         // The way is set from the start, before any mouse event.
         QCOMPARE(video->forwardsInput(), forwards);
         m_window->openFiles({data("clip_30s.mp4")});
@@ -8528,7 +8536,10 @@ private slots:
             // From 800 px down: wider, every control and message fits.
             for (int width = 800; width >= bar->essentialWidth(); width -= 2) {
                 bar->setGeometry(0, 0, width, bar->sizeHint().height());
-                settle();
+                // All that is waiting, not the layouts alone: left to pile
+                // up over 5,000 messages, the other events were half of this
+                // test's work, as Qt looks through them for each new one.
+                QCoreApplication::sendPostedEvents();
                 QHash<QString, QRect> before;
                 for (const QString &name : order) {
                     auto *w = bar->findChild<QWidget *>(name);
@@ -10143,6 +10154,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
         loaded.clear();
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QTRY_VERIFY(view->isVisible());
@@ -10184,6 +10196,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
         loaded.clear();
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QTRY_VERIFY(view->isVisible());
@@ -10213,6 +10226,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && !player->isPaused(), 10000);
         loaded.clear();
+        shortwindow::roomForRows(m_window.get());
         m_window->setPlaylistVisible(true);
         PlaylistView *view = m_window->playlistPanel()->view();
         QTRY_VERIFY(view->isVisible());

@@ -103,6 +103,12 @@ add_library(vp_core_parts OBJECT
     power/KeepAwake.h
     power/SystemKeepAwake.cpp
 )
+# The look for black bars reads every pixel of a frame: compiled without
+# optimisation, it was more than half of tst_black_bars' work. So it is
+# optimised in a Debug build too (its assertions and debug information stay).
+if(NOT MSVC)
+    set_source_files_properties(sizing/BlackBars.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+endif()
 target_include_directories(vp_core_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core_parts PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
 if(WIN32)

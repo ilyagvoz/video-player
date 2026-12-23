@@ -26,11 +26,13 @@ Usage: pc_replace_question_test.py   (exit 0 when every case holds)
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # ctest runs this with -I, which leaves it out
+import powershell_cases  # noqa: E402
+
 REPO = os.path.dirname(os.path.dirname(HERE))
 PC = os.path.join(REPO, "scripts", "local", "build-windows.ps1")
 FAILURES = []
@@ -104,16 +106,8 @@ def main():
         harness = os.path.join(tmp, "harness.ps1")
         with open(harness, "w", encoding="ascii", newline="\r\n") as f:
             f.write(HARNESS_HEAD + block + "\n" + HARNESS_TAIL)
-        cmd = [shell, "-NoProfile"]
-        if os.path.basename(shell).lower().startswith("powershell"):
-            cmd += ["-ExecutionPolicy", "Bypass"]   # this process only: Windows PowerShell runs no script file by default
-        for case, what, keep in CASES:
-            try:
-                r = subprocess.run(cmd + ["-File", harness, "-Case", case], stdin=subprocess.DEVNULL,
-                                   capture_output=True, timeout=30)
-                out = (r.stdout + r.stderr).decode("utf-8", "replace")
-            except subprocess.TimeoutExpired:
-                out = "no answer in 30 s"
+        outs = powershell_cases.run_cases(shell, [(harness, ["-Case", case], {}) for case, _, _ in CASES])
+        for (case, what, keep), out in zip(CASES, outs):
             m = re.search(r"^KEEP=(\w+)", out, re.M)
             kept = m.group(1) if m else None
             expect("%s: %s" % (what, "keeps the installed copy" if keep else "replaces it"),

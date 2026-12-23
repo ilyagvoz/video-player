@@ -627,9 +627,17 @@ private slots:
                 for (int blob = 0; blob < 150; ++blob) {
                     const double cx = random.bounded(half), cy = random.bounded(half), r = 3 + random.bounded(9);
                     const double level = random.bounded(120) - 60;
-                    for (int y = 0; y < half; ++y) {
-                        for (int x = 0; x < half; ++x)
-                            s[size_t(y) * half + x] += level * std::exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r));
+                    // A blob is one curve across times one down, so it takes
+                    // 256 exponentials, not one for each of 16,384 pixels.
+                    std::array<double, half> across, down;
+                    for (int i = 0; i < half; ++i) {
+                        across[size_t(i)] = std::exp(-(i - cx) * (i - cx) / (r * r));
+                        down[size_t(i)] = std::exp(-(i - cy) * (i - cy) / (r * r));
+                    }
+                    double *pixel = s.data();
+                    for (const double rowLevel : down) {
+                        for (const double columnLevel : across)
+                            *pixel++ += level * rowLevel * columnLevel;
                     }
                 }
                 return s;

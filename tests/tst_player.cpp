@@ -354,14 +354,14 @@ QByteArray oggPage(QByteArray page, quint32 serial, quint32 number, qint64 granu
     return page;
 }
 
-// Writes to `out` a chained Ogg file of `links` streams, one after another,
-// each `seconds` long: the single stream of the Ogg Opus file `source`
+// Writes to `out` a chained Ogg file of streams, one after another, each as
+// many seconds long as `lengths` says: the single stream of the Ogg Opus file `source`
 // (tests/data/tone.opus) under a serial number of its own, its sound
 // pages repeated, their granule positions going on. (The sound jumps where
 // a repeat starts; its packets are whole.) `film`: the first link starts
 // with two streams, as a film's picture and sound do, the second only its
 // header pages. False if `source` can't be read or `out` written.
-bool writeChainedOgg(const QString &source, const QString &out, int links, double seconds, bool film = false)
+bool writeChainedOgg(const QString &source, const QString &out, const QList<double> &lengths, bool film = false)
 {
     const QList<QByteArray> pages = oggPages(source);
     // OpusHead, OpusTags, then the sound, the last page of which (end of
@@ -371,12 +371,12 @@ bool writeChainedOgg(const QString &source, const QString &out, int links, doubl
     const QList<QByteArray> headers = pages.mid(0, 2);
     const QList<QByteArray> sound = pages.mid(2, pages.size() - 3);
     const qint64 unit = oggGranule(sound.last());   // 48 kHz samples
-    const int repeats = std::max(1, int(std::ceil(seconds * 48000 / unit)));
     QFile file(out);
     if (!file.open(QIODevice::WriteOnly))
         return false;
     QByteArray buffer;
-    for (int link = 0; link < links; ++link) {
+    for (int link = 0; link < lengths.size(); ++link) {
+        const int repeats = std::max(1, int(std::ceil(lengths[link] * 48000 / unit)));
         const quint32 serial = 0x5EED0000u + quint32(link);
         quint32 number = 0;
         buffer += oggPage(headers[0], serial, number++, 0, 0x02);
@@ -402,6 +402,13 @@ bool writeChainedOgg(const QString &source, const QString &out, int links, doubl
     }
     return file.write(buffer) == buffer.size();
 }
+
+// A 2.5-hour internet radio recording: four short pieces, then a long one.
+// Each piece's times start at 0 again, and FFmpeg files every packet of it
+// among those of the pieces before, moving all that come later along: with
+// five pieces of 30 minutes, that was more than half of the tests' CPU time.
+// mpv reads and holds as many packets either way.
+const QList<double> kRadioLinks = {2 * 60, 3 * 60, 5 * 60, 10 * 60, 130 * 60};
 
 // While it lives, writes `more` to the end of the file at `path` as soon as
 // a count of a raw Motion JPEG file's pictures, or the estimate of their
@@ -4646,12 +4653,15 @@ private slots:
                 return QTest::qWaitFor([&] { return restarted.count() > 0 && !player.isSeeking(); },
                                        kDecodeFromStartMs);
             };
-            for (const double target : {600.0, 10.0, 3500.0}) {
+            // Forward again far into SP; less far into LP, each of whose
+            // seeks decodes from the start (a third of this test's work).
+            const bool lp = c.codec == dssend::kCodecLp;
+            for (const double target : {600.0, 10.0, lp ? 900.0 : 3500.0}) {
                 QVERIFY2(seekTo(target), qPrintable(where("paused", target)));
                 QTRY_VERIFY2_WITH_TIMEOUT(at(target), qPrintable(where("paused", target)), kTimeoutMs);
             }
             player.play();
-            for (const double target : {1800.0, 5.0}) {
+            for (const double target : {lp ? 1200.0 : 1800.0, 5.0}) {
                 QVERIFY2(seekTo(target), qPrintable(where("playing", target)));
                 // It plays on from there: its time runs.
                 QTRY_VERIFY2_WITH_TIMEOUT(sound().isValid() && sound().toDouble() > target + 0.2,
@@ -15901,8 +15911,8 @@ private slots:
         }
     }
 
-    // A long chained Ogg file (a 2.5-hour internet radio recording: five
-    // songs of 30 minutes, each an Opus stream of its own) has its whole
+    // A long chained Ogg file (a 2.5-hour internet radio recording, in five
+    // pieces, each an Opus stream of its own: kRadioLinks) has its whole
     // length within moments, and a seek from late in it back to near its
     // start lands. Read through the stream that can't seek, it is held in
     // mpv's cache alone. With mpv's usual cache, 150 MB ahead and 50 MB
@@ -15918,13 +15928,13 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString film = dir.filePath(QStringLiteral("film.ogg"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), film, 2, 2, /*film=*/true));
+        QVERIFY(writeChainedOgg(media("tone.opus"), film, {2, 2}, /*film=*/true));
         QVERIFY(!localstreams::isChainedOgg(film));
         QVERIFY(localstreams::routeFor(film).url.isEmpty());
         QVERIFY(!localstreams::routeFor(film).holdAll);
 
         const QString radio = dir.filePath(QStringLiteral("radio.opus"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 5, 30 * 60));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, kRadioLinks));
         QVERIFY(localstreams::isChainedOgg(radio));
         QVERIFY(localstreams::routeFor(radio).holdAll);
 
@@ -16031,9 +16041,14 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString radio = dir.filePath(QStringLiteral("radio.opus"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 5, 30 * 60));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, kRadioLinks));
+        // As long, in five even pieces: FFmpeg files their packets so slowly
+        // (kRadioLinks) that mpv reads for longer than the seek watchdog's
+        // 1.5 s, which the second case below needs.
+        const QString even = dir.filePath(QStringLiteral("even.opus"));
+        QVERIFY(writeChainedOgg(media("tone.opus"), even, {30 * 60, 30 * 60, 30 * 60, 30 * 60, 30 * 60}));
         const QString hour = dir.filePath(QStringLiteral("hour.opus"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), hour, 2, 30 * 60));
+        QVERIFY(writeChainedOgg(media("tone.opus"), hour, {30 * 60, 30 * 60}));
 
         // How far mpv has read, and whether all of it.
         const auto cache = [](MpvPlayer &player) {
@@ -16085,10 +16100,11 @@ private slots:
             // bar to its start, the moment the file loads): its watchdog,
             // which sends a seek waiting behind it once it has shown no
             // picture in 1.5 s, sent this one before mpv had read so far.
+            // (kRadioLinks' pieces are read by then, and hide it.)
             MpvPlayer player(MpvPlayer::Mode::Headless);
             showLog(player);
             player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
-            QVERIFY(loadAndSeek(player, radio, [&] {
+            QVERIFY(loadAndSeek(player, even, [&] {
                         player.seekTo(5, /*exact=*/false);
                         player.seek(8800);
                     }));
@@ -16183,7 +16199,7 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString radio = dir.filePath(QStringLiteral("radio.opus"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 5, 30 * 60));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, {30 * 60, 30 * 60, 30 * 60, 30 * 60, 30 * 60}));
         const auto readTo = [](MpvPlayer &player) {
             return player.getMpvProperty(QStringLiteral("demuxer-cache-state"))
                 .toMap()
@@ -16343,7 +16359,7 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString radio = dir.filePath(QStringLiteral("radio.opus"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 2, 30 * 60));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, {30 * 60, 30 * 60}));
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
@@ -16385,7 +16401,7 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString radio = dir.filePath(QStringLiteral("radio.opus"));
-        QVERIFY(writeChainedOgg(media("tone.opus"), radio, 2, 30 * 60));
+        QVERIFY(writeChainedOgg(media("tone.opus"), radio, {30 * 60, 30 * 60}));
         mpvtesthooks::setReadingWaitLimit(1);
         const auto undo = qScopeGuard([] { mpvtesthooks::setReadingWaitLimit(0); });
         QString seen;

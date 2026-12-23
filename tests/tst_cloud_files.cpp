@@ -9,6 +9,7 @@
 // video, and the files play their sound alone. Sound goes nowhere (ao=null).
 
 #include "OwnSettings.h"
+#include "ShortWindow.h"
 #include "player/CloudFiles.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -201,6 +202,7 @@ private:
     {
         m_window = std::make_unique<MainWindow>();
         m_window->player()->setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        shortwindow::apply(m_window.get());   // shorter on Linux CI (ShortWindow.h)
         m_window->show();
         QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         auto *video = m_window->findChild<MpvVideoWidget *>();

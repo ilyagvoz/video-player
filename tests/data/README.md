@@ -214,13 +214,16 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
 
 # Solid colour, for the window-size test: a black row or column at the
 # picture's edge is a bar. tallpixels: 720x480 stored with 8:9 pixels, shown
-# as 720x540 (DVD-like).
+# as 720x540 (DVD-like). One picture a second: every picture is the same,
+# and each one drawn costs a repaint of the whole window and, in 4K, its
+# decoding, all on the processor on CI (at 5 a second, a quarter of what
+# the window-size tests cost there).
 for s in 3840x2160 1920x804 720x1280 40x3200 3200x40 160x90; do
-  ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=$s:rate=5:duration=2" \
+  ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=$s:rate=1:duration=2" \
          -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
          -movflags +faststart color_$s.mp4
 done
-ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=720x480:rate=5:duration=2,setsar=8/9" \
+ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=720x480:rate=1:duration=2,setsar=8/9" \
        -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
        -movflags +faststart color_720x480_tallpixels.mp4
 ffmpeg -display_rotation 90 -i color_160x90.mp4 -c copy color_160x90_rotated90.mp4
@@ -229,35 +232,35 @@ ffmpeg -display_rotation 90 -i color_160x90.mp4 -c copy color_160x90_rotated90.m
 # shown upright (720x1280). 16:9 DVD: wide pixels (NTSC 32:27, PAL 64:45).
 V="-c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -movflags +faststart"
 C="color=c=0x2f8fd8"
-ffmpeg -f lavfi -i "$C:size=1280x720:rate=5:duration=2" $V phone.mp4
+ffmpeg -f lavfi -i "$C:size=1280x720:rate=1:duration=2" $V phone.mp4
 ffmpeg -display_rotation 270 -i phone.mp4 -c copy color_1280x720_rotated270.mp4
 ffmpeg -display_rotation 180 -i color_160x90.mp4 -c copy color_160x90_rotated180.mp4
-ffmpeg -f lavfi -i "$C:size=720x480:rate=5:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
-ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
+ffmpeg -f lavfi -i "$C:size=720x480:rate=1:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
+ffmpeg -f lavfi -i "$C:size=720x576:rate=1:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
 ffmpeg -display_rotation 90 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated90.mp4
 # The same shapes in Matroska and WebM, whose sizes are read from their
 # headers by hand (videoprobe, tst_open_size): a display size (-aspect),
 # ProjectionPoseRoll (-display_rotation), pixels as wide or tall.
 M="-c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -an"
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M color_640x360.mkv
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M -aspect 4:3 color_640x360_aspect43.mkv
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M -aspect 2.35 color_640x360_aspect235.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" $M color_640x360.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" $M -aspect 4:3 color_640x360_aspect43.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" $M -aspect 2.35 color_640x360_aspect235.mkv
 ffmpeg -display_rotation 90 -i color_640x360.mkv -c copy color_640x360_rotated90.mkv
 ffmpeg -i color_720x480_tallpixels.mp4 -c copy color_720x480_tallpixels.mkv
 ffmpeg -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels.mkv
 ffmpeg -display_rotation 270 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated270.mkv
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" -c:v libvpx-vp9 -crf 50 -b:v 0 -an color_640x360.webm
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" -c:v libvpx-vp9 -crf 50 -b:v 0 -an color_640x360.webm
 # 4:3 PAL DVD (16:15 pixels, shown 768x576) and HDV camcorder video (1440x1080
 # with 4:3 pixels, shown 1920x1080)
-ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
-ffmpeg -f lavfi -i "$C:size=1440x1080:rate=5:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
+ffmpeg -f lavfi -i "$C:size=720x576:rate=1:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
+ffmpeg -f lavfi -i "$C:size=1440x1080:rate=1:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
 # A phone's full HD video, stored 1920x1080 with a note to turn it either
 # way (back and front camera); and a 4:3 picture whose MP4 says it is 16:9
 # in its pasp box alone (the H.264 stream says nothing of its pixels)
-ffmpeg -f lavfi -i "$C:size=1920x1080:rate=5:duration=2" $V phone1080.mp4
+ffmpeg -f lavfi -i "$C:size=1920x1080:rate=1:duration=2" $V phone1080.mp4
 ffmpeg -display_rotation 90 -i phone1080.mp4 -c copy color_1920x1080_rotated90.mp4
 ffmpeg -display_rotation 270 -i phone1080.mp4 -c copy color_1920x1080_rotated270.mp4
-ffmpeg -f lavfi -i "$C:size=640x480:rate=5:duration=2" $V plain43.mp4
+ffmpeg -f lavfi -i "$C:size=640x480:rate=1:duration=2" $V plain43.mp4
 ffmpeg -i plain43.mp4 -c copy -aspect 16:9 color_640x480_flagged169.mp4
 # The letterboxed film (bars_letterbox.mp4, below) turned by a note, and
 # with pixels not square (in the H.264 stream and the MP4's pasp box, as a
