@@ -461,6 +461,7 @@ tst_window volumeIsRemembered 0.15
 tst_window muteIsRemembered 0.50
 tst_window timeAtTheEndReadsTheWholeLength 0.95
 tst_window seekBackFromTheListsEndPlays 2.12
+tst_window aSongWithACoverWhoseSoundCantBeDecodedSaysSo 0.40
 tst_window seekBarTimeTipLeavesTheTimeAndNameClear 0.20
 tst_window wheelOverTheSeekBarSteps 0.25
 tst_window dropFromAnotherAppTakesTheKeyboardOffTheOpenButton 0.15

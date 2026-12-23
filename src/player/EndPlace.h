@@ -60,6 +60,10 @@ struct Place
     int64_t size = -1;
     double speed = 1.0;   // its time runs this much faster than the clock
     double step = 0.0;    // its last time was this long after the one before (a picture's, without sound)
+    bool sound = false;   // mpv said that it had decoded sound of it (its audio-params)
+
+    /// Its time ran, from one moment in it to a later one.
+    bool playedOn() const { return step > 0 && step < time; }
 };
 
 class Watch
