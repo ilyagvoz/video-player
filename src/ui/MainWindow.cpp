@@ -2352,6 +2352,14 @@ void MainWindow::togglePlayPause()
             showOpenDialog();
         return;
     }
+    if (m_stopped.over && m_playlist->current() == m_stopped.path) {
+        // The last of the list, whose disk stopped again as it opened there,
+        // so that mpv no longer holds it: Play tries again, from its place.
+        m_stopped.ended = true;
+        m_loadPending = true;
+        pauseWhileStopped(false);
+        return;
+    }
     startAfresh();
     m_playlist->setCurrentIndex(0);
     playCurrent();
@@ -3512,7 +3520,10 @@ void MainWindow::onReadStopped(const QString &path, double at, qint64 readTo)
         m_stopped.path = path;
         m_stopped.length = m_player->duration();
         m_stopped.since.start();
-    } else if (m_stopped.loaded.isValid() && m_stopped.loaded.elapsed() > uitiming::ms(kPlayedAgainMs)) {
+    } else if (m_stopped.loaded.isValid() && m_stopped.loaded.elapsed() > uitiming::ms(kPlayedAgainMs)
+               && !std::exchange(m_stopped.waitedAfresh, true)) {
+        // Once: on a disk so slow that only opening it takes that long, a
+        // damaged film would be opened again without end.
         m_stopped.since.start();
     }
     // mpv pauses the last of the list, held where it ends, by itself.
@@ -3607,6 +3618,7 @@ bool MainWindow::goToWhileStopped(double seconds)
     // is its end still, and a whole film isn't opened again for it (the bar
     // dragged on, past the last keyframe of a recording).
     if (m_stopped.waiting && m_stopped.unsure && !m_stopped.diskFailed && m_stopped.at >= from) {
+        m_stopped.skippedOn = true;
         showStoppedPlace();
         return true;
     }
@@ -3760,12 +3772,35 @@ void MainWindow::giveUpOnStopped()
 
 void MainWindow::takeStopAsEnd()
 {
+    // The bar let go further on as its disk was asked, and mpv, its hold on
+    // the film's end gone with it, has ended the film: opened again, it goes
+    // there, as it would have at once.
+    if (m_stopped.ended && m_stopped.skippedOn && !m_stopped.reopened) {
+        playOnFromStop();
+        return;
+    }
     const StoppedRead stopped = m_stopped;
     endStoppedWait();
-    // Pause pressed while its disk was asked holds, as at any end.
-    if (stopped.paused && !ReadStops::of(m_player)->wasPauseAsked())
+    // Pause or Play pressed while its disk was asked holds, as at any end.
+    // Play lets go of an end that is held, so it comes once that is said.
+    const bool pausedBefore = ReadStops::of(m_player)->wasPauseAsked();
+    if (stopped.paused && !pausedBefore)
         m_player->pause();
+    const auto playIfAsked = [this, play = !stopped.paused && pausedBefore] {
+        if (play)
+            m_player->play();
+    };
     showPaused();
+    if (!stopped.ended && stopped.skippedOn) {
+        // Nor is a skip further on lost (the bar let go there): mpv, which
+        // still holds the film, goes where it would have gone at once, and
+        // plays on from there unless the person paused it (the last of the
+        // list was paused by mpv, as it held its end).
+        m_player->seekTo(stopped.at, true);
+        if (!stopped.paused)
+            m_player->play();
+        return;
+    }
     if (!stopped.ended) {
         m_controls->setPosition(m_player->position());
         if (m_player->isAtEnd()) {
@@ -3774,8 +3809,10 @@ void MainWindow::takeStopAsEnd()
         } else {
             ReadStops::of(m_player)->takeAsEnd();   // onReachedEnd()
         }
+        playIfAsked();
         return;
     }
+    playIfAsked();
     m_controls->setDuration(m_player->duration());
     m_controls->setPosition(m_player->position());
     if (stopped.cutShort)

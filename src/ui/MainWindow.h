@@ -797,8 +797,10 @@ private:
         bool paused = false;      // by the person, as it stopped or since
         bool waiting = false;     // the disk is being tried
         bool ended = false;       // mpv has ended the file: the list waits too
+        bool skippedOn = false;   // unsure, and a skip further on came as its disk was asked
         bool diskFailed = false;  // a try found the disk not answering
         bool reopened = false;    // opened again at `at` since
+        bool waitedAfresh = false;   // it played there for a while, and the wait began anew: once
         bool over = false;        // no longer waited for (giveUpOnStopped())
         QString message;          // the note while it waits
         QElapsedTimer since;      // since it stopped, or the person's last press
