@@ -246,11 +246,12 @@ public:
     void updateBusyCursor();
     /// What was opened and has given nothing yet, not even whether it is
     /// there: a folder being read, or files whose look at the disk is late
-    /// (classify()). If that takes kOpenWaitMs, it is said, until the disk
-    /// answers: on one that hangs, nothing else would tell.
+    /// (classify()). If the disk is silent for kOpenWaitMs, that is said,
+    /// until it answers: on one that hangs, nothing else would tell.
     const AddRequest *waitingToOpen() const;
     void watchOpening();
     void sayWaitingToOpen();
+    void endOpenWaitMessage();
     /// Says nothing could be played from `asked`; `oneFolder`: it is one
     /// folder (told by whoever looked at the disk, so the window doesn't).
     void reportNothingToPlay(SayWhen when, const QStringList &asked, bool oneFolder);
@@ -528,8 +529,11 @@ public:
     std::optional<ScanJob> m_scan;
     std::deque<AddRequest> m_queue;   // opens and drops waiting for it
     bool m_busyCursor = false;
-    QTimer *m_openWaitTimer = nullptr;   // sayWaitingToOpen()
-    quint64 m_openWaited = 0;            // the open it runs for, or that was said (AddRequest::open); 0: none
+    QTimer *m_openWaitTimer = nullptr;   // sayWaitingToOpen(), while something is waited for:
+    quint64 m_openWaited = 0;            // ... that open (AddRequest::open); 0: none
+    int m_openWaitSteps = 0;             // what its reading had done at the last look (FolderScan::steps()),
+    QElapsedTimer m_openWaitSilent;      // ... and since when no more
+    std::optional<bool> m_openWaitSaid;  // it was said; true: nothing has played since
     QString m_openWaitMessage;           // while it shows
     // The list ran out while folders were still being read: the next file
     // found after the last one plays (and --exit-on-end waits for it).

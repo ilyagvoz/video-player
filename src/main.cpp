@@ -244,9 +244,10 @@ int main(int argc, char *argv[])
     for (const QString &arg : parser.positionalArguments()) {
         // Made whole without a look at the disk, which would keep the window
         // away for as long as the file's folder doesn't answer. What may be a
-        // link is looked for: a file can have such a name too.
+        // link, or mpv's "-", is looked for: a file can have such a name too.
         const QFileInfo info(arg);
-        files.append(arg.contains(QLatin1String("://")) && !info.exists() ? arg : info.absoluteFilePath());
+        const bool maybeNoPath = arg == QLatin1String("-") || arg.contains(QLatin1String("://")) || QUrl(arg).isLocalFile();
+        files.append(maybeNoPath && !info.exists() ? arg : info.absoluteFilePath());
     }
 
     int code = 0;

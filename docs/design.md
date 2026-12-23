@@ -269,8 +269,8 @@ millisecond, so there they join the list at once, as above. On a slower
 drive the window goes on, and they wait their turn as a folder being read
 does: they join when the drive answers, in the order opened, "Play now"
 plays them right after the playing file then, opening in place of the
-list replaces it then, and Clear and Undo bring them back. What has given
-nothing for a second, a few files or a folder, is said to be waited for
+list replaces it then, and Clear and Undo bring them back. If the
+disk gives nothing of them, or of a folder, for a second, that is said
 ("Waiting for the disk or network folder of Show.mkv. It opens once that
 answers"), as a disk that hangs would leave the window with no word of why
 nothing plays. The app's start looks at nothing it was given either: with

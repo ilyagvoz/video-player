@@ -110,7 +110,7 @@ constexpr int kDiskTryMs = 1000;
 constexpr int kDiskSlowMs = 3000;
 // Its note goes as the wait ends, which a skip begins anew: as good as for ever.
 constexpr int kDiskWaitMessageMs = 60 * 60 * 1000;
-// What was opened, and gives nothing for this long, is said to be waited for.
+// What was opened, and whose disk gives nothing for this long, is said to be waited for.
 constexpr int kOpenWaitMs = 1000;
 // Opened again, it plays on once it is this far past where it stopped. Short
 // of that, it stopped there again: a damaged file can also end before the
@@ -654,7 +654,6 @@ void MainWindow::Private::setUp()
             onWaitingForDownload(true, m_player->isWaitingForDownloadEnd());
     });
     m_openWaitTimer = new QTimer(q);
-    m_openWaitTimer->setSingleShot(true);
     connect(m_openWaitTimer, &QTimer::timeout, q, [this] { sayWaitingToOpen(); });
     connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
         onReadStopped(path, at, readTo);
@@ -2188,11 +2187,14 @@ void MainWindow::Private::watchOpening()
     const quint64 open = request ? request->open : 0;
     if (open == std::exchange(m_openWaited, open))
         return;
-    m_openWaitTimer->stop();
-    if (!m_openWaitMessage.isEmpty())
-        m_controls->endMessage(std::exchange(m_openWaitMessage, QString()));
+    endOpenWaitMessage();
+    m_openWaitSaid.reset();
+    m_openWaitSteps = 0;
+    m_openWaitSilent.start();
     if (request)
-        m_openWaitTimer->start(uitiming::ms(kOpenWaitMs));
+        m_openWaitTimer->start(uitiming::ms(kOpenWaitMs / 4));
+    else
+        m_openWaitTimer->stop();
 }
 
 void MainWindow::Private::sayWaitingToOpen()
@@ -2200,16 +2202,43 @@ void MainWindow::Private::sayWaitingToOpen()
     const AddRequest *request = waitingToOpen();
     if (!request)
         return;
-    const QString path = request->paths.first();
-    const QString name = QFileInfo(path).fileName().isEmpty() ? QDir::toNativeSeparators(path) : QFileInfo(path).fileName();
-    m_openWaitMessage = request->paths.size() == 1
-                            ? tr("Waiting for the disk or network folder of %1. It opens once that answers").arg(name)
-                            : tr("Waiting for the disk or network folder of %1 files. They open once that answers")
-                                  .arg(QLocale().toString(request->paths.size()));
-    // Over a film that plays, a while; else there is nothing more to say.
-    m_controls->showMessage(m_openWaitMessage, nothingLoaded() ? kDiskWaitMessageMs : 2 * ControlBar::kMessageMs,
-                            request->paths.size() == 1 ? name : QString());
+    if (const int steps = m_scan ? m_scan->scan->steps() : 0; steps != std::exchange(m_openWaitSteps, steps)) {
+        endOpenWaitMessage();   // a big folder: the disk gives it
+        m_openWaitSaid.reset();
+        m_openWaitSilent.start();
+        return;
+    }
+    if (m_openWaitSilent.elapsed() < uitiming::ms(kOpenWaitMs))
+        return;
+    // With nothing playing there is nothing more to say, and it stands until
+    // the disk answers. Over a film that plays it shows for a while, and
+    // once more after that film; not over one started from the list since.
+    const bool idle = nothingLoaded() || listFinished();
+    const std::optional<bool> before = std::exchange(m_openWaitSaid, idle);
+    if (before == idle)
+        return;
+    endOpenWaitMessage();
+    if (before && !idle)
+        return;
+    const int count = int(request->paths.size());
+    QString name;
+    if (count == 1) {
+        const QFileInfo file(request->paths.first());
+        name = file.fileName().isEmpty() ? QDir::toNativeSeparators(file.filePath()) : file.fileName();
+    }
+    m_openWaitMessage =
+        count == 1 ? tr("Waiting for the disk or network folder of %1. It opens once that answers").arg(name)
+                   : tr("Waiting for the disk or network folder of %1 files. They open once that answers")
+                         .arg(QLocale().toString(count));
+    m_controls->showMessage(m_openWaitMessage, idle ? kDiskWaitMessageMs : 2 * ControlBar::kMessageMs, name, QString(),
+                            SayWhen::AfterFailure);
     showControls();
+}
+
+void MainWindow::Private::endOpenWaitMessage()
+{
+    if (!m_openWaitMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_openWaitMessage, QString()));
 }
 
 void MainWindow::Private::updateBusyCursor()

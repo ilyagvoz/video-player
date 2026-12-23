@@ -95,6 +95,9 @@ public:
     /// No filesFound() or finished() is sent after this returns.
     void stop();
     bool isRunning() const { return m_running; }
+    /// Goes up as the disk gives what is read: one that stays as it is waits
+    /// for the disk.
+    int steps() const { return m_shared->steps.load(); }
 
     /// What was asked for, as given.
     QStringList paths() const { return m_paths; }
@@ -131,6 +134,7 @@ private:
         std::mutex lock;                   // held while the thread posts to this object
         bool stop = false;                 // under `lock`: post nothing more
         std::atomic<bool> stopping{false}; // read nothing more (checked without the lock)
+        std::atomic<int> steps{0};         // steps()
         QStringList found;                 // under `lock`: read, not sent yet
     };
 

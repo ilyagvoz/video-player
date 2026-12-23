@@ -469,7 +469,7 @@ private slots:
     }
 
     // The next film's folder can't be listed, though the film itself is
-    // there. mpv lists it for subtitles as it opens the film, and answered
+    // there. mpv lists it for subtitles as it opens any film, and answered
     // nothing meanwhile: nothing was said, and Next waited with it.
     void nextLeavesAFilmWhoseFolderCantBeListed()
     {
@@ -480,7 +480,7 @@ private slots:
         qunsetenv("VP_SILENT_FILE");
         const QString share = QFileInfo(film).absolutePath();
         const QString silent = share + QStringLiteral("/Silent");
-        const QString second = silent + QStringLiteral("/2 film.mp4");
+        const QString second = silent + QStringLiteral("/2 film.avi");
         const QString third = share + QStringLiteral("/2 next.mp4");
         QVERIFY(QDir().mkpath(silent) && QFile::copy(film, second));
         openWindow();
@@ -496,7 +496,7 @@ private slots:
         DiskHangs::setTimesForTests(100, 100);
         m_window->playNext();
         auto *controls = m_window->findChild<ControlBar *>();
-        QTRY_VERIFY2_WITH_TIMEOUT(controls->message().startsWith(QLatin1String("2 film.mp4 can't open yet")),
+        QTRY_VERIFY2_WITH_TIMEOUT(controls->message().startsWith(QLatin1String("2 film.avi can't open yet")),
                                   qPrintable(controls->message()), 5000);
         m_window->playNext();
         QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == third && player->position() > 0, 5000);

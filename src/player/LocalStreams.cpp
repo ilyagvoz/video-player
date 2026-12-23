@@ -1018,7 +1018,7 @@ Route OnLoad::routeOf(const QString &path)
         // the look at the file, so that a slow disk is waited for once; its
         // end is waited for as this returns.
         const std::future<void> folder = std::async(std::launch::async, disklooks::askFolderOf, file);
-        return routeFor(file, goOn);
+        return mayGoThroughAStream(file) ? routeFor(file, goOn) : Route();
     });
 }
 
@@ -1235,7 +1235,7 @@ void OnLoad::run()
             if (name) {
                 const QString path = QString::fromUtf8(name);
                 mpv_free(name);
-                if (!path.contains(QLatin1String("://")) && mayGoThroughAStream(path)) {
+                if (!path.contains(QLatin1String("://"))) {
                     startuptrace::mark("header look starts (crop, stream)");
                     const Route route = routeOf(path);
                     startuptrace::mark("header look done");
