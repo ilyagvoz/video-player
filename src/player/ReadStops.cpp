@@ -87,10 +87,9 @@ ReadStops *ReadStops::of(QObject *player)
 ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place,
                                      bool skipped)
 {
-    const double nearEnd = place ? std::max(kNearEndSeconds * std::max(1.0, place->speed),
-                                            (kNearEndPictures + (skipped ? 1.0 : 0.0)) * place->picture())
-                                 : kNearEndSeconds;
-    if (length <= 0 || length - endedAt <= nearEnd)
+    const double left = length - endedAt;
+    const double pictures = place ? (kNearEndPictures + (skipped ? 1.0 : 0.0)) * place->picture() : 0.0;
+    if (length <= 0 || left <= kNearEndSeconds * std::max(1.0, place ? place->speed : 1.0) || (!skipped && left <= pictures))
         return End::Whole;
     if (!place || place->readTo < 0 || place->size <= 0)
         return End::Unsure;
@@ -99,7 +98,9 @@ ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::o
     const double bytesLeft = size - double(place->readTo);
     if (bytesLeft <= std::max(timeLeft * kBytesLeftPart * size, std::min(kLeastBytesLeft * size, kMostBytesLeft)))
         return End::Whole;
-    return skipped && length - endedAt <= kLastKeyframeSeconds ? End::Unsure : End::Stopped;
+    // (A slide show skipped to its last pictures looks the same whether it
+    // ended or its disk stopped: the disk is asked there too.)
+    return skipped && left <= std::max(kLastKeyframeSeconds, pictures) ? End::Unsure : End::Stopped;
 }
 
 void ReadStops::playedAt(double seconds, double skippedTo, double length)

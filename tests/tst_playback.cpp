@@ -205,13 +205,13 @@ private slots:
         const auto slides = [](double at, bool skipped, double seen, double stated, bool sound = false) {
             return ReadStops::howItEnded(at, 240.0, endplace::Place{200.0, 3000000, 16000000, 1.0, seen, stated, sound}, skipped);
         };
-        QCOMPARE(slides(164.0, true, 40.0, 0.0), End::Whole);
-        QCOMPARE(slides(121.0, true, 40.0, 0.0), End::Whole);
+        QCOMPARE(slides(164.0, true, 40.0, 0.0), End::Unsure);
+        QCOMPARE(slides(121.0, true, 40.0, 0.0), End::Unsure);
         QCOMPARE(slides(121.0, false, 40.0, 0.0), End::Stopped);
         QCOMPARE(slides(90.0, true, 40.0, 0.0), End::Stopped);
         // Skipped before two of them were seen: by what the file states, but
         // not where it has sound, whose time goes on under a picture.
-        QCOMPARE(slides(164.0, true, 0.0, 40.0), End::Whole);
+        QCOMPARE(slides(164.0, true, 0.0, 40.0), End::Unsure);
         QCOMPARE(slides(164.0, true, 0.04, 40.0), End::Stopped);
         QCOMPARE(slides(164.0, true, 0.0, 40.0, true), End::Stopped);
     }
