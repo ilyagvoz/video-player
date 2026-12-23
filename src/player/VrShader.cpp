@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -60,7 +61,7 @@ constexpr char kShader[] = R"(//!PARAM vr_projection
 0
 
 //!PARAM vr_fov
-//!DESC degrees across a fisheye's circle
+//!DESC degrees across a fisheye's circle, or a half sphere's picture
 //!TYPE DYNAMIC float
 //!MINIMUM 1.0
 //!MAXIMUM 360.0
@@ -134,7 +135,7 @@ vec2 vr_place(vec2 at, vec2 eye)
         float r = atan(off, d.z) / radians(vr_fov);
         uv = off > 1e-7 ? vec2(0.5 + r * d.x / off, 0.5 - r * d.y / off) : vec2(0.5);
     } else {
-        float round = vr_projection == 0 ? 2.0 * VR_PI : VR_PI;
+        float round = vr_projection == 0 ? 2.0 * VR_PI : radians(vr_fov);
         uv = vec2(0.5 + atan(d.x, d.z) / round, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / VR_PI);
     }
     return uv * eye - 0.5;
@@ -276,7 +277,7 @@ QString options(const vrview::Layout &layout, const QSize &frame, const vrview::
     };
     return QStringList{one(kProjection, QString::number(projection)),
                        one(kStereo, QString::number(stereo)),
-                       one(kFov, number(layout.projection == vrview::Projection::Fisheye ? layout.fov : 180.0)),
+                       one(kFov, number(layout.fov > 0 ? layout.fov : 180.0)),
                        one(kYaw, number(look.yaw)),
                        one(kPitch, number(look.pitch))}
         .join(QLatin1Char(','));
@@ -299,8 +300,10 @@ vrview::Layout layoutOf(const QVariantMap &options)
                                           : vrview::Projection::Fisheye;
     const int stereo = options.value(QLatin1String(kStereo)).toInt();
     layout.stereo = stereo == 1 ? vrview::Stereo::SideBySide : stereo == 2 ? vrview::Stereo::TopBottom : vrview::Stereo::Mono;
-    if (layout.projection == vrview::Projection::Fisheye)
-        layout.fov = options.value(QLatin1String(kFov)).toDouble();
+    // In thousandths, as options() wrote it.
+    const double fov = std::round(options.value(QLatin1String(kFov)).toDouble() * 1000) / 1000;
+    if (layout.projection == vrview::Projection::Fisheye || (layout.projection == vrview::Projection::HalfEquirect && fov != 180))
+        layout.fov = fov;
     return layout;
 }
 

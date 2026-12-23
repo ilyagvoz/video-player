@@ -76,6 +76,8 @@ add_library(vp_core_parts OBJECT
     player/VrFinder.h
     player/VrShader.cpp
     player/VrShader.h
+    player/VrMesh.cpp
+    player/VrMesh.h
     player/VrView.cpp
     player/VrView.h
     player/WavHeaderFix.cpp
