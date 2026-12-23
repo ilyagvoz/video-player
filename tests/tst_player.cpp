@@ -3025,10 +3025,12 @@ private slots:
         QTest::addColumn<QString>("name");
         QTest::addColumn<double>("from");
         QTest::addColumn<double>("seconds");
-        QTest::newRow("film") << QStringLiteral("film_ambisonic.webm") << 0.0 << 2.0;
-        QTest::newRow("film, after a skip") << QStringLiteral("film_ambisonic.webm") << 1.0 << 1.0;
-        QTest::newRow("Opus with a matrix") << QStringLiteral("sound_ambisonic_3.opus") << 0.0 << 1.0;
-        QTest::newRow("PCM") << QStringLiteral("sound_ambisonic_pcm.mov") << 0.0 << 0.5;
+        QTest::addColumn<bool>("swapped");
+        QTest::newRow("film") << QStringLiteral("film_ambisonic.webm") << 0.0 << 2.0 << false;
+        QTest::newRow("film, after a skip") << QStringLiteral("film_ambisonic.webm") << 1.0 << 1.0 << false;
+        QTest::newRow("film, with a filter set already") << QStringLiteral("film_ambisonic.webm") << 0.0 << 2.0 << true;
+        QTest::newRow("Opus with a matrix") << QStringLiteral("sound_ambisonic_3.opus") << 0.0 << 1.0 << false;
+        QTest::newRow("PCM") << QStringLiteral("sound_ambisonic_pcm.mov") << 0.0 << 0.5 << false;
     }
 
     void soundThatTurnsWithTheViewIsHeardInStereo()
@@ -3036,6 +3038,7 @@ private slots:
         QFETCH(QString, name);
         QFETCH(double, from);
         QFETCH(double, seconds);
+        QFETCH(bool, swapped);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString out = dir.filePath(QStringLiteral("heard.raw"));
@@ -3047,6 +3050,10 @@ private slots:
             const QByteArray v = value ? QByteArray(value) : out.toUtf8();
             QVERIFY2(mpv_set_option_string(player.handle(), option, v.constData()) >= 0, option);
         }
+        // A filter of the viewer's own (--mpv-option=af=…) comes after the mix.
+        // This one swaps the sides, at half the level.
+        if (swapped)
+            QVERIFY(mpv_set_option_string(player.handle(), "af", "@own:lavfi=[pan=stereo|c0=.5*c1|c1=.5*c0]") >= 0);
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
@@ -3089,17 +3096,22 @@ private slots:
         };
         for (const auto &[side, hz, loud] : {std::tuple{0, 440, 0.2}, {1, 440, 0.0}, {0, 880, 0.0}, {1, 880, 0.2},
                                              {0, 1320, 0.1}, {1, 1320, 0.1}}) {
-            QVERIFY2(std::abs(level(side, hz) - loud) < 0.02,
+            const int at = swapped ? 1 - side : side;
+            const double want = swapped ? loud / 2 : loud;
+            QVERIFY2(std::abs(level(at, hz) - want) < 0.02,
                      qPrintable(QStringLiteral("%1 Hz at the %2: %3, not %4")
-                                    .arg(hz).arg(side ? QStringLiteral("right") : QStringLiteral("left"))
-                                    .arg(level(side, hz)).arg(loud)));
+                                    .arg(hz).arg(at ? QStringLiteral("right") : QStringLiteral("left"))
+                                    .arg(level(at, hz)).arg(want)));
         }
 
-        // The mix was for that file only: a mono one after it plays as it is.
+        // The mix was for that file only.
         loaded.clear();
         player.load(media("clip_160x90.mp4"));
         QVERIFY(loaded.wait(kTimeoutMs));
-        QCOMPARE(player.getMpvProperty(QStringLiteral("af")).toList().size(), 0);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("af")).toList().size(), swapped ? 1 : 0);
+        if (swapped)
+            return;
+        // A mono file after it plays as it is.
         QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
                                       QStringLiteral("channel-count")).toInt(), 1, kTimeoutMs);
     }

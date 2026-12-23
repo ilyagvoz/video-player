@@ -1216,9 +1216,16 @@ bool OnLoad::mixAmbisonicSound(const ambisonic::Sound &sound)
     const bool chooses = aid && std::strcmp(aid, "auto") == 0;
     mpv_free(aid);
     qint64 id = 0;
-    const QByteArray filter = chooses ? ambisonic::filterFor(sound, trackList(m_client), &id) : QByteArray();
+    QByteArray filter = chooses ? ambisonic::filterFor(sound, trackList(m_client), &id) : QByteArray();
     if (filter.isEmpty())
         return false;
+    // Ahead of the filters that are set already (--mpv-option=af=…), which
+    // the file's own list would take the place of.
+    if (char *others = mpv_get_property_string(m_client, "af")) {
+        if (*others)
+            filter += ',' + QByteArray(others);
+        mpv_free(others);
+    }
     qInfo("mpv: sound track %lld turns with the view: played as stereo", qlonglong(id));
     // For this file only, and for this track: another would be mixed wrong.
     mpv_set_property_string(m_client, "file-local-options/aid", QByteArray::number(id).constData());
