@@ -6,6 +6,7 @@
 #include "player/ReadStops.h"
 #include "player/VideoProbe.h"
 #include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "player/StartupTrace.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
@@ -370,6 +371,11 @@ void MainWindow::Private::setUp()
     });
     // V was pressed, and how the file is stored had to be looked at first.
     connect(m_vrFinder, &VrFinder::answered, q, &MainWindow::toggleVrView);
+    // V showed the film by a guess, as that look took too long (a large film
+    // on a slow computer), and it has ended since.
+    connect(m_vrFinder, &VrFinder::decided, q, [this](const vrview::Layout &layout, const QSize &frame) {
+        correctVrView(layout, frame);
+    });
     // V pressed before the file's picture showed.
     connect(m_player, &MpvPlayer::videoSizeSettled, q, [this] { toggleVrViewIfAsked(); });
     connect(m_player, &MpvPlayer::storedFrameSizeKnown, q, [this] { toggleVrViewIfAsked(); });
@@ -3090,6 +3096,31 @@ void MainWindow::Private::toggleVrView()
         sayOfFilm(SayWhen::AtOnce, tr("VR view off: shown as stored"), ControlBar::kMessageMs);
 }
 
+void MainWindow::Private::correctVrView(const vrview::Layout &layout, const QSize &frame)
+{
+    if (m_player->isVrViewOn()) {   // how it opens again, too
+        m_vrChoice = layout;
+        m_vrChoiceFile = m_player->fileGeneration();
+        noteVrChoice();
+    }
+    // By the button, for the view shown, and left so since.
+    const bool fitted = m_sizer->canUndoFit()
+                        && sizing::mpvFillsFramebuffer(m_player->videoSize(), m_sizer->lastFit().framebuffer,
+                                                       m_player->videoSourceHeight());
+    if (!m_player->correctVrView(layout, frame))
+        return;
+    m_controls->endMessage(std::exchange(m_vrMessage, QString()));
+    sayVrViewOn(SayWhen::AfterFailure);
+    // The window keeps its size here too; one that Fit gave its size fits
+    // the new view, if that is of another size.
+    if (vrshader::viewSize(layout, frame) == m_player->videoSize())
+        return;
+    m_vrSizeLoad = m_player->loadSerial();
+    m_vrSizeWait->start();
+    if (fitted)
+        m_fitAfterVrSize = true;
+}
+
 void MainWindow::Private::sayVrViewOn(SayWhen when)
 {
     // What it shows, and how to look round it.
@@ -3229,8 +3260,7 @@ void MainWindow::Private::playCurrent()
     m_seekKeyClock.invalidate();
     endDownloadWait();
     m_vrToggleAsked = false;   // V, and a Fit after it, were for the last file
-    if (m_vrFinder->isAsked())
-        m_vrFinder->forgetAsked();   // else its answer turns the view on for this one
+    m_vrFinder->forgetAsked();   // else its answer turns the view on for this one
     m_fitAfterVrSize = false;
     m_vrSizeWait->stop();   // else it ends as this one's size comes, and takes a Fit pressed for it
     if (cloudfiles::isCloudOnly(path)) {
