@@ -78,7 +78,8 @@ in the dialog's file-type list.
   says which; a video or song saved under the wrong name or none (a
   "clip.txt", a file with no extension) plays all the same, in a folder
   too, and a download cut off part-way plays up to the cut and says it
-  ended early. A copy-protected film or song (saved from a streaming
+  ended early (but an Ogg, Opus, WMA, raw AAC, AC-3 or DTS song just ends
+  there: nothing in the player tells that it was cut). A copy-protected film or song (saved from a streaming
   service, bought from iTunes) can't play, and the bar says that it is
   copy-protected. Clearing the
   playlist can be undone for a few seconds.

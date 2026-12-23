@@ -626,6 +626,28 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   again and has its whole length; its end is judged against the length
   the header states, so a download that finished while it played isn't
   called cut short.
+- **A song cut short, or that states no length** (`player/SoundLength.h`,
+  `soundlength::count()`): FFmpeg takes the header's word in FLAC, APE,
+  WavPack, TTA, AIFF, AU, DSF and WAV of compressed sound, so a song cut in
+  half showed all of its length, and a skip past the cut ended it. What is
+  there is counted from its own marks, not decoded: in FLAC and WavPack the
+  last whole frame says its place (a FLAC's checked by its checksum), looked
+  for in the last 64 KB and up to 4 MB back; APE and TTA keep a table of
+  their frames; the others' bytes last alike. Then it is as an MP3 cut short:
+  told at its end, held at the edge of a download, and longer as more comes.
+  WAV and AIFF whose sizes were never filled in claim nothing. FLAC and
+  WavPack don't say how big the whole file is, so one that grows is counted
+  again at each look (its end alone is read).
+  A FLAC or WavPack file may state no length (one recorded, or made through
+  a pipe), and raw AAC never does: mpv then shows how far it has read, or a
+  guess from the bitrate. Its count is its length (raw AAC's frames are
+  walked through, as an MP3's), but only once nothing has been written to it
+  for 10 s (`kSongSettledMs`): nothing in it tells one that has ended from
+  one still being recorded. Such a file says nothing of a cut.
+  Left to mpv: raw AAC in LATM or ADIF, DSD and odd sample rates in WavPack,
+  a FLAC whose sample rate or depth changes part-way. Formats that show what
+  is there but say nothing of a cut: Ogg (Vorbis, Opus, Speex), CAF, W64,
+  VOC, AC-3, DTS and WMA (a cut WMA's length is a few seconds off, too).
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's

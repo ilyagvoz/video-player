@@ -20,6 +20,7 @@
 #include "player/Ra144TimeFix.h"
 #include "player/RealAudio1.h"
 #include "player/RealMediaIndex.h"
+#include "player/SoundLength.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/VrFinder.h"
@@ -1389,6 +1390,194 @@ private slots:
             QVERIFY(failed.isEmpty());
             QCOMPARE(incomplete.count(), song == path ? 1 : 0);
         }
+    }
+
+    // Songs whose header states a length that nothing looks at again: cut
+    // off part-way, they showed it all, and a click past the cut went to
+    // the next song. The count (soundlength::count()) says what is there,
+    // and what the header claims; a whole one claims nothing. Each is made
+    // here, its sound left empty, but for the FLAC.
+    void countsTheSongsWhoseHeadersStateMore()
+    {
+        const auto le = [](quint64 v, int n) {
+            QByteArray b;
+            for (; n > 0; --n, v >>= 8)
+                b += char(v & 0xFF);
+            return b;
+        };
+        const auto be = [&](quint64 v, int n) {
+            QByteArray b = le(v, n);
+            std::reverse(b.begin(), b.end());
+            return b;
+        };
+        const auto read = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        const auto wav = [&](const QByteArray &fmt, int data) {
+            const QByteArray chunks = "WAVEfmt " + le(fmt.size(), 4) + fmt + "data" + le(data, 4);
+            return "RIFF" + le(chunks.size() + data, 4) + chunks + QByteArray(data, '\0');
+        };
+        // IMA ADPCM: 505 samples in a block of 256 bytes, and a wrong
+        // number of bytes a second, as FFmpeg writes.
+        const QByteArray ima = wav(le(0x11, 2) + le(1, 2) + le(8000, 4) + le(9999, 4) + le(256, 2) + le(4, 2) + le(2, 2)
+                                       + le(505, 2), 256 * 40);
+        const QByteArray aiff = "AIFFCOMM" + be(18, 4) + be(1, 2) + be(16000, 4) + be(16, 2) + be(0x400B, 2)
+                                + be(64000, 2) + QByteArray(6, '\0') + "SSND" + be(8 + 32000, 4)
+                                + QByteArray(8 + 32000, '\0');
+        const QByteArray au = ".snd" + be(24, 4) + be(16000, 4) + be(1, 4) + be(8000, 4) + be(1, 4)
+                              + QByteArray(16000, '\0');
+        const QByteArray dsf = "DSD " + le(28, 8) + le(92 + 40000, 8) + le(0, 8) + "fmt " + le(52, 8) + le(1, 4)
+                               + le(0, 4) + le(1, 4) + le(1, 4) + le(160000, 4) + le(1, 4) + le(320000, 8) + le(4096, 4)
+                               + le(0, 4) + "data" + le(12 + 40000, 8) + QByteArray(40000, '\0');
+        QByteArray wv, apeTable, ttaTable;
+        for (int i = 0; i < 20; ++i) {   // blocks and frames of 0.1 s
+            wv += "wvpk" + le(24 + 500, 4) + le(0x410, 2) + le(0, 2) + le(88200, 4) + le(i * 4410, 4) + le(4410, 4)
+                  + le(9 << 23, 4) + le(0, 4) + QByteArray(500, '\0');
+            apeTable += le(76 + 80 + i * 500, 4);
+        }
+        const QByteArray ape = "MAC " + le(3990, 2) + le(0, 2) + le(52, 4) + le(24, 4) + le(80, 4) + le(0, 4)
+                               + le(20 * 500, 4) + le(0, 8) + QByteArray(16, '\0') + le(2000, 2) + le(0, 2) + le(4410, 4)
+                               + le(4410, 4) + le(20, 4) + le(16, 2) + le(2, 2) + le(44100, 4) + apeTable
+                               + QByteArray(20 * 500, '\0');
+        const int ttaFrame = 44100 * 256 / 245;
+        for (int i = 0; i < 3; ++i)
+            ttaTable += le(4000, 4);
+        const QByteArray tta = "TTA1" + le(1, 2) + le(2, 2) + le(16, 2) + le(44100, 4) + le(ttaFrame * 3, 4) + le(0, 4)
+                               + ttaTable + le(0, 4) + QByteArray(3 * 4000, '\0');
+        const QByteArray flac = read(media("tone.flac"));
+        QVERIFY(flac.size() > 10000);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song"));
+        const auto count = [&](const char *format, const QByteArray &bytes) -> std::optional<soundlength::Count> {
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+                return std::nullopt;
+            file.close();
+            return soundlength::count(QLatin1String(format), path);
+        };
+        const QByteArray tag = "ID3" + QByteArray("\x03\0\0\0\0\x02\0", 7) + QByteArray(256, 'x');
+        const struct {
+            const char *format;
+            QByteArray bytes;
+            double seconds;
+            bool tagged;   // FFmpeg steps over an ID3v2 tag before it
+        } songs[] = {
+            {"flac", flac, 2, true}, {"wv", wv, 2, true},
+            {"ape", ape, 2, true},   {"tta", tta, 3.0 * ttaFrame / 44100, true},
+            {"wav", ima, 40 * 505 / 8000.0, true}, {"aiff", "FORM" + be(aiff.size(), 4) + aiff, 2, true},
+            {"au", au, 2, false},    {"dsf", dsf, 2, false},
+        };
+        for (const auto &song : songs) {
+            for (const QByteArray &before : {QByteArray(), tag}) {
+                if (!before.isEmpty() && !song.tagged)
+                    continue;
+                const std::optional<soundlength::Count> whole = count(song.format, before + song.bytes);
+                QVERIFY2(whole, song.format);
+                QVERIFY2(std::abs(whole->seconds - song.seconds) < 0.01, qPrintable(QString::number(whole->seconds)));
+                QVERIFY2(whole->claimedSeconds == -1 && !whole->unstated, song.format);
+                const std::optional<soundlength::Count> half = count(song.format,
+                                                                     before + song.bytes.left(song.bytes.size() / 2));
+                QVERIFY2(half, song.format);
+                QVERIFY2(half->seconds > song.seconds * 0.3 && half->seconds < song.seconds * 0.55,
+                         qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(song.format)).arg(half->seconds)));
+                QVERIFY2(std::abs(half->claimedSeconds - song.seconds) < 0.01, song.format);
+                QVERIFY2(half->wholeBytes == -1 || half->wholeBytes == before.size() + song.bytes.size(), song.format);
+            }
+            QVERIFY2(!count(song.format, song.bytes.left(20)), song.format);
+        }
+
+        // A WAV whose sizes were never filled in (a recording that broke
+        // off, or a pipe): they claim nothing.
+        QByteArray piped = ima;
+        piped.replace(4, 4, le(0xFFFFFFFF, 4)).replace(ima.indexOf("data") + 4, 4, le(0xFFFFFFFF, 4));
+        QVERIFY(!count("wav", piped));
+
+        // A FLAC that doesn't state its length (recorded, or made through a
+        // pipe): its last frame's number says it.
+        QByteArray live = flac;
+        live[21] = char(live[21] & 0xF0);
+        live.replace(22, 4, QByteArray(4, '\0'));
+        const std::optional<soundlength::Count> unstated = count("flac", live);
+        QVERIFY(unstated && unstated->unstated);
+        QVERIFY2(std::abs(unstated->seconds - 2) < 0.01, qPrintable(QString::number(unstated->seconds)));
+        QCOMPARE(unstated->claimedSeconds, -1.0);
+
+        // One made of nothing but the starts of frames, each of which could
+        // be a frame up to any later one: given up, not tried for hours.
+        const QByteArray start("\xFF\xF8\xC9\x18\x00\xC2", 6);
+        QVERIFY(!count("flac", live.left(42).replace(4, 1, "\x80") + start.repeated(200000)));
+
+        // An MP3 after two tags, the second a big one (a cover picture).
+        const std::optional<medialength::MpegAudioCount> plain = medialength::countMpegAudio(media("tone.mp3"));
+        count("", tag + "ID3" + QByteArray("\x03\0\0\0\x08\0\0", 7) + QByteArray(8 << 14, 'x') + read(media("tone.mp3")));
+        const std::optional<medialength::MpegAudioCount> tagged = medialength::countMpegAudio(path);
+        QVERIFY(plain && tagged);
+        QCOMPARE(tagged->seconds, plain->seconds);
+    }
+
+    // The same, played: a FLAC cut in half shows the half that is there, a
+    // skip in it lands, and at its end the player says it ended early.
+    void aFlacCutShortSkipsInWhatIsThereAndSaysSo()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("half.flac"));
+        QVERIFY(QFile::copy(media("tone.flac"), path));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.resize(file.size() / 2));
+            // Cut short long ago, not a download still being written.
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        player.load(path);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0.5 && player.duration() < 1.1, kTimeoutMs);
+        player.seekTo(player.duration() * 0.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY(ended.isEmpty());
+        QVERIFY2(std::abs(player.position() - player.duration() * 0.5) < 0.05, qPrintable(QString::number(player.position())));
+        player.play();
+        QTRY_COMPARE_WITH_TIMEOUT(ended.count(), 1, kTimeoutMs);
+        QCOMPARE(incomplete.count(), 1);
+    }
+
+    // Raw AAC states no length, and mpv's is a guess from the bitrate of
+    // its start: 3.6 s for this 8 s file, which is quiet after 3 s. Its
+    // frames are counted, but only once nothing has been written to it for
+    // 10 s: until then it may still be being recorded.
+    void rawAacShowsItsLengthOnceLeftAlone()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song.aac"));
+        QVERIFY(QFile::copy(media("tone_quiet_end.aac"), path));
+        const QDateTime written = QDateTime::currentDateTime().addMSecs(-9500);
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(written, QFileDevice::FileModificationTime));
+        }
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        qint64 counted = -1;
+        connect(&player, &MpvPlayer::durationChanged, this, [&](double seconds) {
+            if (counted < 0 && std::abs(seconds - 8.06) < 0.05)
+                counted = written.msecsTo(QDateTime::currentDateTime());
+        });
+        player.load(path);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(counted >= 0, kTimeoutMs);
+        QVERIFY2(counted > 9900, qPrintable(QString::number(counted)));
     }
 
     // An AVI cut off part-way (an interrupted download): it keeps its

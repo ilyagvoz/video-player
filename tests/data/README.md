@@ -322,6 +322,10 @@ ffmpeg -f lavfi -i "$S" -c:a aac -b:a 24k -ac 1 -movflags +faststart tone.m4a
 # silent (tst_playlist: a real one under .722, the name a split archive's
 # 722nd part has too)
 ffmpeg -f lavfi -i "$S,adelay=500" -ar 16000 -ac 1 -c:a g722 -f g722 tone_quiet_start.722
+# Raw AAC, 8 s, silent after 3 s: its length, guessed from its start's
+# bitrate, is 3.6 s (tst_player)
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=8" -af "volume='if(lt(t,3),1,0)':eval=frame" \
+       -c:a aac -b:a 16k -ac 1 tone_quiet_end.aac
 # D-Cinema sound (.daud, the .302 reader's other name: blocks of 24-bit 96 kHz
 # 5.1, each after its size and 80 10), its first 10 ms silent (zero bytes),
 # 25 ms in all (tst_playlist: a real one, where random bytes are left out)
@@ -567,6 +571,7 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | pixelcrop_uneven_320x240.mkv | Matroska 320x240 with PixelCrop left 10, top 20, right 30, bottom 40: shows 280x180 |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
 | tone_quiet_start.722 | raw G.722 (no header), 16 kHz mono: 0.5 s of silence, then 2 s of the tone. A real one under the name a split archive's 722nd part has too (tst_playlist) |
+| tone_quiet_end.aac | raw AAC (ADTS), 16 kHz mono, 8 s: the tone, silent after 3 s (7.5 KB). FFmpeg guesses 3.6 s from its start's bitrate (tst_player rawAacShowsItsLengthOnceLeftAlone) |
 | tone_quiet_start.daud | D-Cinema sound, 24-bit 96 kHz 5.1 in FFmpeg's three blocks: 10 ms of silence, then 15 ms of the tone (tst_playlist: random bytes under .daud are left out of folders, this is kept) |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
