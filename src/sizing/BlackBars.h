@@ -17,7 +17,9 @@
 /// the rules are cautious, and leave the picture as it is whenever a sample
 /// of frames from across the file doesn't show bars for certain:
 ///  - a bar is only what is black in every frame looked at (dark scenes,
-///    fades and black frames never make a bar larger than in the others);
+///    fades and black frames never make a bar larger than in the others).
+///    In a short clip a few dark specks next to the picture are no picture
+///    (Rules);
 ///  - each bar must be at black level, well below the noise of a dark
 ///    picture: no pixel of it above kBlackMax, on average kBlackMean;
 ///  - the picture must reach right up to the bar, clearly bright, in at
@@ -34,7 +36,8 @@
 ///    (kBandChange) at least, as a film cuts from shot to shot. A camera
 ///    that stands still on a scene with black around it (a painting on a
 ///    dark wall, a night view) shows the same edge in every frame, and is
-///    left whole, however long the black stays;
+///    left whole, however long the black stays. In a short clip, pictures
+///    that differ only in brightness are the same one (Rules);
 ///  - a frame whose picture reaches into a bar (an IMAX scene of a film
 ///    whose bars change) makes that bar smaller, or none;
 ///  - with too few frames that show anything (kMinInformative), or frames
@@ -68,6 +71,10 @@ constexpr int kMinBrightPixels = 4;
 /// Clear picture must begin at most this many rows or columns inside a bar
 /// for a frame to count as reaching it (a soft or dimmed edge row or two).
 constexpr int kEdgeTolerance = 3;
+/// How far a hard-compressed picture spills into a bar (rows or columns): an
+/// encoder works in blocks, mostly of 8, and leaves specks, none brighter
+/// than kBright, in the part of the bar that shares one with the picture.
+constexpr int kSpill = 8;
 /// Frames that must reach a bar before it is trimmed.
 constexpr int kMinTouching = 3;
 /// Different frames that show clear picture somewhere, needed at all.
@@ -118,6 +125,8 @@ struct FrameScan
     /// Rows or columns from each edge to the first one with clear picture
     /// (kBright, kBrightShare). The frame's height or width if none has.
     QMargins content;
+    /// The same to the first one with any pixel above kBright.
+    QMargins bright;
     /// The most pixels of clear picture in a row or column at the edge of
     /// `content` (its first kEdgeTolerance + 1), per side: a film's edge
     /// is clear picture nearly all across, subtitles are not.
@@ -171,8 +180,23 @@ struct Decision
     QRect picture() const { return QRect(QPoint(0, 0), frameSize).marginsRemoved(trim); }
 };
 
+/// What differs for frames of a short clip, fractions of a second apart,
+/// from keyframes of a film.
+struct Rules
+{
+    /// Many frames of one clip: some have specks of picture spilt into a bar
+    /// by the encoder (kSpill). Specks in fewer than half of them don't end
+    /// a bar; a single pixel above kBright (the tail of a letter in a
+    /// subtitle) does.
+    bool specksAreNoPicture = false;
+    /// A fade from or to black, or a light going on, can take up a good part
+    /// of a clip, and makes one still picture look like several: pictures
+    /// next to a bar that differ only in how bright they are count as one.
+    bool brightnessIsNoChange = false;
+};
+
 /// Applies the rules to `frames` (in any order; repeated frames count once).
-Decision decide(const QVector<FrameScan> &frames);
+Decision decide(const QVector<FrameScan> &frames, const Rules &rules = Rules());
 
 /// False once each side has a frame among `frames` with less than kMinBar
 /// black rows or columns at it: a bar is black in every frame, so no frame

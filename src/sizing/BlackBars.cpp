@@ -6,6 +6,7 @@
 #include <array>
 #include <climits>
 #include <cmath>
+#include <numeric>
 #include <vector>
 
 namespace blackbars {
@@ -35,11 +36,11 @@ int blackRun(const std::vector<int> &max, const std::vector<int> &sum, int lengt
     return run;
 }
 
-/// Entries from one edge to the first with clear picture (n if none).
-int contentRun(const std::vector<int> &bright, int length, bool fromEnd)
+/// Entries from one edge to the first with `need` pixels above kBright (n
+/// if none).
+int brightRun(const std::vector<int> &bright, int need, bool fromEnd)
 {
     const int n = int(bright.size());
-    const int need = minBright(length);
     for (int i = 0; i < n; ++i) {
         const int at = fromEnd ? n - 1 - i : i;
         if (bright[at] >= need)
@@ -133,12 +134,55 @@ int sharedEdge(const QVector<FrameScan> &frames, int side)
     return best;
 }
 
+/// The rows or columns at `side` that are black in every frame. With
+/// `specksAreNoPicture`, up to kSpill more that are black in more than half
+/// the frames that show picture, and have no bright pixel in any.
+int blackInAll(const QVector<FrameScan> &frames, int side, bool specksAreNoPicture)
+{
+    int always = INT_MAX, dark = INT_MAX;
+    std::vector<int> black;
+    for (const FrameScan &f : frames) {
+        always = std::min(always, sideOf(f.black, side));
+        dark = std::min(dark, sideOf(f.bright, side));
+        if (f.informative)
+            black.push_back(sideOf(f.black, side));
+    }
+    if (!specksAreNoPicture || black.empty())
+        return always;
+    const auto middle = black.begin() + (black.size() - 1) / 2;
+    std::nth_element(black.begin(), middle, black.end());
+    const int usual = std::min(*middle, dark);
+    return usual - always <= std::min(kSpill, always) ? std::max(usual, always) : always;
+}
+
+/// The two bands show the same picture: their parts are less than
+/// kBandChange apart on average; with `brightnessIsNoChange`, also once the
+/// brighter one is dimmed to the other (a fade, a light going on).
+bool sameBand(const std::array<double, kBandParts> &a, const std::array<double, kBandParts> &b,
+              bool brightnessIsNoChange)
+{
+    const auto alike = [&](double ofA, double ofB) {
+        double off = 0;
+        for (int k = 0; k < kBandParts; ++k)
+            off += std::abs(ofA * a[k] - ofB * b[k]);
+        return off < kBandChange * kBandParts;
+    };
+    if (alike(1, 1))
+        return true;
+    if (!brightnessIsNoChange)
+        return false;
+    const double sumA = std::accumulate(a.cbegin(), a.cend(), 0.0);
+    const double sumB = std::accumulate(b.cbegin(), b.cend(), 0.0);
+    return sumA > sumB ? alike(sumB / sumA, 1) : sumB > 0 && alike(1, sumA / sumB);
+}
+
 /// How many different pictures lie next to the edge `at` rows or columns
 /// in from `side`, in the frames whose picture reaches there (`seen`):
-/// frames whose bands (kBandLines, in kBandParts parts) are within
-/// kBandChange of each other on average count as one picture. A camera
+/// frames whose bands (kBandLines, in kBandParts parts) are alike
+/// (sameBand()) count as one picture. A camera
 /// that stands still shows one; a film, shot after shot, many.
-int picturesAtEdge(const QVector<FrameScan> &frames, int side, int at, int &seen)
+int picturesAtEdge(const QVector<FrameScan> &frames, int side, int at, bool brightnessIsNoChange,
+                   int &seen)
 {
     std::vector<std::array<double, kBandParts>> looks;
     seen = 0;
@@ -159,11 +203,8 @@ int picturesAtEdge(const QVector<FrameScan> &frames, int side, int at, int &seen
         for (double &v : band)
             v /= last - at;
         ++seen;
-        const bool known = std::any_of(looks.cbegin(), looks.cend(), [&band](const auto &look) {
-            double off = 0;
-            for (int k = 0; k < kBandParts; ++k)
-                off += std::abs(band[k] - look[k]);
-            return off < kBandChange * kBandParts;
+        const bool known = std::any_of(looks.cbegin(), looks.cend(), [&](const auto &look) {
+            return sameBand(band, look, brightnessIsNoChange);
         });
         if (!known)
             looks.push_back(band);
@@ -229,8 +270,11 @@ FrameScan scanBgr0(const uchar *data, int width, int height, int stride)
 
     scan.black = QMargins(blackRun(colMax, colSum, height, false), blackRun(rowMax, rowSum, width, false),
                           blackRun(colMax, colSum, height, true), blackRun(rowMax, rowSum, width, true));
-    scan.content = QMargins(contentRun(colBright, height, false), contentRun(rowBright, width, false),
-                            contentRun(colBright, height, true), contentRun(rowBright, width, true));
+    const int inCol = minBright(height), inRow = minBright(width);
+    scan.content = QMargins(brightRun(colBright, inCol, false), brightRun(rowBright, inRow, false),
+                            brightRun(colBright, inCol, true), brightRun(rowBright, inRow, true));
+    scan.bright = QMargins(brightRun(colBright, 1, false), brightRun(rowBright, 1, false),
+                           brightRun(colBright, 1, true), brightRun(rowBright, 1, true));
     scan.edge = QMargins(edgeBright(colBright, scan.content.left(), false),
                          edgeBright(rowBright, scan.content.top(), false),
                          edgeBright(colBright, scan.content.right(), true),
@@ -256,7 +300,7 @@ FrameScan scanBgr0(const uchar *data, int width, int height, int stride)
     return scan;
 }
 
-Decision decide(const QVector<FrameScan> &all)
+Decision decide(const QVector<FrameScan> &all, const Rules &rules)
 {
     Decision d;
     QVector<FrameScan> frames;
@@ -291,9 +335,7 @@ Decision decide(const QVector<FrameScan> &all)
 
     QStringList notes;
     for (int side = 0; side < 4; ++side) {
-        int bar = INT_MAX;
-        for (const FrameScan &f : std::as_const(frames))
-            bar = std::min(bar, sideOf(f.black, side));
+        const int bar = blackInAll(frames, side, rules.specksAreNoPicture);
         if (bar < kMinBar) {
             notes << QStringLiteral("%1 none").arg(QLatin1String(sideName(side)));
             continue;
@@ -351,8 +393,8 @@ Decision decide(const QVector<FrameScan> &all)
             continue;
         }
         int seenFirst = 0, seenSecond = 0;
-        const int picturesFirst = picturesAtEdge(frames, first, edgeFirst, seenFirst);
-        const int picturesSecond = picturesAtEdge(frames, second, edgeSecond, seenSecond);
+        const int picturesFirst = picturesAtEdge(frames, first, edgeFirst, rules.brightnessIsNoChange, seenFirst);
+        const int picturesSecond = picturesAtEdge(frames, second, edgeSecond, rules.brightnessIsNoChange, seenSecond);
         if (picturesFirst < kMinPictures || picturesSecond < kMinPictures) {
             drop(QStringLiteral("%1 and %2 different pictures next to them in %3 and %4 frames: a still shot")
                      .arg(picturesFirst).arg(picturesSecond).arg(seenFirst).arg(seenSecond));
