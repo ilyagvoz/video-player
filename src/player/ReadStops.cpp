@@ -43,6 +43,14 @@ constexpr double kBytesLeftPart = 0.25;
 constexpr double kLeastBytesLeft = 0.03;
 constexpr double kMostBytesLeft = 32.0 * 1024 * 1024;
 
+// A skip this near the end may land past the last keyframe: mpv reads on to
+// the file's last byte for a picture to show, and finds none. On a busy
+// computer it can say how far it has read on the way there, and the film ends
+// with no newer word. It looked stopped by its disk, and was opened again at
+// that place. As far back as the player looks for a last picture
+// (kMaxDemuxerOffset in MpvPlayer.cpp).
+constexpr double kLastKeyframeSeconds = 60.0;
+
 // How much is read to see whether the disk gives data again: more than mpv
 // holds between what it played last and where its read failed.
 constexpr qint64 kTryBytes = 1024 * 1024;
@@ -74,7 +82,8 @@ ReadStops *ReadStops::of(QObject *player)
     return stops ? stops : new ReadStops(player);
 }
 
-ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place)
+ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place,
+                                     bool skipped)
 {
     const double nearEnd = place ? std::max(kNearEndSeconds * std::max(1.0, place->speed), kNearEndPictures * place->step)
                                  : kNearEndSeconds;
@@ -85,9 +94,9 @@ ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::o
     const double timeLeft = (length - std::max(0.0, endedAt)) / length;
     const double size = double(place->size);
     const double bytesLeft = size - double(place->readTo);
-    return bytesLeft > std::max(timeLeft * kBytesLeftPart * size, std::min(kLeastBytesLeft * size, kMostBytesLeft))
-               ? End::Stopped
-               : End::Whole;
+    if (bytesLeft <= std::max(timeLeft * kBytesLeftPart * size, std::min(kLeastBytesLeft * size, kMostBytesLeft)))
+        return End::Whole;
+    return skipped && length - endedAt <= kLastKeyframeSeconds ? End::Unsure : End::Stopped;
 }
 
 void ReadStops::playedAt(double seconds, double skippedTo, double length)

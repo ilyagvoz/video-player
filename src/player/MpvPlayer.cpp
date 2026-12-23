@@ -6151,7 +6151,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         const bool mayBeStopped = reason == EndReason::Eof && m_fileWasLoaded && !kept && !foundCut && m_soundCutStated < 0
                                   && !m_tsRecording && !m_pictureOff
                                   && (!m_durationEstimated || ReadStops::of(q)->hasOpenedAgain(path));
-        const ReadStops::End howEnded = mayBeStopped ? ReadStops::howItEnded(stoppedAt, ReadStops::of(q)->lengthOf(path, length), mpvEnd)
+        const ReadStops::End howEnded = mayBeStopped ? ReadStops::howItEnded(stoppedAt, ReadStops::of(q)->lengthOf(path, length), mpvEnd,
+                                                                             skippedTo.has_value())
                                                      : ReadStops::End::Whole;
         m_fileWasLoaded = false;
         m_fileHadVideo = false;
@@ -6451,9 +6452,9 @@ bool MpvPlayer::Private::saysDiskStopped()
     const std::optional<endplace::Place> place = m_endPlaces->last(m_playingEntry);
     // The newest of the time the window has read and mpv's own, as there.
     ReadStops *stops = ReadStops::of(q);
-    const double at = m_seeking || stops->skipOpen() ? m_seekTarget
-                                                     : std::max(q->position(), place ? place->time : 0.0);
-    const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place);
+    const bool skipped = m_seeking || stops->skipOpen();
+    const double at = skipped ? m_seekTarget : std::max(q->position(), place ? place->time : 0.0);
+    const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place, skipped);
     if (how == ReadStops::End::Whole || stops->takenAsEnd() || !stops->isHeard())
         return false;
     emit stops->stopped(m_currentFile, at, how == ReadStops::End::Stopped ? place->readTo : -1);
@@ -6589,7 +6590,8 @@ void MpvPlayer::Private::endIfNothingPlayed()
             ReadStops *stops = ReadStops::of(q);
             const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
             const double at = stops->skipOpen() ? m_seekTarget : 0.0;
-            const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place);
+            const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place,
+                                                                  stops->skipOpen());
             if (std::exchange(m_nothingPlayedAskedOf, m_fileGeneration) != m_fileGeneration && how != ReadStops::End::Whole
                 && stops->isHeard() && !m_currentFile.contains(QLatin1String("://"))) {
                 m_atEnd = false;
