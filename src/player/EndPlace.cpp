@@ -9,11 +9,13 @@ namespace endplace {
 
 namespace {
 
-// The replies mpv gives this client's watch of its time, its speed and its
-// sound (there from the first piece decoded on, until the file goes).
+// The replies mpv gives this client's watch of its time, its speed, its
+// sound (there from the first piece decoded on, until the file goes) and the
+// pictures a second that the file states.
 constexpr uint64_t kTime = 1;
 constexpr uint64_t kSpeed = 2;
 constexpr uint64_t kSound = 3;
+constexpr uint64_t kRate = 4;
 // Its replies to a question of how far it has read, and of the file's size:
 // the file's playlist entry in the bits above these.
 constexpr uint64_t kReadTo = 1;
@@ -53,6 +55,8 @@ Watch::Watch(mpv_handle *mpv)
     m_ok = mpv_observe_property(m_client, kTime, "time-pos", MPV_FORMAT_DOUBLE) >= 0;
     mpv_observe_property(m_client, kSpeed, "speed", MPV_FORMAT_DOUBLE);
     mpv_observe_property(m_client, kSound, "audio-params/samplerate", MPV_FORMAT_INT64);
+    // (Not "container-fps", which says no rate below one in ten seconds.)
+    mpv_observe_property(m_client, kRate, "current-tracks/video/demux-fps", MPV_FORMAT_DOUBLE);
     if (m_ok)
         m_thread = std::thread([this] { run(); });
 }
@@ -123,8 +127,13 @@ void Watch::run()
     int64_t entry = -1;
     Readings readings;   // the answers so far to ask()
     double speed = 1.0;
+    double stated = 0.0;
     std::optional<std::chrono::steady_clock::time_point> asked;
-    bool sought = true;   // since its last time
+    // mpv's times since a seek: its first can be the place that was asked
+    // for, and the next where it landed. The way between them is no
+    // picture's: the length of one from before the seek stays. (A file's
+    // first time, at its start, is its first picture's.)
+    int sinceSeek = 0;
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN)
@@ -132,11 +141,12 @@ void Watch::run()
         if (event->event_id == MPV_EVENT_START_FILE) {
             entry = static_cast<const mpv_event_start_file *>(event->data)->playlist_entry_id;
             asked.reset();
-            sought = true;
+            sinceSeek = 1;
+            stated = 0.0;
         } else if (event->event_id == MPV_EVENT_SEEK) {
             // It reads elsewhere now: asked again with the next time.
             asked.reset();
-            sought = true;
+            sinceSeek = 0;
             const std::lock_guard<std::mutex> lock(m_mutex);
             if (const auto it = m_places.find(entry); it != m_places.end())
                 it->second.readTo = -1;
@@ -146,10 +156,11 @@ void Watch::run()
                 const std::lock_guard<std::mutex> lock(m_mutex);
                 Place &place = m_places[entry];
                 const double time = *static_cast<const double *>(prop->data);
-                if (!std::exchange(sought, false) && time > place.time)
+                if (++sinceSeek > 2 && time > place.time)
                     place.step = time - place.time;
                 place.time = time;
                 place.speed = speed;
+                place.stated = stated;
                 while (m_places.size() > kKept)
                     m_places.erase(m_places.begin());   // the oldest entry
                 // Asked without waiting for the answer: this thread waits
@@ -166,6 +177,14 @@ void Watch::run()
             if (static_cast<const mpv_event_property *>(event->data)->format != MPV_FORMAT_NONE && entry >= 0) {
                 const std::lock_guard<std::mutex> lock(m_mutex);
                 m_places[entry].sound = true;
+            }
+        } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == kRate) {
+            const auto *prop = static_cast<const mpv_event_property *>(event->data);
+            if (prop->format == MPV_FORMAT_DOUBLE && prop->data) {
+                stated = 1.0 / *static_cast<const double *>(prop->data);
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                if (const auto it = m_places.find(entry); it != m_places.end())
+                    it->second.stated = stated;
             }
         } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == kSpeed) {
             const auto *prop = static_cast<const mpv_event_property *>(event->data);

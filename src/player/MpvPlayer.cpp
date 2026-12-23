@@ -6734,6 +6734,11 @@ bool MpvPlayer::Private::saysDiskStopped()
 
 void MpvPlayer::Private::applyEndReached(bool v)
 {
+    // The end of a file that another has been asked for since (load()), said
+    // late: a film opened again as its disk answers (ReadStops.h) had a skip
+    // of before that end there.
+    if (v && m_endLookKept)
+        return;
     // Said while the seek after a drop of what mpv read ahead runs
     // (dropReadAhead()): of before the seek ran, which decides. mpv held
     // the file open at its end for the drop, or, its read-ahead gone,

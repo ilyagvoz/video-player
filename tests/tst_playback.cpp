@@ -200,6 +200,20 @@ private slots:
         QCOMPARE(ended(7150.0, 7200.0, 3800000000LL, 4000000000LL), End::Unsure);
         // Further back there is a keyframe to come.
         QCOMPARE(ended(6000.0, 7200.0, 3300000000LL, 4000000000LL), End::Stopped);
+        // A slide show's pictures count here too, and one more of them: it
+        // shows the next one from where the skip went. 40 s each, six of them.
+        const auto slides = [](double at, bool skipped, double seen, double stated, bool sound = false) {
+            return ReadStops::howItEnded(at, 240.0, endplace::Place{200.0, 3000000, 16000000, 1.0, seen, stated, sound}, skipped);
+        };
+        QCOMPARE(slides(164.0, true, 40.0, 0.0), End::Unsure);
+        QCOMPARE(slides(121.0, true, 40.0, 0.0), End::Unsure);
+        QCOMPARE(slides(121.0, false, 40.0, 0.0), End::Stopped);
+        QCOMPARE(slides(90.0, true, 40.0, 0.0), End::Stopped);
+        // Skipped before two of them were seen: by what the file states, but
+        // not where it has sound, whose time goes on under a picture.
+        QCOMPARE(slides(164.0, true, 0.0, 40.0), End::Unsure);
+        QCOMPARE(slides(164.0, true, 0.04, 40.0), End::Stopped);
+        QCOMPARE(slides(164.0, true, 0.0, 40.0, true), End::Stopped);
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the
