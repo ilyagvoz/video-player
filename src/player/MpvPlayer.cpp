@@ -4215,8 +4215,10 @@ void MpvPlayer::Private::onDownloadEdge()
 {
     if (m_waitingAtEdge)
         return;
-    // Whole now (its looks have ended): this is its end.
-    if (m_cutShortStated < 0 && m_soundCutStated < 0) {
+    // Whole now (its looks have ended): this is its end. So it is in a file
+    // read straight through (readStraightUrl()): its stream has waited for
+    // more already (growingmkv::linearStreamUrl()), and mpv can't read on.
+    if ((m_cutShortStated < 0 && m_soundCutStated < 0) || m_readStraight > 0) {
         leaveDownloadEdge();
         return;
     }
@@ -4309,7 +4311,11 @@ void MpvPlayer::Private::onPausedForCache(bool paused)
         sayWaitingForDownload(true, true);
         return;
     }
-    if (m_cacheWaitReadAhead >= 0 || whole || m_grewLooks < kStillComingLooks)
+    // A song read straight through is waited for as long as a download may
+    // pause, in its stream (growingmkv::linearStreamUrl()), never at the edge
+    // (onDownloadEdge()): said here, though its copy pauses.
+    const bool waitsInStream = m_readStraight > 0 && downloadStillComing();
+    if (m_cacheWaitReadAhead >= 0 || whole || (m_grewLooks < kStillComingLooks && !waitsInStream))
         return;
     qInfo("mpv: playback has caught up with what mpv read of a file still being written (%.1f s): it waits until "
           "%.0f s more are in",
@@ -4367,7 +4373,9 @@ void MpvPlayer::Private::readOnIfMpvHeldAnOldEnd(qint64 bytes)
 {
     // Only for what has come since mpv last read on: nothing new, nothing
     // to read (and no read of mpv's state each second).
-    if (bytes <= m_readOnBytes || m_endLookKept || m_atEnd || !m_seekSupport.canSeek)
+    // Nor in one read straight through (readStraightUrl()): what mpv let go
+    // of there it can't read again, and playback jumped ahead, or ended.
+    if (bytes <= m_readOnBytes || m_endLookKept || m_atEnd || !m_seekSupport.canSeek || m_readStraight > 0)
         return;
     const bool whole = m_cutShortStated < 0 && m_soundCutStated < 0;
     // Waiting at the end of what had come (onDownloadEdge()): on once a few
@@ -4431,7 +4439,9 @@ MpvPlayer::Private::SeekReadOn MpvPlayer::Private::readOnForASeek(double target)
 {
     // Only in a file still being written (found cut short, and looked at as
     // it grows): in a whole one mpv's end is the file's.
-    if (m_cutShortStated < 0 && m_soundCutStated < 0)
+    // Nor in one read straight through (readStraightUrl()): mpv seeks only in
+    // what it holds of it, and can't read again what it lets go of.
+    if ((m_cutShortStated < 0 && m_soundCutStated < 0) || m_readStraight > 0)
         return {};
     // mpv's cache, once its reader has met the end of a file (eof), takes a
     // seek anywhere past what it holds as one in what it holds: it lands at

@@ -161,7 +161,9 @@ QString tsStreamUrl(const QString &path);
 /// ... and for a song at `path` that mpv is to read straight through, and
 /// seeks in only among what it holds of it (localstreams::
 /// isFlacOfBigFrames()): the same, but the stream can't seek, and a seek of
-/// the player's ends no wait at its end (wake()).
+/// the player's ends no wait at its end (wake()). Nor can mpv read on once it
+/// has met that end, so it waits there until the song is all there, or the
+/// file has not grown for kWrittenWithinMs.
 QString linearStreamUrl(const QString &path);
 bool isLinearStreamUrl(const QString &url);
 

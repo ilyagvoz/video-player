@@ -1097,7 +1097,13 @@ Such a song may still be being copied or downloaded as it plays. Read so, it
 ended where the file did as mpv got there, though the rest came later. One
 written to in the last 30 s is read through the growing-file stream instead
 (`vpgrowline://`, `growingmkv::linearStreamUrl()`), which waits at the end
-until the file has not grown for 3 s.
+until the song is all there, or the file has not grown for 30 s: a longer
+pause of the copy ends the song where the copy stood. Playback that catches up
+with it meanwhile says that it waits. (With 3 s, as other growing files have,
+a copy that paused for longer, or a click during the pause, made playback jump
+ahead, start over or end: the player then drops what mpv holds and reads on,
+and this stream can't go back for it. So no song read straight through is read
+on, `m_readStraight`.)
 
 ## Amiga sound
 

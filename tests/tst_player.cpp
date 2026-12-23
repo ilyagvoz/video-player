@@ -16376,17 +16376,25 @@ private slots:
     // song. Read straight through and held, a skip on and one back land where
     // they were asked to: after them the sound goes to a file (mpv's ao=pcm)
     // and must be the rest of the song, each second's tone in place. So too
-    // one still being copied: it ended where the file had, as it opened.
+    // one still being copied: it ended where the file had, as it opened. And
+    // where the copy pauses for longer than a growing file is waited for
+    // (growingmkv::kStillComingMs): playback jumped ahead there, or ended.
     void flacOfBigFramesSkipsLand_data()
     {
         QTest::addColumn<bool>("coming");
-        QTest::newRow("all there") << false;
-        QTest::newRow("still being copied") << true;
+        QTest::addColumn<bool>("pauses");
+        QTest::newRow("all there") << false << false;
+        QTest::newRow("still being copied") << true << false;
+        QTest::newRow("a copy that pauses") << true << true;
     }
 
     void flacOfBigFramesSkipsLand()
     {
         QFETCH(bool, coming);
+        QFETCH(bool, pauses);
+        if (pauses)
+            growingmkv::setStillComingForTests(100);
+        const auto stillComingBack = qScopeGuard([] { growingmkv::setStillComingForTests(0); });
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("surround.flac"));
@@ -16407,7 +16415,7 @@ private slots:
             file.flush();
         };
         connect(&copying, &QTimer::timeout, this, [&] { copy(song.size() / 200); });
-        if (coming)
+        if (coming && !pauses)
             copying.start(200);
         const QString out = dir.filePath(QStringLiteral("heard.raw"));
         MpvPlayer player(MpvPlayer::Mode::Headless);
@@ -16458,6 +16466,57 @@ private slots:
             QVERIFY2(std::abs(tone - stepTone(second)) < 10,
                      qPrintable(QStringLiteral("second %1: %2 Hz, not %3").arg(second).arg(tone).arg(stepTone(second))));
         }
+    }
+
+    // Such a song's playback catches up with a copy that has paused: it waits
+    // there, and says so, however long ago the copy last came on. The read of
+    // the file waits, where other songs wait at the end mpv has met
+    // (MpvPlayer::onDownloadEdge()), and it stood still without a word.
+    void flacOfBigFramesSaysItWaitsForACopyThatPauses()
+    {
+        growingmkv::setStillComingForTests(100);
+        const auto stillComingBack = qScopeGuard([] { growingmkv::setStillComingForTests(0); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("surround.flac"));
+        const QByteArray song = flacOfBigFrames(60);   // 10.24 s
+        QFile file(path);
+        qsizetype there = 0;
+        const auto copyTo = [&](double part) {
+            const qsizetype to = qsizetype(double(song.size()) * part);
+            const bool ok = file.write(song.constData() + there, to - there) == to - there && file.flush();
+            there = to;
+            return ok;
+        };
+        QVERIFY(file.open(QIODevice::WriteOnly) && copyTo(0.4));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QVERIFY(mpv_set_option_string(player.handle(), "ao", "null") >= 0);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy waits(&player, &MpvPlayer::waitingForDownloadChanged);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // Its length is what is there of it: seen to grow, and then for more
+        // than growingmkv::kStillComingMs no more.
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 4.5, kTimeoutMs);
+        QVERIFY(copyTo(0.5));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 4.5, kTimeoutMs);
+        QTest::qWait(growingmkv::kStillComingMs + 1200);   // and a look after it, each second
+        QVERIFY(waits.isEmpty());
+        player.seek(3.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_COMPARE_WITH_TIMEOUT(waits.size(), 1, kTimeoutMs);
+        QVERIFY(waits.first().at(0).toBool());
+        QVERIFY(player.position() > 3.4 && player.position() < 5.2);
+        // It plays on from there as the rest comes, and says it waits no more.
+        QVERIFY(copyTo(1));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 5.5, kTimeoutMs);
+        QVERIFY(!waits.last().at(0).toBool());
+        QVERIFY(player.position() < 7);
+        QVERIFY(ended.isEmpty());
     }
 
     // Every other FLAC is opened as it is, and so is one whose header doesn't

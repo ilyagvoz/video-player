@@ -1,6 +1,7 @@
 #include "GrowingMatroska.h"
 
 #include "player/LocalStreams.h"
+#include "player/SoundLength.h"
 
 #include <mpv/client.h>
 #include <mpv/stream_cb.h>
@@ -19,6 +20,7 @@
 #include <condition_variable>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -123,13 +125,14 @@ Read headerAt(QIODevice &file, qint64 size, qint64 at, Header &header)
 
 struct Stream {
     QFile file;
+    QString path;           // its name
     mpv_handle *owner = nullptr;   // the core it was registered on (wake())
     WholeParts parts;
     bool raw = false;       // raw video (kRawProtocol): all of it may be read, no parts
-    bool linear = false;    // a song mpv can't seek in (kLinearProtocol): raw, and no wake ends a wait
+    bool linear = false;    // a FLAC mpv can't seek in (kLinearProtocol): raw, and no wake ends a wait
+    qint64 countedAt = -1;  // ... its size when its end was last looked at (stillComing())
     bool ts = false;        // MPEG-TS (kTsProtocol): raw, still coming only once seen to grow
-    QString path;           // ... whose time of writing a look that sees it grow reads
-    QDateTime writtenAt;    // that time, at the last such look
+    QDateTime writtenAt;    // ... its time of writing, at the last look that saw it grow
     qint64 pos = 0;         // where mpv reads next
     qint64 shown = 0;       // what mpv may read: the whole parts, or all once it stops growing
     qint64 lastSize = -1;   // the file's size at the last look
@@ -207,10 +210,32 @@ void look(Stream &s)
 
 std::atomic<int> g_stillComingForTests{0};   // setStillComingForTests()
 
-bool stillComing(const Stream &s)
+bool stillComing(Stream &s)
 {
     const int forTests = g_stillComingForTests.load();
-    return Clock::now() - s.grewAt < std::chrono::milliseconds(forTests > 0 ? forTests : kStillComingMs);
+    const auto still = Clock::now() - s.grewAt;
+    if (still < std::chrono::milliseconds(forTests > 0 ? forTests : kStillComingMs))
+        return true;
+    // A song mpv can't seek in can't be read on once mpv has met an end
+    // (MpvPlayer::readOnFromHere() drops what mpv holds, and it can't be read
+    // again): a copy that pauses is waited for as long as the player waits
+    // for any other, unless the song is all there, or can't be counted.
+    // Looked at once for each size: its last 4 MB at most, and no longer than
+    // mpv reads on (a slow drive).
+    if (!s.linear || still >= std::chrono::milliseconds(kWrittenWithinMs))
+        return false;
+    if (s.countedAt == s.lastSize)
+        return true;
+    const std::optional<soundlength::Count> count = soundlength::count(QStringLiteral("flac"), s.path, [&s] {
+        const std::lock_guard<std::mutex> lock(s.mutex);
+        return !s.cancelled;
+    });
+    // What came as it was counted is read first: the count may have found
+    // the song all there with it.
+    if (!count || count->claimedSeconds < 0)
+        return s.file.size() > s.lastSize;
+    s.countedAt = s.lastSize;
+    return true;
 }
 
 // mpv reads, seeks and asks for the size on one thread at a time, and
@@ -350,6 +375,7 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
         return MPV_ERROR_LOADING_FAILED;
     }
     s->owner = static_cast<mpv_handle *>(userData);
+    s->path = path;
     // Written to how long ago, as its drive says: still coming if lately.
     const qint64 msAgo = std::clamp<qint64>(QFileInfo(path).lastModified().msecsTo(QDateTime::currentDateTimeUtc()),
                                             0, kWrittenWithinMs);
@@ -361,7 +387,6 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
     // reader waits at no end before it has seen the file grow either.
     if (ts) {
         s->ts = true;
-        s->path = path;
         s->writtenAt = QFileInfo(path).lastModified();
         s->grewAt = Clock::now() - std::chrono::hours(1);
     }
