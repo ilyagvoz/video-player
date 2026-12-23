@@ -22,6 +22,7 @@
 #include "HoldMpv.h"
 #include "LoadsSince.h"
 #include "ShortWindow.h"
+#include "Skip.h"
 #include "SlowDrive.h"
 #include "ThreadStall.h"
 
@@ -3750,6 +3751,26 @@ private slots:
         m_window->controls()->showMessage(QString());
         m_window->addFiles({empty, empty + QStringLiteral("/notes.txt")});
         QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"), 10000);
+        QCOMPARE(m_window->playlist()->count(), 0);
+    }
+
+    void aFolderThatMayNotBeReadIsntCalledEmpty()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString locked = dir.path() + QStringLiteral("/Locked Shelf");
+        QVERIFY(QDir().mkpath(locked));
+        QVERIFY(makeFile(locked + QStringLiteral("/Film.mp4"), kData + QStringLiteral("/h264_640x360.mp4")));
+        QVERIFY(QFile::setPermissions(locked, {}));
+        const auto unlock = qScopeGuard([&] {
+            QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        });
+        if (!QDir(locked).isEmpty())
+            VP_SKIP("Permissions don't lock a folder here (Windows, or the system's administrator)");
+        m_window->addFiles({locked});
+        QTRY_COMPARE_WITH_TIMEOUT(shownMessage(),
+                                  QStringLiteral("Can't open Locked Shelf: there is no permission to read the folder"),
+                                  10000);
         QCOMPARE(m_window->playlist()->count(), 0);
     }
 

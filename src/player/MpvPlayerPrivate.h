@@ -99,6 +99,9 @@ public:
     /// the filter it replaces.
     void writeVrFilters(const QVariantList &filters);
     void readVideoParams();
+    /// The file playing now is a song with a cover, of which mpv's decoder
+    /// has given no picture (yet, or ever: a damaged one).
+    bool isCoverUnread() const;
     void readStoredFrame();
     void noteStoredFrame(const QVariantMap &decoderParams, quint64 generation);
     void checkPictureTrim();

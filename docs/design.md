@@ -286,7 +286,12 @@ for 12 s, what was left out first, e.g. "Some files were left out: added
 the first 200,000 of Music" (a long folder name is shortened in its
 middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
-to add after it (an empty folder, say), it says nothing.
+to add after it (an empty folder, say), it says nothing. One folder opened
+with nothing to play in it is named: "No video or audio files in Music", or,
+if the system doesn't let the player read it (macOS asks the person first
+for Downloads, say), "Can't open Music: there is no permission to read the
+folder". A folder inside it that may not be read is passed over without a
+word: every drive has some of the system's own.
 
 Dropped or opened files that can't play by their names (a photo, a text
 file) are left out of the list, and the message line says so, again what
@@ -655,7 +660,10 @@ empty it shows (a list that stopped on a file it couldn't play: see 7a):
 
 No picture, so the window shows the empty-state background with the app icon
 and the file name in place of the hint, and the controls stay visible. Fit is
-disabled. The window size does not change.
+disabled. The window size does not change. A song whose cover gives no picture
+(an empty or damaged one) is shown so too: mpv's video output keeps the last
+film's picture and size then, so the size counts for a cover only once its
+decoder has given a picture (`MpvPlayer::Private::isCoverUnread()`).
 
 ## 7. Keyboard shortcuts
 
