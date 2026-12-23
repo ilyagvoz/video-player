@@ -70,6 +70,7 @@
 #include <QThread>
 #include <QTest>
 #include <QTimer>
+#include <QtEndian>
 #include <QtTest/qtestspontaneevent.h>
 #include <QUrl>
 #include <QWheelEvent>
@@ -4061,6 +4062,88 @@ private slots:
         }
     }
 
+    // An unfinished download can be zeros where its pictures should be, its
+    // index whole. As the only file or a list's last, kept open at its end,
+    // it stood there as "Audio", and nothing said that it can't be played.
+    void aFilmOfZerosAtTheListsEndSaysItCantPlay()
+    {
+        QTemporaryDir dir;
+        // A film, all zeros from its pictures' start ("mdat") on, and
+        // `slower` times as long as it was.
+        const auto zeros = [&dir](const char *film, const char *name, quint32 slower = 1) {
+            QFile from(data(film));
+            QFile to(dir.filePath(QLatin1String(name)));
+            if (!from.open(QIODevice::ReadOnly) || !to.open(QIODevice::WriteOnly))
+                return QString();
+            QByteArray bytes = from.readAll();
+            for (const char *header : {"mvhd", "mdhd"}) {
+                char *perSecond = bytes.data() + bytes.indexOf(header) + 16;
+                qToBigEndian(qFromBigEndian<quint32>(perSecond) / slower, perSecond);
+            }
+            const qsizetype pictures = bytes.indexOf("mdat") + 4;
+            bytes.replace(pictures, bytes.size() - pictures, QByteArray(bytes.size() - pictures, '\0'));
+            return to.write(bytes) == bytes.size() ? to.fileName() : QString();
+        };
+        const QString alone = zeros("clip_160x90.mp4", "zeros alone.mp4");
+        const QString last = zeros("clip_160x90.mp4", "zeros last.mp4");
+        const QString skipped = zeros("clip_30s.mp4", "zeros skipped.mp4", 4);
+        QVERIFY(!alone.isEmpty() && !last.isEmpty() && !skipped.isEmpty());
+        MpvPlayer *player = m_window->player();
+        Playlist *list = m_window->playlist();
+        auto *title = m_window->findChild<QLabel *>(QStringLiteral("EmptyHintTitle"));
+        QVERIFY(title);
+        player->setMpvProperty(QStringLiteral("speed"), 100.0);   // the good ones' ends come soon
+
+        m_window->openFiles({alone});
+        QTRY_VERIFY_WITH_TIMEOUT(!list->failureOf(alone).isEmpty(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(title->text(), QStringLiteral("Can't play zeros alone.mp4"), 5000);
+        const QString said = m_window->controls()->message();
+        QVERIFY2(said.startsWith(QStringLiteral("Can't play zeros alone.mp4: ")), qPrintable(said));
+        QVERIFY2(!player->isPauseAsked(), "mpv's pause at the end it held stands as the person's");
+
+        m_window->openFiles({data("clip_160x90.mp4"), last});
+        QTRY_VERIFY_WITH_TIMEOUT(!list->failureOf(last).isEmpty(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        QCOMPARE(list->count(), 2);
+        QVERIFY(list->failureOf(data("clip_160x90.mp4")).isEmpty());
+
+        // Skipped on in, as a big one is while it is still being read. And
+        // paused by the person as it opened: that Pause stays.
+        const auto skip = connect(player, &MpvPlayer::fileLoaded, this, [player] { player->seek(10); });
+        m_window->openFiles({skipped});
+        QTRY_VERIFY_WITH_TIMEOUT(!list->failureOf(skipped).isEmpty(), 10000);
+        disconnect(skip);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        m_window->openFiles({alone});
+        player->pause();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 10000);
+        QVERIFY(player->isPauseAsked());
+        failed.clear();
+
+        // A song, one with a cover, and a film stay at their end, as ever,
+        // also after one that was let go of there.
+        QSignalSpy ended(player, &MpvPlayer::endOfFile);
+        const auto lookAnswered = [&] {
+            // The player's look at what was decoded is answered before this:
+            // two reads, one after the other, then mpv's end of the file.
+            for (int round = 0; round < 3; ++round) {
+                bool answered = false;
+                player->readMpvProperty(QStringLiteral("pause"), this, [&answered](const QVariant &) { answered = true; });
+                if (!QTest::qWaitFor([&answered] { return answered; }, 5000))
+                    return false;
+            }
+            return true;
+        };
+        for (const char *good : {"tone.m4a", "tone_cover.m4a", "clip_160x90.mp4"}) {
+            m_window->openFiles({data(good)});
+            QTRY_VERIFY2_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), data(good)) && player->playedToEnd(), good,
+                                      10000);
+            ended.clear();
+            QVERIFY(lookAnswered());
+            QVERIFY2(player->playedToEnd() && ended.isEmpty() && failed.isEmpty(), good);
+        }
+    }
+
     void failedLastFileKeepsTheListOnScreen()
     {
         // The everyday walk: the last file of a list of seven couldn't be
@@ -4403,6 +4486,16 @@ private slots:
         bar->endMessage(bar->message());
         bar->endMessage(cantPlay);
         QVERIFY2(!says("No sound: "), qPrintable(bar->message()));
+        bar->endAllMessages();
+        // Also as one of these shows: what waits under it is read later.
+        bar->showFailure(broken, cantPlay);
+        bar->showMessage(QStringLiteral("Added 3 files"), ControlBar::kMessageMs, QString(), QString(),
+                         SayWhen::AfterFailure);
+        bar->showFilmMessage(QStringLiteral("Looking 30° right"));
+        emit player->loadFailed(vr, QStringLiteral("damaged"));
+        QVERIFY2(says("Can't play vrmeta_hemi_sbs.mp4"), qPrintable(bar->message()));
+        bar->endMessage(bar->message());
+        QCOMPARE(bar->message(), QStringLiteral("Added 3 files"));
         bar->endAllMessages();
 
         // V answers at once, off and on.

@@ -77,6 +77,10 @@ public:
     /// reached that end meanwhile, which it doesn't say on its own, or not
     /// again (applyEndReached()).
     void lookForAnEndNotSaid();
+    /// At an end that is held (setHoldAtEnd()): if mpv decoded no picture
+    /// and no sound of the file, lets go of it, so that mpv ends it, and
+    /// says that it failed.
+    void endIfNothingPlayed();
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void checkUntaggedHdr(const QVariantMap &decoderParams);
@@ -515,6 +519,7 @@ public:
     // asks it hasn't answered yet, is 0 then).
     std::optional<bool> m_pauseAsked;
     int m_pauseAsksQueued = 0;
+    bool m_pauseLastAsked = false;   // by the window: never mpv's own pause at a held end
     bool m_idle = true;
     bool m_atEnd = false;
     // Paused, with the end held (setHoldAtEnd()), an exact seek to the
@@ -526,6 +531,7 @@ public:
     bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~Private)
     bool m_holdAtEnd = false;
+    bool m_endLetGo = false;   // though m_holdAtEnd, until this file ends (endIfNothingPlayed())
     int m_dropHolds = 0;   // holdOpenForADrop()
     // An exact seek in MPEG-TS (or a file whose format mpv hasn't said yet)
     // runs: mpv holds the file open at its end, not paused there, until it
@@ -586,6 +592,7 @@ public:
     double m_pendingTarget = 0.0;
     bool m_pendingExact = false;
     quint64 m_seekSerial = 0;        // numbers each seek command sent
+    quint64 m_seeksBeforeFile = 0;   // m_seekSerial as this file was asked for
     bool m_seekTaken = true;         // mpv has replied to the newest one
     bool m_lastSeekWasKeyframe = false;   // finishSeek() has work to do
     bool m_seekForward = true;       // the way the newest seek moves
