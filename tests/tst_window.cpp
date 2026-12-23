@@ -17,6 +17,7 @@
 #include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "player/VrFinder.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
@@ -1894,6 +1895,37 @@ private slots:
         QVERIFY(upAtLoad);
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 10000);
         QVERIFY(card->isVisible() && video->isBlanked());
+    }
+
+    // A song after a film, with a cover beside it that is no picture (a
+    // download cut off, a web page saved as one): its card shows, as for a
+    // song with no cover, and Fit has nothing to fit to. mpv keeps its
+    // video output as the film left it, and says the film's size of it.
+    void aBrokenCoverDoesntKeepTheLastFilmsPicture()
+    {
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: a film plays as sound alone, with its card");
+        MpvPlayer *player = m_window->player();
+        auto *card = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        auto *fit = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(card && video && fit);
+        QTemporaryDir dir;
+        const QString song = dir.filePath(QStringLiteral("song.mp3"));
+        QVERIFY(QFile::copy(data("tone.mp3"), song));
+        QFile cover(dir.filePath(QStringLiteral("cover.jpg")));
+        QVERIFY(cover.open(QIODevice::WriteOnly) && cover.write("<html>Not found</html>") > 0);
+        cover.close();
+        m_window->playlist()->insert(0, {data("clip_160x90.mp4"), song});
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->videoSize().isValid(), 10000);
+        QVERIFY(fit->isEnabled());
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), song) && player->isVideoSizeSettled(), 10000);
+        QCOMPARE(player->videoTrack(), MpvPlayer::VideoTrack::Still);   // mpv took it for a cover
+        QTRY_VERIFY(card->isVisible() && video->isBlanked());
+        QVERIFY(!fit->isEnabled());
+        player->stop();   // so the copy can go
     }
 
     // A film after a song starts as any film does: black until its
@@ -4388,6 +4420,51 @@ private slots:
         QCOMPARE(m_window->controls()->message(), QString());
     }
 
+    // V on a file named "360" joined to letters, as a 360 camera's or a
+    // channel's name has it: a hint, where the pictures can't tell (here the
+    // look at them gets no time). What they show counts first, as that camera
+    // also films VR180. A picture's lines ("360p") are no such name.
+    void vReadsA360JoinedToLettersWhereThePicturesDontTell_data()
+    {
+        QTest::addColumn<QString>("clip");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("inTime");
+        QTest::addColumn<QString>("shown");
+        const QString sphere = QStringLiteral("vrname_walk_360.mp4"), eyes = QStringLiteral("vrmeta_hemi_sbs.mp4");
+        QTest::newRow("dim") << sphere << "Insta360 beach.mp4" << false << "360 mono";
+        QTest::newRow("two eyes") << eyes << "Insta360 beach.mp4" << true << "VR180 side by side";
+        QTest::newRow("two eyes named, dim") << eyes << "Insta360 beach_LR.mp4" << false << "VR180 side by side";
+        QTest::newRow("a picture's lines") << eyes << "beach 360p.mp4" << false << "VR180 side by side";
+        QTest::newRow("YouTube's 16:9") << "clip_160x90.mp4" << "Kyoto360 [abc].mp4" << true
+                                        << vrview::describe({vrview::Projection::EquiAngularCubemap, vrview::Stereo::Mono, 0});
+    }
+    void vReadsA360JoinedToLettersWhereThePicturesDontTell()
+    {
+        QFETCH(QString, clip);
+        QFETCH(QString, name);
+        QFETCH(bool, inTime);
+        QFETCH(QString, shown);
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: nothing to show flat");
+        QTemporaryDir dir;
+        QFile copy(dir.filePath(name)), stored(data(qPrintable(clip)));
+        QVERIFY(copy.open(QIODevice::WriteOnly) && stored.open(QIODevice::ReadOnly));
+        copy.write(stored.readAll().replace("sv3d", "free").replace("st3d", "free"));   // says nothing of VR
+        copy.close();
+        MpvPlayer *player = m_window->player();
+        auto *finder = m_window->findChild<VrFinder *>();
+        QVERIFY(finder);
+        finder->setLongestAsked(inTime ? 60000 : 1);
+        m_window->openFiles({copy.fileName()});
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), copy.fileName())
+                                     && player->isVideoSizeSettled() && player->videoSize().isValid(), 10000);
+        QVERIFY(!player->isVrViewOn());   // the name doesn't open it so by itself
+        QTest::keyClick(m_window.get(), Qt::Key_V);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 65000);
+        QCOMPARE(vrview::describe(player->vrLayout()), shown);
+        player->stop();   // so the copy can go
+    }
+
     // What the bar says of a film goes with it: V twice on a VR video, then N,
     // and "Flat VR view: drag to look around" stood for up to 6 s over the
     // ordinary film after it, in place of its name. Also from under a
@@ -5363,18 +5440,29 @@ private slots:
         player->pause();
         player->seek(12);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 0.5, 5000);
+        // As mpv says it of such a file held at its end in case more of it
+        // comes (made up here: it takes a computer so busy that mpv meets
+        // that end only after the player's look at the file): its time is
+        // the film's whole length, though nothing of it played.
+        const auto held = connect(player, &MpvPlayer::fileLoaded, this, [player, cut](const QString &path) {
+            if (path == cut)
+                emit player->positionChanged(30);
+        });
         QTest::keyClick(m_window.get(), Qt::Key_Up);
         QTRY_VERIFY2_WITH_TIMEOUT(list->currentIndex() == 0 && playing() == shortClip && !player->isStarting()
                                       && !list->failureOf(cut).isEmpty(),
                                   qPrintable(QStringLiteral("on row %1, %2, not back past the cut file")
                                                  .arg(list->currentIndex()).arg(playing())),
                                   10000);
+        disconnect(held);
 
         // Once the file it went back to has played, the move is done: a
         // failure part way into it (made up here: mpv's word that it ended
         // with an error) moves the list forward, as at any file's end, not
         // back to where the move started, at 12 s.
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0, 5000);
+        const double first = player->position();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > first + 0.1, 5000);
         player->pause();
         emit player->endOfFile(MpvPlayer::EndReason::Error, data("clip_160x90.mp4"));
         QTRY_VERIFY2_WITH_TIMEOUT(list->currentIndex() == 2 && playing() == longClip && !player->isStarting()
@@ -6589,8 +6677,13 @@ private slots:
                 muteAction = a;
         QVERIFY(volume && button && muteAction);
         QTRY_VERIFY(volume->isVisible() && button->isVisible());
+        // A level stands once it is saved, a moment after the slider settles.
+        // (Waited for by that, not by the time: on a crowded machine 700 ms
+        // could go by in one long turn of the window, with the save still
+        // due.)
+        const auto saved = [] { return QSettings().value(QStringLiteral("playback/volume")).toDouble(); };
         m_window->setVolumeLevel(70);
-        QTest::qWait(700);   // it stands: longer than the wait before it is saved
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 70.0, 10000);
 
         // Dragged down to 0, past every low level on the way.
         const int y = volume->height() / 2;
@@ -6634,14 +6727,14 @@ private slots:
 
         // A low level that stood: it comes back at 25 %, to be heard.
         m_window->setVolumeLevel(10);
-        QTest::qWait(700);
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 10.0, 10000);
         m_window->setVolumeLevel(0);
-        QTest::qWait(700);   // 0 is saved too
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 0.0, 10000);   // 0 is saved too
         QTest::keyClick(m_window.get(), Qt::Key_M);
         QCOMPARE(volume->value(), 25);
         // The level it came back at is saved, as any other: the next start
         // has it, not the 0 before it.
-        QTest::qWait(700);
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 25.0, 10000);
         m_window.reset();
         init();
         volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
@@ -6930,6 +7023,39 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 4 && player->position() < 11,
                                   qPrintable(QStringLiteral("at %1 s, from %2 s").arg(player->position()).arg(before)),
                                   5000);
+    }
+
+    // Paused, the last 0.25 s of the list's last file count as its end, and
+    // the seek bar then stands at its right end: in a short clip, further from
+    // a click there than its handle reaches. The click stays where it was
+    // made. (It counted as one beside the handle, a page back: the clip went
+    // to its start.)
+    void aClickNearTheEndOfAShortClipStaysThere()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("bars_letterbox.mp4")});   // 6 s
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 5.9, 10000);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        m_window->showControls();
+        auto *bar = m_window->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(bar && bar->isEnabled());
+        const auto at = [&](double seconds) {
+            int x = 0;
+            while (x < bar->width() && bar->valueAt(x) < seconds * 1000)
+                ++x;
+            return QPoint(x, bar->height() / 2);
+        };
+        QTest::mouseClick(bar, Qt::LeftButton, {}, at(3));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 3) < 0.2, 5000);
+        const QPoint nearTheEnd = at(5.8);
+        const int clicked = bar->valueAt(nearTheEnd.x());   // held, the handle is drawn larger
+        QTest::mousePress(bar, Qt::LeftButton, {}, nearTheEnd);
+        QVERIFY(bar->isSliderDown());
+        QCOMPARE(bar->sliderPosition(), clicked);
+        QTest::mouseRelease(bar, Qt::LeftButton, {}, nearTheEnd);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 5000);
+        QVERIFY2(std::abs(player->position() - 5.8) < 0.1, qPrintable(QString::number(player->position())));
     }
 
     // Playing, the seek bar gets a new level with every frame of the video

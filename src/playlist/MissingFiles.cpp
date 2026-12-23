@@ -3,6 +3,7 @@
 #include "player/DiskLooks.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -128,6 +129,32 @@ void checkLater(QObject *receiver, const QString &path, bool askPath, const QStr
         QMetaObject::invokeMethod(box, [target = std::move(target), done = std::move(done), run] {
             if (target)
                 done(run);
+        }, Qt::QueuedConnection);
+    });
+}
+
+std::optional<Version> versionOf(const QString &path)
+{
+    if (!isLocal(path))
+        return {};
+    const QFileInfo file(path);
+    if (file.exists())
+        return Version{true, file.size(), file.lastModified().toMSecsSinceEpoch()};
+    if (QFileInfo::exists(file.absolutePath()))
+        return Version{};
+    return {};
+}
+
+void versionLater(QObject *receiver, const QString &path,
+                  std::function<void(const std::optional<Version> &)> done)
+{
+    QObject *box = postbox();
+    QPointer<QObject> target(receiver);
+    disklooks::start(disklooks::kVersionName, [box, target = std::move(target), path, done = std::move(done)]() mutable {
+        const std::optional<Version> version = versionOf(path);
+        QMetaObject::invokeMethod(box, [target = std::move(target), done = std::move(done), version] {
+            if (target)
+                done(version);
         }, Qt::QueuedConnection);
     });
 }

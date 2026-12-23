@@ -1740,6 +1740,8 @@ MpvPlayer::Private::FileLook MpvPlayer::Private::lookAtFile(const QString &path)
     look.size = look.isFile ? info.size() : -1;
     if (look.readable && look.size > 0)
         look.mp4Index = medialength::mp4Index(path);
+    if (look.mp4Index == medialength::Mp4Index::Present)
+        look.copyProtected = containercrop::headerOf(path).copyProtected;
     return look;
 }
 
@@ -1757,6 +1759,8 @@ QString MpvPlayer::Private::describeLoadError(const QString &path, int mpvError,
             return tr("there is no permission to read the file");
         if (look.isFile && look.size == 0)
             return tr("the file is empty (0 bytes)");
+        if (look.copyProtected)
+            return tr("it is copy-protected");
     }
     // A local MIDI file that didn't play: either the instrument sounds are
     // missing from this installation, or the file itself is broken. (A MIDI
@@ -5731,8 +5735,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             if (m_videoSizeSettled || m_starting)
                 break;
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
-            const bool has = event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data;
-            if (!has && m_videoSize.isValid() && ++m_videoParamsReads < kVideoParamsReads) {
+            const bool has = event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data && !isCoverUnread();
+            if (!has && !isCoverUnread() && m_videoSize.isValid() && ++m_videoParamsReads < kVideoParamsReads) {
                 // No picture size although the last file had one: a file
                 // without video, or mpv's video output between two setups.
                 // Never wipe the size on one read: mpv reports a real loss
@@ -6380,6 +6384,10 @@ void MpvPlayer::Private::handlePropertyChange(const mpv_event &event)
         break;
     }
     case PropVideoParams:
+        // Of the film before (isCoverUnread()): the read after the song's
+        // first sound says what its cover gave.
+        if (has && isCoverUnread())
+            break;
         applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
         // A picture size reported once the file has shown its first
         // picture, with no newer file asked for, is this file's. Not one
@@ -7015,8 +7023,22 @@ void MpvPlayer::Private::readStoredFrame()
     });
 }
 
+bool MpvPlayer::Private::isCoverUnread() const
+{
+    return m_videoTrack == VideoTrack::Still && q->storedFrameSize().isEmpty();
+}
+
 void MpvPlayer::Private::readVideoParams()
 {
+    // First what the decoder gave, for a cover (or where mpv hasn't said yet
+    // whether it is one): a damaged or empty one gives no picture, and mpv's
+    // video output then stays as the last film left it, and says that film's
+    // size of this song.
+    if (m_videoTrack.value_or(VideoTrack::Still) == VideoTrack::Still && q->storedFrameSize().isEmpty()) {
+        q->readMpvProperty(QStringLiteral("video-dec-params"), q, [this, generation = m_fileGeneration](const QVariant &value) {
+            noteStoredFrame(value.toMap(), generation);
+        });
+    }
     // Without blocking, like the length: the reply settles the size.
     mpv_get_property_async(m_mpv, kVideoParamsReplyTag | m_fileGeneration, "video-out-params", MPV_FORMAT_NODE);
 }

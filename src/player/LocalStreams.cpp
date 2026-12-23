@@ -64,6 +64,10 @@ constexpr uint64_t kOnPreloadedHook = 2;
 // Route::holdAll: kHoldAllBytes.)
 constexpr char kWholeFileReadahead[] = "86400";
 
+// What mpv is given to open in place of a copy-protected file
+// (Route::copyProtected): no stream of anyone's, so its load fails.
+constexpr char kNotOpened[] = "vpcopyprotected://";
+
 // What Olympus dictation is held with (Route::holdBytes) in place of
 // kDictationHoldBytes, if not empty: tests change it
 // (setDictationHoldForTests()), and routeFor() reads it off the window's
@@ -103,7 +107,8 @@ bool mayGoThroughAStream(const QString &path)
            || amigasound::isAmigaSoundFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
            || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
-           || isRawDiracFileName(path) || tsjoin::isTsFileName(path) || mayBeReadStraight(path)
+           || containercrop::mayBeCopyProtected(path) || isRawDiracFileName(path) || tsjoin::isTsFileName(path)
+           || mayBeReadStraight(path)
            || isDahuaExportFileName(path) || isMusepackFileName(path) || isFilmstripFileName(path)
            || growingmkv::isRawVideoFileName(path)
            || weakSuffix(path) != WeakSuffix::None || media::isKaraokePictures(path);
@@ -283,8 +288,13 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.url = realaudio1::streamUrl(path);   // the same: FFmpeg can't seek in Vivo
         route.picturesOwnClock = true;             // and its sound has no times
     }
+    containercrop::Header header;
+    if (containercrop::mayHaveCrop(path) || containercrop::mayBeCopyProtected(path))
+        header = containercrop::headerOf(path);
+    route.copyProtected = header.copyProtected;
+    if (route.copyProtected)
+        return route;
     if (containercrop::mayHaveCrop(path)) {
-        const containercrop::Header header = containercrop::headerOf(path);
         route.crop = header.crop;
         route.vrFrame = header.shown();
         vrview::noteContainersWord(path, header.vr.marked || header.vr.flat);
@@ -1222,7 +1232,10 @@ void OnLoad::run()
                     startuptrace::mark("header look starts (crop, stream)");
                     const Route route = routeOf(path);
                     startuptrace::mark("header look done");
-                    if (!route.url.isEmpty())
+                    if (route.copyProtected) {
+                        qInfo("mpv: not opened, all of it is copy-protected");
+                        mpv_set_property_string(m_client, "stream-open-filename", kNotOpened);
+                    } else if (!route.url.isEmpty())
                         mpv_set_property_string(m_client, "stream-open-filename", route.url.toUtf8().constData());
                     // For this file only: mpv sets them back when the file ends.
                     if (!route.lavfFormat.isEmpty())

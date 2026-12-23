@@ -14,6 +14,9 @@
 //   - a file whose disk stops giving its data for a moment (its reads fail,
 //     made by SlowDrive.h on Linux) waits where it stopped and plays on from
 //     there; mpv takes that for the file's end.
+//   - a file that changes while the player has it open (saved over, still
+//     being recorded, deleted, emptied) plays as it now is, once it is
+//     played again from its end.
 // The window keeps the size the user gave it throughout.
 //
 // What goes away here is a folder in a temporary folder (renamed), so the
@@ -30,6 +33,7 @@
 
 #include "OwnSettings.h"
 #include "SlowDrive.h"
+#include "player/DiskLooks.h"
 #include "player/MpvPlayer.h"
 #include "player/ReadStops.h"
 #include "player/MpvVideoWidget.h"
@@ -54,6 +58,7 @@
 #include <QScopeGuard>
 #include <QScreen>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QThread>
@@ -248,6 +253,27 @@ private:
     QString m_path, m_away;
     bool m_made = false;
 };
+
+/// The looks at the disk so far have ended, and the window has their answers.
+bool looksAnswered()
+{
+    const bool ended = disklooks::waitForAll(10000);
+    QCoreApplication::processEvents();
+    return ended;
+}
+
+/// `path` written over in place, as an export saved once more does.
+bool writeOver(const QString &path, const QByteArray &bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+
+QByteArray bytesOf(const QString &name)
+{
+    QFile file(data(name));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
 
 bool truncateTo(const QString &path, qint64 bytes)
 {
@@ -1476,6 +1502,189 @@ private slots:
         STEP(checkCalm(watch));   // the window as it was
     }
 
+    // The file changes while the player has it open, and is played again
+    // from its end: it plays as it now is, or says why it can't, in the
+    // window as it was. (Before, one written over in place stood still at
+    // its end, whatever was pressed, and one still being recorded played
+    // only what there was of it as it was opened.) One that is as it was
+    // plays again as ever, not opened again.
+    void fileChangesUnderThePlayer_data()
+    {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QByteArray>("now");   // null: deleted
+        QTest::addColumn<int>("height");       // of the picture then; 0: it can't play
+        QTest::addColumn<double>("length");
+        QTest::addColumn<QString>("why");
+        const QByteArray wide = bytesOf(QStringLiteral("color_160x90.mp4"));
+        const QByteArray tall = bytesOf(QStringLiteral("color_720x1280.mp4"));
+        const QByteArray recording = bytesOf(QStringLiteral("fragmented_6s.mp4"));
+        QTest::newRow("saved over") << wide << tall << 1280 << 2.0 << QString();
+        QTest::newRow("still being recorded") << recording.left(5121) << recording << 90 << 6.0 << QString();
+        QTest::newRow("deleted") << wide << QByteArray() << 0 << 0.0
+                                 << QStringLiteral("the file is no longer there");
+        QTest::newRow("emptied") << wide << QByteArray("") << 0 << 0.0
+                                 << QStringLiteral("the file is empty (0 bytes)");
+        QTest::newRow("as it was") << wide << wide << 90 << 2.0 << QString();
+    }
+    void fileChangesUnderThePlayer()
+    {
+        QFETCH(QByteArray, before);
+        QFETCH(QByteArray, now);
+        QFETCH(int, height);
+        QFETCH(double, length);
+        QFETCH(QString, why);
+        STEP(newDir());
+        const QString file = m_dir->path() + QStringLiteral("/export.mp4");
+        QVERIFY(writeOver(file, before));
+        STEP(openWindow());
+        STEP(takeTheKeys());
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        Watch watch(m_window.get());
+        m_window->openFiles({file});
+        QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 15000);
+        QVERIFY(looksAnswered());
+        if (now != before && !(now.isNull() ? QFile::remove(file) : writeOver(file, now))) {
+#ifdef Q_OS_WIN
+            QSKIP("Windows keeps a file that is open from being changed");
+#endif
+            QFAIL("the file couldn't be changed");
+        }
+
+        QTest::keyClick(m_window.get(), Qt::Key_Space);
+        QVERIFY(looksAnswered());
+        if (height == 0) {
+            QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10000);
+            QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->failureOf(file), why, 5000);
+            QCOMPARE(loaded.count(), 1);
+        } else {
+            const int loads = now == before ? 1 : 2;
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), loads, 10000);
+            QTRY_COMPARE_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("video-params/h")).toInt(), height, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd() && !player->isPaused(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 10000);
+            QVERIFY2(qAbs(player->duration() - length) < 0.3, qPrintable(QString::number(player->duration())));
+            // From its end again: it is as it was opened now.
+            QTest::keyClick(m_window.get(), Qt::Key_Space);
+            QVERIFY(looksAnswered());
+            QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd(), 5000);
+            QCOMPARE(loaded.count(), loads);
+            QVERIFY2(failed.isEmpty(), qPrintable(names(failed).join(QStringLiteral(", "))));
+        }
+        STEP(checkCalm(watch));
+    }
+
+    // Played again from a place in it (Left, the seek bar), the new version
+    // plays from there: also where Left is pressed again while it opens. A
+    // seek bar still held isn't taken out of the hand. A place that the new
+    // version doesn't have, as it is shorter: from its start.
+    void newVersionPlaysFromThePlaceAskedFor_data()
+    {
+        QTest::addColumn<QString>("now");
+        QTest::addColumn<int>("lefts");     // 0: the seek bar, dragged
+        QTest::addColumn<double>("from");
+        QTest::newRow("Left twice") << QStringLiteral("clip_30s_sound.mp4") << 2 << 20.0;
+        QTest::newRow("Left, and it is shorter") << QStringLiteral("clip_211f_30fps.mp4") << 1 << 0.0;
+        QTest::newRow("the seek bar dragged") << QStringLiteral("clip_30s_sound.mp4") << 0 << 15.0;
+    }
+    void newVersionPlaysFromThePlaceAskedFor()
+    {
+        QFETCH(QString, now);
+        QFETCH(int, lefts);
+        QFETCH(double, from);
+        STEP(newDir());
+        const QString file = m_dir->path() + QStringLiteral("/export.mp4");
+        QVERIFY(copy(QStringLiteral("clip_30s.mp4"), file));
+        STEP(openWindow());
+        STEP(takeTheKeys());
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({file});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+        player->seek(29.5);
+        QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 15000);
+        QVERIFY(looksAnswered());
+        if (!writeOver(file, bytesOf(now))) {
+#ifdef Q_OS_WIN
+            QSKIP("Windows keeps a file that is open from being changed");
+#endif
+            QFAIL("the file couldn't be changed");
+        }
+
+        for (int i = 0; i < lefts; ++i) {
+            QTest::keyClick(m_window.get(), Qt::Key_Left);
+            QVERIFY(looksAnswered());
+        }
+        if (lefts == 0) {
+            m_window->showControls();
+            auto *bar = m_window->findChild<QSlider *>(QStringLiteral("SeekSlider"));
+            QVERIFY(bar && bar->isVisible());
+            const int y = bar->height() / 2;
+            const int right = bar->width() - bar->height() / 2;
+            QTest::mousePress(bar, Qt::LeftButton, {}, QPoint(right, y));
+            for (int x = right - 5; x > bar->width() / 2; x -= bar->width() / 10) {
+                QTest::mouseMove(bar, QPoint(x, y));
+                QVERIFY(looksAnswered());
+                QVERIFY(bar->isSliderDown());
+            }
+            QTest::mouseMove(bar, QPoint(bar->width() / 2, y));
+            QCOMPARE(loaded.count(), 1);
+            QTest::mouseRelease(bar, Qt::LeftButton, {}, QPoint(bar->width() / 2, y));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 0 && !player->isSeeking() && !player->isPaused()
+                                     && player->position() > 0,
+                                 5000);
+        QVERIFY2(player->position() > from - 1 && player->position() < from + 2,
+                 qPrintable(QString::number(player->position())));
+        QVERIFY(!player->playedToEnd());
+        QCOMPARE(loaded.count(), 2);
+    }
+
+    // The disk takes its time to say that the file has changed: the window
+    // doesn't wait, the one it has plays meanwhile, and Space pressed twice
+    // opens the new one once.
+    void slowDiskSaysLateThatTheFileChanged()
+    {
+        if (!slowdrive::available())
+            QSKIP("no slow drive can be made here (it takes Linux with glibc)");
+        STEP(newDir());
+        const QString file = m_dir->path() + QStringLiteral("/export.mp4");
+        QVERIFY(writeOver(file, bytesOf(QStringLiteral("clip_160x90.mp4"))));
+        STEP(openWindow());
+        STEP(takeTheKeys());
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({file});
+        QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 15000);
+        QVERIFY(looksAnswered());
+        // Saved as a new file in place of the old, which plays on.
+        if (!QFile::remove(file) || !writeOver(file, bytesOf(QStringLiteral("clip_30s.mp4")))) {
+#ifdef Q_OS_WIN
+            QSKIP("Windows keeps a file that is open from being changed");
+#endif
+            QFAIL("the file couldn't be changed");
+        }
+
+        slowdrive::Scope back;
+        slowdrive::hold(m_dir->path(), 20000);
+        for (int press = 1; press <= 2; ++press) {
+            QTest::keyClick(m_window.get(), Qt::Key_Space);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd() && player->position() > 0, 5000);
+            QTRY_COMPARE_WITH_TIMEOUT(slowdrive::looks(), press, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 5000);
+        }
+        QCOMPARE(loaded.count(), 1);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+        slowdrive::letGo();
+        QTRY_VERIFY_WITH_TIMEOUT(player->duration() > 29, 10000);
+        QVERIFY(looksAnswered());
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1, 5000);
+        QCOMPARE(loaded.count(), 2);
+    }
+
 private:
     // The share's questions wait from now on (stalledShareExists()), until
     // the test lets them go; they are let go when the test function ends.
@@ -1515,6 +1724,12 @@ private:
         m_window->setGeometry(QRect(available.topLeft() + QPoint(40, 60), size));
         QTRY_COMPARE_WITH_TIMEOUT(m_window->size(), size, 5000);
         QTest::qWait(150);   // a window manager may still move it a little
+    }
+
+    void takeTheKeys()
+    {
+        m_window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
     }
 
     /// No dialog stood in the way, and the window kept its size and place.

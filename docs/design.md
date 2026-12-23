@@ -286,7 +286,12 @@ for 12 s, what was left out first, e.g. "Some files were left out: added
 the first 200,000 of Music" (a long folder name is shortened in its
 middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
-to add after it (an empty folder, say), it says nothing.
+to add after it (an empty folder, say), it says nothing. One folder opened
+with nothing to play in it is named: "No video or audio files in Music", or,
+if the system doesn't let the player read it (macOS asks the person first
+for Downloads, say), "Can't open Music: there is no permission to read the
+folder". A folder inside it that may not be read is passed over without a
+word: every drive has some of the system's own.
 
 Dropped or opened files that can't play by their names (a photo, a text
 file) are left out of the list, and the message line says so, again what
@@ -586,6 +591,38 @@ before its index (an unfinished download or copy?)"), or that its index is
 missing, for a recording that was never finished
 (`medialength::mp4Index()`), in place of "not a video or audio file".
 
+**Copy-protected files.** An MP4 film or song whose every picture and sound
+track is encrypted (saved from a streaming service, bought from iTunes, an
+Audible book) can't play here, and says so: "Can't play Film.mp4: it is
+copy-protected", short enough to be read whole in the bar, and marked in the
+list, which goes on. It isn't opened at all
+(`containercrop::Header::copyProtected`, `localstreams::Route`): mpv showed
+grey pictures with no sound to the end, or jumped there, and saw no fault in
+it. The player only names the reason, and nothing in it unlocks anything. A
+file that would play must never be called protected, so the file's own word is
+checked against what else it holds:
+
+- one track that isn't encrypted is enough to play the file as before (a film
+  with only its picture locked shows grey over its sound, with no message).
+  Only an iTunes film's chapter pictures don't count: JPEG or PNG ones that a
+  locked track names as its chapters';
+- so is a track with some parts not encrypted, each with its own description;
+- a "pssh" box, a key's place, says nothing: it stays in unlocked files;
+- streaming services' "encv" and "enca" count only where their "tenc" box says
+  that the samples are encrypted, and the records of how ("senc", "saiz") are
+  there. Where the samples share one start value, sound may do without them: a
+  locked song of that kind, or a film not in fragments, can then get no
+  message, since nothing else tells it from an unlocked one;
+- where the sound can be read as AAC, as an encoder writes it, the file has
+  been unlocked and kept its old description: it plays. (A locked clip of a
+  few tenths of a second can pass for that by chance: no message.)
+
+Not told, as nothing in the file is sure enough or it hasn't been looked into:
+a DVD copied as it is (its packs' "scrambled" bits can stay set in a copy that
+plays), and protected WebM, Matroska, Windows Media and transport streams.
+`tst_container_crop` and `tst_mixed_folder` check all of this on stand-ins
+(`tests/LockedClip.h`); no real protected file has been tried.
+
 Files can go away under a playing list: deleted, renamed, a folder moved,
 a USB stick or network share gone. A file that is gone is skipped with a
 note ("Can't play 2.mp4: the file is no longer there") and marked in the
@@ -650,7 +687,10 @@ empty it shows (a list that stopped on a file it couldn't play: see 7a):
 
 No picture, so the window shows the empty-state background with the app icon
 and the file name in place of the hint, and the controls stay visible. Fit is
-disabled. The window size does not change.
+disabled. The window size does not change. A song whose cover gives no picture
+(an empty or damaged one) is shown so too: mpv's video output keeps the last
+film's picture and size then, so the size counts for a cover only once its
+decoder has given a picture (`MpvPlayer::Private::isCoverUnread()`).
 
 ## 7. Keyboard shortcuts
 
@@ -728,6 +768,22 @@ then play at once. A seek back into it from there (a click on the bar,
 Left, the wheel over the bar) plays on from that place, as a seek in a
 playing file does (`MainWindow::playsOnFromTheEnd()`); one that was paused
 by the person and then taken to its end stays paused, as any paused seek.
+
+A file can change while it is open: an export saved once more over the same
+file, a recording still being written, a file deleted or emptied. mpv holds
+on to the one it opened, and one written over in place stood still at its
+end, whatever was pressed. So when it is played again from its end, the disk
+is asked whether the file is still the one that was opened (its size and the
+time it was last written: `missing::versionLater()`), and if not it is opened
+again and plays from the same place, or says why it can't
+(`MainWindow::playNewVersion()`). The disk is asked on a thread of its own
+while the file plays again as ever, so a slow or sleeping disk holds nothing
+up, and an unchanged file isn't opened again. A seek bar still held is let go
+first, a skip pressed while the new version opens counts from the place it
+is to play from, and one shorter than that place plays from its start. A disk that doesn't answer for
+the file's folder either says nothing of the file, and nothing changes. On
+Windows a file that is open may keep the other program from saving over it.
+`tests/tst_vanished_files` checks this too.
 
 A last file of which nothing could be decoded (an unfinished download whose
 pictures are all zeros) has no last frame to stay on: the player lets go of

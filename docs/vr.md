@@ -196,6 +196,10 @@ it flat, as the first of these that says how (`VrFinder::flatView()`):
    (1)"), with its stereo tag if it has one. In 16:9 such a 360 is YouTube's
    equi-angular cube map: no whole sphere has that shape. (One that its tags
    name, "Title_360", is a sphere squeezed into 16:9.)
+   A `360` joined to letters ("Insta360 beach", "Kyoto360 [abc]") is read as
+   if it stood by itself, unless it is a picture's lines or a rate ("360p",
+   "720x360", "360fps") or the name also says two eyes. It is a hint only: such
+   a camera films VR180 too, so what the pictures show (2) goes before it.
 4. Its shape alone: 2:1 as VR180 side by side, 1:1 as 360 top and bottom,
    1:2 as VR180 top and bottom, 4:1 as 360 side by side.
 

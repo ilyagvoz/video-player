@@ -102,6 +102,9 @@ public:
     /// the filter it replaces.
     void writeVrFilters(const QVariantList &filters);
     void readVideoParams();
+    /// The file playing now is a song with a cover, of which mpv's decoder
+    /// has given no picture (yet, or ever: a damaged one).
+    bool isCoverUnread() const;
     void readStoredFrame();
     void noteStoredFrame(const QVariantMap &decoderParams, quint64 generation);
     void checkPictureTrim();
@@ -120,6 +123,7 @@ public:
         bool readable = false;
         qint64 size = -1;
         medialength::Mp4Index mp4Index = medialength::Mp4Index::NotMp4;
+        bool copyProtected = false;   // containercrop::Header::copyProtected
     };
     /// Looks at `path` on the disk (any thread): one question, which on a
     /// network share that has dropped can wait for the network timeout.

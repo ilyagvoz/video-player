@@ -4,6 +4,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 class QObject;
 
@@ -56,6 +57,28 @@ Run findRun(const QString &path, bool askPath, const QStringList &following, int
 /// player doesn't wait for it.
 void checkLater(QObject *receiver, const QString &path, bool askPath, const QStringList &following,
                 int lookAheadMs, std::function<void(const Run &)> done);
+
+/// What tells one version of a file from the next, as far as the disk says
+/// without a read of it.
+struct Version
+{
+    bool there = false;
+    qint64 size = 0;
+    qint64 modified = 0;   // ms since 1970
+    bool operator==(const Version &other) const
+    {
+        return there == other.there && size == other.size && modified == other.modified;
+    }
+};
+
+/// The file at `path` as it is now. Nothing for a link, or where neither the
+/// file nor its folder answers: its drive went away, which says nothing of
+/// the file.
+std::optional<Version> versionOf(const QString &path);
+
+/// versionOf() on a thread of its own, as checkLater().
+void versionLater(QObject *receiver, const QString &path,
+                  std::function<void(const std::optional<Version> &)> done);
 
 /// For tests: how the disk is asked whether a file or folder is there
 /// (QFileInfo::exists() unless set; nullptr puts that back).
