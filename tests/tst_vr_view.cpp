@@ -390,7 +390,16 @@ private slots:
         QTest::newRow("narrower") << meshBody(sphere(150)) << half(150);
         QTest::newRow("all round") << meshBody(sphere(360)) << k360Mono;
         QTest::newRow("YouTube's cube map") << meshBody(upright) << cubeMap;
-        QTest::newRow("a small one, its edges further in") << meshBody(upright, -1, 0.003) << cubeMap;
+        // YouTube leaves out a pixel or two along each face's edges: a
+        // hundredth of the face, in a small file.
+        const Surface trimmed = [](double u, double v) {
+            const auto in = [](double at, int faces) {
+                const int face = std::min(faces - 1, int(at * faces));
+                return (face + std::clamp((at * faces - face - 0.01) / 0.98, 0.0, 0.9999)) / faces;
+            };
+            return cube(in(u, 3), in(v, 2), true);
+        };
+        QTest::newRow("a small one, its edges left out") << meshBody(trimmed) << cubeMap;
         QTest::newRow("turned, as for two eyes") << meshBody(turned) << turnedCube;
         // Surfaces that it would show wrong.
         QTest::newRow("too narrow for the view") << meshBody(sphere(100)) << Layout{};
