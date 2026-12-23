@@ -110,6 +110,8 @@ constexpr int kDiskTryMs = 1000;
 constexpr int kDiskSlowMs = 3000;
 // Its note goes as the wait ends, which a skip begins anew: as good as for ever.
 constexpr int kDiskWaitMessageMs = 60 * 60 * 1000;
+// What was opened, and gives nothing for this long, is said to be waited for.
+constexpr int kOpenWaitMs = 1000;
 // Opened again, it plays on once it is this far past where it stopped. Short
 // of that, it stopped there again: a damaged file can also end before the
 // place it was taken to, or play up to it from its start.
@@ -651,6 +653,9 @@ void MainWindow::Private::setUp()
         if (m_player->isWaitingForDownload() && m_player->currentFile() == m_playlist->current())
             onWaitingForDownload(true, m_player->isWaitingForDownloadEnd());
     });
+    m_openWaitTimer = new QTimer(q);
+    m_openWaitTimer->setSingleShot(true);
+    connect(m_openWaitTimer, &QTimer::timeout, q, [this] { sayWaitingToOpen(); });
     connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
         onReadStopped(path, at, readTo);
     });
@@ -2169,8 +2174,47 @@ void MainWindow::Private::stopScans()
     updateBusyCursor();
 }
 
+const MainWindow::Private::AddRequest *MainWindow::Private::waitingToOpen() const
+{
+    // (Undo of a Clear reads the rest of a folder quietly.)
+    if (m_scan)
+        return m_scan->added == 0 && m_scan->skipped == 0 && m_scan->request.skip == 0 ? &m_scan->request : nullptr;
+    return !m_queue.empty() && m_queue.front().kind == AddRequest::Kind::Looking ? &m_queue.front() : nullptr;
+}
+
+void MainWindow::Private::watchOpening()
+{
+    const AddRequest *request = waitingToOpen();
+    const quint64 open = request ? request->open : 0;
+    if (open == std::exchange(m_openWaited, open))
+        return;
+    m_openWaitTimer->stop();
+    if (!m_openWaitMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_openWaitMessage, QString()));
+    if (request)
+        m_openWaitTimer->start(uitiming::ms(kOpenWaitMs));
+}
+
+void MainWindow::Private::sayWaitingToOpen()
+{
+    const AddRequest *request = waitingToOpen();
+    if (!request)
+        return;
+    const QString path = request->paths.first();
+    const QString name = QFileInfo(path).fileName().isEmpty() ? QDir::toNativeSeparators(path) : QFileInfo(path).fileName();
+    m_openWaitMessage = request->paths.size() == 1
+                            ? tr("Waiting for the disk or network folder of %1. It opens once that answers").arg(name)
+                            : tr("Waiting for the disk or network folder of %1 files. They open once that answers")
+                                  .arg(QLocale().toString(request->paths.size()));
+    // Over a film that plays, a while; else there is nothing more to say.
+    m_controls->showMessage(m_openWaitMessage, nothingLoaded() ? kDiskWaitMessageMs : 2 * ControlBar::kMessageMs,
+                            request->paths.size() == 1 ? name : QString());
+    showControls();
+}
+
 void MainWindow::Private::updateBusyCursor()
 {
+    watchOpening();
     // The pointer with a small hourglass: busy, but the window still works.
     const bool busy = isReadingFolders();
     if (busy == m_busyCursor)

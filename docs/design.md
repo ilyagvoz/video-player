@@ -269,7 +269,13 @@ millisecond, so there they join the list at once, as above. On a slower
 drive the window goes on, and they wait their turn as a folder being read
 does: they join when the drive answers, in the order opened, "Play now"
 plays them right after the playing file then, opening in place of the
-list replaces it then, and Clear and Undo bring them back. Only the names
+list replaces it then, and Clear and Undo bring them back. What has given
+nothing for a second, a few files or a folder, is said to be waited for
+("Waiting for the disk or network folder of Show.mkv. It opens once that
+answers"), as a disk that hangs would leave the window with no word of why
+nothing plays. The app's start looks at nothing it was given either: with
+a file in a folder that didn't answer it had no window until that did.
+Only the names
 decide which files may go this way (videos, songs, CUE sheets, streams,
 and a film's subtitles, poster or notes picked with it); the look asks
 the disk only whether one of them is a folder after all ("Show.mkv"),
@@ -689,6 +695,10 @@ let go of the film before its read ends, so after a second (at once if the
 note shows) the player leaves that engine to close by itself, once the disk
 answers, and plays on with a new one, set as the old one was. At most four
 are left so at a time; then a film waits for one of them, as it would have.
+mpv also lists the film's folder as it opens it, for subtitles, and answers
+nothing until it has. So that folder is asked for its first entry before
+mpv gets the film (`localstreams::OnLoad`): if it doesn't come, the player
+can still say so, and go on to another film.
 `tests/tst_closing` checks this.
 
 A film saved over while it plays, as by a program that exports it once

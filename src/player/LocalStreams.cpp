@@ -1012,7 +1012,11 @@ bool sameFileName(const QString &a, const QString &b, bool windows)
 
 Route OnLoad::routeOf(const QString &path)
 {
-    return lookOf(path, routeFor);
+    return lookOf(path, [](const QString &file, const std::function<bool()> &goOn) {
+        // Here, where the player can go on to another file meanwhile.
+        disklooks::askFolderOf(file);
+        return routeFor(file, goOn);
+    });
 }
 
 Route OnLoad::lookOf(const QString &path,

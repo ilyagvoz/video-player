@@ -158,6 +158,8 @@ std::shared_ptr<DiskHangs::Look> DiskHangs::startLook(const QString &path, doubl
         // come; and of a pipe, it would take what mpv is to read.)
         if (!cloudfiles::isCloudOnly(path) && QFileInfo(path).isFile()) {
             ++look->steps;
+            disklooks::askFolderOf(path);
+            ++look->steps;
             QFile file(path);
             if (file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) {
                 ++look->steps;

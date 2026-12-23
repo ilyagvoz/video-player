@@ -691,7 +691,8 @@ if(VP_APP_QUIT_TEST)
     # fourth: only one of the app's looks at a file on the share is stuck
     # (src/player/DiskLooks.h), each kind in turn, one app run each: why a
     # file failed to open, a film's size, whether a file is gone, how the
-    # app's streams read it. The quit must end by the quick exit, not run
+    # app's streams read it, and what it was started with, before which it
+    # must have its window. The quit must end by the quick exit, not run
     # the rest of its teardown beside that look: a kind the app's end
     # doesn't count fails its row. About 3 s each, the fourth about 6 s.
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -712,7 +713,7 @@ if(VP_APP_QUIT_TEST)
         # Its proof is the quick exit's own line (without it the app ends at
         # once anyway, beside the stuck look); 3 s, as its last wait takes
         # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
-        # starved computer). Its five kinds in two tests, each kind in turn,
+        # starved computer). Its six kinds in two tests, each kind in turn,
         # one display each: in one test they took 6.5 s on CI, the last of
         # the run, while the other three quit checks beside it ended after
         # 1-3 s. Two tests end the run about 3 s sooner, and still no more
@@ -725,7 +726,8 @@ if(VP_APP_QUIT_TEST)
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
         add_test(NAME app_quit_with_read_look_stuck
                  COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
-                         --looks route,grown
+                         --looks route,grown,start
+                         --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
                          --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
                          --grown-file "${VP_TEST_DATA_DIR}/clip_30s_sound.mkv"
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-read-look-stuck")

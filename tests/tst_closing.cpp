@@ -48,6 +48,7 @@
 #include "playlist/FolderScan.h"
 #include "ui/ControlBar.h"
 #include "ui/MainWindow.h"
+#include "ui/UiTiming.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -57,6 +58,7 @@
 #include <QSignalSpy>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTest>
 
 #include <atomic>
@@ -319,9 +321,15 @@ private slots:
         DiskHangs::setTimesForTests(300, 300);
         QTRY_COMPARE_WITH_TIMEOUT(hangs.count(), 1, 15000);
         const QString said = controls->message();
-        QVERIFY2(said.startsWith(QLatin1String("1 film.mp4 stopped at 0:01: its disk or network folder doesn't answer")),
+        // (0:01 or 0:02: how much of what was read is still to be shown goes
+        // by the computer's cores.)
+        QVERIFY2(said.startsWith(QLatin1String("1 film.mp4 stopped at 0:0"))
+                     && said.contains(QLatin1String(": its disk or network folder doesn't answer")),
                  qPrintable(said));
         const QSize size = m_window->size();
+        // The next film is 2 s long: at 8 times its speed it could reach its
+        // end, and pause there, before what follows is looked at.
+        player->setMpvProperty(QStringLiteral("speed"), 0.5);
 
         m_window->playNext();
         QTRY_VERIFY_WITH_TIMEOUT(loaded.count() == 2 && player->position() > 0, 5000);
@@ -331,7 +339,7 @@ private slots:
         QCOMPARE(player->volume(), 40.0);
         QVERIFY(player->isMuted());
         QVERIFY(!player->isPaused());
-        QCOMPARE(player->getMpvProperty(QStringLiteral("speed")).toDouble(), 8.0);
+        QCOMPARE(player->getMpvProperty(QStringLiteral("speed")).toDouble(), 0.5);
         QCOMPARE(m_window->size(), size);
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 5000);
         const QImage shown = video->grabFramebuffer();
@@ -428,6 +436,72 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == next && player->position() > 0, 5000);
         QCOMPARE(loaded.last().at(0).toString(), next);
         QCOMPARE(engineclose::stillClosing(), 1);
+    }
+
+    // A film is opened whose folder doesn't answer: that is said until it
+    // does, and then the film plays. (The window stood there with no word.)
+    void aFilmWhoseFolderIsSilentIsWaitedFor()
+    {
+        if (!slowdrive::available())
+            QSKIP("the stand-in for a slow network drive doesn't work in this build");
+        const QString film = shareWithFilm();
+        QVERIFY(!film.isEmpty());
+        qunsetenv("VP_SILENT_FILE");   // only the looks wait here
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        auto *controls = m_window->findChild<ControlBar *>();
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        slowdrive::Scope drive;
+        slowdrive::hold(QFileInfo(film).absolutePath(), kServerBackAfterMs);
+        uitiming::setScaleForTests(0.2);
+        const auto asEver = qScopeGuard([] { uitiming::setScaleForTests(1); });
+        m_window->openFiles({film});
+        QTRY_COMPARE_WITH_TIMEOUT(controls->message(),
+                                  QStringLiteral("Waiting for the disk or network folder of 1 film.mp4. It opens once that answers"),
+                                  5000);
+        QCOMPARE(slowdrive::looksOnMainThread(), 0);
+        QVERIFY(m_window->player()->isIdle());
+        slowdrive::letGo();
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 5000);
+        QCOMPARE(loaded.at(0).at(0).toString(), film);
+        QCOMPARE(controls->message(), QString());
+    }
+
+    // The next film's folder can't be listed, though the film itself is
+    // there. mpv lists it for subtitles as it opens the film, and answered
+    // nothing meanwhile: nothing was said, and Next waited with it.
+    void nextLeavesAFilmWhoseFolderCantBeListed()
+    {
+        if (!slowdrive::available())
+            QSKIP("the stand-in for a slow network drive doesn't work in this build");
+        const QString film = shareWithFilm();
+        QVERIFY(!film.isEmpty());
+        qunsetenv("VP_SILENT_FILE");
+        const QString share = QFileInfo(film).absolutePath();
+        const QString silent = share + QStringLiteral("/Silent");
+        const QString second = silent + QStringLiteral("/2 film.mp4");
+        const QString third = share + QStringLiteral("/2 next.mp4");
+        QVERIFY(QDir().mkpath(silent) && QFile::copy(film, second));
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({film, second, third});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+        slowdrive::Scope drive;
+        slowdrive::hold(silent, kServerBackAfterMs);
+        slowdrive::letGo(second);
+        DiskHangs::setTimesForTests(100, 100);
+        m_window->playNext();
+        auto *controls = m_window->findChild<ControlBar *>();
+        QTRY_VERIFY2_WITH_TIMEOUT(controls->message().startsWith(QLatin1String("2 film.mp4 can't open yet")),
+                                  qPrintable(controls->message()), 5000);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == third && player->position() > 0, 5000);
+        QCOMPARE(controls->message(), QString());
+        QCOMPARE(engineclose::stillClosing(), 0);   // the same engine
     }
 
     // Nothing waits: the close is as it always was, the engine gone with

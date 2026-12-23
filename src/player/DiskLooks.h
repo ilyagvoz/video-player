@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QString>
+
 #include <functional>
 
 /// Looks at a file on disk taken on a thread of their own, so that a drive
@@ -30,6 +32,11 @@ namespace disklooks {
 /// tests' stand-in for a silent drive (tests/tools/silent_drive.cpp).
 /// What `work` holds is let go of before the count goes down.
 void start(const char *name, std::function<void()> work);
+
+/// For `work`: waits until the folder of `path` gives its first entry, or
+/// says that it can't. mpv lists that folder as it opens the file, for
+/// subtitles beside it, and answers nothing until it has.
+void askFolderOf(const QString &path);
 
 /// The looks started that haven't ended yet.
 int stillRunning();
