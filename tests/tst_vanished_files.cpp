@@ -66,6 +66,8 @@
 #include <QTest>
 #include <QTimer>
 
+#include <mpv/client.h>
+
 #include <algorithm>
 #include <atomic>
 #include <functional>
@@ -1059,6 +1061,48 @@ private slots:
                                   qPrintable(watch.allNotes() + time->text()), 5000);
         QCOMPARE(atEnd.count(), 0);
         STEP(checkCalm(watch));
+    }
+
+    // The disk gives errors as the film opens: that is said, and not that the
+    // film is damaged, as it was. A file that is, or is no film, or is empty,
+    // is still called so.
+    void aDiskThatFailsAsAFilmOpensIsSaid()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/film.mkv");
+        const QString mp4 = m_dir->path() + QStringLiteral("/index last.mp4");
+        const QString noise = m_dir->path() + QStringLiteral("/noise.mkv");
+        const QString empty = m_dir->path() + QStringLiteral("/empty.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film) && copy(QStringLiteral("clip_160x90.mp4"), mp4));
+        QFile file(noise);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write(QByteArray(100000, 'n')) == 100000);
+        file.close();
+        QFile none(empty);
+        QVERIFY(none.open(QIODevice::WriteOnly));
+        none.close();
+        const QString disk = QStringLiteral("its disk or network folder gives errors, so it can't be read");
+        const QString damaged = QStringLiteral("it is not a video or audio file, or it is damaged or incomplete");
+        const auto why = [](const QString &path) { return MpvPlayer::describeLoadError(path, MPV_ERROR_UNKNOWN_FORMAT); };
+
+        STEP(openWindow());
+        QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
+        slowdrive::failReads(m_dir->path(), 0);
+        m_window->openFiles({film});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->failureOf(film), disk, 10000);
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Can't play film.mkv: ") + disk);
+        // At its end alone, where an MP4's index can be.
+        slowdrive::failReads(m_dir->path(), QFileInfo(mp4).size() - 1000);
+        QCOMPARE(why(mp4), disk);
+        slowdrive::letGo();
+        for (const QString &path : {film, mp4, noise})
+            QCOMPARE(why(path), damaged);
+        QCOMPARE(why(empty), QStringLiteral("the file is empty (0 bytes)"));
+        // The disk answers again: the film plays.
+        m_window->openFiles({film});
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+        QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
     }
 
     // The disk answers for a moment, and stops again before the film has

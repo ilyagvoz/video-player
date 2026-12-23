@@ -1727,6 +1727,39 @@ QString MpvPlayer::goneReason()
     return tr("the file is no longer there");
 }
 
+namespace {
+
+/// The disk gives an error (a drive with a fault or being pulled out, a
+/// network folder that drops) where the file is read as it opens: at its
+/// start, or at its end, where an MP4's index can be. A file that is only
+/// short, or that can't be opened, isn't that.
+bool diskFailsToRead(const QString &path)
+{
+    if (cloudfiles::isCloudOnly(path))
+        return false;   // a read would download it all first
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+        return false;
+    QByteArray bytes(64 * 1024, Qt::Uninitialized);
+    for (const qint64 from : {qint64(0), std::max<qint64>(0, file.size() - bytes.size())}) {
+        if (!file.seek(from))
+            return false;
+        // A read that got some of it gives that; the next one fails.
+        qint64 left = bytes.size();
+        while (left > 0) {
+            const qint64 got = file.read(bytes.data(), left);
+            if (got < 0)
+                return true;
+            if (got == 0)
+                break;   // the file's end
+            left -= got;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 MpvPlayer::Private::FileLook MpvPlayer::Private::lookAtFile(const QString &path)
 {
     FileLook look;
@@ -1742,6 +1775,7 @@ MpvPlayer::Private::FileLook MpvPlayer::Private::lookAtFile(const QString &path)
         look.mp4Index = medialength::mp4Index(path);
     if (look.mp4Index == medialength::Mp4Index::Present)
         look.copyProtected = containercrop::headerOf(path).copyProtected;
+    look.diskFails = look.readable && look.size > 0 && diskFailsToRead(path);
     return look;
 }
 
@@ -1761,6 +1795,12 @@ QString MpvPlayer::Private::describeLoadError(const QString &path, int mpvError,
             return tr("the file is empty (0 bytes)");
         if (look.copyProtected)
             return tr("it is copy-protected");
+        // What mpv couldn't read looks to it like a file that isn't media,
+        // or a damaged one; it may well be whole.
+        if (look.diskFails
+            && (mpvError == MPV_ERROR_UNKNOWN_FORMAT || mpvError == MPV_ERROR_LOADING_FAILED
+                || mpvError == MPV_ERROR_NOTHING_TO_PLAY))
+            return tr("its disk or network folder gives errors, so it can't be read");
     }
     // A local MIDI file that didn't play: either the instrument sounds are
     // missing from this installation, or the file itself is broken. (A MIDI

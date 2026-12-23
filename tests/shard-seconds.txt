@@ -314,6 +314,7 @@ tst_vanished_files aTimeHeardLateDoesNotEndTheWait 1.18
 tst_vanished_files aFilmThatFitTrimmedIsTrimmedAfterItsDiskStopped 1.13
 tst_vanished_files aFilmHeldNearItsEndIsNotOpenedAgainAsItsDiskIsAsked 1.11
 tst_vanished_files aDiskThatStopsBeforeTheFirstPictureIsWaitedFor 0.59
+tst_vanished_files aDiskThatFailsAsAFilmOpensIsSaid 0.40
 tst_window wholeFilmThatWarnsIsNotCutShortAfterNext 30.00
 tst_window previousAsAFileEndsIsMeantInIt 7.79
 tst_window failedLastFileKeepsTheListOnScreen 7.77
@@ -322,7 +323,7 @@ tst_window directDrawingCanBeLimited 5.98
 tst_window previousRightAfterNextOnASlowDriveGoesBack 4.88
 tst_window nextAsTheSecondFileEndsIsThatSameMove 4.75
 tst_window nextLateInASlowLoadMovesOn 4.04
-tst_window messagesReadAtEveryWidth 4.00
+tst_window messagesReadAtEveryWidth 5.80
 tst_window keysLeaveAFileThatCantSeekPlaying 3.88
 tst_window reviewPausedJumpIntoTheLastSecondKeepsThePause 3.64
 tst_window waitingForADownloadIsSaid 3.63
