@@ -2994,11 +2994,12 @@ bool MpvPlayer::Private::mayMissItsPicture() const
     // without an index. Paused in one, or with the seek bar held, a skip
     // into its last second stays in the film (staysAtItsEnd()), on the
     // picture from before it: there they go again too, and only there. Also
-    // with no picture shown yet, a film paused at its end as it opens (Undo
-    // of a cleared list).
+    // with no picture shown yet: a film paused at its end as it opens (Undo
+    // of a cleared list), or one that mpv has a moving picture for, skipped
+    // in just as it opens.
     const bool staysThere = staysAtItsEnd() && m_duration > 0 && m_seekTarget >= m_duration - 1.0;
     if (isMpegTs())
-        return m_fileHadVideo || staysThere;
+        return m_fileHadVideo || m_videoTrack == VideoTrack::Moving || staysThere;
     return staysThere && (m_fileFormat == QLatin1String("mpeg") || m_fileFormat == QLatin1String("flv"));
 }
 

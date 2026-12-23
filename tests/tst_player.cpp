@@ -3720,6 +3720,11 @@ private slots:
         QTest::newRow("the bar into the sound alone") << 0.0 << 12.5 << false;
         QTest::newRow("the bar past the last keyframe") << 0.0 << 7.2 << false;
         QTest::newRow("Right into the sound alone") << 7.5 << 12.5 << true;
+        // As the film opens (the way back after Undo, or a quick click):
+        // before the player had seen a picture of it, it took the film for
+        // one with none to miss, and the skip wasn't made again.
+        QTest::newRow("as it opens, past the last keyframe") << -1.0 << 7.2 << false;
+        QTest::newRow("as it opens, past the last picture") << -1.0 << 10.4 << false;
     }
 
     void tsSkipIntoSoundPastThePictureShowsTheLastPicture()
@@ -3741,7 +3746,8 @@ private slots:
         QVERIFY(localstreams::routeFor(path).url.isEmpty());
         // The film at the target, decoded from the file's start (past its
         // last picture: that one), and where the skip starts.
-        const std::vector<Picture> film = picturesFromTheStart(path, {target, from});
+        const bool asItOpens = from < 0;
+        const std::vector<Picture> film = picturesFromTheStart(path, {target, std::max(0.0, from)});
         QCOMPARE(film.size(), size_t(2));
         QVERIFY2(pictureDifference(film[0], film[1]) > 5.0, "the pictures before and after the skip look alike");
 
@@ -3749,6 +3755,8 @@ private slots:
         showLog(player);
         QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy restarted(&player, &MpvPlayer::playbackRestarted);
+        if (asItOpens)
+            connect(&player, &MpvPlayer::fileLoaded, this, [&] { player.seekTo(target, true); });
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
@@ -3757,14 +3765,16 @@ private slots:
             player.seekTo(from, true);
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         }
-        const double before = pictureDifference(shownPicture(player.handle()), film[1]);
-        QVERIFY2(before >= 0 && before < 2.0, qPrintable(QStringLiteral("at %1 s the picture is %2 from the film's")
-                                                             .arg(from)
-                                                             .arg(before)));
+        if (!asItOpens) {
+            const double before = pictureDifference(shownPicture(player.handle()), film[1]);
+            QVERIFY2(before >= 0 && before < 2.0, qPrintable(QStringLiteral("at %1 s the picture is %2 from the film's")
+                                                                 .arg(from)
+                                                                 .arg(before)));
+        }
 
         if (right)
             player.seekRelative(5, true);
-        else
+        else if (!asItOpens)
             player.seekTo(target, true);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         // The clock reads the place asked for, the sound's...
