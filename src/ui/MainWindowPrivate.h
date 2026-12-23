@@ -457,6 +457,7 @@ public:
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
     QTimer *m_seekSettleTimer = nullptr;   // a burst of seek keys ended: land exactly
     QElapsedTimer m_seekKeyClock;          // since the last seek key
+    bool m_seekKeyBack = false;            // that one went back
     QGraphicsOpacityEffect *m_fadeEffect;
     QPropertyAnimation *m_fadeAnimation;
     bool m_controlsShown = true;

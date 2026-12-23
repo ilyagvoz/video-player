@@ -107,8 +107,7 @@ public:
         Nothing,
         DiskFails,   ///< it couldn't be read, or is gone
     };
-    /// (`place`: where mpv says that it ended.)
-    void lookOnceMore(const QString &path, const std::optional<endplace::Place> &place, std::function<void(Found)> looked);
+    void lookOnceMore(const QString &path, std::function<void(Found)> looked);
     /// The list's last file is at its end, held there, and may have played
     /// nothing: true while that is looked at. Then its end is said
     /// (applyEndReached()), or it is let go of, to end as failed.

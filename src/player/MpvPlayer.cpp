@@ -8,7 +8,6 @@
 #include "player/DssEnd.h"
 #include "player/EngineClose.h"
 #include "player/EndPlace.h"
-#include "player/FileBytes.h"
 #include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
 #include "player/StartupTrace.h"
@@ -1769,9 +1768,9 @@ namespace {
 
 /// The disk gives an error (a drive with a fault or being pulled out, a
 /// network folder that drops) where the file is read as it opens: at its
-/// start, or at its end, where an MP4's index can be; and where a song's sound
-/// begins, after a tag with a cover in it. A file that is only short, or that
-/// can't be opened, isn't that.
+/// start, or at its end, where an MP4's index can be; and up to where a song's
+/// sound begins, after its cover. A file that is only short, or that can't be
+/// opened, isn't that.
 bool diskFailsToRead(const QString &path)
 {
     if (cloudfiles::isCloudOnly(path))
@@ -1779,24 +1778,11 @@ bool diskFailsToRead(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
         return false;
-    const QByteArray start = file.peek(10);
-    const qint64 sound = start.size() == 10 ? medialength::id3v2Bytes(reinterpret_cast<const uchar *>(start.constData())) : 0;
-    QByteArray bytes(64 * 1024, Qt::Uninitialized);
-    for (const qint64 from : {qint64(0), sound, std::max<qint64>(0, file.size() - bytes.size())}) {
-        if (!file.seek(from))
-            return false;
-        // A read that got some of it gives that; the next one fails.
-        qint64 left = bytes.size();
-        while (left > 0) {
-            const qint64 got = file.read(bytes.data(), left);
-            if (got < 0)
-                return true;
-            if (got == 0)
-                break;   // the file's end
-            left -= got;
-        }
-    }
-    return false;
+    constexpr qint64 kLook = 64 * 1024;
+    const qint64 sound = ReadStops::soundBegins(file);
+    return ReadStops::failsToRead(file, 0, kLook) || ReadStops::failsBeforeSound(file, sound)
+           || ReadStops::failsToRead(file, sound, kLook)
+           || ReadStops::failsToRead(file, std::max<qint64>(0, file.size() - kLook), kLook);
 }
 
 } // namespace
@@ -6421,7 +6407,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             if (letGo) {
                 failLoad(failure);   // looked at already (looksIfAnythingPlayed())
             } else {
-                lookOnceMore(path, mpvEnd, [this, ended, failure, stopped = howEnded != ReadStops::End::Whole](Found found) {
+                lookOnceMore(path, [this, ended, failure, stopped = howEnded != ReadStops::End::Whole](Found found) {
                     if (found == Found::Nothing || (found == Found::DiskFails && !stopped))
                         failLoad(failure);
                     else if (failure.loads == m_nextLoadToken && failure.stops == m_stops)
@@ -6916,8 +6902,7 @@ bool MpvPlayer::Private::mayHavePlayedNothing(const QString &path, const std::op
            && !path.contains(QLatin1String("://"));
 }
 
-void MpvPlayer::Private::lookOnceMore(const QString &path, const std::optional<endplace::Place> &place,
-                                      std::function<void(Found)> looked)
+void MpvPlayer::Private::lookOnceMore(const QString &path, std::function<void(Found)> looked)
 {
     qInfo("mpv: over at once with no sound of it known: looked at once more: %s", qPrintable(QFileInfo(path).fileName()));
     auto *other = new MpvPlayer(Mode::Headless, q);
@@ -6932,22 +6917,9 @@ void MpvPlayer::Private::lookOnceMore(const QString &path, const std::optional<e
         other->deleteLater();
         looked(found);
     };
-    connect(other, &MpvPlayer::loadFailed, q, [say, other, limit, path, readTo = place ? place->readTo : -1] {
-        if (other->d->m_failedByDisk) {
-            say(Found::DiskFails);
-            return;
-        }
-        // That look reads the file's start and end alone. A disk that fails
-        // only where the sound begins, after a cover of some size, is met
-        // where mpv had read to.
-        ReadStops::tryLater(other, path, readTo, 0.0, [say, limit](bool reads) {
-            if (limit->isActive())   // else it was said already
-                say(reads ? Found::Nothing : Found::DiskFails);
-        });
-    });
+    connect(other, &MpvPlayer::loadFailed, q, [say, other] { say(other->d->m_failedByDisk ? Found::DiskFails : Found::Nothing); });
     connect(other, &MpvPlayer::endOfFile, q, [say](EndReason reason) {
-        // What a redirect names plays next; a failure is told above.
-        if (reason != EndReason::Redirect && reason != EndReason::Error)
+        if (reason != EndReason::Redirect)   // what it names plays next
             say(Found::MayPlay);
     });
     connect(limit, &QTimer::timeout, q, [say] { say(Found::MayPlay); });
@@ -6964,9 +6936,8 @@ bool MpvPlayer::Private::looksIfAnythingPlayed()
         return false;
     m_lookedOnceMoreAt = m_fileGeneration;
     m_looksOnceMore = true;
-    lookOnceMore(m_currentFile, m_endPlaces->last(m_playingEntry),
-                 [this, generation = m_fileGeneration, loads = m_nextLoadToken, stops = m_stops,
-                  seeks = m_seekSerial](Found found) {
+    lookOnceMore(m_currentFile, [this, generation = m_fileGeneration, loads = m_nextLoadToken, stops = m_stops,
+                                 seeks = m_seekSerial](Found found) {
         if (generation != m_fileGeneration)
             return;
         m_looksOnceMore = false;

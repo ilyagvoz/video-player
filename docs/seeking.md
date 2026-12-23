@@ -19,7 +19,9 @@ drive) goes once it has opened, that far from its start: mpv takes no seek
 before. Such a press was lost. A key held down counts once there, as nothing
 shows how far its repeats have gone, and a press in the first moment after
 the list moved on by itself was meant in the film that ended, so it doesn't
-count (`MainWindow::Private::seekBy`, `tst_window` `skipsAsAFilmOpensCount`).
+count. Left takes a Right back however soon it comes, and Previous in the
+list's first film starts it at 0 (`MainWindow::Private::seekBy`,
+`playPrevious`, `tst_window` `skipsAsAFilmOpensCount`).
 
 Two things make bursts (a held key, a drag) show pictures as they go:
 

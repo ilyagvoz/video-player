@@ -5643,8 +5643,13 @@ private slots:
         if (QTest::currentTestFailed())
             return;
         LoadsSince loads(*player);
+        // (Right, meant in the file that ended, doesn't skip in this one.)
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QVERIFY(player->isStarting());
         hold->release();
         QTRY_VERIFY_WITH_TIMEOUT(loads.count(files.at(1)) == 1 && !player->isStarting(), 10000);
+        QVERIFY2(!player->isSeeking() && player->position() < 3, qPrintable(QString::number(player->position())));
         m_window->playNext();
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
@@ -6475,6 +6480,23 @@ private slots:
                                  && !player->isSeeking(), 10000);
         QVERIFY2(player->position() >= 9.9 && player->position() < 12, at());
 
+        // Taken back: by Left right after it, or by Previous (the first film
+        // starts over). It began 5 s in.
+        for (const bool byPrevious : {false, true}) {
+            m_window->playRow(0);
+            press(Qt::Key_Right);
+            if (byPrevious)
+                m_window->playPrevious();
+            else
+                press(Qt::Key_Left);
+            QVERIFY(player->isStarting());
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && player->position() > 0 && !player->isSeeking(), 10000);
+            QVERIFY2(player->position() < 2, at());
+        }
+
+        // One pressed in a film that never opened isn't the next one's.
+        m_window->playRow(0);
+        press(Qt::Key_Right);
         m_window->playNext();
         press(Qt::Key_Right);
         QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == data("clip_30s.mp4") && !player->isStarting()

@@ -2494,6 +2494,7 @@ void MainWindow::Private::playPrevious()
         playCurrentBack(from);
         return;
     }
+    m_skippedAsItOpens = 0.0;   // still opening, and the first: from its start
     // A film whose disk stopped: as while it played, from its place.
     if ((place() > kRestartThreshold || !m_playlist->hasPrevious()) && goToWhileStopped(0))
         return;
@@ -2642,7 +2643,10 @@ void MainWindow::Private::seekBy(double seconds)
         // (onFileLoaded()). Not one meant in the film that just ended, nor
         // the repeats of a key held down (also from that film on): nothing
         // shows how far they go, and the film would start minutes in.
-        const bool held = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kKeyRepeatMs;
+        // (Left right after Right is another key.)
+        const bool held = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kKeyRepeatMs
+                          && (seconds < 0) == m_seekKeyBack;
+        m_seekKeyBack = seconds < 0;
         m_seekKeyClock.start();
         if (!held && !movingOnByItself())
             m_skippedAsItOpens = std::max(0.0, m_skippedAsItOpens + seconds);
@@ -2676,6 +2680,7 @@ void MainWindow::Private::seekBy(double seconds)
     const double target = m_player->position() + seconds;
     const bool playAgain = seconds < 0 && playsOnFromTheEnd(target), meetsEnd = seconds < 0 && mayMeetTheEnd(target);
     m_seekKeyClock.start();
+    m_seekKeyBack = seconds < 0;
     m_resumedAt = 0.0;
     m_player->seekRelative(seconds, !repeat && !overtakes);
     if (playAgain || meetsEnd)
