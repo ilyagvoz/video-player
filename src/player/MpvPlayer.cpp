@@ -1735,6 +1735,8 @@ MpvPlayer::Private::FileLook MpvPlayer::Private::lookAtFile(const QString &path)
     look.size = look.isFile ? info.size() : -1;
     if (look.readable && look.size > 0)
         look.mp4Index = medialength::mp4Index(path);
+    if (look.mp4Index == medialength::Mp4Index::Present)
+        look.copyProtected = containercrop::headerOf(path).copyProtected;
     return look;
 }
 
@@ -1752,6 +1754,8 @@ QString MpvPlayer::Private::describeLoadError(const QString &path, int mpvError,
             return tr("there is no permission to read the file");
         if (look.isFile && look.size == 0)
             return tr("the file is empty (0 bytes)");
+        if (look.copyProtected)
+            return tr("it is copy-protected");
     }
     // A local MIDI file that didn't play: either the instrument sounds are
     // missing from this installation, or the file itself is broken. (A MIDI

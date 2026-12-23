@@ -3,10 +3,14 @@
 // PixelCrop fields of Matroska files, read before mpv opens the file, and
 // the settings that make mpv show that part alone. No display or libmpv:
 // tst_player plays the same files headless, and tst_window_size shows them.
+// And which files the same read calls copy-protected
+// (Header::copyProtected; tst_mixed_folder opens some in the window).
 
+#include "LockedClip.h"
 #include "player/ContainerCrop.h"
 
 #include <QBuffer>
+#include <QDir>
 #include <QFile>
 #include <QTest>
 
@@ -189,6 +193,19 @@ QByteArray matroskaFile(int title, int subtitleHeader, bool tagsAfterTracks, int
                                                                                                 : seek(0xEC, 0)));
     return ebml + element(0x18538067, seekHead + info + tracks + tags + cluster);
 }
+QByteArray bytesOf(const char *name)
+{
+    QFile file(data(name));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool saysProtected(QByteArray bytes)
+{
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::ReadOnly);
+    return readMp4Header(buffer).copyProtected;
+}
+
 } // namespace
 
 class TestContainerCrop : public QObject
@@ -325,7 +342,8 @@ private slots:
     // and nothing past what mpv reads as it opens the file: in an MP4 with
     // its movie box first, nothing of the media after the file's first
     // 8 KiB, so that on a share gone silent part-way the reader waits no
-    // sooner than mpv would.
+    // sooner than mpv would. (By readMp4Header(), as the player asks: with
+    // the look for a copy protection.)
     void fewReads()
     {
         const QByteArray aperture = clap(640, 1, 360, 1, 0, 1, 0, 1);
@@ -334,7 +352,7 @@ private slots:
             const QByteArray bytes = mp4MoovFirst(aperture, padding, 2000000);
             const qint64 moovEnd = 20 + 8 + padding + 8 + (mp4(640, 480, aperture).size() - 136);
             CountingFile file(bytes);
-            const Crop crop = readMp4(file);
+            const Crop crop = readMp4Header(file).crop;
             QCOMPARE(crop.rect, QRect(0, 60, 640, 360));
             QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
             QVERIFY2(file.furthest <= qMax<qint64>(8192, moovEnd),
@@ -347,7 +365,7 @@ private slots:
             bytes.insert(20, box("free", QByteArray(16000, '\0')));
             const qint64 moovEnd = 20 + 16008 + 8 + 108 + (mp4(640, 480, aperture).size() - 136);
             CountingFile file(bytes);
-            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QCOMPARE(readMp4Header(file).crop.rect, QRect(0, 60, 640, 360));
             QVERIFY2(file.reads <= 3, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
             QVERIFY2(file.furthest <= moovEnd,
                      qPrintable(QStringLiteral("read to %1, the movie box ends at %2").arg(file.furthest).arg(moovEnd)));
@@ -358,7 +376,7 @@ private slots:
             QByteArray bytes = mp4(640, 480, aperture);
             bytes.replace(20, 108, box("mdat", QByteArray(3000000, '\0')));
             CountingFile file(bytes);
-            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QCOMPARE(readMp4Header(file).crop.rect, QRect(0, 60, 640, 360));
             QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
         }
         // The clips, MP4 and Matroska, by cropOf() too.
@@ -368,7 +386,7 @@ private slots:
             QVERIFY(f.open(QIODevice::ReadOnly));
             CountingFile file(f.readAll());
             const bool matroska = QByteArray(name).endsWith(".mkv");
-            const Crop crop = matroska ? readMatroska(file) : readMp4(file);
+            const Crop crop = matroska ? readMatroska(file) : readMp4Header(file).crop;
             QCOMPARE(crop.isValid(), cropOf(data(name)).isValid());
             QVERIFY2(file.reads <= 2, qPrintable(QStringLiteral("%1: %2 reads").arg(name).arg(file.reads)));
         }
@@ -386,14 +404,14 @@ private slots:
             const QByteArray bytes = mp4SoundFirst(aperture, 800000, 3000000, moovFirst);
             const qint64 moovEnd = moovFirst ? bytes.size() - 3000008 : bytes.size();
             CountingFile file(bytes);
-            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QCOMPARE(readMp4Header(file).crop.rect, QRect(0, 60, 640, 360));
             QVERIFY2(file.reads <= (moovFirst ? 2 : 3), qPrintable(QStringLiteral("%1 reads").arg(file.reads)));
             QVERIFY2(file.furthest <= moovEnd,
                      qPrintable(QStringLiteral("read to %1, the movie box ends at %2").arg(file.furthest).arg(moovEnd)));
         }
         {
             CountingFile file(mp4SoundFirst(aperture, 3000000, 100000, false));
-            QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+            QCOMPARE(readMp4Header(file).crop.rect, QRect(0, 60, 640, 360));
             QVERIFY2(file.largest <= 64 * 1024, qPrintable(QStringLiteral("a read of %1 bytes").arg(file.largest)));
         }
         // Matroska whose track list runs past the first 8 KiB, behind a
@@ -445,7 +463,140 @@ private slots:
             frees += box("free", QByteArray(50000, '\0'));
         moovBody.prepend(frees);
         CountingFile file(last.left(20) + box("moov", moovBody) + box("mdat", QByteArray(1000, '\0')));
-        QCOMPARE(readMp4(file).rect, QRect(0, 60, 640, 360));
+        QCOMPARE(readMp4Header(file).crop.rect, QRect(0, 60, 640, 360));
+    }
+
+    // Every picture and sound track is locked, as streaming services,
+    // iTunes and Audible do it: said to be copy-protected. (Stand-ins:
+    // LockedClip.h.)
+    void copyProtectedFiles_data()
+    {
+        QTest::addColumn<QByteArray>("file");
+        const QByteArray film = bytesOf("clip_30s_sound.mp4"), song = bytesOf("tone.m4a");
+        QVERIFY(!film.isEmpty() && !song.isEmpty());
+        const auto cenc = [](const QByteArray &kind, const QByteArray &entry) { return lockedclip::streaming(kind, entry); };
+        QTest::newRow("streaming film") << lockedclip::make(film, {cenc, lockedclip::records()});
+        QTest::newRow("streaming song") << lockedclip::make(song, {cenc, lockedclip::records()});
+        // In fragments, the first of them not locked.
+        QTest::newRow("streaming film in fragments")
+            << lockedclip::make(film, {cenc, {}, {}, box("moof", box("traf", {})) + box("mdat", {})
+                                                         + box("moof", box("traf", box("senc", be32(0) + be32(0))))});
+        // One start value for all samples: its pictures' records are there.
+        QTest::newRow("streaming film, one start value")
+            << lockedclip::make(film, {[](const QByteArray &kind, const QByteArray &entry) {
+                                           return lockedclip::streaming(kind, entry, 1, 0);
+                                       },
+                                       {}, {}, box("moof", box("traf", box("senc", be32(0) + be32(0))))});
+        // Its chapters' pictures aren't locked.
+        const QByteArray stsd = box("stsd", be32(0) + be32(1) + box("jpeg", QByteArray(78, '\0')));
+        const QByteArray chapters = box("trak", box("tkhd", QByteArray(12, '\0') + be32(9) + QByteArray(68, '\0'))
+                                                    + box("mdia", box("hdlr", be32(0) + be32(0) + "vide" + be32(0))
+                                                                + box("minf", box("stbl", stsd))));
+        QTest::newRow("iTunes film")
+            << lockedclip::make(film, {lockedclip::iTunes, {}, chapters, {}, true, box("tref", box("chap", be32(8) + be32(9)))});
+        QTest::newRow("iTunes song") << lockedclip::make(song, {lockedclip::iTunes});
+        // As in a film in fragments: its movie box lists no pieces of sound.
+        const qsizetype pieces = song.indexOf("stsz") + 12;   // how many it lists
+        QTest::newRow("song with no pieces listed")
+            << lockedclip::make(QByteArray(song).replace(pieces, 4, be32(0)), {lockedclip::iTunes, {}, {}, {}, false});
+        QTest::newRow("Audible book") << lockedclip::make(song, {[](const QByteArray &, const QByteArray &entry) {
+            return lockedclip::renamed(entry, "aavd");
+        }});
+    }
+
+    void copyProtectedFiles()
+    {
+        QFETCH(QByteArray, file);
+        QVERIFY(saysProtected(file));
+        // Cut off anywhere: not sure any more, and no read past the end.
+        for (qsizetype n = 0; n < file.size(); n += 997)
+            saysProtected(file.left(n));
+    }
+
+    // Files that play, or of which something does, are never called
+    // copy-protected, whatever traces of a protection they carry.
+    void filesThatPlayAreNotCopyProtected_data()
+    {
+        QTest::addColumn<QByteArray>("file");
+        const QByteArray film = bytesOf("clip_30s_sound.mp4"), song = bytesOf("tone.m4a");
+        const QByteArray noSound = bytesOf("clip_30s.mp4");
+        QVERIFY(!film.isEmpty() && !song.isEmpty() && !noSound.isEmpty() && !noSound.contains("soun"));
+        const auto cenc = [](const QByteArray &kind, const QByteArray &entry) { return lockedclip::streaming(kind, entry); };
+        QTest::newRow("the film the others are made from") << lockedclip::make(film, {{}, {}, {}, {}, false});
+        QTest::newRow("a key's box left in an unlocked film")
+            << lockedclip::make(film, {{}, {}, box("pssh", QByteArray(24, '\1')), {}, false});
+        QTest::newRow("a description that says: not encrypted")
+            << lockedclip::make(noSound, {[](const QByteArray &kind, const QByteArray &entry) {
+                                           return lockedclip::streaming(kind, entry, 0);
+                                       },
+                                       lockedclip::records(), {}, {}, false});
+        for (const char *only : {"vide", "soun"}) {
+            for (const auto &lock : {std::function(cenc), std::function(lockedclip::iTunes)}) {
+                QTest::addRow("only its %s track locked, %s", only, lock("vide", box("avc1", {})).mid(4, 4).constData())
+                    << lockedclip::make(film, {[only, lock](const QByteArray &kind, const QByteArray &entry) {
+                                                   return kind == only ? lock(kind, entry) : entry;
+                                               },
+                                               lockedclip::records()});
+            }
+        }
+        QTest::newRow("some parts of each track not locked")
+            << lockedclip::make(film, {[cenc](const QByteArray &kind, const QByteArray &entry) {
+                                           return cenc(kind, entry) + entry;
+                                       },
+                                       lockedclip::records()});
+        // Unlocked, the old description kept: what is there plays.
+        QTest::newRow("unlocked streaming film, no records") << lockedclip::make(noSound, {cenc, {}, {}, {}, false});
+        // The same where all samples share one start value: records or none,
+        // nothing else tells it from a locked one.
+        const auto oneStart = [](const QByteArray &kind, const QByteArray &entry) {
+            return lockedclip::streaming(kind, entry, 1, 0);
+        };
+        const QByteArray fragments = box("moof", box("traf", {})) + box("mdat", {}) + box("moof", box("traf", {}));
+        QTest::newRow("unlocked streaming film, one start value, no records")
+            << lockedclip::make(noSound, {oneStart, {}, {}, {}, false});
+        QTest::newRow("unlocked streaming film in fragments, one start value, no records")
+            << lockedclip::make(noSound, {oneStart, {}, {}, fragments, false});
+        // Its movie box lists no pieces of sound.
+        const qsizetype listed = song.indexOf("stsz") + 12;   // how many
+        QTest::newRow("unlocked streaming song in fragments, one start value, no records")
+            << lockedclip::make(QByteArray(song).replace(listed, 4, be32(0)), {oneStart, {}, {}, fragments, false});
+        QTest::newRow("unlocked streaming film, records kept")
+            << lockedclip::make(film, {cenc, lockedclip::records(), {}, {}, false});
+        QTest::newRow("unlocked iTunes song") << lockedclip::make(song, {lockedclip::iTunes, {}, {}, {}, false});
+        // 20 pieces of sound: a second's part.
+        QTest::newRow("unlocked iTunes song, a short one")
+            << lockedclip::make(QByteArray(song).replace(listed, 4, be32(20)), {lockedclip::iTunes, {}, {}, {}, false});
+        // Motion JPEG with its sound locked. The chapters are another track's.
+        QTest::newRow("only its sound locked, its pictures JPEG")
+            << lockedclip::make(film, {[](const QByteArray &kind, const QByteArray &entry) {
+                                           return kind == "vide" ? lockedclip::renamed(entry, "jpeg")
+                                                                 : lockedclip::iTunes(kind, entry);
+                                       },
+                                       {}, {}, {}, true, box("tref", box("chap", be32(9)))});
+    }
+
+    void filesThatPlayAreNotCopyProtected()
+    {
+        QFETCH(QByteArray, file);
+        QVERIFY(!saysProtected(file));
+    }
+
+    // Nor is any of the tests' own films and songs.
+    void noSampleIsCopyProtected()
+    {
+        int seen = 0;
+        const QDir samples(kData);
+        for (const QString &name : samples.entryList(QDir::Files)) {
+            if (mayBeCopyProtected(name)) {
+                ++seen;
+                QVERIFY2(!headerOf(samples.filePath(name)).copyProtected, qPrintable(name));
+            }
+        }
+        QVERIFY(seen > 20);
+        for (const char *name : {"a.mp4", "a.M4V", "a.m4a", "a.m4p", "a.m4b", "a.aax", "a.mov"})
+            QVERIFY2(mayBeCopyProtected(QLatin1String(name)), name);
+        for (const char *name : {"a.mkv", "a.mp3", "a.vob", "mp4"})
+            QVERIFY2(!mayBeCopyProtected(QLatin1String(name)), name);
     }
 
     // What mpv is told for a crop: cut the part out of each frame, exact to

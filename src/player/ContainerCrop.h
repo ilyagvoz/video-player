@@ -45,6 +45,10 @@ struct Crop {
 /// kin, Matroska and WebM. Anything else is opened without a look inside.
 bool mayHaveCrop(const QString &path);
 
+/// Whether a file of this name may be copy-protected as its container says
+/// it (Header::copyProtected): MP4 and its kin, sound files too.
+bool mayBeCopyProtected(const QString &path);
+
 /// The crop of the first video track of an MP4 or QuickTime file (its
 /// clean aperture), or an invalid Crop. Reads the box headers on the way
 /// to the video's sample description, not the media.
@@ -64,11 +68,19 @@ Crop cropOf(const QString &path);
 /// All that the same read finds of the first video track's picture: its
 /// crop, its stored frame, and whether its container marks it as a VR
 /// picture (Google's spherical video boxes and Apple's in MP4 and
-/// QuickTime, Matroska's Projection and StereoMode: VrView.h).
+/// QuickTime, Matroska's Projection and StereoMode: VrView.h). And of all
+/// tracks, whether anything in the file can be played at all.
 struct Header {
     Crop crop;              ///< invalid if all of the frame shows
     QSize frame;            ///< the stored frame; empty if not read
     vrview::Metadata vr;
+    /// Every picture and sound track of an MP4 or QuickTime file is
+    /// copy-protected (encrypted: a saved streaming film, an iTunes film or
+    /// song, an Audible book), so nothing in it plays. False if any track
+    /// isn't, or if that isn't sure: a file that would play is never called
+    /// protected (docs/design.md, "Copy-protected files"). Only told, never
+    /// undone.
+    bool copyProtected = false;
     /// The frames as they leave the crop: the part shown, or all of them.
     QSize shown() const { return crop.isValid() ? crop.rect.size() : frame; }
 };
