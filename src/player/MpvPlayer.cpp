@@ -284,6 +284,12 @@ constexpr int kSeekCheckMs = 250;
 // paused (lookForCutGrowth()): a download still being written grows, and
 // its new length shows a second later.
 constexpr int kCutGrowthLookMs = 1000;
+// A file written live that nothing has been written to for this long is
+// taken for a finished recording (lookForLiveLength()). Twice as long as
+// recorders write apart: FFmpeg's and OBS's Matroska writer starts a new
+// cluster after 5 s at most. One seen to grow may be written more slowly
+// (a download): it is waited for longer (growingmkv::kWrittenWithinMs).
+constexpr int kLiveSettledMs = 10000;
 // A file still being written that mpv has read to its old end reads on
 // once playback comes this near that end (readOnIfMpvHeldAnOldEnd()): a
 // few looks before it, at four times the speed too.
@@ -886,6 +892,10 @@ void MpvPlayer::Private::makeTimers()
     m_tsLookTimer->setSingleShot(true);
     m_tsLookTimer->setInterval(kCutGrowthLookMs);
     connect(m_tsLookTimer, &QTimer::timeout, q, [this] { lookForTsGrowth(); });
+    m_liveLookTimer = new QTimer(q);
+    m_liveLookTimer->setSingleShot(true);
+    m_liveLookTimer->setInterval(kCutGrowthLookMs);
+    connect(m_liveLookTimer, &QTimer::timeout, q, [this] { lookForLiveLength(); });
     m_ownSeekTimer = new QTimer(q);
     m_ownSeekTimer->setInterval(kOwnSeekLookMs);
     connect(m_ownSeekTimer, &QTimer::timeout, q, [this] { checkOwnSeek(); });
@@ -3442,6 +3452,10 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
                           || format.contains(QLatin1String("mov"));
     if (mayBeCut && !mpegAudio && !avi && !ra144 && !motionJpeg) {
         countCutShortLength();
+        if (format == QLatin1String("mkv")) {
+            m_liveLooks = true;
+            lookForLiveLength();
+        }
         return;
     }
     // Raw MPEG-1 and MPEG-2 video (.m1v, .m2v: pictures with no container
@@ -3989,6 +4003,69 @@ void MpvPlayer::Private::lookForTsGrowth()
             // whole.
             if (self->d->m_tsGrewClock.elapsed() < growingmkv::kWrittenWithinMs)
                 self->d->m_tsLookTimer->start();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::Private::lookForLiveLength()
+{
+    // The next look starts only once this one has answered (its timer).
+    if (m_currentFile.contains(QLatin1String("://")))
+        return;
+    QPointer<MpvPlayer> self(q);
+    QObject *box = fileLookPostbox();
+    disklooks::start(disklooks::kCutGrowthName, [self, box, path = m_currentFile, generation = m_fileGeneration,
+                                                 before = m_liveLookBytes, counted = m_liveCountedBytes,
+                                                 grew = m_liveGrew,
+                                                 quietMs = m_liveLookBytes < 0 ? 0 : m_liveQuietClock.elapsed(),
+                                                 live = m_liveGeneration] {
+#ifdef VP_TEST_HOOKS
+        if (const int ms = g_fileLookDelayMs.load())
+            QThread::msleep(ms);
+#endif
+        const QFileInfo info(path);
+        // (Reading a file only in the cloud would wait for all of it.)
+        if (before < 0 && (!info.isFile() || cloudfiles::isCloudOnly(path) || !medialength::isWrittenLive(path)))
+            return;
+        // One that can't be seen just now (a network drive away for a
+        // moment) is looked at again.
+        const qint64 bytes = info.isFile() ? info.size() : before;
+        // By when its drive says it was written, or by the looks at it: a
+        // drive's clock may differ from this computer's (a network drive),
+        // and Windows may give a file's date late while it is written to,
+        // so one seen to grow is judged by the looks alone.
+        const bool same = before < 0 || bytes == before;
+        const bool settled = info.isFile() && same
+                             && (grew ? quietMs >= growingmkv::kWrittenWithinMs
+                                      : std::max(quietMs, msSinceWritten(info)) >= kLiveSettledMs);
+        std::optional<double> length;
+        if (settled && bytes != counted)
+            length = medialength::scanLiveLength(path, [&] { return live->load() == generation; });
+        QMetaObject::invokeMethod(box, [self, generation, bytes, before, quietMs, settled, length] {
+            if (!self || self->d->m_fileGeneration != generation || !self->d->m_liveLooks || self->d->m_endLookKept)
+                return;
+            Private *d = self->d.get();
+            if (before < 0 || bytes != before)
+                d->m_liveQuietClock.start();
+            d->m_liveLookBytes = bytes;
+            if (settled)
+                d->m_liveCountedBytes = bytes;
+            if (before >= 0 && bytes != before)
+                d->m_liveGrew = true;
+            if (before >= 0 && bytes != before && std::exchange(d->m_liveLength, false)) {
+                qInfo("mpv: the recording is still being written: its length is how far mpv has read");
+                d->m_durationOverride = -1;
+                mpv_get_property_async(d->m_mpv, kLengthReplyTag | generation, "duration", MPV_FORMAT_DOUBLE);
+            }
+            // (mpv may have read all of a short one by now.)
+            if (length && *length > d->m_duration) {
+                qInfo("mpv: the file states no length; its last frame is at %.1f s", *length);
+                d->m_liveLength = true;
+                d->setDurationOverride(*length);
+            }
+            // Looked at for as long as it may still be written, as above.
+            if (bytes != before || quietMs < growingmkv::kWrittenWithinMs)
+                d->m_liveLookTimer->start();
         }, Qt::QueuedConnection);
     });
 }
@@ -4794,6 +4871,10 @@ void MpvPlayer::Private::applyDuration(double seconds)
         if (m_durationOverride > 0 && m_fileFormat == QLatin1String("mjpeg")
             && read > m_durationOverride + 1e-6)
             setDurationOverride(read);
+        // Written live: mpv has read a later frame than its last ones, in a
+        // big file of joined recordings (medialength::scanLiveLength()).
+        if (m_liveLength && seconds > m_durationOverride)
+            setDurationOverride(seconds);
         return;
     }
     if (m_fileSizeAsked && seconds > 24 * 3600) {
@@ -5510,7 +5591,7 @@ void MpvPlayer::Private::applyTimePos(double v)
         rawVideoGrew();
     if (m_durationEstimated)
         m_estimatePassed = std::max(m_estimatePassed, v);
-    if ((m_durationEstimated || m_dictationCounted || m_cutShortStated >= 0 || m_soundCutStated >= 0)
+    if ((m_durationEstimated || m_dictationCounted || m_liveLength || m_cutShortStated >= 0 || m_soundCutStated >= 0)
         && v > m_duration && m_duration > 0)
         setDurationOverride(v);
     // Played on from a held seek: mpv's time is the place once it
@@ -6211,6 +6292,12 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         m_cutGrowthTimer->stop();
         m_tsRecording = false;
         m_tsLookTimer->stop();
+        m_liveLooks = false;
+        m_liveLookTimer->stop();
+        m_liveLookBytes = -1;
+        m_liveCountedBytes = -1;
+        m_liveLength = false;
+        m_liveGrew = false;
         m_tsLookBytes = -1;
         m_tsStart = -1;
         m_endLookKept = false;   // the last file's (forgetLastFilesTime())
@@ -6375,6 +6462,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         m_cutGrowthTimer->stop();
         m_tsRecording = false;
         m_tsLookTimer->stop();
+        m_liveLooks = false;
+        m_liveLookTimer->stop();
         leaveDownloadEdge(true);
         if (howEnded != ReadStops::End::Whole)
             emit ReadStops::of(q)->stopped(path, stoppedAt, howEnded == ReadStops::End::Stopped ? mpvEnd->readTo : -1);
