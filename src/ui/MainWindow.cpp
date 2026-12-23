@@ -573,8 +573,11 @@ void MainWindow::Private::setUp()
             return;
         // Opened again, it plays on: a stop from now on is another. (Not told
         // by a time from before it was: a film held where its disk stopped
-        // may stand at its end for mpv.)
-        if (m_stopped.reopened && m_stopped.loaded.isValid() && seconds > m_stopped.at + kSameStopSeconds)
+        // may stand at its end for mpv.
+        // Nor by the picture it shows first, which may start past that place and
+        // stand for long: ending there again, it is the same stop.)
+        if (m_stopped.reopened && m_stopped.loaded.isValid() && seconds > m_stopped.at + kSameStopSeconds
+            && !ReadStops::of(m_player)->skipOpen())
             m_stopped = {};
         // Whether it waits at its end first: the time then reads as all of
         // the length, from the first report there on (ControlBar::setAtEnd()).

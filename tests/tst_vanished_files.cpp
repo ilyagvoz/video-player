@@ -1106,6 +1106,46 @@ private slots:
         STEP(checkCalm(watch));
     }
 
+    // A slide show without sound, skipped to its last picture from more than a
+    // minute before its end: it ends there, and the next file plays. It was
+    // taken for one whose disk had stopped, and opened again at that place,
+    // again and again. The second one's last picture stands for far longer
+    // than those before it, which nothing tells beforehand: that one may be
+    // opened again, once.
+    void aSlideShowSkippedToItsLastPictureEnds()
+    {
+        if (!slowdrive::available())
+            QSKIP("a drive that answers slowly can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QStringList files{m_dir->path() + QStringLiteral("/1.mp4"), m_dir->path() + QStringLiteral("/2.mp4"),
+                                m_dir->path() + QStringLiteral("/3.mkv")};
+        QVERIFY(copy(QStringLiteral("slides_80s.mp4"), files.at(0)));         // at 0:00 and 1:20
+        QVERIFY(copy(QStringLiteral("slides_last_long.mp4"), files.at(1)));   // five in half a second, and at 1:20
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), files.at(2)));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);   // the disk asked after 0.1 s
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));   // not all read as it opens
+        // The last picture comes that late after the skip that mpv says, with
+        // it, how far it has read: most of the file is left then.
+        QString loaded;
+        connect(player, &MpvPlayer::fileLoaded, this, [this, &loaded](const QString &path) {
+            loaded += QFileInfo(path).baseName();
+            slowdrive::stallReads(m_dir->path(), 30000, 300);
+        });
+        connect(player, &MpvPlayer::endOfFile, this, [] { slowdrive::letGo(); });
+        Watch watch(m_window.get());
+        m_window->openFiles(files);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded, QStringLiteral("1"), 10000);
+        emit m_window->controls()->seekRequested(0.5, true);
+        QTRY_VERIFY_WITH_TIMEOUT(loaded.size() > 1, 5000);
+        QCOMPARE(loaded, QStringLiteral("12"));
+        emit m_window->controls()->seekRequested(0.5, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(loaded.endsWith(QLatin1Char('3')) || loaded.size() > 3, qPrintable(loaded), 5000);
+        QVERIFY2(loaded == QStringLiteral("1223") || loaded == QStringLiteral("123"), qPrintable(loaded));
+        QVERIFY2(watch.allNotes().isEmpty(), qPrintable(watch.allNotes()));
+    }
+
     // The disk gives errors as the film opens: that is said, and not that the
     // film is damaged, as it was. A file that is, or is no film, or is empty,
     // is still called so.

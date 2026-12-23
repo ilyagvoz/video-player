@@ -23,12 +23,9 @@ constexpr double kNearEndSeconds = 2.0;
 // So has one that ends this many pictures short of it, where a picture
 // stands for seconds (a slide show without sound): mpv's time is that of the
 // start of the last picture, or of the one before it, if it ends the file as
-// the last one comes (of a Matroska file it doesn't know for how long).
-// Not after a skip: where it was asked to go is no picture's start, and
-// mpv's time goes on from there to where it lands (a keyframe, or the end of
-// a film whose disk stopped), which can be read as one picture that stood
-// for all of it (endplace::Place::step). A film skipped to 0:09 as its disk
-// stopped then went to its end, at 0:30, with no word.
+// the last one comes (of a Matroska file it doesn't know for how long). And
+// one picture more after a skip: that shows the next picture from where it
+// went, which is what counts until the time goes on (ReadStops::skipSent()).
 constexpr double kNearEndPictures = 2.5;
 
 // A skip has played on once the time is this far past where it went: mpv says
@@ -91,7 +88,7 @@ ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::o
                                      bool skipped)
 {
     const double nearEnd = place ? std::max(kNearEndSeconds * std::max(1.0, place->speed),
-                                            skipped ? 0.0 : kNearEndPictures * place->step)
+                                            (kNearEndPictures + (skipped ? 1.0 : 0.0)) * place->picture())
                                  : kNearEndSeconds;
     if (length <= 0 || length - endedAt <= nearEnd)
         return End::Whole;
