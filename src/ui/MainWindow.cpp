@@ -2162,7 +2162,11 @@ void MainWindow::reportNothingToPlay(SayWhen when, const QStringList &asked, boo
         first = url.toLocalFile();
     const QFileInfo one(first);
     const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
-    if (asked.size() == 1 && oneFolder)
+    // Told by the reading that has just finished (onScanFinished()).
+    if (oneFolder && sender() && sender()->property("refused").toBool())
+        m_controls->showMessage(tr("Can't open %1: there is no permission to read the folder").arg(name),
+                                ControlBar::kMessageMs, name, QString(), when);
+    else if (asked.size() == 1 && oneFolder)
         m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name,
                                 QString(), when);
     else

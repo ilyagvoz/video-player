@@ -286,7 +286,12 @@ for 12 s, what was left out first, e.g. "Some files were left out: added
 the first 200,000 of Music" (a long folder name is shortened in its
 middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
-to add after it (an empty folder, say), it says nothing.
+to add after it (an empty folder, say), it says nothing. One folder opened
+with nothing to play in it is named: "No video or audio files in Music", or,
+if the system doesn't let the player read it (macOS asks the person first
+for Downloads, say), "Can't open Music: there is no permission to read the
+folder". A folder inside it that may not be read is passed over without a
+word: every drive has some of the system's own.
 
 Dropped or opened files that can't play by their names (a photo, a text
 file) are left out of the list, and the message line says so, again what
