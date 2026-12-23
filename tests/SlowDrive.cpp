@@ -316,6 +316,14 @@ int open64(const char *path, int flags, ...)
     return f(path, flags, mode);
 }
 
+// The same as libstdc++ was built with it, to list a folder.
+int __openat_2(int dirfd, const char *path, int flags)
+{
+    static const auto f = real<int (*)(int, const char *, int)>("__openat_2");
+    look(path);
+    return f(dirfd, path, flags);
+}
+
 int openat(int dirfd, const char *path, int flags, ...)
 {
     static const auto f = real<int (*)(int, const char *, int, ...)>("openat");

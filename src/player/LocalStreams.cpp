@@ -44,6 +44,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -1013,8 +1014,10 @@ bool sameFileName(const QString &a, const QString &b, bool windows)
 Route OnLoad::routeOf(const QString &path)
 {
     return lookOf(path, [](const QString &file, const std::function<bool()> &goOn) {
-        // Here, where the player can go on to another file meanwhile.
-        disklooks::askFolderOf(file);
+        // Here, where the player can go on to another file meanwhile. Beside
+        // the look at the file, so that a slow disk is waited for once; its
+        // end is waited for as this returns.
+        const std::future<void> folder = std::async(std::launch::async, disklooks::askFolderOf, file);
         return routeFor(file, goOn);
     });
 }
