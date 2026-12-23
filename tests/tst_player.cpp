@@ -1222,6 +1222,13 @@ private slots:
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
         QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        // As the last of a list, held at its end, it says so too.
+        MpvPlayer last(MpvPlayer::Mode::Headless);
+        QSignalSpy reached(&last, &MpvPlayer::reachedEnd);
+        QSignalSpy lastIncomplete(&last, &MpvPlayer::fileIncomplete);
+        last.setHoldAtEnd(true);
+        last.load(path);
+        last.play();
         player.load(path);
         player.play();
         QVERIFY(ended.wait(kTimeoutMs));
@@ -1229,6 +1236,8 @@ private slots:
         QCOMPARE(incomplete.count(), 1);
         QCOMPARE(incomplete.first().at(0).toString(), path);
         QVERIFY(failed.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(reached.count(), 1, kTimeoutMs);
+        QCOMPARE(lastIncomplete.count(), 1);
     }
 
     // mpv's hardware decoder fails on a broken frame as mpv makes a seek
@@ -1505,6 +1514,20 @@ private slots:
         QVERIFY2(std::abs(unstated->seconds - 2) < 0.01, qPrintable(QString::number(unstated->seconds)));
         QCOMPARE(unstated->claimedSeconds, -1.0);
 
+        // The same through a pipe from a WAV that didn't know its size: the
+        // length stated is that of 4 GB of sound, and no song's.
+        const int frameBytes = ((uchar(live[20]) >> 1 & 7) + 1) * 2;
+        const std::optional<soundlength::Count> fromPipe =
+            count("flac", QByteArray(live).replace(22, 4, be(0xFFFFFFFF / frameBytes, 4)));
+        QVERIFY(fromPipe && fromPipe->unstated && fromPipe->claimedSeconds == -1);
+        const std::optional<soundlength::Count> wvFromPipe = count("wv", QByteArray(wv).replace(12, 4, le(0xFFFFFFFF / 2, 4)));
+        QVERIFY(wvFromPipe && wvFromPipe->unstated && wvFromPipe->claimedSeconds == -1);
+
+        // Two songs in one file, the second shorter: its last frame's number
+        // says nothing of the whole.
+        QVERIFY(!count("flac", flac + flac.left(flac.size() / 2)));
+        QVERIFY(!count("wv", wv + wv.left(wv.size() / 2)));
+
         // One made of nothing but the starts of frames, each of which could
         // be a frame up to any later one: given up, not tried for hours.
         const QByteArray start("\xFF\xF8\xC9\x18\x00\xC2", 6);
@@ -1548,6 +1571,39 @@ private slots:
         player.play();
         QTRY_COMPARE_WITH_TIMEOUT(ended.count(), 1, kTimeoutMs);
         QCOMPARE(incomplete.count(), 1);
+
+        // The last of a list, or the only one, is held at its end: said there
+        // too, each time it plays to it, and not again as the hold goes.
+        player.setHoldAtEnd(true);
+        QSignalSpy reached(&player, &MpvPlayer::reachedEnd);
+        player.load(path);
+        player.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0.5 && player.duration() < 1.1, kTimeoutMs);
+        for (int times = 1; times <= 2; ++times) {
+            player.seekTo(player.duration() * 0.5, true);
+            player.play();
+            QTRY_COMPARE_WITH_TIMEOUT(reached.count(), times, kTimeoutMs);
+            QCOMPARE(incomplete.count(), 1 + times);
+        }
+        QCOMPARE(ended.count(), 1);
+        player.setHoldAtEnd(false);
+        QTRY_COMPARE_WITH_TIMEOUT(ended.count(), 2, kTimeoutMs);
+        QCOMPARE(incomplete.count(), 3);
+
+        // Not of a film that lacks only its last bytes, and plays in full.
+        const QString film = dir.filePath(QStringLiteral("film.mp4"));
+        QVERIFY(QFile::copy(media("clip_160x90.mp4"), film));
+        {
+            QFile file(film);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.resize(file.size() - 8));
+        }
+        player.setMpvProperty(QStringLiteral("speed"), 4.0);
+        player.setHoldAtEnd(true);
+        player.load(film);
+        player.play();
+        QTRY_COMPARE_WITH_TIMEOUT(reached.count(), 3, kTimeoutMs);
+        QCOMPARE(incomplete.count(), 3);
     }
 
     // Raw AAC states no length, and mpv's is a guess from the bitrate of

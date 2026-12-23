@@ -2530,6 +2530,7 @@ void MpvPlayer::Private::sendSeek(double target, bool exact)
     // aSeekBackFromAHeldEndAsThePictureComesBack). Playing on to the end,
     // it says the end again.
     m_atEnd = false;
+    m_saidCutShort = false;
     m_endBySeek = false;
     m_endNotSaid = false;
     m_seeking = true;
@@ -4330,8 +4331,10 @@ void MpvPlayer::Private::leaveDownloadEdge(bool fileGone)
     if (m_holdAtEnd && !m_atEnd && !fileGone && !looksIfAnythingPlayed()) {
         const bool wasAtEnd = q->isAtEnd();
         m_atEnd = true;
-        if (!wasAtEnd)
+        if (!wasAtEnd) {
+            sayIfCutShort();
             emit q->reachedEnd();
+        }
         endIfNothingPlayed();
     }
 }
@@ -6241,6 +6244,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // idle, or held at the end of the one before, and a file added in
         // that moment would take over instead of joining the list.
         m_atEnd = false;
+        m_saidCutShort = false;
         if (m_idle) {
             m_idle = false;
             emit q->idleChanged(false);
@@ -6351,9 +6355,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         const bool foundCut = m_cutShortStated >= 0;
         const double length = foundCut ? std::max(m_cutShortStated, m_duration)
                               : kept && m_duration <= 0.0 ? m_endLookLength : m_duration;
-        const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && m_fileWasLoaded
-                              && (((m_fileCutShort || foundCut) && (length <= 0.0 || endedAt < length - kCutShortSeconds))
-                                  || (m_soundCutStated > 0 && endedAt < m_soundCutStated - kCutShortSeconds));
+        const bool cutShort = (reason == EndReason::Eof || endedBeforeNext) && endedEarly(endedAt, length)
+                              && !std::exchange(m_saidCutShort, false);
         // Its disk stopped giving its data (ReadStops.h): at the place a skip
         // went to, if it hasn't played on from there. Not of a file found cut short or
         // still being written, whose end is told as above, nor of one whose
@@ -6779,11 +6782,36 @@ void MpvPlayer::Private::applyEndReached(bool v)
         // Held there already (m_endBySeek): said once.
         const bool wasAtEnd = q->isAtEnd();
         m_atEnd = v;
-        if (v && !wasAtEnd)
+        if (v && !wasAtEnd) {
+            if (m_holdAtEnd)
+                sayIfCutShort();
             emit q->reachedEnd();
+        }
         if (v)
             endIfNothingPlayed();
     }
+}
+
+bool MpvPlayer::Private::endedEarly(double endedAt, double length) const
+{
+    return m_fileWasLoaded
+           && (((m_fileCutShort || m_cutShortStated >= 0) && (length <= 0.0 || endedAt < length - kCutShortSeconds))
+               || (m_soundCutStated > 0 && endedAt < m_soundCutStated - kCutShortSeconds));
+}
+
+void MpvPlayer::Private::sayIfCutShort()
+{
+    // Held at its end, the last file of a list, or the only one, doesn't end
+    // for mpv: told here, by the same rule as where it does
+    // (MPV_EVENT_END_FILE), and not again there. (Another file asked for by
+    // now, this one isn't held, and its place and length are gone: told as it
+    // ends.)
+    if (m_endLookKept)
+        return;
+    const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
+    m_saidCutShort = endedEarly(std::max(m_position, place ? place->time : 0.0), std::max(m_cutShortStated, m_duration));
+    if (m_saidCutShort)
+        emit q->fileIncomplete(m_currentFile);
 }
 
 void MpvPlayer::Private::endIfNothingPlayed()

@@ -93,6 +93,12 @@ bool neverFilledIn(quint64 size)
     return size == 0 || size >= 0xFFFF0000 || (size >= 0x7FFF0000 && size <= 0x80010000);
 }
 
+// Such a size, in a song made from that WAV: its writer took it as true.
+bool sizeOfUnfilledWav(qint64 bytes)
+{
+    return bytes <= 0xFFFFFFFF && neverFilledIn(quint64(bytes));
+}
+
 std::optional<Count> countWav(FileBytes &bytes, const GoOn &goOn)
 {
     qint64 pos = afterTags(bytes, goOn);
@@ -368,6 +374,32 @@ std::optional<Tail> fromTheEnd(FileBytes &bytes, qint64 from, const GoOn &goOn, 
     return std::nullopt;
 }
 
+// Songs joined end to end (one file copied after another) number their frames
+// from the start again: the last one's number says neither how long the whole
+// is nor that it is cut short. Looked at in kPlaces places from `from` on:
+// `numberIn(data, n)` gives the first sample of a frame in those bytes, or -1.
+// False if one is past `end`, or before one that came earlier.
+constexpr int kPlaces = 16;
+template<typename NumberIn>
+bool oneStream(FileBytes &bytes, qint64 from, qint64 end, const GoOn &goOn, NumberIn numberIn)
+{
+    qint64 before = 0;
+    for (int i = 0; i < kPlaces; ++i) {
+        const qint64 at = from + (bytes.size() - from) / kPlaces * i;
+        const qint64 n = std::min(FileBytes::kWindow, bytes.size() - at);
+        const uchar *data = told(goOn) ? bytes.at(at, n) : nullptr;
+        if (!data)
+            return false;
+        const qint64 number = numberIn(data, n);
+        if (number < 0)
+            continue;
+        if (number > end || number < before)
+            return false;
+        before = number;
+    }
+    return true;
+}
+
 struct FlacFrame {
     bool variable = false;   // `number` counts samples, not frames
     qint64 number = 0;
@@ -449,8 +481,11 @@ std::optional<Count> countFlac(FileBytes &bytes, const GoOn &goOn)
     const qint64 least = qint64(bigEndian(h + 8, 2)), most = qint64(bigEndian(h + 10, 2));   // a frame's samples
     const quint64 packed = bigEndian(h + 18, 8);
     const qint64 rate = qint64(packed >> 44);
-    const qint64 total = qint64(packed & ((quint64(1) << 36) - 1));
+    qint64 total = qint64(packed & ((quint64(1) << 36) - 1));
     const int bits = int(packed >> 36 & 31) + 1;
+    // Made in a pipe from a WAV whose size was never filled in: none stated.
+    if (total > 0 && sizeOfUnfilledWav(total * (qint64(packed >> 41 & 7) + 1) * ((bits + 7) / 8)))
+        total = 0;
     if (rate == 0)
         return std::nullopt;
     // Past its tags and pictures, to its first frame.
@@ -516,6 +551,26 @@ std::optional<Count> countFlac(FileBytes &bytes, const GoOn &goOn)
     });
     if (!tail || tail->samples == 0)
         return std::nullopt;
+    // (Two frames, one right after the other by their numbers: sound can look
+    // like one header, hardly like two that fit.)
+    const auto numberIn = [&](const uchar *d, qint64 n) -> qint64 {
+        qint64 next = -1;
+        for (qint64 i = 0; i < n; ++i) {
+            const void *sync = std::memchr(d + i, 0xFF, size_t(n - i));
+            if (!sync)
+                break;
+            i = static_cast<const uchar *>(sync) - d;
+            const std::optional<FlacFrame> f = flacFrame(d + i, n - i);
+            if (!f || f->variable != first->variable)
+                continue;
+            if (startOf(*f) == next)
+                return next;
+            next = startOf(*f) + f->samples;
+        }
+        return -1;
+    };
+    if ((total == 0 || tail->stated < total) && !oneStream(bytes, pos, tail->stated, goOn, numberIn))
+        return std::nullopt;
     Count c;
     // From its first frame's place: one cut out of the middle of a song
     // keeps the frames' numbers, and mpv counts from the first.
@@ -555,7 +610,10 @@ std::optional<Count> countWavPack(FileBytes &bytes, const GoOn &goOn)
 {
     const qint64 pos = afterTags(bytes, goOn);
     const uchar *h = bytes.at(pos, 32);
-    const std::optional<WavPackBlock> first = h ? wavPackBlock(h) : std::nullopt;
+    std::optional<WavPackBlock> first = h ? wavPackBlock(h) : std::nullopt;
+    // (As in countFlac(). Bits 0 and 1: a sample's bytes less one; 2: mono.)
+    if (first && first->total > 0 && sizeOfUnfilledWav(first->total * ((first->flags & 3) + 1) * (first->flags & 4 ? 1 : 2)))
+        first->total = -1;
     static constexpr int kRates[] = {6000,  8000,  9600,  11025, 12000, 16000, 22050, 24000,
                                      32000, 44100, 48000, 64000, 88200, 96000, 192000};
     constexpr quint32 kDsd = quint32(1) << 31;   // its samples are of eight bits each: not looked at
@@ -578,6 +636,15 @@ std::optional<Count> countWavPack(FileBytes &bytes, const GoOn &goOn)
         return std::nullopt;
     });
     if (!tail)
+        return std::nullopt;
+    const auto numberIn = [](const uchar *d, qint64 n) -> qint64 {
+        for (qint64 i = 0; i + 32 <= n; ++i) {
+            if (const std::optional<WavPackBlock> b = d[i] == 'w' ? wavPackBlock(d + i) : std::nullopt; b && b->samples > 0)
+                return b->start;
+        }
+        return -1;
+    };
+    if ((first->total < 0 || tail->samples < first->total) && !oneStream(bytes, pos, tail->samples, goOn, numberIn))
         return std::nullopt;
     const double rate = kRates[rateOf(*first)];
     Count c;

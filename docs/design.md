@@ -511,8 +511,8 @@ download" once the file has been seen to grow, and mpv reads on once 4 s
 more have come (by the length counted for a Matroska or MP4 film, by the
 bytes a second its header states for an MP3 or AVI), or the file is whole
 (`MpvPlayer::onDownloadEdge()`, `afterGrowthLook()`). One that hasn't
-grown for 30 s ends there, told as cut short, or, the last of a list, is
-held there as at any end, after playing what came since mpv last read it,
+grown for 30 s ends there, told as cut short (the last of a list is
+held there, as at any end), after playing what came since mpv last read it,
 if anything (what mpv's reader still followed as it came counts as read):
 the message stays until playback moves on from there, or it ends. One
 never seen to grow ends at the next look, within a second; one cut short
@@ -805,6 +805,10 @@ is to play from, and one shorter than that place plays from its start. A disk th
 the file's folder either says nothing of the file, and nothing changes. On
 Windows a file that is open may keep the other program from saving over it.
 `tests/tst_vanished_files` checks this too.
+
+A last file that is cut short says so there, by the same rule as any other
+(`MpvPlayer::endedEarly()`): held, it never ends for mpv, so the player tells
+it as it reaches that end (`sayIfCutShort()`), each time it is played to it.
 
 A last file of which nothing could be decoded (an unfinished download whose
 pictures are all zeros) has no last frame to stay on: the player lets go of
