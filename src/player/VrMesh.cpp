@@ -318,9 +318,9 @@ Layout layoutOfMesh(const QByteArray &body)
     if (body.size() < 12)
         return {};
     const QByteArray packing = body.mid(8, 4);
-    const QByteArray boxes = packing == "dfl8" ? inflated(body.mid(12), kMostMeshBytes)
-                             : packing == "raw " && body.size() <= kMostMeshBytes ? body.mid(12)
-                                                                                  : QByteArray();
+    const QByteArray boxes = packing == "dfl8" && body.size() <= kMostPackedMeshBytes ? inflated(body.mid(12), kMostMeshBytes)
+                             : packing == "raw " && body.size() <= kMostMeshBytes    ? body.mid(12)
+                                                                                     : QByteArray();
     const std::vector<Vertex> mesh = firstMesh(boxes);
     if (mesh.empty())
         return {};

@@ -966,6 +966,85 @@ private:
 };
 #endif
 
+// The renderer's shader for the flat VR view (VrShader.h) without mpv: drawn
+// by OpenGL 3.2 alone, with stand-ins for what mpv gives it.
+class ShaderAlone
+{
+public:
+    /// False if this machine has no OpenGL 3.2.
+    bool hasOpenGl()
+    {
+        QSurfaceFormat format;
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        m_context.setFormat(format);
+        m_surface.setFormat(format);
+        m_surface.create();
+        if (!m_context.create() || !m_context.makeCurrent(&m_surface) || m_context.format().version() < qMakePair(3, 2))
+            return false;
+        m_gl = m_context.extraFunctions();
+        return true;
+    }
+    /// `text` as mpv would read it, looking straight ahead with one eye until
+    /// program() is told otherwise.
+    bool compile(const QByteArray &text)
+    {
+        if (!m_none.create())
+            return false;
+        m_none.bind();
+        const bool ok = m_program.addShaderFromSourceCode(QOpenGLShader::Vertex,
+            "#version 150\nout vec2 at;\nvoid main() { at = vec2(gl_VertexID / 2, gl_VertexID % 2) * 2.0;"
+            " gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }")
+            && m_program.addShaderFromSourceCode(QOpenGLShader::Fragment,
+            "#version 150\nin vec2 at;\nout vec4 colour;\nuniform sampler2D frame;\nuniform vec2 target_size;\n"
+            "#define HOOKED_pos at\n#define HOOKED_size vec2(textureSize(frame, 0))\n"
+            "#define HOOKED_tex(p) textureLod(frame, p, 0.0)\n"
+            "vec4 linearize(vec4 c) { return pow(max(c, 0.0), vec4(2.4)); }\n"
+            "vec4 delinearize(vec4 c) { return pow(max(c, 0.0), vec4(1.0 / 2.4)); }\n"
+            "uniform int vr_projection;\nuniform int vr_stereo;\nuniform float vr_fov;\nuniform float vr_yaw;\n"
+            "uniform float vr_pitch;\n" + text.mid(text.indexOf("#define VR_PI")) + "void main() { colour = hook(); }")
+            && m_program.link() && m_program.bind();
+        return ok;
+    }
+    QOpenGLShaderProgram &program() { return m_program; }
+    /// The view of `frame` (four numbers a pixel, row by row from the top),
+    /// `view` in size, in the same form.
+    QList<float> draw(const QList<float> &frame, const QSize &size, const QSize &view)
+    {
+        GLuint textures[2], target = 0;
+        m_gl->glGenTextures(2, textures);
+        for (int i = 0; i < 2; ++i) {
+            const QSize is = i ? view : size;
+            m_gl->glBindTexture(GL_TEXTURE_2D, textures[i]);
+            m_gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, is.width(), is.height(), 0, GL_RGBA, GL_FLOAT,
+                               i ? nullptr : frame.constData());
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            m_gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
+        m_gl->glGenFramebuffers(1, &target);
+        m_gl->glBindFramebuffer(GL_FRAMEBUFFER, target);
+        m_gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
+        m_gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+        m_gl->glViewport(0, 0, view.width(), view.height());
+        m_program.setUniformValue("frame", 0);
+        m_program.setUniformValue("target_size", QVector2D(view.width(), view.height()));
+        m_gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+        QList<float> shown(view.width() * view.height() * 4);
+        m_gl->glReadPixels(0, 0, view.width(), view.height(), GL_RGBA, GL_FLOAT, shown.data());
+        m_gl->glDeleteFramebuffers(1, &target);
+        m_gl->glDeleteTextures(2, textures);
+        return shown;
+    }
+    GLenum error() { return m_gl->glGetError(); }
+
+private:
+    QOffscreenSurface m_surface;
+    QOpenGLContext m_context;
+    QOpenGLExtraFunctions *m_gl = nullptr;
+    QOpenGLVertexArrayObject m_none;
+    QOpenGLShaderProgram m_program;
+};
+
 } // namespace
 
 /// Runs a helper and ends the test function if the helper failed or skipped
@@ -1622,34 +1701,11 @@ private slots:
         // At the window's size: mpv has nothing left to scale.
         QVERIFY(text.contains("\n//!WIDTH OUTPUT.w\n//!HEIGHT OUTPUT.h\n"));
 
-        QSurfaceFormat format;
-        format.setVersion(3, 2);
-        format.setProfile(QSurfaceFormat::CoreProfile);
-        QOpenGLContext context;
-        context.setFormat(format);
-        QOffscreenSurface surface;
-        surface.setFormat(format);
-        surface.create();
-        if (!context.create() || !context.makeCurrent(&surface) || context.format().version() < qMakePair(3, 2))
+        ShaderAlone alone;
+        if (!alone.hasOpenGl())
             VP_SKIP("No OpenGL 3.2 on this machine");
-        QOpenGLExtraFunctions *gl = context.extraFunctions();
-        QOpenGLVertexArrayObject none;
-        QVERIFY(none.create());
-        none.bind();
-        QOpenGLShaderProgram program;
-        QVERIFY(program.addShaderFromSourceCode(QOpenGLShader::Vertex,
-            "#version 150\nout vec2 at;\nvoid main() { at = vec2(gl_VertexID / 2, gl_VertexID % 2) * 2.0;"
-            " gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }"));
-        QVERIFY2(program.addShaderFromSourceCode(QOpenGLShader::Fragment,
-            "#version 150\nin vec2 at;\nout vec4 colour;\nuniform sampler2D frame;\nuniform vec2 target_size;\n"
-            "#define HOOKED_pos at\n#define HOOKED_size vec2(textureSize(frame, 0))\n"
-            "#define HOOKED_tex(p) textureLod(frame, p, 0.0)\n"
-            "vec4 linearize(vec4 c) { return pow(max(c, 0.0), vec4(2.4)); }\n"
-            "vec4 delinearize(vec4 c) { return pow(max(c, 0.0), vec4(1.0 / 2.4)); }\n"
-            "#define vr_projection 1\n#define vr_stereo 0\nuniform float vr_fov;\n#define vr_yaw 0.0\n"
-            "#define vr_pitch 0.0\n" + text.mid(text.indexOf("#define VR_PI")) + "void main() { colour = hook(); }"),
-            qPrintable(program.log()));
-        QVERIFY2(program.link(), qPrintable(program.log()));
+        QVERIFY2(alone.compile(text), qPrintable(alone.program().log()));
+        alone.program().setUniformValue("vr_projection", 1);
 
         constexpr int kEye = 512;
         // The middle row's middle third in a view `width` wide, of stripes
@@ -1667,29 +1723,8 @@ private slots:
             for (int i = 0; i < kEye * kEye; ++i)
                 std::fill_n(pixels.begin() + 4 * i, 3, fine > 0 ? float(0.5 + high * std::sin(M_PI * fine * (i % kEye)))
                                                        : (fine < 0 ? i % kEye >= 296 : i % kEye / 20 % 2) ? kBright : kDark);
-            GLuint textures[2], target = 0;
-            gl->glGenTextures(2, textures);
-            for (int i = 0; i < 2; ++i) {
-                gl->glBindTexture(GL_TEXTURE_2D, textures[i]);
-                gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, i ? width : kEye, i ? height : kEye, 0, GL_RGBA, GL_FLOAT,
-                                 i ? nullptr : pixels.constData());
-                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            }
-            gl->glGenFramebuffers(1, &target);
-            gl->glBindFramebuffer(GL_FRAMEBUFFER, target);
-            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
-            gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
-            gl->glViewport(0, 0, width, height);
-            program.bind();
-            program.setUniformValue("frame", 0);
-            program.setUniformValue("vr_fov", across);
-            program.setUniformValue("target_size", QVector2D(width, height));
-            gl->glDrawArrays(GL_TRIANGLES, 0, 3);
-            QList<float> row(width * 4);
-            gl->glReadPixels(0, height / 2, width, 1, GL_RGBA, GL_FLOAT, row.data());
-            gl->glDeleteFramebuffers(1, &target);
-            gl->glDeleteTextures(2, textures);
+            alone.program().setUniformValue("vr_fov", across);
+            const QList<float> row = alone.draw(pixels, QSize(kEye, kEye), QSize(width, height)).mid(height / 2 * width * 4, width * 4);
             double sum = 0, squares = 0, darkest = 1, brightest = 0;
             const int from = width / 3, count = width - 2 * from;
             for (int x = from; x < from + count; ++x) {
@@ -1734,9 +1769,107 @@ private slots:
             const auto edge = draw(800, -1, 0, across);
             QVERIFY2(std::abs(edge.mean - (kDark + (kBright - kDark) * bright)) < 0.01, qPrintable(says(edge)));
         }
-        QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
+        QCOMPARE(alone.error(), GLenum(GL_NO_ERROR));
         qInfo("larger: %s; smaller: %s; a third: %s", qPrintable(says(larger)), qPrintable(says(smaller)),
               qPrintable(says(third)));
+    }
+
+    // The renderer's shader alone again, on cube maps: a scene of soft waves,
+    // known in every direction, stored in each kind of cube. The view is that
+    // scene wherever it looks, also where the cube's faces meet: no line, and
+    // nothing turned, mirrored or moved. What isn't of the cube is black, the
+    // other eye and the two pixels that YouTube repeats round each row of
+    // faces: none of that may be seen. In a view about as
+    // fine as the file and in a coarser one, which averages. 0.5 s.
+    void flatVrViewOfACubeHasNoSeams()
+    {
+        QFile file(vrshader::file());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        ShaderAlone alone;
+        if (!alone.hasOpenGl())
+            VP_SKIP("No OpenGL 3.2 on this machine");
+        QVERIFY2(alone.compile(file.readAll()), qPrintable(alone.program().log()));
+
+        using Way = std::array<double, 3>;   // right, up, ahead
+        const auto scene = [](const Way &way, int colour) {
+            const double length = std::hypot(way[0], way[1], way[2]);
+            const auto at = [&](int i) { return way[size_t(i)] / length; };
+            return 0.5 + 0.2 * at(colour) + 0.2 * std::sin(14 * at((colour + 1) % 3) + 9 * at(colour) + 1);
+        };
+        using vrview::Projection;
+        using vrview::Stereo;
+        for (const vrview::Layout &layout : {vrview::Layout{Projection::Cubemap, Stereo::Mono, 0},
+                                             vrview::Layout{Projection::EquiAngularCubemap, Stereo::Mono, 0},
+                                             vrview::Layout{Projection::EquiAngularCubemap, Stereo::TopBottom, 0},
+                                             vrview::Layout{Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0}}) {
+            // Each face's directions, `a` to the right and `b` down from its
+            // middle to its edges at 1, as its picture is stored.
+            const bool plain = layout.projection == Projection::Cubemap;
+            const bool turned = layout.projection == Projection::TurnedEquiAngularCubemap;
+            const auto way = [plain](int face, double a, double b) {
+                return plain ? std::array<Way, 6>{{{1, -b, -a}, {-1, -b, a}, {a, 1, b}, {a, -1, -b}, {a, -b, 1}, {-a, -b, -1}}}[size_t(face)]
+                             : std::array<Way, 6>{{{-1, -b, a}, {a, -b, 1}, {1, -b, -a}, {-b, -1, -a}, {-b, a, -1}, {-b, 1, a}}}[size_t(face)];
+            };
+            const QSize eye(288, 192);   // upright
+            const QSize one = turned ? eye.transposed() : eye;
+            const QSize frame(one.width() * (layout.stereo == Stereo::SideBySide ? 2 : 1),
+                              one.height() * (layout.stereo == Stereo::TopBottom ? 2 : 1));
+            QList<float> pixels(frame.width() * frame.height() * 4, 0.0f);
+            const double edge = plain ? 0 : 2, wide = (eye.width() - 2 * edge) / 3, high = eye.height() / 2 - 2 * edge;
+            for (int y = 0; y < eye.height(); ++y) {
+                for (int x = 0; x < eye.width(); ++x) {
+                    const int row = y / (eye.height() / 2), column = int(std::floor((x + 0.5 - edge) / wide));
+                    double a = (x + 0.5 - edge) / wide - column - 0.5, b = (y + 0.5 - edge - row * eye.height() / 2) / high - 0.5;
+                    if (column < 0 || column > 2 || std::abs(b) > 0.5)
+                        continue;
+                    a = plain ? 2 * a : std::tan(a * M_PI / 2);
+                    b = plain ? 2 * b : std::tan(b * M_PI / 2);
+                    // A turned one's left is the frame's bottom.
+                    const int at = 4 * (turned ? (one.height() - 1 - x) * frame.width() + y : y * frame.width() + x);
+                    for (int colour = 0; colour < 3; ++colour)
+                        pixels[at + colour] = float(scene(way(row * 3 + column, a, b), colour));
+                }
+            }
+
+            // (113 x 63 has a pixel in the very middle, so one on a cube's corner.)
+            for (const QSize &view : {QSize(113, 63), QSize(48, 27)}) {
+                // Ahead, at an edge upright in the middle, at two of the cube's
+                // corners, behind, and up and down where three edges are in view.
+                for (const vrview::Look &look : {vrview::Look{0, 0}, vrview::Look{45, 0}, vrview::Look{-45, -35}, vrview::Look{135, 35},
+                                                 vrview::Look{180, 0}, vrview::Look{30, 90}, vrview::Look{-60, -70}}) {
+                    for (const QString &option : vrshader::options(layout, frame, look).split(QLatin1Char(','))) {
+                        const QByteArray name = option.section(QLatin1Char('='), 0, 0).toLatin1();
+                        const QString value = option.section(QLatin1Char('='), 1);
+                        if (name == "vr_projection" || name == "vr_stereo")
+                            alone.program().setUniformValue(name.constData(), value.toInt());
+                        else
+                            alone.program().setUniformValue(name.constData(), value.toFloat());
+                    }
+                    const QList<float> shown = alone.draw(pixels, frame, view);
+                    const double yaw = qDegreesToRadians(look.yaw), pitch = qDegreesToRadians(look.pitch), side = std::tan(50 * M_PI / 180);
+                    double worst = 0;
+                    QPoint where;
+                    for (int y = 0; y < view.height(); ++y) {
+                        for (int x = 0; x < view.width(); ++x) {
+                            const double right = ((x + 0.5) / view.width() * 2 - 1) * side;
+                            const double above = (1 - (y + 0.5) / view.height() * 2) * side * vrview::kShapeH / vrview::kShapeW;
+                            const double up = above * std::cos(pitch) + std::sin(pitch), ahead = std::cos(pitch) - above * std::sin(pitch);
+                            const Way is{right * std::cos(yaw) + ahead * std::sin(yaw), up, ahead * std::cos(yaw) - right * std::sin(yaw)};
+                            for (int colour = 0; colour < 3; ++colour) {
+                                const double off = std::abs(shown[4 * (y * view.width() + x) + colour] - scene(is, colour));
+                                if (off > worst) {
+                                    worst = off;
+                                    where = {x, y};
+                                }
+                            }
+                        }
+                    }
+                    QVERIFY2(worst < 0.011, qPrintable(QStringLiteral("%1, %2 wide, %3: off by %4 at %5, %6")
+                        .arg(vrview::describe(layout)).arg(view.width()).arg(vrview::describe(look)).arg(worst).arg(where.x()).arg(where.y())));
+                }
+            }
+        }
+        QCOMPARE(alone.error(), GLenum(GL_NO_ERROR));
     }
 
     // The mouse on the flat view: a drag turns it, the picture going with

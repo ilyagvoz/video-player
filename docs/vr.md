@@ -85,8 +85,11 @@ YouTube sends some headsets), or one of part of the picture. So is one that is
 damaged. The mesh comes from the file, so every count in it is checked
 against the bytes that are there; it is unpacked to 1 MB at most (YouTube's
 have 60 KB), by a small unpacker of our own (`inflated()`), as Qt's wants a
-header and a checksum that a mesh hasn't. Only the first mesh is read, the
-left eye's or both eyes', and not how its points join up.
+header and a checksum that a mesh hasn't. Packed it may have 256 KB
+(YouTube's have 10), in MP4 as in Matroska: a larger one could be made of
+blocks with nothing in them, and hold its file's opening up for seconds.
+Only the first mesh is read, the left eye's or both eyes', and not how its
+points join up.
 
 One film cut out of such a VR180 (one eye, 960 x 1440) says nothing in its
 container: tools that cut or repack a video often drop the boxes. V shows such
@@ -307,7 +310,7 @@ in alternate frames or colours. They play as stored.
 
 Two ways draw the same view. Where mpv's renderer runs shaders (gpu-next,
 in the Windows and Mac builds), the graphics chip does; elsewhere (an older
-libmpv, software OpenGL, cube maps, no window) FFmpeg's `v360` filter does,
+libmpv, software OpenGL, no window) FFmpeg's `v360` filter does,
 on the processor.
 
 ### On the graphics chip
@@ -338,6 +341,15 @@ file's pixels around its place, as far as the window's next pixel, at any
 size of window. On an HLG test card, the
 glowing lines also made mpv take the picture for a brighter one, and dim all
 of it.
+
+A cube map is six pictures in one, and most of the faces that touch on the
+cube are apart in the frame, or on their side. So the view finds the face
+that a direction goes through and the place in it, and takes the pixels
+around that place from the cube, not from the frame: past the face's edge,
+each is the one that the next face has in that direction. The size of the
+window's pixel is measured on the one face too. Read as the frame has them,
+the cube's edges would show as lines. YouTube's cube maps repeat two pixels
+round each row of faces, which the view leaves out, as v360 does.
 
 The layout and the direction are its parameters (`glsl-shader-opts`), so a
 turn changes two numbers and nothing is rebuilt. The frames never leave the
@@ -603,7 +615,11 @@ grey level of 255 on average (tests below).
   alone, so on Linux too: fine stripes stay in a view larger and smaller
   than the file's own, and in one too small for them become an even grey as
   bright as they are, and bright bars get no dark or glowing line at their
-  edges; a half sphere's picture lies as many degrees across as the file says. (`unlabelledVrIsFoundByItsPictures`): the clips with
+  edges; a half sphere's picture lies as many degrees across as the file says.
+  (`flatVrViewOfACubeHasNoSeams`): the shader alone again, on each kind of
+  cube map: the view is the scene that was stored, over the cube's edges and
+  corners too, in a fine view and a coarse one.
+  (`unlabelledVrIsFoundByItsPictures`): the clips with
   no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures

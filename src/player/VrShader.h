@@ -34,7 +34,7 @@ void setRendererSimple(bool simple);
 /// Whether `client`'s core draws the flat view this way: its video output
 /// is the render API's, not in its simple mode, and rendererHasIt().
 bool usedBy(mpv_handle *client);
-/// Whether the shader knows `projection` (the cube maps are the filter's).
+/// Whether the shader knows `projection` (all of them but None).
 bool knows(vrview::Projection projection);
 
 /// The shader's file, for mpv's glsl-shaders, in a temporary folder that
