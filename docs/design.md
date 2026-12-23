@@ -617,6 +617,12 @@ checked against what else it holds:
   been unlocked and kept its old description: it plays. (A locked clip of a
   few tenths of a second can pass for that by chance: no message.)
 
+Two rare kinds of unlocked file are refused all the same. Both kept their old
+description and the records: a film in fragments with AAC sound (its movie box
+lists no pieces of sound to check), and a film or song with no AAC sound. A
+film whose start is unlocked, under the same description as the rest, mostly
+isn't opened either, so that start no longer plays.
+
 Not told, as nothing in the file is sure enough or it hasn't been looked into:
 a DVD copied as it is (its packs' "scrambled" bits can stay set in a copy that
 plays), and protected WebM, Matroska, Windows Media and transport streams.
