@@ -22,6 +22,7 @@
 #include "HoldMpv.h"
 #include "LoadsSince.h"
 #include "ShortWindow.h"
+#include "Skip.h"
 #include "SlowDrive.h"
 #include "ThreadStall.h"
 
@@ -83,10 +84,70 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <sddl.h>
+#endif
 
 namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+
+/// While it lives, nobody may list what is in `folder`.
+class LockedFolder
+{
+public:
+    explicit LockedFolder(const QString &folder)
+        : m_folder(folder)
+#ifdef Q_OS_WIN
+        // Kept open, so that the rights can be given back through it.
+        , m_open(CreateFileW(QDir::toNativeSeparators(folder).toStdWString().c_str(), WRITE_DAC,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS, nullptr))
+#endif
+        , m_isSet(letList(false))
+    {
+    }
+    ~LockedFolder()
+    {
+        letList(true);
+#ifdef Q_OS_WIN
+        if (m_open != INVALID_HANDLE_VALUE)
+            CloseHandle(m_open);
+#endif
+    }
+    Q_DISABLE_COPY(LockedFolder)
+
+    /// The system took the change. (An administrator may still get in.)
+    bool isSet() const { return m_isSet; }
+
+private:
+    bool letList(bool let)
+    {
+#ifdef Q_OS_WIN
+        // By the folder's own list of rights: QFile::setPermissions() knows
+        // only the read-only mark there, and answers no when asked to take
+        // all rights away (qtbase's qfilesystemengine_win.cpp). In the list,
+        // WD is everyone, FA every right, and 0x1 the right to list.
+        const wchar_t *rights = let ? L"D:(A;OICI;FA;;;WD)" : L"D:(D;;0x1;;;WD)(A;OICI;FA;;;WD)";
+        PSECURITY_DESCRIPTOR made = nullptr;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &made, nullptr))
+            return false;
+        const bool set = SetKernelObjectSecurity(m_open, DACL_SECURITY_INFORMATION, made);
+        LocalFree(made);
+        return set;
+#else
+        return QFile::setPermissions(m_folder, let ? QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                                   : QFile::Permissions());
+#endif
+    }
+
+    const QString m_folder;
+#ifdef Q_OS_WIN
+    const HANDLE m_open;
+#endif
+    const bool m_isSet;
+};
 
 /// Lets the window run until it has read mpv's report that `path` loaded.
 /// Before a Clear that Undo will take back: then no late report of this
@@ -1775,6 +1836,9 @@ private slots:
         // Open (replace) a folder, then add a file before its first files
         // are found: the file is not lost, and it shows as soon as the
         // folder's first files do, not only once the whole folder is read.
+        // Space or Play pressed before that waits for the folder too, and
+        // the first film plays: it brought up "Open Media Files", as if no
+        // folder had been opened.
         const QString b = kData + QStringLiteral("/tone.opus");
         DriveGate gate;
         const QString extras = m_tree.root + QStringLiteral("/Extras");
@@ -1784,9 +1848,23 @@ private slots:
         QVERIFY(gate.waitUntilHeldAt(m_tree.root));
         m_window->addFiles({b});
         QVERIFY(m_window->playlist()->isEmpty());   // waits for the list it joins
+        QString asked;
+        QTimer closeWindow;   // the window that must not come would wait for ever
+        connect(&closeWindow, &QTimer::timeout, this, [&asked] {
+            if (QWidget *up = QApplication::activeModalWidget()) {
+                asked = up->windowTitle();
+                up->close();
+            }
+        });
+        closeWindow.start(20);
+        m_window->togglePlayPause();
+        closeWindow.stop();
+        QCOMPARE(asked, QString());
         gate.release(m_tree.root);
         QVERIFY(gate.waitUntilHeldAt(extras));
         QTRY_COMPARE(m_window->playlist()->files(), m_tree.expected.mid(0, 13) + QStringList({b}));
+        QVERIFY(untilLoaded(*m_window->player(), m_tree.expected.first()));
+        QVERIFY(!m_window->player()->isPauseAsked());
         gate.releaseAll();
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->isReadingFolders(), 10000);
         QCOMPARE(m_window->playlist()->files(), m_tree.expected + QStringList({b}));
@@ -2444,6 +2522,49 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(m_window->player()->currentFile(), added, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(!m_window->player()->isIdle(), 10000);
         QCOMPARE(m_window->playlist()->count(), 2);
+    }
+
+    // ----- A skip as the next film opens -----
+
+    void aSkipAsTheNextFilmOpensDoesNotHoldTheWindow()
+    {
+        // Next, and Right at once: mpv is closing the one film and takes no
+        // skip until the other is open. The window read its place as it was
+        // told so, and stood still for 0.2 to 0.4 s: mpv, starting the next
+        // film, waited for the window to draw. Here the drive holds the
+        // closing until mpv has refused the skip, and mpv then stands still
+        // for a second as the window hears of it: a window that asks mpv
+        // anything there waits as long, on a busy computer or a quiet one.
+        REQUIRE_SLOW_DRIVE();
+        QTemporaryDir share;
+        QVERIFY(share.isValid());
+        const QString film = share.filePath(QStringLiteral("seek_longgop.mp4"));
+        QVERIFY(QFile::copy(kData + QStringLiteral("/seek_longgop.mp4"), film));
+        const QString next = kData + QStringLiteral("/clip_30s_sound.mkv");
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({film, next});
+        QVERIFY(untilLoaded(*player, film));
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0, 10000);
+        holdmpv::LateToCommands late(*player);
+        slowdrive::Scope slow;
+        slowdrive::holdClosing(share.path(), 10000);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(slowdrive::closingHeld(), 10000);
+        player->seekRelative(5, true);
+        QVERIFY(player->isSeeking());
+        QVERIFY(holdmpv::untilTaken(*player));   // refused, which the window hasn't heard yet
+        QVERIFY(late.hold(1000));
+        QElapsedTimer clock;
+        clock.start();
+        QCoreApplication::processEvents();
+        const qint64 ms = clock.elapsed();
+        QVERIFY2(ms < 500, qPrintable(QStringLiteral("the window stood still for %1 ms").arg(ms)));
+        // That refusal ends the skip: the film is still closing.
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 10000);
+        QVERIFY(slowdrive::closingHeld());
+        slowdrive::letGo();
+        QVERIFY(untilLoaded(*player, next));
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0, 10000);
     }
 
     // ----- A few files on a network drive that is slow to answer -----
@@ -3690,6 +3811,24 @@ private slots:
         m_window->controls()->showMessage(QString());
         m_window->addFiles({empty, empty + QStringLiteral("/notes.txt")});
         QTRY_COMPARE_WITH_TIMEOUT(shownMessage(), QStringLiteral("Nothing to play: no video or audio files"), 10000);
+        QCOMPARE(m_window->playlist()->count(), 0);
+    }
+
+    void aFolderThatMayNotBeReadIsntCalledEmpty()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString locked = dir.path() + QStringLiteral("/Locked Shelf");
+        QVERIFY(QDir().mkpath(locked));
+        QVERIFY(makeFile(locked + QStringLiteral("/Film.mp4"), kData + QStringLiteral("/h264_640x360.mp4")));
+        const LockedFolder lock(locked);
+        QVERIFY(lock.isSet());
+        if (!QDir(locked).isEmpty())
+            VP_SKIP("Permissions don't lock a folder for this user (the system's administrator)");
+        m_window->addFiles({locked});
+        QTRY_COMPARE_WITH_TIMEOUT(shownMessage(),
+                                  QStringLiteral("Can't open Locked Shelf: there is no permission to read the folder"),
+                                  10000);
         QCOMPARE(m_window->playlist()->count(), 0);
     }
 

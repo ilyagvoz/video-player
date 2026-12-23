@@ -78,7 +78,11 @@ in the dialog's file-type list.
   says which; a video or song saved under the wrong name or none (a
   "clip.txt", a file with no extension) plays all the same, in a folder
   too, and a download cut off part-way plays up to the cut and says it
-  ended early. Clearing the
+  ended early (but some kinds just end there, and nothing in the player tells
+  that they were cut: among them Ogg, Opus, WMA, raw AAC, AC-3 and DTS songs,
+  and `.ts`, `.m2ts`, `.mpg`, `.flv`, `.wmv` and `.ogv` films). A copy-protected film or song (saved from a streaming
+  service, bought from iTunes) can't play, and the bar says that it is
+  copy-protected. Clearing the
   playlist can be undone for a few seconds.
 - **Opens files the usual way**: double-click a video in Explorer or Finder
   (once you have chosen Video Player for it), use **Open with**, drop files
@@ -117,8 +121,9 @@ in the dialog's file-type list.
   stays whole. The fitted size is then the one kept. Changed your mind? Right
   after a Fit the bar offers **Undo** for a few seconds, and until you move
   or resize the window **Ctrl+Z** (Cmd+Z) or right-click > **Undo Fit** puts
-  back the size, place and maximised state from before the Fit (kept for
-  this session, not across a restart). See [docs/sizing.md](docs/sizing.md).
+  back the size, place and maximised state from before the Fit, and the
+  picture whole if Fit trimmed its bars (kept for this session, not across a
+  restart). See [docs/sizing.md](docs/sizing.md).
 - **Files still in iCloud play once they're here.** On a Mac, a video whose
   file is only in iCloud Drive (not downloaded yet) shows how much has come
   while macOS downloads it, then plays; you can pick another file meanwhile.

@@ -1,6 +1,7 @@
 #include "MediaLength.h"
 
 #include "player/CloudFiles.h"
+#include "player/FileBytes.h"
 #include "playlist/MediaSniff.h"
 
 #include <QFile>
@@ -38,115 +39,18 @@ namespace {
 std::atomic<void (*)(const QString &)> g_openedHook{nullptr};
 } // namespace
 
+void callOpenedHookForTests(const QString &path)
+{
+    if (const auto hook = g_openedHook.load())
+        hook(path);
+}
+
 void setOpenedHookForTests(void (*hook)(const QString &path))
 {
     g_openedHook.store(hook);
 }
 
 namespace {
-
-// A file's bytes for a count of its length, read a window at a time with
-// QFile::read(), never mapped. A mapping's pages are read only when they
-// are first looked at, and where the file has been cut shorter meanwhile (a
-// camera that starts its recording again under the same name, another file
-// copied over it) looking at one that is gone crashes the app (SIGBUS on
-// Linux and macOS). A read that comes up short instead just says so: cut().
-//
-// size() is what the file held when it was opened: what a camera that still
-// records it writes after that isn't looked at (mpv's own length grows past
-// the count as it reads on: MpvPlayer).
-class FileBytes
-{
-public:
-    // A window, read at once. 64 KB: a whole file from the disk cache counts
-    // nearly as fast as through a mapping (0.25 s a GB, where a mapping took
-    // 0.14 s; 256 KB and 1 MB were no faster), and the 256 looks of
-    // estimateMotionJpeg() read little past what they search.
-    static constexpr qint64 kWindow = 64 * 1024;
-
-    // `window`: less for a count that jumps over most of the file (scanAvi()
-    // reads only each chunk's header).
-    explicit FileBytes(const QString &path, qint64 window = kWindow)
-        : m_file(path)
-        , m_window(window)
-    {
-    }
-
-    // Opens the file and takes its size; then calls the test hook
-    // (setOpenedHookForTests()), for a count (`count`), not for a look at
-    // part of the file (countRawPictureStarts()).
-    bool open(bool count = true)
-    {
-        if (!m_file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
-            return false;
-        m_size = m_file.size();
-        if (const auto hook = g_openedHook.load(); hook && count)
-            hook(m_file.fileName());
-        return true;
-    }
-
-    qint64 size() const { return m_size; }
-
-    // True once a read came up short: the file holds fewer bytes than
-    // size() now (or could not be read). What was counted is then no
-    // count of anything, and the count gives nothing.
-    bool cut() const { return m_cut; }
-
-    // cut(), or the file holds fewer bytes than size() now: asked at the
-    // end of a count, as a cut in bytes that no read reached (an estimate's
-    // or an AVI chunk's, past what is looked at) shows in no read.
-    bool cutNow()
-    {
-        if (!m_cut && m_file.size() < m_size)
-            m_cut = true;
-        return m_cut;
-    }
-
-    // The `n` bytes at `pos`, valid until the next call; with them, the
-    // bytes after them up to the end of the window (until()). Null if they
-    // lie past size(), or the file no longer holds them (cut()).
-    const uchar *at(qint64 pos, qint64 n)
-    {
-        if (m_cut || pos < 0 || n < 0 || pos > m_size - n)
-            return nullptr;
-        if (pos < m_at || pos + n > m_at + m_length) {
-            const qint64 want = std::min(m_size - pos, std::max(n, m_window));
-            m_buffer.resize(size_t(want));
-            m_at = pos;
-            m_length = 0;
-            if (!m_file.seek(pos)) {
-                m_cut = true;
-                return nullptr;
-            }
-            while (m_length < want) {
-                const qint64 got = m_file.read(reinterpret_cast<char *>(m_buffer.data()) + m_length,
-                                               want - m_length);
-                if (got <= 0)
-                    break;
-                m_length += got;
-            }
-            // Short of what size() says is there: the file was cut shorter.
-            if (m_length < want) {
-                m_length = 0;
-                m_cut = true;
-                return nullptr;
-            }
-        }
-        return m_buffer.data() + (pos - m_at);
-    }
-
-    // Where the window that at() last read ends.
-    qint64 until() const { return m_at + m_length; }
-
-private:
-    QFile m_file;
-    qint64 m_window;
-    qint64 m_size = 0;
-    std::vector<uchar> m_buffer;
-    qint64 m_at = 0;
-    qint64 m_length = 0;
-    bool m_cut = false;
-};
 
 // Bitrates in kbit/s by [MPEG-1?][layer 1..3][index].
 constexpr std::array<std::array<std::array<int, 16>, 3>, 2> kBitrates{{
@@ -239,14 +143,12 @@ std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::fun
         return std::nullopt;
     const qint64 size = bytes.size();
     qint64 pos = 0;
-    // An ID3v2 tag first (its size is "syncsafe": 7 bits a byte).
+    // An ID3v2 tag first.
     if (size >= 10) {
         const uchar *data = bytes.at(0, 10);
         if (!data)
             return std::nullopt;
-        if (data[0] == 'I' && data[1] == 'D' && data[2] == '3')
-            pos = 10 + ((qint64(data[6] & 0x7F) << 21) | ((data[7] & 0x7F) << 14) | ((data[8] & 0x7F) << 7)
-                        | (data[9] & 0x7F)) + ((data[5] & 0x10) ? 10 : 0);
+        pos = id3v2Bytes(data);
     }
     // What is looked at in one step: a frame's header, the frame (2,881
     // bytes at most: MPEG-2 layer 2 at 160 kbit/s and 8 kHz), and the next
@@ -304,6 +206,14 @@ std::optional<MpegAudioCount> countMpegAudio(const QString &path, const std::fun
         }
         if (std::memcmp(data, "TAG", 3) == 0 && size - pos == 128)
             break;   // ID3v1 at the end
+        // Another ID3v2 tag before the sound (some podcasts' files have two,
+        // the second with a cover of megabytes): stepped over too.
+        if (frames == 0 && size - pos >= 10) {
+            if (const qint64 tag = id3v2Bytes(data); tag > 0 && tag <= size - pos) {
+                pos += tag;
+                continue;
+            }
+        }
         ++pos;
         // Not MPEG audio, or not a file worth trusting: give up early.
         if (++skipped > 64 * 1024 && frames < 16)
@@ -631,12 +541,13 @@ std::optional<qint64> blockTicks(FileBytes &bytes, qint64 at, quint64 clusterTic
 // through the rest of the file, would take hours; it gives up instead
 // (left to mpv), and asks to go on every kWalkAsk elements.
 constexpr int kWalkBudget = 1 << 18;
-constexpr int kWalkAsk = 4096;
+constexpr int kWalkAsk = 256;
 
 struct Walk {
     const std::function<bool()> &goOn;
     int elements = 0;
     bool stop = false;   // over budget, or told to stop
+    qint64 ended = -1;   // where the last cluster walked through ended (lastWholeBlock()); -1: it was none
 };
 
 // The time of the latest whole block in the cluster at `at` (in ticks):
@@ -645,6 +556,7 @@ struct Walk {
 // inside a frame), or no whole block in it, or the walk has to stop.
 std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size, Walk &walk)
 {
+    walk.ended = -1;
     const auto cluster = ebmlAt(bytes, at);
     if (!cluster || cluster->id != kCluster)
         return std::nullopt;
@@ -700,6 +612,7 @@ std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size, W
         p = *end;
         pauseForTests();
     }
+    walk.ended = p;
     return last;
 }
 
@@ -773,24 +686,64 @@ std::optional<Hop> hopForward(FileBytes &bytes, qint64 &at, qint64 size, Walk &w
     return hop;
 }
 
-std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn, qint64 *clusterHint)
+// A Matroska file's Segment, the element that holds all the rest, right
+// after the EBML header (padding may come between the two).
+std::optional<Ebml> segmentOf(FileBytes &bytes)
 {
     const qint64 size = bytes.size();
     const auto head = ebmlAt(bytes, 0);
     if (!head || head->id != kEbmlHeader || !head->end(size))
         return std::nullopt;
-    qint64 segmentAt = *head->end(size);
-    // Padding may come between the two.
-    auto segment = ebmlAt(bytes, segmentAt);
-    while (segment && segment->id == kVoid && segment->end(size)) {
-        segmentAt = *segment->end(size);
-        segment = ebmlAt(bytes, segmentAt);
-    }
+    auto segment = ebmlAt(bytes, *head->end(size));
+    while (segment && segment->id == kVoid && segment->end(size))
+        segment = ebmlAt(bytes, *segment->end(size));
     if (!segment || segment->id != kSegment)
+        return std::nullopt;
+    return segment;
+}
+
+// The latest whole block's time in all the clusters from `at` to the file's
+// end, each walked through block by block: also those of a recording that
+// another was joined to (scanLiveLength()), whose headers are stepped over.
+// Nothing if it has no whole block, or the walk has to stop.
+std::optional<qint64> lastBlockFrom(FileBytes &bytes, qint64 at, qint64 size, Walk &walk)
+{
+    std::optional<qint64> latest;
+    for (qint64 pos = at; pos < size;) {
+        const auto e = ebmlAt(bytes, pos);
+        if (!e)
+            break;
+        if (e->id == kCluster) {
+            if (const auto ticks = lastWholeBlock(bytes, pos, size, walk))
+                latest = std::max(latest.value_or(*ticks), *ticks);
+            if (walk.stop)
+                return std::nullopt;
+            if (walk.ended <= pos)
+                break;
+            pos = walk.ended;
+            continue;
+        }
+        if (++walk.elements > kWalkBudget)
+            return std::nullopt;
+        const std::optional<qint64> end = e->id == kSegment ? e->body : e->end(size);
+        if (!end)
+            break;
+        pos = *end;
+    }
+    return latest;
+}
+
+// `live`: of a file written live (scanLiveLength()), not of one cut short.
+std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn, qint64 *clusterHint,
+                                  bool live = false)
+{
+    const qint64 size = bytes.size();
+    const auto segment = segmentOf(bytes);
+    if (!segment || live != (segment->size == kEbmlUnknown))
         return std::nullopt;
     // Whole: the Segment ends within the file. Of unknown size (written
     // live, as a stream recorder does), it says nothing of where it ends.
-    if (segment->size == kEbmlUnknown || segment->end(size))
+    if (!live && segment->end(size))
         return std::nullopt;
 
     // The ticks' length (Info's TimestampScale), and where the clusters
@@ -878,11 +831,29 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
             break;
         end = from + 3;   // an ID across the edge is found in the next part
     }
+    if (live && latest && size <= kLiveWalkBytes) {
+        walk.elements = 0;   // a budget of its own
+        if (const auto ticks = lastBlockFrom(bytes, firstCluster, size, walk))
+            latest = std::max(*latest, *ticks);
+        else if (goOn && !goOn())
+            return std::nullopt;
+    }
     if (!latest || bytes.cutNow())
         return std::nullopt;
     if (clusterHint)
         *clusterHint = earliest;
-    return seconds(*latest);
+    // mpv counts from the first cluster's time, the file's start: a
+    // recorder that joined a stream under way may write that stream's own.
+    qint64 start = 0;
+    if (live) {
+        const auto cluster = ebmlAt(bytes, firstCluster);
+        auto first = cluster ? ebmlAt(bytes, cluster->body) : std::nullopt;
+        while (first && (first->id == kCrc32 || first->id == kVoid) && first->end(size))
+            first = ebmlAt(bytes, *first->end(size));
+        if (first && first->id == kClusterTimestamp)
+            start = qint64(ebmlUnsigned(bytes, *first).value_or(0));
+    }
+    return seconds(*latest - start);
 }
 
 // ---- MP4 / MOV ----
@@ -1265,6 +1236,23 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
     return cutMp4(bytes, goOn);
 }
 
+bool isWrittenLive(const QString &path)
+{
+    FileBytes bytes(path, 16);
+    if (!bytes.open(false))
+        return false;
+    const auto segment = segmentOf(bytes);
+    return segment && segment->size == kEbmlUnknown;
+}
+
+std::optional<double> scanLiveLength(const QString &path, const std::function<bool()> &goOn)
+{
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    return cutMatroska(bytes, goOn, nullptr, true);
+}
+
 std::optional<bool> statesMoreThanIsThere(const QString &path)
 {
     FileBytes bytes(path, 16);
@@ -1275,13 +1263,8 @@ std::optional<bool> statesMoreThanIsThere(const QString &path)
     if (!head)
         return std::nullopt;
     if (be32(head) == kEbmlHeader) {
-        const auto ebml = ebmlAt(bytes, 0);
-        if (!ebml || !ebml->end(size))
-            return std::nullopt;
-        auto segment = ebmlAt(bytes, *ebml->end(size));
-        while (segment && segment->id == kVoid && segment->end(size))
-            segment = ebmlAt(bytes, *segment->end(size));
-        if (!segment || segment->id != kSegment || bytes.cut())
+        const auto segment = segmentOf(bytes);
+        if (!segment || bytes.cut())
             return std::nullopt;
         return segment->size != kEbmlUnknown && !segment->end(size);
     }
@@ -2253,12 +2236,10 @@ std::optional<double> musepackSv8Length(const QString &path)
     FileBytes bytes(path);
     if (!bytes.open(false) || bytes.size() < 10)
         return std::nullopt;
-    // An ID3v2 tag first (its size is "syncsafe": 7 bits a byte), as FFmpeg
-    // skips one before any reader.
+    // An ID3v2 tag first, as FFmpeg skips one before any reader.
     qint64 start = 0;
-    if (const uchar *t = bytes.at(0, 10); t && t[0] == 'I' && t[1] == 'D' && t[2] == '3')
-        start = 10 + ((qint64(t[6] & 0x7F) << 21) | ((t[7] & 0x7F) << 14) | ((t[8] & 0x7F) << 7) | (t[9] & 0x7F))
-                + ((t[5] & 0x10) ? 10 : 0);
+    if (const uchar *t = bytes.at(0, 10))
+        start = id3v2Bytes(t);
     const qint64 look = std::min<qint64>(bytes.size() - start, FileBytes::kWindow);
     const uchar *d = look >= 4 ? bytes.at(start, look) : nullptr;
     if (!d || std::memcmp(d, "MPCK", 4) != 0)

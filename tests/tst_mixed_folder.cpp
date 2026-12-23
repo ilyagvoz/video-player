@@ -8,7 +8,9 @@
 //     and cover art included;
 //   - seeking and the volume work on a song;
 //   - a folder of nothing but bad files stops, with a note, and tries no
-//     file twice.
+//     file twice;
+//   - a copy-protected film or song is skipped the same way, and its note
+//     says that it is copy-protected.
 // Fit on a song (nothing to fit: does nothing) and on cover art (fits the
 // cover's shape, as for a video) is proven in tst_window_size.
 //
@@ -23,6 +25,7 @@
 // under xvfb-run, or with VP_TEST_OWN_DISPLAY under openbox). Sound goes
 // nowhere (ao=null).
 
+#include "LockedClip.h"
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -43,6 +46,7 @@
 #include <QTest>
 #include <QTimer>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -54,7 +58,7 @@ QString data(const QString &name)
     return kData + QLatin1Char('/') + name;
 }
 
-constexpr QSize kUserSize(820, 380);
+constexpr QSize kUserSize(820, 220);
 
 /// Writes `bytes` to `path`.
 bool writeFile(const QString &path, const QByteArray &bytes)
@@ -503,6 +507,65 @@ private slots:
             QVERIFY2(!m_window->playlist()->failureOf(file).isEmpty(), qPrintable(file));
         QVERIFY2(watch.dialogs.isEmpty(), qPrintable(watch.dialogs.join(QStringLiteral(", "))));
         QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(watch.otherSizes.join(QStringLiteral(", "))));
+    }
+
+    // A copy-protected film or song says so, in a list and alone, and the
+    // list goes on. It showed grey pictures with no sound, or jumped to its
+    // end, and nothing said why. What isn't protected plays, also a song
+    // that still calls itself so (LockedClip.h: stand-ins, no real ones).
+    void copyProtectedFilesSaySo()
+    {
+        const QString folder = m_dir.path() + QStringLiteral("/Locked");
+        QVERIFY(QDir().mkpath(folder));
+        const auto make = [&](const char *name, const char *clip, const lockedclip::Lock &lock) {
+            const QString path = folder + QLatin1Char('/') + QLatin1String(name);
+            const QByteArray bytes = head(QLatin1String(clip), 1 << 20);
+            return !bytes.isEmpty() && writeFile(path, lockedclip::make(bytes, lock)) ? path : QString();
+        };
+        const auto cenc = [](const QByteArray &kind, const QByteArray &entry) { return lockedclip::streaming(kind, entry); };
+        const auto audible = [](const QByteArray &, const QByteArray &entry) { return lockedclip::renamed(entry, "aavd"); };
+        const QStringList locked{
+            make("Streaming film.mp4", "clip_30s_sound.mp4", {cenc, lockedclip::records()}),
+            make("iTunes film.m4v", "clip_30s_sound.mp4", {lockedclip::iTunes}),
+            make("iTunes song.m4p", "tone.m4a", {lockedclip::iTunes}),
+            make("Audible book.aax", "tone.m4a", {audible}),
+        };
+        const QStringList plain{
+            make("Unlocked song.m4a", "tone.m4a", {lockedclip::iTunes, {}, {}, {}, false}),
+            data(QStringLiteral("clip_160x90.mp4")),
+        };
+        QVERIFY(!(locked + plain).contains(QString()));
+
+        STEP(openWindow());
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 8.0);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        Watch watch(m_window.get());
+        const Playlist *list = m_window->playlist();
+        const auto failed = [list](const QStringList &files) {
+            return std::count_if(files.begin(), files.end(), [list](const QString &f) { return !list->failureOf(f).isEmpty(); });
+        };
+        m_window->openFiles(locked + plain);
+        QTRY_COMPARE_WITH_TIMEOUT(failed(locked) + loaded.count(), locked.size() + plain.size(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle() || player->isAtEnd(), 10000);
+        watch.look();
+        for (const QString &path : locked) {
+            const QString name = QFileInfo(path).fileName();
+            QVERIFY2(list->failureOf(path) == QStringLiteral("it is copy-protected"), qPrintable(name));
+            QVERIFY2(watch.sawNoteAbout(QStringLiteral("Can't play %1: it is copy-protected").arg(name)),
+                     qPrintable(watch.notes.join(QStringLiteral(" | "))));
+        }
+        QCOMPARE(failed(plain), 0);
+        QVERIFY2(watch.otherSizes.isEmpty(), qPrintable(watch.otherSizes.join(QStringLiteral(", "))));
+
+        // Alone: nothing after it makes mpv end it.
+        loaded.clear();
+        for (const QString &path : {locked.at(0), locked.at(2)}) {
+            m_window->openFiles({path});
+            QTRY_VERIFY_WITH_TIMEOUT(list->files() == QStringList{path} && failed({path}) == 1, 10000);
+            QVERIFY(list->failureOf(path) == QStringLiteral("it is copy-protected"));
+        }
+        QCOMPARE(loaded.count(), 0);
     }
 
 private:

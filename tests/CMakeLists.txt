@@ -63,7 +63,15 @@ set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 # it with most of the machine idle: here, 10-14 s with one or two window
 # shares left and the 4 cores 10-40 % busy. In five they took 64-77 s
 # each here and ended with the other busy tests: the tests took 137-138 s
-# here against 150-169 s, the same CPU time (18 December 2026).
+# here against 150-169 s, the same CPU time (18 December 2026). So does
+# tst_window_size since 22 December 2026: in three, with less for the other
+# tests to do, its shares were the last to end again (146-199 s of a 217 s
+# run on 3 cores here).
+#
+# tst_vanished_files runs in VP_TEST_SHARDS (three) since 23 December 2026:
+# with the tests of a film that waits for its disk it took 99 s in one
+# process on CI (run 51244782421), started behind the longer tests, and was
+# the last busy test to end, 7 s after the next one.
 if(VP_TEST_SHARDS GREATER 1)
     set(vp_seek_shards 5)
     if(VP_TEST_SHARDS GREATER 5)
@@ -79,9 +87,10 @@ else()
     set(vp_window_shards 1)
     set(vp_quiet_pair_shards 1)
 endif()
-# The height of the window of tst_window, tst_seek and tst_access on displays
-# of their own (VP_TEST_OWN_DISPLAY), at its usual width: ShortWindow.h.
-set(VP_TEST_WINDOW_HEIGHT 300 CACHE STRING "Test window height on own displays (0: usual size)")
+# The height of the window of tst_window, tst_seek, tst_access and the others
+# named below, on displays of their own (VP_TEST_OWN_DISPLAY), at its usual
+# width: ShortWindow.h.
+set(VP_TEST_WINDOW_HEIGHT 200 CACHE STRING "Test window height on own displays (0: usual size)")
 
 # A stand-in for a network share whose server went silent: from a given
 # byte on, reads of one file wait (tools/silent_drive.cpp). Loaded with
@@ -244,6 +253,14 @@ vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
+# Its drive that can't keep up with the closer look at a clip (SlowDrive.h:
+# calls that mpv's reach only if the program exports them). Linux only: the
+# test that uses it is built nowhere else.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(tst_black_bars PRIVATE SlowDrive.cpp)
+    set_target_properties(tst_black_bars PROPERTIES ENABLE_EXPORTS ON)
+    target_link_libraries(tst_black_bars PRIVATE ${CMAKE_DL_LIBS})
+endif()
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
 vp_add_test(tst_vr_view)   # VR videos: which are, how laid out, the flat view's size and filter; no display or libmpv
 vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
@@ -500,6 +517,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME measure_vr_check
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/measure_vr_test.py")
     set_tests_properties(measure_vr_check PROPERTIES TIMEOUT 60)
+    # What the comparison of the flat VR view with the one before counts
+    # and says (tests/formats/compare_vr_view.py). About 1 s.
+    add_test(NAME compare_vr_view_check
+             COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/formats/compare_vr_view_test.py")
+    set_tests_properties(compare_vr_view_check PROPERTIES TIMEOUT 60)
     # The verdict of the format check's sound after a skip
     # (tests/formats/skip_sound.py, compare()): a channel gone silent or
     # missing, and 1.2 dB off, fail; a lossy codec's 0.3 dB passes. Under 1 s.
@@ -838,14 +860,23 @@ if(VP_UI_TESTS)
         # (ShortWindow.h). The window-size tests keep their sizes. tst_big_folder,
         # tst_open_files and tst_odd_names since 17 December 2026: 51.5 CPU-s
         # to 37.7 for their five tests on 4 cores here.
-        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names)$")
+        if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names|tst_cloud_files)$")
             string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
         endif()
-        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
+        # The window-size tests make windows as large as the screen, dozens
+        # of times. So theirs is 1280 x 800: the shape of the usual test
+        # display (1600 x 1000, tools/with-xvfb.sh) with 36 % fewer pixels
+        # to draw, so every video still meets the same edge of it. The
+        # displays of real computers are below: 1920 x 1080 and 1366 x 768,
+        # at their scalings.
+        if(VP_TEST_OWN_DISPLAY AND name STREQUAL "tst_window_size")
+            string(APPEND env ";VP_XVFB_SCREEN=1280x800x24")
+        endif()
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder|tst_vanished_files)$")
             set(shards ${VP_TEST_SHARDS})
             if(name STREQUAL "tst_seek")
                 set(shards ${vp_seek_shards})
-            elseif(name STREQUAL "tst_window")
+            elseif(name MATCHES "^(tst_window|tst_window_size)$")
                 set(shards ${vp_window_shards})
             endif()
             foreach(i RANGE 1 ${shards})
@@ -877,10 +908,12 @@ if(VP_UI_TESTS)
 
     # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
     # tst_window_size's (Fit still looking for bars when the person
-    # resizes) and tst_window's (a film's file slow to close as it ends):
+    # resizes), tst_window's (a film's file slow to close as it ends) and
+    # tst_vanished_files' (one whose reads fail for a while, and one slow to
+    # say that a file changed):
     # the C library's file calls defined in the test program itself, which
     # Qt's and mpv's calls reach only if the program exports them (Linux).
-    foreach(name tst_big_folder tst_window_size tst_window)
+    foreach(name tst_big_folder tst_window_size tst_window tst_vanished_files)
         target_sources(${name} PRIVATE SlowDrive.cpp)
         if(name STREQUAL "tst_big_folder")
             target_sources(${name} PRIVATE DiskSyncs.cpp)   # the window's syncs to disk (DiskSyncs.h)
@@ -1052,6 +1085,11 @@ if(VP_UI_TESTS)
     # (tst_window_size_openbox_monitors, below). The last has a window
     # maximised as the next video's size comes too (about 1 s), and before
     # its first picture (about 3 s).
+    #
+    # On a screen of 1280 x 720 since 22 December 2026: the shape of a
+    # 1920 x 1080 one, so a video meets the same edge of it, with less than
+    # half the pixels to draw at every size a window goes through (these
+    # tests are about whose size wins, not about one screen's numbers).
     if(VP_TEST_OWN_DISPLAY)
         set(vp_openbox_shares
             "automaticFitThroughAPlaylist automaticFitWaitsForTheNormalFrame"
@@ -1068,7 +1106,7 @@ if(VP_UI_TESTS)
             add_test(NAME ${test}
                      COMMAND ${VP_DISPLAY_LAUNCHER} $<TARGET_FILE:tst_window_size> ${functions})
             set_tests_properties(${test} PROPERTIES
-                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1920x1080x24"
+                ENVIRONMENT "QTEST_FUNCTION_TIMEOUT=240000;VP_XVFB_WM=openbox;VP_XVFB_SCREEN=1280x720x24"
                 TIMEOUT 120 COST 50)
             if("fitUsesTheFrameItGetsBackWhenItComes" IN_LIST functions)
                 set(vp_openbox_late_frame_test ${test})
@@ -1328,7 +1366,7 @@ if(VP_UI_TESTS)
     # A monitor unplugged as the frame a Fit was made without comes back
     # (tst_window_size, aMonitorUnpluggedAsTheLateFrameComesStillBrings
     # TheWindowBack): the window, moved onto that monitor by the person,
-    # comes back onto the one left. Under openbox, on two 1920 x 1080
+    # comes back onto the one left. Under openbox, on two 1280 x 720
     # monitors side by side, which the test unplugs and plugs back in; it
     # must not skip here (VP_REQUIRE_SCREENS). About 8 s alone, beside the
     # openbox shares above.
@@ -1336,8 +1374,8 @@ if(VP_UI_TESTS)
         set(vp_monitors_env
             "QTEST_FUNCTION_TIMEOUT=240000"
             "VP_XVFB_WM=openbox"
-            "VP_XVFB_SCREEN=3840x1080x24"
-            "VP_XVFB_MONITORS=Left:1920x1080+0+0 Right:1920x1080+1920+0")
+            "VP_XVFB_SCREEN=2560x720x24"
+            "VP_XVFB_MONITORS=Left:1280x720+0+0 Right:1280x720+1280+0")
         if(vp_screens_tool)
             list(APPEND vp_monitors_env "VP_REQUIRE_SCREENS=1")
         endif()
@@ -1451,10 +1489,11 @@ endif()
 # every COST here and the window tests' shares (tests/shard-seconds.txt)
 # taken again from that week's times, the tests took 196-205 s on 3 cores
 # here, against main's 195-202 s (3 runs each).
+# 23 December: tst_vanished_files 99, not 70, and in three shares.
 set(vp_test_seconds
-    tst_window 356 tst_window_size 239 tst_big_folder 189 tst_player 160
+    tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
-    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 50
+    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 99
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34
     mac_finder_open 31 tst_black_bars 36 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
@@ -1530,7 +1569,7 @@ set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
     generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
-    local_build_not_tested_pc measure_decoding_verdict measure_vr_check pc_kit_line_cut
+    local_build_not_tested_pc measure_decoding_verdict measure_vr_check compare_vr_view_check pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
     mac_build_script_guards silent_drive_release_in_looks local_build_summary_copy)
 get_property(vp_all_tests_so_far DIRECTORY PROPERTY TESTS)

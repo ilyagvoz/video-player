@@ -38,6 +38,7 @@ add_library(vp_core_parts OBJECT
     player/EndPlace.h
     player/EngineClose.cpp
     player/EngineClose.h
+    player/FileBytes.h
     player/GrowingMatroska.cpp
     player/GrowingMatroska.h
     player/IamfMix.cpp
@@ -48,7 +49,6 @@ add_library(vp_core_parts OBJECT
     player/MatroskaStart.h
     player/MediaLength.cpp
     player/MediaLength.h
-    player/MediaLengthTypes.h
     player/MidiStream.cpp
     player/MidiStream.h
     player/MpvLogFile.cpp
@@ -57,12 +57,16 @@ add_library(vp_core_parts OBJECT
     player/PlaybackPolicy.h
     player/Ra144TimeFix.cpp
     player/Ra144TimeFix.h
+    player/ReadStops.cpp
+    player/ReadStops.h
     player/RealAudio1.cpp
     player/RealAudio1.h
     player/RealMediaIndex.cpp
     player/RealMediaIndex.h
     player/SoundChoice.cpp
     player/SoundChoice.h
+    player/SoundLength.cpp
+    player/SoundLength.h
     player/StartupTrace.cpp
     player/StartupTrace.h
     player/TiVoClock.cpp
@@ -73,6 +77,8 @@ add_library(vp_core_parts OBJECT
     player/VrFinder.h
     player/VrShader.cpp
     player/VrShader.h
+    player/VrMesh.cpp
+    player/VrMesh.h
     player/VrView.cpp
     player/VrView.h
     player/WavHeaderFix.cpp
@@ -104,6 +110,12 @@ add_library(vp_core_parts OBJECT
     power/KeepAwake.h
     power/SystemKeepAwake.cpp
 )
+# The look for black bars reads every pixel of a frame: compiled without
+# optimisation, it was more than half of tst_black_bars' work. So it is
+# optimised in a Debug build too (its assertions and debug information stay).
+if(NOT MSVC)
+    set_source_files_properties(sizing/BlackBars.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+endif()
 target_include_directories(vp_core_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core_parts PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
 if(WIN32)
@@ -143,6 +155,7 @@ function(vp_add_core name)
     add_library(${name} STATIC
         player/MpvPlayer.cpp
         player/MpvPlayer.h
+        player/MpvPlayerPrivate.h
         player/MpvPlayerTestHooks.h
         player/PictureTrim.cpp
         player/PictureTrim.h
@@ -199,6 +212,7 @@ add_library(vp_ui OBJECT
     player/MpvVideoWidget.h
     ui/MainWindow.cpp
     ui/MainWindow.h
+    ui/MainWindowPrivate.h
     ui/ControlBar.cpp
     ui/ControlBar.h
     ui/ComeForward.h

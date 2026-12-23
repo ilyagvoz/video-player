@@ -153,6 +153,11 @@ public:
     /// automatic Fit finds the window fitted already, and leaves it; for a
     /// header that was wrong, it fits again.
     void fitAhead(const QSize &video);
+    /// The file showing was just asked for once more, to play on from where
+    /// its disk stopped (ReadStops.h): it comes back as it was, less the
+    /// bars that Fit trimmed, in the window as it is.
+    void opensAgain();
+    bool hasOpenedAgain() const;   // the file asked for last is that one
 
     /// Rules 2 and 4: the Fit button, for the video showing now. Does nothing
     /// without a picture. From maximised or full screen the window goes back
@@ -178,7 +183,8 @@ public:
     bool canUndoFit() const;
     /// Puts the window back as it was before that Fit: its normal size and
     /// place, maximised again if it was (full screen is not put back, as
-    /// at a restart). That is then the remembered placement (rule 3).
+    /// at a restart). That is then the remembered placement (rule 3). A
+    /// picture trimmed of its bars shows whole again.
     /// Nothing if !canUndoFit(). The first-use walk of 14 December: one
     /// Fit on a phone video left a narrow window for every film after it,
     /// and after a restart, with no way back but dragging its edges.
@@ -359,6 +365,7 @@ private:
     QWidget *m_videoArea;
     MpvPlayer *m_player;
     PictureTrim *m_trim;
+    quint64 m_againLoad = 0;    // opensAgain(): that load, never fitted automatically
 
     QTimer m_saveTimer;
     QTimer m_stateTimeout;      // ends an unconfirmed state change

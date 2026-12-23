@@ -1,7 +1,9 @@
 #include "MainWindow.h"
+#include "MainWindowPrivate.h"
 
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
+#include "player/ReadStops.h"
 #include "player/VideoProbe.h"
 #include "player/VrFinder.h"
 #include "player/StartupTrace.h"
@@ -26,6 +28,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -96,6 +99,22 @@ constexpr int kBringForwardMs = 300;
 // (onWaitingForDownload()), and goes as it plays on or ends: as good as for
 // ever, a while that a download still growing may take.
 constexpr int kWaitingForDownloadMessageMs = 60 * 60 * 1000;
+// A film whose disk or network folder stopped giving its data waits this
+// long for it (onReadStopped()): longer than Wi-Fi takes to come back, or a
+// sleeping disk to wake.
+constexpr int kDiskWaitMs = 20000;
+constexpr int kDiskTryMs = 1000;
+// A try that takes longer than this has found the disk not answering: a busy
+// computer, or a disk that wakes, may take a second over one.
+constexpr int kDiskSlowMs = 3000;
+// Its note goes as the wait ends, which a skip begins anew: as good as for ever.
+constexpr int kDiskWaitMessageMs = 60 * 60 * 1000;
+// Opened again, it plays on once it is this far past where it stopped. Short
+// of that, it stopped there again: a damaged file can also end before the
+// place it was taken to, or play up to it from its start.
+constexpr double kSameStopSeconds = 1.0;
+// Played this long again, it is waited for afresh.
+constexpr int kPlayedAgainMs = 3000;
 // How long the disk is asked whether the files after one that is gone are
 // there too (only those in its own folder, which has just answered), before
 // the rest is left to mpv (missing::findRun(), off the window's thread).
@@ -214,35 +233,48 @@ void bringForward(QWidget *window)
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
-    , m_player(new MpvPlayer(MpvPlayer::Mode::Render, this))
-    , m_playlist(new Playlist(this))
-    , m_area(new QWidget(this))
+    , d(std::make_unique<Private>(this))
+{
+    d->setUp();
+}
+
+MainWindow::Private::Private(MainWindow *window)
+    : q(window)
+    , m_player(new MpvPlayer(MpvPlayer::Mode::Render, q))
+    , m_playlist(new Playlist(q))
+    , m_area(new QWidget(q))
     , m_video(new MpvVideoWidget(m_player, m_area))
     , m_empty(new EmptyState(m_area))
     , m_controls(new ControlBar(m_area))
     , m_panel(new PlaylistPanel(m_playlist, m_area))
     , m_dropZone(new DropZone(m_area))
-    , m_hideTimer(new QTimer(this))
-    , m_clickTimer(new QTimer(this))
-    , m_pictureTimer(new QTimer(this))
-    , m_idleTimer(new QTimer(this))
-    , m_saveVolumeTimer(new QTimer(this))
+    , m_hideTimer(new QTimer(q))
+    , m_clickTimer(new QTimer(q))
+    , m_pictureTimer(new QTimer(q))
+    , m_idleTimer(new QTimer(q))
+    , m_saveVolumeTimer(new QTimer(q))
     , m_fadeEffect(new QGraphicsOpacityEffect(m_controls))
-    , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", this))
+    , m_fadeAnimation(new QPropertyAnimation(m_fadeEffect, "opacity", q))
+{
+}
+
+void MainWindow::Private::setUp()
 {
     // The screen stays on while a video plays, and sleeps as usual else.
-    m_keepAwake = new KeepAwake(m_player, {}, this);
+    m_keepAwake = new KeepAwake(m_player, {}, q);
     // The keyboard's and headsets' media keys from anywhere, and the
     // system's panel of what plays (ui/MediaKeys.h). What plays is told
     // once per burst of changes, after the call that made them.
-    m_mediaKeys = new MediaKeys(this, this);
-    m_mediaKeysTimer = new QTimer(this);
+    m_mediaKeys = new MediaKeys(q, q);
+    m_mediaKeysTimer = new QTimer(q);
     m_mediaKeysTimer->setSingleShot(true);
     m_mediaKeysTimer->setInterval(0);
-    connect(m_mediaKeysTimer, &QTimer::timeout, this, &MainWindow::updateMediaKeys);
-    connect(m_mediaKeys, &MediaKeys::commandRequested, this, &MainWindow::onMediaCommand);
+    connect(m_mediaKeysTimer, &QTimer::timeout, q, [this] { updateMediaKeys(); });
+    connect(m_mediaKeys, &MediaKeys::commandRequested, q, [this](mediakeys::Command command) {
+        onMediaCommand(command);
+    });
     connect(m_keepAwake, &KeepAwake::heldChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
-    setAcceptDrops(true);
+    q->setAcceptDrops(true);
     // The window carries the app's icon itself, so its dialogs show it (the
     // About box's picture is its window's icon). On Windows and Linux this
     // is the app-wide icon main.cpp sets anyway; on macOS main.cpp sets none
@@ -250,11 +282,11 @@ MainWindow::MainWindow(QWidget *parent)
     // nowhere else there: neither in the title bar, which shows one only
     // for a document, nor in the Dock, while the bundle has its icon.icns.
     if (QFile::exists(QStringLiteral(":/icons/app.png")))
-        setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
+        q->setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 
     // --- layers: video at the bottom, then the hint, controls, playlist ----
     m_area->setObjectName(QStringLiteral("centralWidget"));
-    setCentralWidget(m_area);
+    q->setCentralWidget(m_area);
     // The keyboard's resting place: the window's keys all work from here,
     // and a screen reader names it. Tab goes on to the controls, and round
     // to here again (no ring: the whole picture is it).
@@ -265,34 +297,34 @@ MainWindow::MainWindow(QWidget *parent)
     m_dropZone->raise();
     m_panel->raise();
     m_panel->hide();
-    m_area->installEventFilter(this);   // lays the overlays out on resize
-    m_video->installEventFilter(this);  // clicks on the picture
-    m_empty->installEventFilter(this);
+    m_area->installEventFilter(q);   // lays the overlays out on resize
+    m_video->installEventFilter(q);  // clicks on the picture
+    m_empty->installEventFilter(q);
     // Mouse movement anywhere in the window brings the controls back.
     for (QWidget *w : {static_cast<QWidget *>(m_area), static_cast<QWidget *>(m_video),
                        static_cast<QWidget *>(m_empty)})
         w->setMouseTracking(true);
-    qApp->installEventFilter(this);
+    qApp->installEventFilter(q);
 
     m_fadeEffect->setOpacity(1.0);
     m_controls->setGraphicsEffect(m_fadeEffect);
-    connect(m_fadeAnimation, &QPropertyAnimation::finished, this, [this] {
+    connect(m_fadeAnimation, &QPropertyAnimation::finished, q, [this] {
         if (!m_controlsShown)
             m_controls->hide();
     });
     m_hideTimer->setSingleShot(true);
-    m_seekSettleTimer = new QTimer(this);
+    m_seekSettleTimer = new QTimer(q);
     m_seekSettleTimer->setSingleShot(true);
     m_seekSettleTimer->setInterval(kSeekSettleMs);
-    connect(m_seekSettleTimer, &QTimer::timeout, this, [this] {
+    connect(m_seekSettleTimer, &QTimer::timeout, q, [this] {
         if (!m_player->isIdle())
             m_player->finishSeek();
     });
-    connect(m_hideTimer, &QTimer::timeout, this, &MainWindow::hideControlsIfIdle);
+    connect(m_hideTimer, &QTimer::timeout, q, [this] { hideControlsIfIdle(); });
 
     m_clickTimer->setSingleShot(true);
     m_clickTimer->setInterval(QApplication::doubleClickInterval());
-    connect(m_clickTimer, &QTimer::timeout, this, &MainWindow::pictureClicked);
+    connect(m_clickTimer, &QTimer::timeout, q, &MainWindow::pictureClicked);
 
     // A video file reports its picture a moment after it starts; wait that
     // long before showing the "audio only" screen, so it doesn't flash.
@@ -301,14 +333,15 @@ MainWindow::MainWindow(QWidget *parent)
     m_pictureTimer->setObjectName(QStringLiteral("PictureWait"));
     m_pictureTimer->setSingleShot(true);
     m_pictureTimer->setInterval(600);
-    connect(m_pictureTimer, &QTimer::timeout, this, &MainWindow::updatePictureState);
+    connect(m_pictureTimer, &QTimer::timeout, q, [this] { updatePictureState(); });
 
     // Fit pressed just after V: the new picture's size comes once mpv has
     // drawn it (a moment for an 8K VR video, longer on a busy computer), and
     // a Fit to the size before would leave bars. It waits for the size, or
     // goes with the size known after a few seconds (a view as large as the
     // picture stored, or a computer far behind).
-    m_vrSizeWait = new QTimer(this);
+    m_vrSizeWait = new QTimer(q);
+    m_vrSizeWait->setObjectName(QStringLiteral("VrSizeWait"));
     m_vrSizeWait->setSingleShot(true);
     m_vrSizeWait->setInterval(3000);
     const auto fitAfterVrSize = [this] {
@@ -316,8 +349,8 @@ MainWindow::MainWindow(QWidget *parent)
         if (std::exchange(m_fitAfterVrSize, false) && m_player->loadSerial() == m_vrSizeLoad)
             fitWindowToVideo();
     };
-    connect(m_vrSizeWait, &QTimer::timeout, this, fitAfterVrSize);
-    connect(m_player, &MpvPlayer::videoSizeChanged, this, [this, fitAfterVrSize] {
+    connect(m_vrSizeWait, &QTimer::timeout, q, fitAfterVrSize);
+    connect(m_player, &MpvPlayer::videoSizeChanged, q, [this, fitAfterVrSize] {
         if (m_vrSizeWait->isActive())
             fitAfterVrSize();
     });
@@ -325,26 +358,29 @@ MainWindow::MainWindow(QWidget *parent)
     // A VR video that says so nowhere, found by its pictures: shown flat, as
     // one that says it opens. The window follows as for a file that opens:
     // fitted to the view if it was fitted to the frames (the automatic Fit).
-    m_vrFinder = new VrFinder(m_player, this);
-    connect(m_vrFinder, &VrFinder::found, this, [this](const vrview::Layout &layout) {
+    m_vrFinder = new VrFinder(m_player, q);
+    connect(m_vrFinder, &VrFinder::found, q, [this](const vrview::Layout &layout) {
         if (!m_player->setVrView(true, layout))
             return;
         m_vrSizeLoad = m_player->loadSerial();
         m_vrSizeWait->start();
-        if (m_actAutoFit->isChecked() && !isMaximized() && !isFullScreen() && !isMinimized())
+        if (m_actAutoFit->isChecked() && !q->isMaximized() && !q->isFullScreen() && !q->isMinimized()
+            && !m_sizer->hasOpenedAgain())
             m_fitAfterVrSize = true;
     });
+    // V was pressed, and how the file is stored had to be looked at first.
+    connect(m_vrFinder, &VrFinder::answered, q, &MainWindow::toggleVrView);
     // V pressed before the file's picture showed.
-    connect(m_player, &MpvPlayer::videoSizeSettled, this, &MainWindow::toggleVrViewIfAsked);
-    connect(m_player, &MpvPlayer::storedFrameSizeKnown, this, &MainWindow::toggleVrViewIfAsked);
+    connect(m_player, &MpvPlayer::videoSizeSettled, q, [this] { toggleVrViewIfAsked(); });
+    connect(m_player, &MpvPlayer::storedFrameSizeKnown, q, [this] { toggleVrViewIfAsked(); });
 
     m_saveVolumeTimer->setSingleShot(true);
     m_saveVolumeTimer->setInterval(400);
-    connect(m_saveVolumeTimer, &QTimer::timeout, this, &MainWindow::saveVolume);
+    connect(m_saveVolumeTimer, &QTimer::timeout, q, [this] { saveVolume(); });
 
     m_idleTimer->setSingleShot(true);
     m_idleTimer->setInterval(250);
-    connect(m_idleTimer, &QTimer::timeout, this, [this] {
+    connect(m_idleTimer, &QTimer::timeout, q, [this] {
         if (!nothingLoaded())
             return;   // the next file is on its way
         m_videoTrack.reset();   // nothing loaded: the next file comes after no song
@@ -362,26 +398,41 @@ MainWindow::MainWindow(QWidget *parent)
 
     // --- controls ---------------------------------------------------------
     // Never so narrow that play, previous and next can't all show.
-    setMinimumSize(std::max(kMinWidth, m_controls->essentialWidth()), kMinHeight);
-    connect(m_controls, &ControlBar::playPauseClicked, this, &MainWindow::togglePlayPause);
-    connect(m_controls, &ControlBar::previousClicked, this, &MainWindow::playPrevious);
-    connect(m_controls, &ControlBar::nextClicked, this, &MainWindow::playNext);
-    connect(m_controls, &ControlBar::seekRequested, this, [this](double seconds, bool exact) {
-        if (m_player->isIdle())
+    q->setMinimumSize(std::max(kMinWidth, m_controls->essentialWidth()), kMinHeight);
+    connect(m_controls, &ControlBar::playPauseClicked, q, &MainWindow::togglePlayPause);
+    connect(m_controls, &ControlBar::previousClicked, q, &MainWindow::playPrevious);
+    connect(m_controls, &ControlBar::nextClicked, q, &MainWindow::playNext);
+    connect(m_controls, &ControlBar::seekRequested, q, [this](double seconds, bool exact) {
+        if (goToWhileStopped(seconds) || m_player->isIdle())
             return;
         const bool playAgain = playsOnFromTheEnd(seconds);
+        m_resumedAt = 0.0;
         m_player->seekTo(seconds, exact);
-        if (playAgain)
+        if (playAgain) {
             m_player->play();
+            playNewVersion(seconds);
+        }
+    });
+    connect(m_controls, &ControlBar::seekBarHeld, m_player, &MpvPlayer::setSeekBarHeld);
+    connect(m_controls, &ControlBar::seekBarHeld, q, [this](bool held) {
+        m_seekBarHeld = held;
+        if (held || !std::exchange(m_newVersionWaits, false))
+            return;
+        // Let go: from there, once the bar has asked for that place. Not
+        // where it was let go at the end again.
+        QMetaObject::invokeMethod(q, [this] {
+            if (m_player->position() < m_player->duration())
+                playNewVersion(m_player->position());
+        }, Qt::QueuedConnection);
     });
     // The wheel over the seek bar: Right or Left, a press a notch.
-    connect(m_controls, &ControlBar::seekStepsRequested, this, [this](int steps) { seekBy(steps * kShortSeek); });
-    connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);
-    connect(m_controls, &ControlBar::muteClicked, this, &MainWindow::toggleMute);
-    connect(m_controls, &ControlBar::fitClicked, this, &MainWindow::fitWindowToVideo);
-    connect(m_controls, &ControlBar::playlistClicked, this, &MainWindow::togglePlaylist);
-    connect(m_controls, &ControlBar::fullscreenClicked, this, &MainWindow::toggleFullscreen);
-    connect(m_controls, &ControlBar::attentionNeeded, this, &MainWindow::showControls);
+    connect(m_controls, &ControlBar::seekStepsRequested, q, [this](int steps) { seekBy(steps * kShortSeek); });
+    connect(m_controls, &ControlBar::volumeRequested, q, &MainWindow::setVolumeLevel);
+    connect(m_controls, &ControlBar::muteClicked, q, &MainWindow::toggleMute);
+    connect(m_controls, &ControlBar::fitClicked, q, &MainWindow::fitWindowToVideo);
+    connect(m_controls, &ControlBar::playlistClicked, q, &MainWindow::togglePlaylist);
+    connect(m_controls, &ControlBar::fullscreenClicked, q, &MainWindow::toggleFullscreen);
+    connect(m_controls, &ControlBar::attentionNeeded, q, &MainWindow::showControls);
 
     // Tab: the video first (where the window starts), then the Open buttons
     // of an empty window, the bar, and the playlist while it is open.
@@ -397,44 +448,44 @@ MainWindow::MainWindow(QWidget *parent)
     m_area->setFocus(Qt::OtherFocusReason);
 
     // --- playlist panel ---------------------------------------------------
-    connect(m_panel, &PlaylistPanel::playRequested, this, &MainWindow::playRow);
-    connect(m_panel, &PlaylistPanel::addRequested, this, &MainWindow::showAddDialog);
-    connect(m_panel, &PlaylistPanel::addFolderRequested, this, &MainWindow::showAddFolderDialog);
-    connect(m_panel, &PlaylistPanel::clearRequested, this, &MainWindow::clearPlaylist);
-    connect(m_controls, &ControlBar::undoClicked, this, &MainWindow::undoLast);
+    connect(m_panel, &PlaylistPanel::playRequested, q, &MainWindow::playRow);
+    connect(m_panel, &PlaylistPanel::addRequested, q, &MainWindow::showAddDialog);
+    connect(m_panel, &PlaylistPanel::addFolderRequested, q, &MainWindow::showAddFolderDialog);
+    connect(m_panel, &PlaylistPanel::clearRequested, q, &MainWindow::clearPlaylist);
+    connect(m_controls, &ControlBar::undoClicked, q, &MainWindow::undoLast);
     // The bar's timer alone ends the offer, so the button and Ctrl+Z go
     // together: two timers of the same length can end a few hundred ms
     // apart (Qt lets a timer this long fire up to 5 % early or late).
     // (Ctrl+Z still undoes a Fit while the window keeps its size: the menu's
     // Undo Fit does too.)
-    connect(m_controls, &ControlBar::undoExpired, this, [this] {
+    connect(m_controls, &ControlBar::undoExpired, q, [this] {
         m_cleared = {};
         m_fitUndoOffered = false;
         updateUndo();
     });
-    connect(m_panel, &PlaylistPanel::closeRequested, this, [this] { setPlaylistVisible(false); });
+    connect(m_panel, &PlaylistPanel::closeRequested, q, [this] { q->setPlaylistVisible(false); });
     connect(m_panel, &PlaylistPanel::removeRequested, m_playlist, &Playlist::remove);
     // Handled on the next turn of the loop: the file manager that started
     // the drag waits for the drop to return, so read the folders afterwards.
     // The row is kept as the entry it was dropped before, taken now: files
     // of a folder still being read can be added above it in that moment.
-    connect(m_panel, &PlaylistPanel::droppedFromAnotherApp, this, &MainWindow::takeKeyboardAfterDrop);
-    connect(m_panel, &PlaylistPanel::pathsDropped, this, [this](const QStringList &paths, int row) {
+    connect(m_panel, &PlaylistPanel::droppedFromAnotherApp, q, [this] { takeKeyboardAfterDrop(); });
+    connect(m_panel, &PlaylistPanel::pathsDropped, q, [this](const QStringList &paths, int row) {
         const bool atEnd = row < 0 || row >= m_playlist->count();
         const QPersistentModelIndex before = atEnd ? QPersistentModelIndex() : QPersistentModelIndex(m_playlist->index(row));
-        QMetaObject::invokeMethod(this, [this, paths, row, atEnd, before] {
+        QMetaObject::invokeMethod(q, [this, paths, row, atEnd, before] {
             // At the end stays at the end. If the entry was removed
             // meanwhile, the same row number, as dropped.
             const int at = atEnd ? -1 : before.isValid() ? before.row() : std::min(row, m_playlist->count());
             addPaths(paths, false, at, false, FolderScan::Order::AsDrop, true);
         }, Qt::QueuedConnection);
     });
-    connect(m_playlist, &Playlist::currentRemoved, this, &MainWindow::onCurrentRemoved);
-    connect(m_playlist, &Playlist::rowsAboutToMove, this, &MainWindow::onRowsAboutToMove);
-    connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNavigation);
-    connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNavigation);
-    connect(m_playlist, &Playlist::filesChanged, this, &MainWindow::updateNowPlaying);
-    connect(m_playlist, &Playlist::currentIndexChanged, this, &MainWindow::updateNowPlaying);
+    connect(m_playlist, &Playlist::currentRemoved, q, [this] { onCurrentRemoved(); });
+    connect(m_playlist, &Playlist::rowsAboutToMove, q, [this](const QList<int> &rows) { onRowsAboutToMove(rows); });
+    connect(m_playlist, &Playlist::filesChanged, q, [this] { updateNavigation(); });
+    connect(m_playlist, &Playlist::currentIndexChanged, q, [this] { updateNavigation(); });
+    connect(m_playlist, &Playlist::filesChanged, q, [this] { updateNowPlaying(); });
+    connect(m_playlist, &Playlist::currentIndexChanged, q, [this] { updateNowPlaying(); });
     // With nothing loaded, the screen says what the list holds: the start
     // screen once it is empty, else the file that couldn't be played. A list
     // cleared, or brought back by Undo, while mpv is idle already changes
@@ -443,14 +494,21 @@ MainWindow::MainWindow(QWidget *parent)
     // way by then and nothing flashes up while it starts. (A row picked,
     // Next or Play starts a file; Undo's choice of row comes in the same
     // call as its files.)
-    m_listChangedTimer = new QTimer(this);
+    m_listChangedTimer = new QTimer(q);
     m_listChangedTimer->setSingleShot(true);
     m_listChangedTimer->setInterval(0);
-    connect(m_listChangedTimer, &QTimer::timeout, this, [this] {
+    connect(m_listChangedTimer, &QTimer::timeout, q, [this] {
         // The file being downloaded went with the list it was in.
         if (m_download && m_playlist->current() != m_download->path()) {
             endDownloadWait();
             m_loadPending = false;
+            settleIfIdle();
+        }
+        // So too the file whose disk is waited for.
+        if (m_stopped.waiting && m_playlist->current() != m_stopped.path) {
+            if (m_stopped.ended)
+                m_loadPending = false;
+            endStoppedWait();
             settleIfIdle();
         }
         if (nothingLoaded())
@@ -459,12 +517,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_playlist, &Playlist::filesChanged, m_listChangedTimer, qOverload<>(&QTimer::start));
 
     // --- empty screen -----------------------------------------------------
-    connect(m_empty, &EmptyState::openFilesClicked, this, &MainWindow::showOpenDialog);
-    connect(m_empty, &EmptyState::openFolderClicked, this, &MainWindow::showOpenFolderDialog);
+    connect(m_empty, &EmptyState::openFilesClicked, q, &MainWindow::showOpenDialog);
+    connect(m_empty, &EmptyState::openFolderClicked, q, &MainWindow::showOpenFolderDialog);
 
     // --- player -----------------------------------------------------------
-    connect(m_player, &MpvPlayer::pausedChanged, this, [this](bool paused) {
-        m_controls->setPaused(paused || m_player->isIdle());
+    connect(m_player, &MpvPlayer::pausedChanged, q, [this] {
+        showPaused();
         showControls();
     });
     // What the system's media panel shows: the file, playing or paused,
@@ -476,7 +534,7 @@ MainWindow::MainWindow(QWidget *parent)
     // Each tick of the clock too: MediaKeys passes on only a jump (a seek),
     // as the panel runs its own clock.
     connect(m_player, &MpvPlayer::positionChanged, m_mediaKeysTimer, qOverload<>(&QTimer::start));
-    connect(m_player, &MpvPlayer::idleChanged, this, [this](bool idle) {
+    connect(m_player, &MpvPlayer::idleChanged, q, [this](bool idle) {
         if (idle) {
             // Between two files of the playlist mpv may go idle for a
             // moment; only treat it as "stopped" if it stays that way.
@@ -490,22 +548,40 @@ MainWindow::MainWindow(QWidget *parent)
         // or ends (onFileLoaded(), onEndOfFile()).
         m_idleTimer->stop();
         m_pictureTimer->start();
-        m_controls->setPaused(m_player->isPaused());
+        showPaused();
         updatePictureState();
         updateNavigation();
         updateTitle();
         updateNowPlaying();
         showControls();
     });
-    connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
-    connect(m_player, &MpvPlayer::videoTrackKnown, this, [this] {
+    connect(m_player, &MpvPlayer::durationChanged, q, [this](double seconds) {
+        if (!keepsStoppedPlace())
+            m_controls->setDuration(seconds);
+    });
+    connect(m_player, &MpvPlayer::durationChanged, q, &MainWindow::startOverIfPastTheEnd);
+    connect(m_player, &MpvPlayer::videoTrackKnown, q, [this] {
         // Of the file loaded, not of one before the file now asked for.
         if (m_loadPending || m_player->isStarting())
             return;
         m_videoTrack = m_player->videoTrack();
         updatePictureState();
     });
-    connect(m_player, &MpvPlayer::positionChanged, this, [this](double seconds) {
+    connect(m_player, &MpvPlayer::positionChanged, q, [this](double seconds) {
+        // The bar keeps the place of a film whose disk stopped. mpv's is of no
+        // use then: it may have let go of the file, and holding the last of
+        // the list, it goes to the file's end after a skip that found nothing
+        // to show (seek_to_last_frame() in its player/playloop.c).
+        if (keepsStoppedPlace())
+            return;
+        // Opened again, it plays on: a stop from now on is another. (Not told
+        // by a time from before it was: a film held where its disk stopped
+        // may stand at its end for mpv.
+        // Nor by the picture it shows first, which may start past that place and
+        // stand for long: ending there again, it is the same stop.)
+        if (m_stopped.reopened && m_stopped.loaded.isValid() && seconds > m_stopped.at + kSameStopSeconds
+            && !ReadStops::of(m_player)->skipOpen())
+            m_stopped = {};
         // Whether it waits at its end first: the time then reads as all of
         // the length, from the first report there on (ControlBar::setAtEnd()).
         m_controls->setAtEnd(heldAtEnd());
@@ -513,11 +589,11 @@ MainWindow::MainWindow(QWidget *parent)
     });
     // Each change of what heldAtEnd() reads that comes with no new place.
     const auto showEnd = [this] { m_controls->setAtEnd(heldAtEnd()); };
-    connect(m_player, &MpvPlayer::reachedEnd, this, showEnd);
-    connect(m_player, &MpvPlayer::pausedChanged, this, showEnd);
-    connect(m_player, &MpvPlayer::idleChanged, this, showEnd);
-    connect(m_player, &MpvPlayer::fileLoaded, this, showEnd);
-    connect(m_player, &MpvPlayer::seekingChanged, this, [this] {
+    connect(m_player, &MpvPlayer::reachedEnd, q, showEnd);
+    connect(m_player, &MpvPlayer::pausedChanged, q, showEnd);
+    connect(m_player, &MpvPlayer::idleChanged, q, showEnd);
+    connect(m_player, &MpvPlayer::fileLoaded, q, showEnd);
+    connect(m_player, &MpvPlayer::seekingChanged, q, [this] {
         m_controls->setSeekable(m_player->canSeek(), m_player->clockRuns());
     });
     // The bar and the menu's Mute show what was last asked of mpv: the
@@ -526,56 +602,66 @@ MainWindow::MainWindow(QWidget *parent)
     // back for a moment (the second look at #476: M, then at once Ctrl+Up,
     // said "Muted" again while the sound came back); its report of the last
     // one, or of a change asked of the player directly, still counts.
-    connect(m_player, &MpvPlayer::volumeChanged, this, [this](double volume) {
+    connect(m_player, &MpvPlayer::volumeChanged, q, [this](double volume) {
         if (std::abs(volume - m_player->volumeAsked()) < 0.001)
             m_controls->setVolume(volume);
     });
-    connect(m_player, &MpvPlayer::mutedChanged, this, [this](bool muted) {
+    connect(m_player, &MpvPlayer::mutedChanged, q, [this](bool muted) {
         if (muted == m_player->isMuteAsked()) {
             m_controls->setMuted(muted);
             m_actMute->setChecked(muted);
         }
     });
-    connect(m_player, &MpvPlayer::videoSizeChanged, this, &MainWindow::updatePictureState);
-    connect(m_player, &MpvPlayer::storedFrameSizeKnown, this, &MainWindow::noteVrChoice);
-    connect(m_player, &MpvPlayer::vrViewChanged, this, [this](bool on) {
+    connect(m_player, &MpvPlayer::videoSizeChanged, q, [this] { updatePictureState(); });
+    connect(m_player, &MpvPlayer::storedFrameSizeKnown, q, [this] { noteVrChoice(); });
+    connect(m_player, &MpvPlayer::vrViewChanged, q, [this](bool on) {
         m_actVrView->setChecked(on);
         for (QAction *turn : std::as_const(m_vrTurnActions))
             turn->setEnabled(on);
-        // On by itself as a VR file opens, or asked for: what it shows, and
-        // how to look round it (off asked for: toggleVrView()).
+        // On by itself as a VR file opens (asked for: toggleVrView()).
+        m_controls->endMessage(std::exchange(m_vrMessage, QString()));
         if (on)
-            m_controls->showMessage(tr("Flat VR view: %1. Drag to look around; V shows it as stored")
-                                        .arg(vrview::describe(m_player->vrLayout())),
-                                    ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
+            sayVrViewOn(SayWhen::AfterFailure);
         updateNowPlaying();
     });
     // A file found to have no picture, often with no change of size (sound
     // after sound): its card shows then (updatePictureState()).
-    connect(m_player, &MpvPlayer::videoSizeSettled, this, &MainWindow::updatePictureState);
-    connect(m_player, &MpvPlayer::audioDeviceFailed, this, [this] {
-        m_controls->showMessage(tr("No sound: the audio device could not be opened"));
+    connect(m_player, &MpvPlayer::videoSizeSettled, q, [this] { updatePictureState(); });
+    connect(m_player, &MpvPlayer::audioDeviceFailed, q, [this] {
+        m_controls->showMessage(tr("No sound: the audio device could not be opened"), ControlBar::kMessageMs, QString(),
+                                QString(), SayWhen::AfterFailure);
     });
-    connect(m_player, &MpvPlayer::soundUndecodable, this, [this](const QString &path) {
+    connect(m_player, &MpvPlayer::soundUndecodable, q, [this](const QString &path) {
         const QString name = QFileInfo(path).fileName();
         const QString shown = name.isEmpty() ? path : name;
-        m_controls->showMessage(tr("No sound: this player can't decode the sound of %1").arg(shown),
-                                ControlBar::kMessageMs, shown);
+        sayOfFilm(SayWhen::AfterFailure, tr("No sound: this player can't decode the sound of %1").arg(shown),
+                  ControlBar::kMessageMs, shown);
     });
-    connect(m_player, &MpvPlayer::fileLoaded, this, &MainWindow::onFileLoaded);
-    connect(m_player, &MpvPlayer::endOfFile, this, &MainWindow::onEndOfFile);
-    connect(m_player, &MpvPlayer::positionChanged, this, &MainWindow::onPlayedSince);
-    connect(m_player, &MpvPlayer::reachedEnd, this, &MainWindow::onReachedEnd);
-    connect(m_player, &MpvPlayer::loadFailed, this, &MainWindow::onLoadFailed);
-    connect(m_player, &MpvPlayer::fileIncomplete, this, &MainWindow::onFileIncomplete);
-    connect(m_player, &MpvPlayer::waitingForDownloadChanged, this, &MainWindow::onWaitingForDownload);
-    connect(m_player, &MpvPlayer::logMessage, this, [](const QString &level, const QString &text) {
+    connect(m_player, &MpvPlayer::fileLoaded, q, [this](const QString &path) { onFileLoaded(path); });
+    connect(m_player, &MpvPlayer::endOfFile, q, [this](MpvPlayer::EndReason reason, const QString &path) {
+        onEndOfFile(reason, path);
+    });
+    connect(m_player, &MpvPlayer::positionChanged, q, [this](double seconds) { onPlayedSince(seconds); });
+    connect(m_player, &MpvPlayer::reachedEnd, q, [this] { onReachedEnd(); });
+    connect(m_player, &MpvPlayer::loadFailed, q, [this](const QString &path, const QString &message) {
+        onLoadFailed(path, message);
+    });
+    connect(m_player, &MpvPlayer::fileIncomplete, q, [this](const QString &path) { onFileIncomplete(path); });
+    connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
+        onReadStopped(path, at, readTo);
+    });
+    m_stoppedTimer = new QTimer(q);
+    connect(m_stoppedTimer, &QTimer::timeout, q, [this] { tryStoppedDisk(); });
+    connect(m_player, &MpvPlayer::waitingForDownloadChanged, q, [this](bool waiting, bool atEnd) {
+        onWaitingForDownload(waiting, atEnd);
+    });
+    connect(m_player, &MpvPlayer::logMessage, q, [](const QString &level, const QString &text) {
         if (level == QLatin1String("error") || level == QLatin1String("fatal") || level == QLatin1String("warn"))
             qWarning("mpv %s: %s", qPrintable(level), qPrintable(text));
         else
             qInfo("mpv %s: %s", qPrintable(level), qPrintable(text));
     });
-    m_controls->setPaused(m_player->isPaused() || m_player->isIdle());
+    showPaused();
 
     // Files opened before the video surface was ready: each open as it
     // came, the first in place of the list if it was to replace it.
@@ -587,7 +673,7 @@ MainWindow::MainWindow(QWidget *parent)
             replace = false;
         }
     };
-    connect(m_video, &MpvVideoWidget::ready, this, [this, addPending] {
+    connect(m_video, &MpvVideoWidget::ready, q, [this, addPending] {
         // A picture after all, once the widget had said there would be none
         // (Qt started OpenGL on a later try, or mpv took a new context):
         // video back on, for the file playing now too, and the card's "can't
@@ -599,7 +685,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
         addPending();
     });
-    connect(m_video, &MpvVideoWidget::failed, this, [this, addPending](const QString &reason) {
+    connect(m_video, &MpvVideoWidget::failed, q, [this, addPending](const QString &reason) {
         // Without OpenGL there is no picture, but sound can still play.
         m_player->setVideoOn(false);
         m_noVideoReason = tr("Video can't be shown on this computer (%1). Sound still plays.").arg(reason);
@@ -626,19 +712,19 @@ MainWindow::MainWindow(QWidget *parent)
     // the Fit button does (WindowSizer, docs/sizing.md).
     // The sizer measures what is around the video widget: the open playlist
     // beside it counts (setSidePanel()).
-    m_sizer = new WindowSizer(this, m_video, m_player);
+    m_sizer = new WindowSizer(q, m_video, m_player);
     // A Fit by the button can be undone: the first-use walk of 14 December
     // pressed Fit on a phone video and found no way back to the window it
     // had set on half the screen. Offered as the cleared playlist is, and
     // in the menu (Undo Fit) while the window keeps the fitted size.
     // A playlist cleared just before stays: Undo after the Fit's offers it
     // again, for the rest of its own time (endFitUndoOffer()).
-    connect(m_sizer, &WindowSizer::fittedByButton, this, [this] {
+    connect(m_sizer, &WindowSizer::fittedByButton, q, [this] {
         m_fitUndoOffered = true;   // the newest offer: the bar shows one
         m_controls->showUndo(tr("Window fitted to the video"));
         updateUndo();
     });
-    connect(m_sizer, &WindowSizer::canUndoFitChanged, this, [this](bool can) {
+    connect(m_sizer, &WindowSizer::canUndoFitChanged, q, [this](bool can) {
         if (!can && m_fitUndoOffered) {
             // Resized or moved since: the person's own size now.
             endFitUndoOffer();
@@ -656,44 +742,77 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     // The screen may sleep again at once, before the waits below.
-    m_keepAwake->shutDown();
+    d->m_keepAwake->shutDown();
     // A folder being read stops between two entries: let its thread end
     // before the app's own objects go. Not longer than this: a look stuck
     // on a share whose server went silent would hold the close for as long
     // as the share client waits (20 s and more), and the threads need
     // nothing of the window's (the app's end doesn't wait for them either:
     // main.cpp).
-    stopScans();
+    d->stopScans();
     FolderScan::waitForAllThreads(kScanCloseWaitMs);
-    if (m_saveVolumeTimer->isActive())
-        saveVolume();
-    m_sizer->flush();
+    if (d->m_saveVolumeTimer->isActive())
+        d->saveVolume();
+    d->m_sizer->flush();
     qApp->removeEventFilter(this);
     // A window of the player's still open (the list of keys, the About box)
     // goes after this, with the other children, and the focus with it: not
     // to updateWindowItems(), whose actions may be gone by then.
     disconnect(qApp, &QGuiApplication::focusWindowChanged, this, nullptr);
+    // So does a seek bar that is still held: hidden with the window, it lets
+    // go, and asks for its seek (SeekSlider::hideEvent()).
+    disconnect(d->m_controls, nullptr, this, nullptr);
     // The render context must be freed before the mpv core is destroyed:
     // delete the video widget now, before the player (a child QObject).
-    delete m_video;
-    m_video = nullptr;
+    delete d->m_video;
+    d->m_video = nullptr;
 }
+
+// What the window hands on to its private part.
+MpvPlayer *MainWindow::player() const { return d->m_player; }
+Playlist *MainWindow::playlist() const { return d->m_playlist; }
+ControlBar *MainWindow::controls() const { return d->m_controls; }
+PlaylistPanel *MainWindow::playlistPanel() const { return d->m_panel; }
+WindowSizer *MainWindow::sizer() const { return d->m_sizer; }
+KeepAwake *MainWindow::keepAwake() const { return d->m_keepAwake; }
+MediaKeys *MainWindow::mediaKeys() const { return d->m_mediaKeys; }
+DropZone *MainWindow::dropZone() const { return d->m_dropZone; }
+void MainWindow::setExitOnEnd(bool on) { d->m_exitOnEnd = on; }
+void MainWindow::setFillFromFolder(bool on) { d->m_fillFromFolder = on; }
+void MainWindow::setBiggestFirst(bool on) { d->m_biggestFirst = on; }
+bool MainWindow::controlsShown() const { return d->m_controlsShown; }
+bool MainWindow::isReadingFolders() const { return d->isReadingFolders(); }
+void MainWindow::togglePlayPause() { d->togglePlayPause(); }
+void MainWindow::playPrevious() { d->playPrevious(); }
+void MainWindow::playPreviousItem() { d->playPreviousItem(); }
+void MainWindow::playFromStart() { d->playFromStart(); }
+void MainWindow::playNewVersion(double from) { d->playNewVersion(from); }
+void MainWindow::startOverIfPastTheEnd(double length) { d->startOverIfPastTheEnd(length); }
+void MainWindow::seekBy(double seconds) { d->seekBy(seconds); }
+void MainWindow::setVolumeLevel(double volume) { d->setVolumeLevel(volume); }
+void MainWindow::toggleMute() { d->toggleMute(); }
+void MainWindow::fitWindowToVideo() { d->fitWindowToVideo(); }
+void MainWindow::toggleVrView() { d->toggleVrView(); }
+void MainWindow::dragVrView(const QMouseEvent *event) { d->dragVrView(event); }
+void MainWindow::showControls() { d->showControls(); }
+void MainWindow::clearPlaylist() { d->clearPlaylist(); }
+void MainWindow::undoClear() { d->undoClear(); }
 
 // ---------------------------------------------------------------------------
 // Commands
 
-void MainWindow::createActions()
+void MainWindow::Private::createActions()
 {
     const auto make = [this](const QString &text, auto slot, const QList<QKeySequence> &keys = {}) {
-        auto *action = new QAction(text, this);
+        auto *action = new QAction(text, q);
         action->setShortcuts(keys);
         // macOS hides keys in right-click menus unless asked.
         action->setShortcutVisibleInContextMenu(true);
-        connect(action, &QAction::triggered, this, slot);
+        connect(action, &QAction::triggered, q, slot);
         // Shortcuts only fire for actions that belong to a visible widget;
         // adding each to the window keeps them working with no menu bar and
         // in full screen.
-        addAction(action);
+        q->addAction(action);
         return action;
     };
 
@@ -727,13 +846,19 @@ void MainWindow::createActions()
     // flag comes back from mpv a moment later, so a second press before
     // then (a double tap, a busy PC) would switch it back.
     m_actPlay = make(tr("Play"), [this] {
-        if (nothingLoaded() || heldAtEnd())
+        if (keepsStoppedPlace())
+            pauseWhileStopped(false);
+        else if (nothingLoaded() || heldAtEnd())
             togglePlayPause();   // start the list, or the last file again
         else
             m_player->play();
     }, {Qt::Key_MediaPlay});
-    m_actPause = make(tr("Pause"), [this] { if (!nothingLoaded()) m_player->pause(); },
-                      {Qt::Key_MediaPause});
+    m_actPause = make(tr("Pause"), [this] {
+        if (m_stopped.waiting)
+            pauseWhileStopped(true);
+        else if (!nothingLoaded())
+            m_player->pause();
+    }, {Qt::Key_MediaPause});
     m_actPrevious = make(tr("Previous"), &MainWindow::playPrevious, {Qt::Key_B, Qt::Key_MediaPrevious});
     m_actNext = make(tr("Next"), &MainWindow::playNext, {Qt::Key_N, Qt::Key_Down, Qt::Key_MediaNext});
     QAction *previousItem = make(tr("Previous Item"), &MainWindow::playPreviousItem, {Qt::Key_Up});
@@ -751,9 +876,9 @@ void MainWindow::createActions()
                              {QKeySequence(Qt::SHIFT | Qt::Key_Left)});
     QAction *forwardLong = make(tr("Forward 30 Seconds"), [this] { seekBy(kLongSeek); },
                                 {QKeySequence(Qt::SHIFT | Qt::Key_Right)});
-    QAction *volUp = make(tr("Volume Up"), [this] { changeVolume(kVolumeStep); },
+    QAction *volUp = make(tr("Volume Up"), [this] { q->changeVolume(kVolumeStep); },
                           {QKeySequence(Qt::CTRL | Qt::Key_Up)});
-    QAction *volDown = make(tr("Volume Down"), [this] { changeVolume(-kVolumeStep); },
+    QAction *volDown = make(tr("Volume Down"), [this] { q->changeVolume(-kVolumeStep); },
                             {QKeySequence(Qt::CTRL | Qt::Key_Down)});
     m_actMute = make(tr("Mute"), &MainWindow::toggleMute, {Qt::Key_M});
     m_actMute->setCheckable(true);
@@ -786,7 +911,7 @@ void MainWindow::createActions()
     // press, to see the rest of a VR picture (the arrow keys seek and
     // change the file); only while it is on. One row in the list of keys.
     const auto turn = [this](double right, double up) {
-        return [this, right, up] { turnVrView(right, up); };
+        return [this, right, up] { q->turnVrView(right, up); };
     };
     const double step = vrview::kTurnDegrees;
     m_vrTurnActions = {make(tr("Look Left"), turn(-step, 0), {Qt::Key_J}),
@@ -814,7 +939,7 @@ void MainWindow::createActions()
     m_viewActions = {m_actFit, m_actUndoFit, m_actAutoFit, m_actVrView, m_actFullscreen, m_actPlaylist};
 
     m_actAbout = make(tr("&About Video Player"), [this] {
-        QMessageBox::about(this, tr("About Video Player"),
+        QMessageBox::about(q, tr("About Video Player"),
                            tr("<b>Video Player</b> %1<br>Plays video and audio files with "
                               "<a href=\"https://mpv.io\">libmpv</a> and Qt %2.<br><br>"
                               "Built on free software under the GNU GPL, the GNU LGPL and other "
@@ -828,7 +953,7 @@ void MainWindow::createActions()
                                     ));
     });
     m_actAbout->setMenuRole(QAction::AboutRole);
-    m_actNotices = make(tr("Third-Party &Notices…"), [this] { Notices::show(this); });
+    m_actNotices = make(tr("Third-Party &Notices…"), [this] { Notices::show(q); });
     // NoRole keeps it in the Help menu on macOS, where Qt otherwise guesses
     // from the text whether an item belongs in the application menu.
     m_actNotices->setMenuRole(QAction::NoRole);
@@ -850,17 +975,17 @@ void MainWindow::createActions()
     // the player, and Cmd+M minimizes only a window that can be minimized
     // (the box can't), never the player behind it. The player itself isn't
     // minimized in full screen, where macOS offers no minimising either.
-    m_actCloseWindow = new QAction(tr("Close Window"), this);
+    m_actCloseWindow = new QAction(tr("Close Window"), q);
     m_actCloseWindow->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
     m_actCloseWindow->setMenuRole(QAction::NoRole);
-    connect(m_actCloseWindow, &QAction::triggered, this, [this] {
+    connect(m_actCloseWindow, &QAction::triggered, q, [this] {
         if (QWidget *front = windowInFront())
             front->close();
     });
-    m_actMinimize = new QAction(tr("Minimize"), this);
+    m_actMinimize = new QAction(tr("Minimize"), q);
     m_actMinimize->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_M));
     m_actMinimize->setMenuRole(QAction::NoRole);
-    connect(m_actMinimize, &QAction::triggered, this, [this] {
+    connect(m_actMinimize, &QAction::triggered, q, [this] {
         QWidget *front = windowInFront();
         if (canMinimize(front))
             front->showMinimized();
@@ -873,27 +998,27 @@ void MainWindow::createActions()
     // the window in front: its change, and the player's own minimizing,
     // full screen and restoring (changeEvent). The items are in no menu
     // elsewhere, so Windows' and Linux's menus don't change.
-    connect(qApp, &QGuiApplication::focusWindowChanged, this, &MainWindow::updateWindowItems);
+    connect(qApp, &QGuiApplication::focusWindowChanged, q, [this] { updateWindowItems(); });
     updateWindowItems();
 
 #ifdef Q_OS_MACOS
     // macOS keeps its global menu bar: it costs no room in the window.
     // Their keys work in full screen too, with the menu bar hidden.
-    addAction(m_actCloseWindow);
-    addAction(m_actMinimize);
-    fillMenuBar(menuBar());
+    q->addAction(m_actCloseWindow);
+    q->addAction(m_actMinimize);
+    q->fillMenuBar(q->menuBar());
     // The Keyboard Shortcuts item shows Cmd+?, but macOS answers that key
     // with its own Help search (HelpKey.h).
-    helpkey::takeCommandQuestionMark(this, [this] { m_actKeys->trigger(); });
+    helpkey::takeCommandQuestionMark(q, [this] { m_actKeys->trigger(); });
 #endif
 }
 
 void MainWindow::showKeyboardShortcuts()
 {
-    if (m_keysBox) {
+    if (d->m_keysBox) {
         // Open already, maybe behind the player or minimized: the same list
         // comes to the front.
-        bringForward(m_keysBox);
+        bringForward(d->m_keysBox);
         return;
     }
     // Media keys (a keyboard's own play and next keys) need no list.
@@ -917,7 +1042,7 @@ void MainWindow::showKeyboardShortcuts()
     // Every command of the window that has a key, in the order they were
     // made (open, play, seek, volume, view), Quit last.
     QList<QAction *> commands = actions();
-    const QAction *quit = m_fileActions.last();
+    const QAction *quit = d->m_fileActions.last();
     commands.removeAll(const_cast<QAction *>(quit));
     commands.append(const_cast<QAction *>(quit));
     QString lastWhat;
@@ -1057,30 +1182,30 @@ void MainWindow::showKeyboardShortcuts()
     if (size.width() > room.width())
         size.rheight() += scroll->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
     box->resize(size.boundedTo(room));
-    m_keysBox = box;
+    d->m_keysBox = box;
     // In front, with the keyboard, so Return and Esc reach it and not the
     // player behind (where Return is Fullscreen).
     bringForward(box);
     close->setFocus();
 }
 
-QWidget *MainWindow::windowInFront() const
+QWidget *MainWindow::Private::windowInFront() const
 {
     // A minimized window isn't in front, whatever Qt still calls active.
     QWidget *front = QApplication::activeWindow();
     return front && front->isVisible() && !front->isMinimized() ? front : nullptr;
 }
 
-bool MainWindow::canMinimize(const QWidget *front) const
+bool MainWindow::Private::canMinimize(const QWidget *front) const
 {
     // The player, unless in full screen; another window (the About box)
     // only if it has a minimize button.
     if (!front)
         return false;
-    return front == this ? !isFullScreen() : front->windowFlags().testFlag(Qt::WindowMinimizeButtonHint);
+    return front == q ? !q->isFullScreen() : front->windowFlags().testFlag(Qt::WindowMinimizeButtonHint);
 }
 
-void MainWindow::updateWindowItems()
+void MainWindow::Private::updateWindowItems()
 {
     QWidget *front = windowInFront();
     m_actCloseWindow->setEnabled(front != nullptr);
@@ -1099,21 +1224,21 @@ void MainWindow::fillMenuBar(QMenuBar *bar)
     };
     // Quit stays last in the File menu's list (the right-click menu takes it
     // from there); Qt moves it to the application menu anyway.
-    QList<QAction *> file = m_fileActions;
-    file.insert(file.size() - 1, m_actCloseWindow);
+    QList<QAction *> file = d->m_fileActions;
+    file.insert(file.size() - 1, d->m_actCloseWindow);
     fill(bar->addMenu(tr("&File")), file);
-    fill(bar->addMenu(tr("&Playback")), m_playbackActions);
-    fill(bar->addMenu(tr("&View")), m_viewActions);
-    bar->addMenu(tr("&Window"))->addAction(m_actMinimize);
+    fill(bar->addMenu(tr("&Playback")), d->m_playbackActions);
+    fill(bar->addMenu(tr("&View")), d->m_viewActions);
+    bar->addMenu(tr("&Window"))->addAction(d->m_actMinimize);
     QMenu *help = bar->addMenu(tr("&Help"));
-    help->addAction(m_actKeys);
-    help->addAction(m_actAbout);
-    help->addAction(m_actNotices);
+    help->addAction(d->m_actKeys);
+    help->addAction(d->m_actAbout);
+    help->addAction(d->m_actNotices);
 }
 
-QMenu *MainWindow::buildContextMenu()
+QMenu *MainWindow::Private::buildContextMenu()
 {
-    auto *menu = new QMenu(this);
+    auto *menu = new QMenu(q);
     menu->setAttribute(Qt::WA_DeleteOnClose);
     for (QAction *a : {m_fileActions.at(0), m_fileActions.at(1), m_fileActions.at(2), m_fileActions.at(3)})
         menu->addAction(a);
@@ -1151,7 +1276,7 @@ void MainWindow::enableTestHooks()
     // The picture shown now, small and grey: enough to tell one view from
     // another, and quick to compare.
     const auto shownNow = [this] {
-        return m_video->grabFramebuffer()
+        return d->m_video->grabFramebuffer()
             .convertToFormat(QImage::Format_Grayscale8)
             .scaled(64, 36, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     };
@@ -1159,13 +1284,13 @@ void MainWindow::enableTestHooks()
         QVariantList command{QStringLiteral("script-message")};
         for (const QString &a : args)
             command.append(a);
-        m_player->mpvCommand(command);
+        d->m_player->mpvCommand(command);
     };
-    connect(m_video, &QOpenGLWidget::frameSwapped, this, [this, drawn, answer, shownNow] {
+    connect(d->m_video, &QOpenGLWidget::frameSwapped, this, [this, drawn, answer, shownNow] {
         // A draw that answered an ask of mpv's made since the one before
         // showed a frame it hadn't: a new picture (or, rarely, the same
         // one again at mpv's asking). Qt's own repaints don't count.
-        const quint64 answered = m_video->framesAnswered();
+        const quint64 answered = d->m_video->framesAnswered();
         if (answered == drawn->answered || drawn->looking)
             return;
         drawn->answered = answered;
@@ -1197,7 +1322,7 @@ void MainWindow::enableTestHooks()
             answer({QStringLiteral("vp-test-vr-turn-done"), QString::number(ms, 'f', 1)});
         }
     });
-    connect(m_player, &MpvPlayer::clientMessage, this, [this, drawn, answer, shownNow](const QStringList &args) {
+    connect(d->m_player, &MpvPlayer::clientMessage, this, [this, drawn, answer, shownNow](const QStringList &args) {
         if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-frames")) {
             // Answered in the order asked, after what came before it.
             QMetaObject::invokeMethod(this, [drawn, answer] {
@@ -1218,20 +1343,20 @@ void MainWindow::enableTestHooks()
                 return;
             QMetaObject::invokeMethod(this, [this, drawn, answer, shownNow, right, up] {
                 const QString done = QStringLiteral("vp-test-vr-turn-done");
-                if (!m_player->isVrViewOn()) {
+                if (!d->m_player->isVrViewOn()) {
                     answer({done, QStringLiteral("off")});
                     return;
                 }
-                const vrview::Look before = m_player->vrLook();
+                const vrview::Look before = d->m_player->vrLook();
                 const quint64 turn = ++drawn->turn;
                 drawn->looking = true;
                 drawn->turnFrom = shownNow();
                 drawn->looking = false;
-                drawn->turnAsked = m_video->framesAsked();
+                drawn->turnAsked = d->m_video->framesAsked();
                 drawn->turnClock.start();
                 drawn->turnWaits = true;
                 turnVrView(right, up);
-                if (m_player->vrLook() == before) {
+                if (d->m_player->vrLook() == before) {
                     drawn->turnWaits = false;
                     answer({done, QStringLiteral("edge")});
                     return;
@@ -1253,11 +1378,11 @@ void MainWindow::enableTestHooks()
         }
         if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-next")) {
             // As a press of Next (scripts/timing/first-picture.py).
-            QMetaObject::invokeMethod(m_actNext, &QAction::trigger, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(d->m_actNext, &QAction::trigger, Qt::QueuedConnection);
             return;
         }
         if (args.size() == 1 && args.at(0) == QLatin1String("vp-test-quit")) {
-            QMetaObject::invokeMethod(m_fileActions.last(), &QAction::trigger, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(d->m_fileActions.last(), &QAction::trigger, Qt::QueuedConnection);
             return;
         }
         if (args.size() == 2 && args.at(0) == QLatin1String("vp-test-skip")) {
@@ -1274,78 +1399,78 @@ void MainWindow::enableTestHooks()
         const QString path = args.at(1);
         const QString tmp = path + QStringLiteral(".part");
         bool ok = false;
-        if (m_video) {
-            const QImage image = m_video->grabFramebuffer();
+        if (d->m_video) {
+            const QImage image = d->m_video->grabFramebuffer();
             ok = !image.isNull() && image.save(tmp, "PNG");
             if (ok) {
                 QFile::remove(path);
                 ok = QFile::rename(tmp, path);
             }
         }
-        m_player->mpvCommand({QStringLiteral("script-message"), QStringLiteral("vp-test-grab-done"),
+        d->m_player->mpvCommand({QStringLiteral("script-message"), QStringLiteral("vp-test-grab-done"),
                               path, ok ? QStringLiteral("ok") : QStringLiteral("failed")});
     });
 }
 
 void MainWindow::useAppDefaults()
 {
-    m_fillFromFolder = true;
-    m_biggestFirst = true;
+    d->m_fillFromFolder = true;
+    d->m_biggestFirst = true;
     // Off unless the person ticked "Fit Every Video Automatically": a new
     // video keeps the window's size (docs/sizing.md, rule 1). Only that
     // menu item writes the setting (setAutoFit()), so a saved value is
     // always the person's own choice and is kept as it is.
     const bool autoFit = QSettings().value(QLatin1String(kAutoFitKey), kAutoFitByDefault).toBool();
-    m_actAutoFit->setChecked(autoFit);
-    m_sizer->setAutoFit(autoFit);
+    d->m_actAutoFit->setChecked(autoFit);
+    d->m_sizer->setAutoFit(autoFit);
     // The playlist open or closed as the person left it (closed at a first
     // start). The open panel takes its part of the window beside the
     // picture, so with it back as it was, the window's remembered size
     // (WindowSizer::restore()) gives the picture its size of last time too.
     // Only where the picture ends changes: nothing resizes or fits the
     // window, and the keyboard stays on the video.
-    m_rememberPanel = true;
+    d->m_rememberPanel = true;
     const bool open = QSettings().value(QLatin1String(kPlaylistOpenKey), false).toBool();
-    if (open != panelOpen())
-        applyPlaylistVisible(open);
+    if (open != d->panelOpen())
+        d->applyPlaylistVisible(open);
 }
 
 void MainWindow::openFiles(const QStringList &paths)
 {
-    addPaths(paths, true);
+    d->addPaths(paths, true);
 }
 
 void MainWindow::addFiles(const QStringList &paths)
 {
-    addPaths(paths, false);
+    d->addPaths(paths, false);
 }
 
 void MainWindow::openDropped(const QStringList &paths)
 {
-    addPaths(paths, true, -1, false, FolderScan::Order::AsDrop);
+    d->addPaths(paths, true, -1, false, FolderScan::Order::AsDrop);
 }
 
 void MainWindow::addDropped(const QStringList &paths)
 {
     // Files in the list already are not listed again (a folder added a
     // second time; the Add dialogs open in the playing file's folder).
-    addPaths(paths, false, -1, false, FolderScan::Order::AsDrop, true);
+    d->addPaths(paths, false, -1, false, FolderScan::Order::AsDrop, true);
 }
 
 void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order order)
 {
     if (paths.isEmpty())
         return;
-    const bool empty = m_playlist->count() == 0 && m_pending.empty() && !isReadingFolders();
-    const int current = m_playlist->currentIndex();
+    const bool empty = d->m_playlist->count() == 0 && d->m_pending.empty() && !isReadingFolders();
+    const int current = d->m_playlist->currentIndex();
     bool elsewhere = false;   // in another folder than what plays
-    if (m_fillFromFolder && !m_exitOnEnd && !empty) {
+    if (d->m_fillFromFolder && !d->m_exitOnEnd && !empty) {
         constexpr Qt::CaseSensitivity cs = kPathCase;
         const auto clean = listPath;
         // One file that is in the list already (its folder came with the
         // first): play it there rather than list it twice.
         if (paths.size() == 1) {
-            const int row = listedRow(paths.first());
+            const int row = d->listedRow(paths.first());
             if (row >= 0) {
                 playRow(row);
                 return;
@@ -1359,14 +1484,14 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
         // that holds anything from elsewhere is a new list, whatever its
         // order (Explorer's search results can mix folders).
         const auto folderOf = [](const QString &file) { return file.left(file.lastIndexOf(QLatin1Char('/'))); };
-        const QString here = current < 0 ? QString() : folderOf(QDir::cleanPath(m_playlist->fileAt(current)));
+        const QString here = current < 0 ? QString() : folderOf(QDir::cleanPath(d->m_playlist->fileAt(current)));
         elsewhere = current < 0 || std::any_of(paths.cbegin(), paths.cend(), [&](const QString &item) {
             const QString path = clean(item);
             return !media::hasMediaExtension(path) || here.compare(folderOf(path), cs) != 0;
         });
     }
     if (empty || elsewhere) {
-        addPaths(paths, true, -1, false, order);
+        d->addPaths(paths, true, -1, false, order);
         return;
     }
     // Files of the playing folder join the list, but not a second time:
@@ -1376,16 +1501,16 @@ void MainWindow::openFromOutside(const QStringList &paths, FolderScan::Order ord
     // (runQuick()). Too many to look at at once are read in the
     // background: those in the list are left out by their names, and if
     // that leaves none, the first of them in the list plays.
-    playNowAfterCurrent(paths, order, m_fillFromFolder && !m_exitOnEnd);
+    d->playNowAfterCurrent(paths, order, d->m_fillFromFolder && !d->m_exitOnEnd);
 }
 
-void MainWindow::playNowAfterCurrent(const QStringList &paths, FolderScan::Order order, bool skipListed)
+void MainWindow::Private::playNowAfterCurrent(const QStringList &paths, FolderScan::Order order, bool skipListed)
 {
     const int current = m_playlist->currentIndex();
     playNowAt(paths, current >= 0 ? current + 1 : -1, order, skipListed);
 }
 
-void MainWindow::playNowAt(const QStringList &paths, int insertRow, FolderScan::Order order, bool skipListed)
+void MainWindow::Private::playNowAt(const QStringList &paths, int insertRow, FolderScan::Order order, bool skipListed)
 {
     if (skipListed && paths.size() > kQuickItems) {
         const QHash<QString, int> listed = listedRows();
@@ -1399,7 +1524,7 @@ void MainWindow::playNowAt(const QStringList &paths, int insertRow, FolderScan::
                 firstListed = row;
         }
         if (fresh.isEmpty()) {
-            playRow(firstListed);
+            q->playRow(firstListed);
             return;
         }
         // The folders among them are read in the background: their files
@@ -1410,7 +1535,7 @@ void MainWindow::playNowAt(const QStringList &paths, int insertRow, FolderScan::
     addPaths(paths, false, insertRow, true, order, skipListed);
 }
 
-int MainWindow::listedRow(const QString &file) const
+int MainWindow::Private::listedRow(const QString &file) const
 {
     const QString path = listPath(file);
     for (int row = 0; row < m_playlist->count(); ++row) {
@@ -1420,7 +1545,7 @@ int MainWindow::listedRow(const QString &file) const
     return -1;
 }
 
-QHash<QString, int> MainWindow::listedRows() const
+QHash<QString, int> MainWindow::Private::listedRows() const
 {
     QHash<QString, int> rows;
     rows.reserve(m_playlist->count());
@@ -1431,16 +1556,16 @@ QHash<QString, int> MainWindow::listedRows() const
 
 void MainWindow::setFilesOnTheWay(bool onTheWay)
 {
-    if (m_filesOnTheWay == onTheWay)
+    if (d->m_filesOnTheWay == onTheWay)
         return;
-    m_filesOnTheWay = onTheWay;
+    d->m_filesOnTheWay = onTheWay;
     // The batch was just opened, and its files are still to come (a folder
     // is read first; or the video surface isn't ready): nothing is asked
     // for yet, so keep the black rather than flash the invitation to open
     // files until the first one starts.
     if (!onTheWay)
-        m_outsideStillComing = nothingLoaded() && filesStillComing();
-    updatePictureState();
+        d->m_outsideStillComing = d->nothingLoaded() && d->filesStillComing();
+    d->updatePictureState();
 }
 
 bool MainWindow::openAheadFromOutside(const QString &path)
@@ -1449,19 +1574,19 @@ bool MainWindow::openAheadFromOutside(const QString &path)
     // video surface is up, nothing else on its way, and by its name a file
     // to play (not a folder, a playlist or a stream; no look at the disk,
     // which may be slow).
-    if (!m_video->isReady() || m_video->hasFailed() || m_playlist->count() != 0 || !m_pending.empty()
+    if (!d->m_video->isReady() || d->m_video->hasFailed() || d->m_playlist->count() != 0 || !d->m_pending.empty()
         || isReadingFolders() || path.contains(QLatin1String("://")) || !media::hasMediaExtension(path)
         || cloudfiles::isCloudOnly(path))
         return false;
-    return m_player->preload(path);
+    return d->m_player->preload(path);
 }
 
 void MainWindow::endOpenAhead()
 {
-    m_player->dropPreload();
+    d->m_player->dropPreload();
 }
 
-void MainWindow::endOutsideWaitIfDone()
+void MainWindow::Private::endOutsideWaitIfDone()
 {
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))
         updatePictureState();
@@ -1474,7 +1599,7 @@ void MainWindow::bringToFront()
     bringForward(this);
 }
 
-void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
+void MainWindow::Private::addPaths(const QStringList &paths, bool replace, int insertRow, bool playNow,
                           FolderScan::Order order, bool skipListed)
 {
     if (paths.isEmpty())
@@ -1525,7 +1650,7 @@ void MainWindow::addPaths(const QStringList &paths, bool replace, int insertRow,
     endOutsideWaitIfDone();
 }
 
-void MainWindow::classify(AddRequest &request)
+void MainWindow::Private::classify(AddRequest &request)
 {
     request.kind = AddRequest::Kind::Read;
     request.files.clear();
@@ -1539,7 +1664,7 @@ void MainWindow::classify(AddRequest &request)
                      && (request.replace || (m_playlist->isEmpty() && !isReadingFolders()));
     options.biggestFirst = sortsBySize();
     const std::optional<FolderScan::Look> answer =
-        FolderScan::look(request.paths, request.order, options, kLookWaitMs, this,
+        FolderScan::look(request.paths, request.order, options, kLookWaitMs, q,
                          [this, look](const FolderScan::Look &late) { onLookAnswered(look, late); });
     startuptrace::mark("files looked at", answer ? QString::number(answer->files.size()) + QStringLiteral(" file(s)")
                                                 : QStringLiteral("late"));
@@ -1560,7 +1685,7 @@ void MainWindow::classify(AddRequest &request)
     }
 }
 
-void MainWindow::onLookAnswered(quint64 look, const FolderScan::Look &answer)
+void MainWindow::Private::onLookAnswered(quint64 look, const FolderScan::Look &answer)
 {
     const auto it = std::find_if(m_queue.begin(), m_queue.end(), [look](const AddRequest &request) {
         return request.kind == AddRequest::Kind::Looking && request.look == look;
@@ -1590,12 +1715,12 @@ void MainWindow::onLookAnswered(quint64 look, const FolderScan::Look &answer)
     afterReading();
 }
 
-bool MainWindow::isQuick(const AddRequest &request)
+bool MainWindow::Private::isQuick(const AddRequest &request)
 {
     return request.kind == AddRequest::Kind::Quick;
 }
 
-bool MainWindow::replacePending() const
+bool MainWindow::Private::replacePending() const
 {
     if (m_scan)
         return m_scan->request.replace && m_scan->added == 0;
@@ -1604,7 +1729,7 @@ bool MainWindow::replacePending() const
     return !m_queue.empty() && m_queue.front().replace;
 }
 
-void MainWindow::runRequest(const AddRequest &request)
+void MainWindow::Private::runRequest(const AddRequest &request)
 {
     // A few files: added at once. Folders, playlists, and many files (a
     // whole folder selected and dragged), are read on a thread of their own so the
@@ -1623,7 +1748,7 @@ void MainWindow::runRequest(const AddRequest &request)
     }
 
     startuptrace::mark("folder reading starts");
-    auto *scan = new FolderScan(request.paths, request.order, request.skip, this);
+    auto *scan = new FolderScan(request.paths, request.order, request.skip, q);
     scan->setBiggestFirst(sortsBySize());
     ScanJob job;
     job.scan = scan;
@@ -1637,17 +1762,17 @@ void MainWindow::runRequest(const AddRequest &request)
             job.recent.push_back(request.after);
     }
     m_scan = job;
-    connect(scan, &FolderScan::filesFound, this, &MainWindow::onScanFiles);
-    connect(scan, &FolderScan::finished, this, &MainWindow::onScanFinished);
+    connect(scan, &FolderScan::filesFound, q, [this](const QStringList &found) { onScanFiles(found); });
+    connect(scan, &FolderScan::finished, q, [this] { onScanFinished(); });
     updateBusyCursor();
     scan->start();
 }
 
-void MainWindow::runQuick(const AddRequest &request, size_t ahead)
+void MainWindow::Private::runQuick(const AddRequest &request, size_t ahead)
 {
     QStringList files = request.files;
     if (files.isEmpty()) {
-        reportNothingToPlay(request.paths, false);   // a folder is no quick request
+        reportNothingToPlay(SayWhen::AtOnce, request.paths, false);   // a folder is no quick request
         return;
     }
     int start = request.start;
@@ -1683,9 +1808,9 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
         }
         if (fresh.isEmpty()) {
             if ((playNow || idleStart) && playThere.isValid())
-                playRow(playThere.row());
+                q->playRow(playThere.row());
             else if (!playNow)
-                sayAdded(0, skipped, skipped == 1 ? skippedName : QString());
+                sayAdded(SayWhen::AtOnce, 0, skipped, skipped == 1 ? skippedName : QString());
             return;
         }
         files = fresh;
@@ -1718,14 +1843,15 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     const int first = addFound(files, request.replace, row, playNow, notMedia.isEmpty() && skipped == 0, &started,
                                !earlierFirst && !playThere.isValid(), start, toSort);
     if (playThere.isValid() && (request.playNow || idleStart)) {
-        playRow(playThere.row());
+        q->playRow(playThere.row());
         started = true;
     }
     if (!notMedia.isEmpty())
         m_controls->showMessage(notMediaMessage(notMedia, started ? 0 : int(files.size())),
                                 2 * ControlBar::kMessageMs, notMediaName(notMedia));
     else if (skipped > 0 && !started)
-        sayAdded(int(files.size()), skipped, files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
+        sayAdded(SayWhen::AtOnce, int(files.size()), skipped,
+                 files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
     // The start waits for what was opened before (playHeldStart()). A late
     // look at the disk may answer after one opened later (fewer files to
     // look at), so each held start keeps when it was opened, and the first
@@ -1753,13 +1879,13 @@ void MainWindow::runQuick(const AddRequest &request, size_t ahead)
     sortAfter(request);
 }
 
-void MainWindow::sortAfter(const AddRequest &request)
+void MainWindow::Private::sortAfter(const AddRequest &request)
 {
     if (sortsIn(request))
         m_playlist->sortBySize();
 }
 
-QPersistentModelIndex MainWindow::placeBefore(const AddRequest &request)
+QPersistentModelIndex MainWindow::Private::placeBefore(const AddRequest &request)
 {
     // The first in the list: they went to the same place one after the
     // other, each after those before it, so that is the first added still
@@ -1773,7 +1899,7 @@ QPersistentModelIndex MainWindow::placeBefore(const AddRequest &request)
     return first.isValid() ? first : request.before;
 }
 
-bool MainWindow::openedEarlierStillToCome(quint64 open) const
+bool MainWindow::Private::openedEarlierStillToCome(quint64 open) const
 {
     // A folder read again after Undo of a Clear (`skip`) starts nothing.
     const auto mayStart = [open](const AddRequest &request) { return request.open < open && request.skip == 0; };
@@ -1782,7 +1908,7 @@ bool MainWindow::openedEarlierStillToCome(quint64 open) const
     return std::any_of(m_queue.cbegin(), m_queue.cend(), mayStart);
 }
 
-void MainWindow::runQuickWaiting()
+void MainWindow::Private::runQuickWaiting()
 {
     if (replacePending())
         return;
@@ -1798,7 +1924,7 @@ void MainWindow::runQuickWaiting()
     updateBusyCursor();
 }
 
-void MainWindow::runQueue()
+void MainWindow::Private::runQueue()
 {
     // Files whose look at the disk is late hold back what was opened after
     // them, as a folder being read does.
@@ -1810,7 +1936,7 @@ void MainWindow::runQueue()
     updateBusyCursor();
 }
 
-int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
+int MainWindow::Private::addFound(const QStringList &files, bool replace, int insertRow, bool playNow, bool announce,
                          bool *started, bool idleStarts, int startAt, bool toSort)
 {
     if (replace) {
@@ -1834,16 +1960,17 @@ int MainWindow::addFound(const QStringList &files, bool replace, int insertRow, 
         m_playlist->setCurrentIndex(first + startAt);
         playCurrent();
     } else if (announce) {
-        sayAdded(int(files.size()), 0, files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
+        sayAdded(SayWhen::AtOnce, int(files.size()), 0,
+                 files.size() == 1 ? QFileInfo(files.first()).fileName() : QString());
     }
     if (started)
         *started = start;
     return first;
 }
 
-void MainWindow::onScanFiles(const QStringList &found)
+void MainWindow::Private::onScanFiles(const QStringList &found)
 {
-    if (!m_scan || sender() != m_scan->scan || found.isEmpty())
+    if (!m_scan || q->sender() != m_scan->scan || found.isEmpty())
         return;
     ScanJob &job = *m_scan;
     int firstRow = 0;
@@ -1875,7 +2002,7 @@ void MainWindow::onScanFiles(const QStringList &found)
             || (!openedEarlierStillToCome(job.request.open) && !m_waitingForMore && (nothingLoaded() || listFinished())));
     if (files.isEmpty()) {
         if (playListed) {
-            playRow(playThere.row());
+            q->playRow(playThere.row());
             job.playing = true;
         }
         if (firstFiles)
@@ -1891,7 +2018,7 @@ void MainWindow::onScanFiles(const QStringList &found)
         firstRow = addFound(files, job.request.replace, row, job.request.playNow && !playThere.isValid(), false,
                             &job.playing, !playThere.isValid(), 0, sortsIn(job.request));
         if (playListed) {
-            playRow(playThere.row());
+            q->playRow(playThere.row());
             job.playing = true;
         }
     } else {
@@ -1922,7 +2049,7 @@ void MainWindow::onScanFiles(const QStringList &found)
         runQuickWaiting();
 }
 
-void MainWindow::onRowsAboutToMove(const QList<int> &rows)
+void MainWindow::Private::onRowsAboutToMove(const QList<int> &rows)
 {
     // A file added after an open still to come, and dragged away, no
     // longer marks where that open goes: it stays where it was opened.
@@ -1954,9 +2081,9 @@ void MainWindow::onRowsAboutToMove(const QList<int> &rows)
         recent = std::move(staying);
 }
 
-void MainWindow::onScanFinished()
+void MainWindow::Private::onScanFinished()
 {
-    if (!m_scan || sender() != m_scan->scan)
+    if (!m_scan || q->sender() != m_scan->scan)
         return;
     const ScanJob job = *m_scan;
     m_scan.reset();
@@ -1971,18 +2098,18 @@ void MainWindow::onScanFinished()
     if (job.scan->leftOut().any())
         reportLeftOut(job.request.paths, job.scan->leftOut(), job.added, job.scan->askedOneFolder());
     else if (job.added == 0 && job.skipped == 0)
-        reportNothingToPlay(job.request.paths, job.scan->askedOneFolder());
+        reportNothingToPlay(SayWhen::AfterFailure, job.request.paths, job.scan->askedOneFolder());
     else if (!notMedia.isEmpty())
         m_controls->showMessage(notMediaMessage(notMedia, job.playing ? 0 : job.added), 2 * ControlBar::kMessageMs,
-                                notMediaName(notMedia));
+                                notMediaName(notMedia), QString(), SayWhen::AfterFailure);
     else if (!job.playing)
-        sayAdded(job.added, job.skipped);
+        sayAdded(SayWhen::AfterFailure, job.added, job.skipped);
 
     runQueue();
     afterReading();
 }
 
-void MainWindow::afterReading()
+void MainWindow::Private::afterReading()
 {
     if (m_waitingForMore && !isReadingFolders()) {
         // Nothing more came after the end: finish as without the reading.
@@ -1995,7 +2122,7 @@ void MainWindow::afterReading()
     updateBusyCursor();
 }
 
-void MainWindow::playHeldStart()
+void MainWindow::Private::playHeldStart()
 {
     // Files taken out of the list meanwhile no longer start.
     m_heldStarts.erase(std::remove_if(m_heldStarts.begin(), m_heldStarts.end(),
@@ -2025,7 +2152,7 @@ void MainWindow::playHeldStart()
     playCurrent();
 }
 
-void MainWindow::stopScans()
+void MainWindow::Private::stopScans()
 {
     if (m_scan) {
         m_scan->scan->stop();
@@ -2038,7 +2165,7 @@ void MainWindow::stopScans()
     updateBusyCursor();
 }
 
-void MainWindow::updateBusyCursor()
+void MainWindow::Private::updateBusyCursor()
 {
     // The pointer with a small hourglass: busy, but the window still works.
     const bool busy = isReadingFolders();
@@ -2051,7 +2178,7 @@ void MainWindow::updateBusyCursor()
         QApplication::restoreOverrideCursor();
 }
 
-void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder)
+void MainWindow::Private::reportLeftOut(const QStringList &asked, const media::LeftOut &leftOut, int added, bool oneFolder)
 {
     // The folder's name when one folder was opened ("Music"), else no name.
     QString name;
@@ -2064,10 +2191,10 @@ void MainWindow::reportLeftOut(const QStringList &asked, const media::LeftOut &l
     }
     const QString text = leftOutMessage(name, leftOut, added);
     // Longer than other messages: it says something is missing.
-    m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name);
+    m_controls->showMessage(text, 2 * ControlBar::kMessageMs, name, QString(), SayWhen::AfterFailure);
 }
 
-void MainWindow::sayAdded(int added, int skipped, const QString &name)
+void MainWindow::Private::sayAdded(SayWhen when, int added, int skipped, const QString &name)
 {
     // Each with a short form for a narrow bar, so what happened still reads
     // whole there ("Added Song B.mp4", not "Added So…"; the walk of 17
@@ -2101,7 +2228,7 @@ void MainWindow::sayAdded(int added, int skipped, const QString &name)
         shortText = added == 1 && !name.isEmpty() ? tr("%1 added, %2 already listed").arg(name, n)
                                                   : tr("%1 added, %2 already listed").arg(locale.toString(added), n);
     }
-    m_controls->showMessage(text, ControlBar::kMessageMs, name, shortText);
+    m_controls->showMessage(text, ControlBar::kMessageMs, name, shortText, when);
 }
 
 QString MainWindow::notMediaMessage(const QStringList &notMedia, int added)
@@ -2150,17 +2277,23 @@ QString MainWindow::leftOutMessage(const QString &name, const media::LeftOut &le
                           : tr("Some folders were left out: more than %1 levels deep in %2").arg(n, name);
 }
 
-void MainWindow::reportNothingToPlay(const QStringList &asked, bool oneFolder)
+void MainWindow::Private::reportNothingToPlay(SayWhen when, const QStringList &asked, bool oneFolder)
 {
     QString first = asked.first();
     if (const QUrl url(first); url.isLocalFile())
         first = url.toLocalFile();
     const QFileInfo one(first);
     const QString name = one.fileName().isEmpty() ? QDir::toNativeSeparators(one.absoluteFilePath()) : one.fileName();
-    if (asked.size() == 1 && oneFolder)
-        m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name);
+    // Told by the reading that has just finished (onScanFinished()).
+    if (oneFolder && q->sender() && q->sender()->property("refused").toBool())
+        m_controls->showMessage(tr("Can't open %1: there is no permission to read the folder").arg(name),
+                                ControlBar::kMessageMs, name, QString(), when);
+    else if (asked.size() == 1 && oneFolder)
+        m_controls->showMessage(tr("No video or audio files in %1").arg(name), ControlBar::kMessageMs, name,
+                                QString(), when);
     else
-        m_controls->showMessage(tr("Nothing to play: no video or audio files"));
+        m_controls->showMessage(tr("Nothing to play: no video or audio files"), ControlBar::kMessageMs, QString(),
+                                QString(), when);
     // A scripted run (--exit-on-end) with nothing to play must not wait
     // forever: quit as failed.
     if (m_exitOnEnd && nothingLoaded() && m_playlist->isEmpty() && !isReadingFolders()) {
@@ -2188,8 +2321,8 @@ QString MainWindow::mediaDialogFilters()
 void MainWindow::showOpenDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-    if (!m_player->currentFile().isEmpty())
-        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    if (!d->m_player->currentFile().isEmpty())
+        dir = QFileInfo(d->m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Media Files"), dir, mediaDialogFilters(),
                                                             nullptr, QFileDialog::HideNameFilterDetails);
     // Several picked files play in name order, first by name first, as a
@@ -2203,8 +2336,8 @@ void MainWindow::showOpenDialog()
 void MainWindow::showOpenFolderDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-    if (!m_player->currentFile().isEmpty())
-        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    if (!d->m_player->currentFile().isEmpty())
+        dir = QFileInfo(d->m_player->currentFile()).absolutePath();
     const QString folder = QFileDialog::getExistingDirectory(this, tr("Open Folder"), dir);
     if (!folder.isEmpty())
         openFiles({folder});
@@ -2213,8 +2346,8 @@ void MainWindow::showOpenFolderDialog()
 void MainWindow::showAddDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-    if (!m_player->currentFile().isEmpty())
-        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    if (!d->m_player->currentFile().isEmpty())
+        dir = QFileInfo(d->m_player->currentFile()).absolutePath();
     const QStringList files = QFileDialog::getOpenFileNames(this, tr("Add to Playlist"), dir, mediaDialogFilters(),
                                                             nullptr, QFileDialog::HideNameFilterDetails);
     addDropped(files);
@@ -2223,14 +2356,14 @@ void MainWindow::showAddDialog()
 void MainWindow::showAddFolderDialog()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
-    if (!m_player->currentFile().isEmpty())
-        dir = QFileInfo(m_player->currentFile()).absolutePath();
+    if (!d->m_player->currentFile().isEmpty())
+        dir = QFileInfo(d->m_player->currentFile()).absolutePath();
     const QString folder = QFileDialog::getExistingDirectory(this, tr("Add Folder to Playlist"), dir);
     if (!folder.isEmpty())
         addDropped({folder});
 }
 
-bool MainWindow::playsOnFromTheEnd(double target) const
+bool MainWindow::Private::playsOnFromTheEnd(double target) const
 {
     // The list's last file played to its end and waits there, paused on its
     // last frame by the end, not by the person: a seek back into it plays
@@ -2238,11 +2371,21 @@ bool MainWindow::playsOnFromTheEnd(double target) const
     // paused until Space: the walk of 17 December.) A file paused by the
     // person and then taken to its end stays paused, as any paused seek
     // does, also while the hand drags the handle past the end and back.
-    return heldAtEnd() && m_player->playedToEnd() && target < m_player->duration();
+    return heldAtEnd() && pausedByItsEnd() && target < m_player->duration();
 }
 
-bool MainWindow::heldAtEnd() const
+bool MainWindow::Private::pausedByItsEnd() const
 {
+    // Played on to its end; or a skip there landed once mpv had paused at
+    // that end, as it often does in a .ts or .mpg film (its last picture is
+    // sought again), and the person's own last word was Play.
+    return m_player->playedToEnd() || (heldAtEnd() && !ReadStops::of(m_player)->wasPauseAsked());
+}
+
+bool MainWindow::Private::heldAtEnd() const
+{
+    if (keepsStoppedPlace())
+        return false;   // its disk stopped, whatever mpv calls it
     // Within this of the end, paused, Play starts the file again: a seek
     // past the end while paused stops on the last frame without mpv calling
     // it the end, and there is nothing left to play.
@@ -2258,8 +2401,12 @@ bool MainWindow::heldAtEnd() const
     return !m_player->isIdle() && atEnd;
 }
 
-void MainWindow::togglePlayPause()
+void MainWindow::Private::togglePlayPause()
 {
+    if (keepsStoppedPlace()) {
+        pauseWhileStopped(m_stopped.waiting && !m_stopped.paused);
+        return;
+    }
     // Paused near the counted end of a recording that has been written past
     // since (a raw video film, its length counted from what was there):
     // not its end. The length is an estimate again, and Play plays on.
@@ -2283,7 +2430,20 @@ void MainWindow::togglePlayPause()
     // Nothing loaded: after the last file ended, start the list again;
     // with no list yet, ask for files.
     if (m_playlist->isEmpty()) {
-        showOpenDialog();
+        // Not while a folder just opened is still being read (a slow network
+        // drive): its first film plays by itself once it is found, and a
+        // pause now would show nowhere, as for a download above. (If the
+        // list was emptied by hand meanwhile, Play works once more is in.)
+        if (!filesStillComing() && !m_filesOnTheWay)
+            q->showOpenDialog();
+        return;
+    }
+    if (m_stopped.over && m_playlist->current() == m_stopped.path) {
+        // The last of the list, whose disk stopped again as it opened there,
+        // so that mpv no longer holds it: Play tries again, from its place.
+        m_stopped.ended = true;
+        m_loadPending = true;
+        pauseWhileStopped(false);
         return;
     }
     startAfresh();
@@ -2295,18 +2455,18 @@ void MainWindow::playNext()
 {
     startuptrace::mark("next pressed");
     showControls();
-    if (movingOnByItself()) {
+    if (d->movingOnByItself()) {
         // Pressed as the file ended, while the list was already on its way
         // to the next one (the file that ended still on screen): this Next
         // is that same move, not one more. Pressed again now, it is.
-        m_afterEnd = {};
+        d->m_afterEnd = {};
         return;
     }
-    if (m_playlist->next())
-        playCurrent();
+    if (d->m_playlist->next())
+        d->playCurrent();
 }
 
-void MainWindow::playPrevious()
+void MainWindow::Private::playPrevious()
 {
     showControls();
     if (movingOnByItself()) {
@@ -2324,6 +2484,9 @@ void MainWindow::playPrevious()
         playCurrentBack(from);
         return;
     }
+    // A film whose disk stopped: as while it played, from its place.
+    if ((place() > kRestartThreshold || !m_playlist->hasPrevious()) && goToWhileStopped(0))
+        return;
     const bool loaded = !m_player->isIdle();
     if (listFinished()) {
         // The list has finished on the last file's last frame: Previous
@@ -2336,7 +2499,7 @@ void MainWindow::playPrevious()
             playFromStart();
         return;
     }
-    if (loaded && m_player->position() > kRestartThreshold) {
+    if (loaded && place() > kRestartThreshold) {
         if (m_player->canSeek())
             m_player->seek(0);
         else
@@ -2356,7 +2519,7 @@ void MainWindow::playPrevious()
     }
 }
 
-void MainWindow::playPreviousItem()
+void MainWindow::Private::playPreviousItem()
 {
     showControls();
     if (movingOnByItself()) {
@@ -2374,11 +2537,13 @@ void MainWindow::playPreviousItem()
         playCurrentBack(from);
 }
 
-void MainWindow::playFromStart()
+void MainWindow::Private::playFromStart()
 {
     if (m_player->canSeek()) {
+        m_resumedAt = 0.0;
         m_player->seek(0);
         m_player->play();
+        playNewVersion(0);
         return;
     }
     // In a file that can't be seeked in, a seek to the start would end it
@@ -2386,21 +2551,86 @@ void MainWindow::playFromStart()
     playCurrent();
 }
 
+void MainWindow::Private::playNewVersion(double from)
+{
+    const QString path = m_playlist->current();
+    missing::versionLater(q, path, [this, path, from, load = m_player->loadSerial()](
+                                          const std::optional<missing::Version> &now) {
+        // Another file asked for since, or this one opened again already
+        // (Space pressed twice).
+        if (m_playlist->current() != path || m_player->loadSerial() != load)
+            return;
+        if (!now || !m_openedVersion || *now == *m_openedVersion)
+            return;
+        if (m_seekBarHeld) {
+            // Opening it would take the bar out of the hand that drags it.
+            m_newVersionWaits = true;
+            return;
+        }
+        if (keepsStoppedPlace())
+            return;   // its disk stopped: opened again as that answers (playOnFromStop())
+        qInfo("Changed since it was opened, so it is opened again: %s", qPrintable(path));
+        // On a slow disk the old one may have played on from there by now, or
+        // be at its end again, or have failed there.
+        const double at = heldAtEnd() || m_player->isIdle() ? from : m_player->position();
+        const bool paused = m_player->isPauseAsked() && !pausedByItsEnd();
+        playCurrent();
+        m_resumeAt = std::max(0.0, at);
+        m_resumePath = path;
+        m_resumeInNewVersion = true;
+        if (paused)
+            m_player->pause();
+    });
+}
+
+void MainWindow::Private::startOverIfPastTheEnd(double length)
+{
+    if (length <= 0 || m_player->isStarting() || m_player->isLengthEstimated())
+        return;   // not said yet
+    const double at = std::exchange(m_resumedAt, 0.0);
+    if (at > 0 && m_stopped.reopened) {
+        // A stop from now on is one of this version, with its own length.
+        ReadStops::of(m_player)->opensAgain({}, 0.0);
+        m_stopped.length = length;
+        if (at >= length)
+            m_stopped = {};
+    }
+    if (at < length)
+        return;
+    // Shorter than the version before, which ended, or was at that place:
+    // there is no such place in it.
+    const bool paused = m_player->isPauseAsked() && !pausedByItsEnd();
+    m_player->seek(0);
+    if (!paused)
+        m_player->play();
+}
+
 void MainWindow::playRow(int row)
 {
-    if (m_playlist->setCurrentIndex(row)) {
-        startAfresh();
-        playCurrent();
+    if (d->m_playlist->setCurrentIndex(row)) {
+        d->startAfresh();
+        d->playCurrent();
     }
 }
 
-void MainWindow::seekBy(double seconds)
+void MainWindow::Private::seekBy(double seconds)
 {
+    if (goToWhileStopped(place() + seconds)) {
+        showControls();
+        return;
+    }
+    if (m_loadPending && m_resumeAt >= 0 && m_resumePath == m_playlist->current()) {
+        // The file is being opened again, to play on from a place of its own
+        // (Left twice at the end of one that changed): from that place.
+        m_resumeAt = std::max(0.0, m_resumeAt + seconds);
+        showControls();
+        return;
+    }
     if (m_player->isIdle())
         return;
     if (!m_player->canSeek()) {
         // Any seek would end playback in this file: it plays on, and says why.
-        m_controls->showMessage(tr("This file can't be skipped through"), kCantSeekMessageMs);
+        sayOfFilm(SayWhen::AtOnce, tr("This file can't be skipped through"), kCantSeekMessageMs);
         showControls();
         return;
     }
@@ -2420,11 +2650,15 @@ void MainWindow::seekBy(double seconds)
     // went on (docs/seeking.md). On ordinary files a seek is done well
     // before the next press, and every press is just exact.
     const bool overtakes = !repeat && m_player->isSeeking();
-    const bool playAgain = seconds < 0 && playsOnFromTheEnd(m_player->position() + seconds);
+    const double target = m_player->position() + seconds;
+    const bool playAgain = seconds < 0 && playsOnFromTheEnd(target);
     m_seekKeyClock.start();
+    m_resumedAt = 0.0;
     m_player->seekRelative(seconds, !repeat && !overtakes);
-    if (playAgain)
+    if (playAgain) {
         m_player->play();
+        playNewVersion(target);
+    }
     if (repeat) {
         m_seekSettleTimer->start();
     } else if (overtakes) {
@@ -2434,7 +2668,7 @@ void MainWindow::seekBy(double seconds)
     showControls();
 }
 
-void MainWindow::setVolumeLevel(double volume)
+void MainWindow::Private::setVolumeLevel(double volume)
 {
     volume = std::clamp(volume, 0.0, 100.0);
     m_volume = volume;
@@ -2452,7 +2686,7 @@ void MainWindow::setVolumeLevel(double volume)
     m_saveVolumeTimer->start();   // saved once the slider settles
 }
 
-void MainWindow::saveVolume()
+void MainWindow::Private::saveVolume()
 {
     QSettings().setValue(QLatin1String(kVolumeKey), m_volume);
     // A level that stood (the save waits for the slider to settle), not one
@@ -2461,7 +2695,7 @@ void MainWindow::saveVolume()
         m_comebackVolume = m_volume;
 }
 
-void MainWindow::showVolumeMessage()
+void MainWindow::Private::showVolumeMessage()
 {
     m_controls->showVolume(int(std::lround(m_volume)), false);
 }
@@ -2470,12 +2704,12 @@ void MainWindow::changeVolume(double delta)
 {
     // From the level last asked for, not the one mpv last reported, so quick
     // repeated steps all count.
-    setVolumeLevel(m_volume + delta);
-    showVolumeMessage();
+    setVolumeLevel(d->m_volume + delta);
+    d->showVolumeMessage();
     showControls();
 }
 
-void MainWindow::toggleMute()
+void MainWindow::Private::toggleMute()
 {
     if (m_volume <= 0) {
         // At 0 the button shows a muted speaker, and muting or unmuting
@@ -2506,7 +2740,7 @@ void MainWindow::toggleFullscreen()
         leaveFullscreen();
         return;
     }
-    m_wasMaximized = isMaximized();
+    d->m_wasMaximized = isMaximized();
     showFullScreen();
 }
 
@@ -2514,7 +2748,7 @@ void MainWindow::leaveFullscreen()
 {
     if (!isFullScreen())
         return;
-    if (m_wasMaximized)
+    if (d->m_wasMaximized)
         showMaximized();
     else
         showNormal();
@@ -2522,19 +2756,19 @@ void MainWindow::leaveFullscreen()
 
 void MainWindow::setPlaylistVisible(bool visible)
 {
-    const bool hadFocus = m_panel->isAncestorOf(QApplication::focusWidget());
-    applyPlaylistVisible(visible);
+    const bool hadFocus = d->m_panel->isAncestorOf(QApplication::focusWidget());
+    d->applyPlaylistVisible(visible);
     // Remembered for the next start, as the app starts (useAppDefaults()).
-    if (m_rememberPanel)
+    if (d->m_rememberPanel)
         QSettings().setValue(QLatin1String(kPlaylistOpenKey), visible);
     if (visible)
-        m_panel->revealCurrent();
+        d->m_panel->revealCurrent();
     else if (hadFocus)
-        m_area->setFocus();
+        d->m_area->setFocus();
     showControls();
 }
 
-void MainWindow::applyPlaylistVisible(bool visible)
+void MainWindow::Private::applyPlaylistVisible(bool visible)
 {
     m_panel->setVisible(visible);
     if (m_sizer)
@@ -2544,7 +2778,7 @@ void MainWindow::applyPlaylistVisible(bool visible)
     layoutOverlays();
 }
 
-bool MainWindow::panelOpen() const
+bool MainWindow::Private::panelOpen() const
 {
     // Not isVisible(): before the window is first shown nothing in it is
     // visible, and the panel restored open (useAppDefaults()) must take its
@@ -2554,10 +2788,10 @@ bool MainWindow::panelOpen() const
 
 void MainWindow::togglePlaylist()
 {
-    setPlaylistVisible(!panelOpen());
+    setPlaylistVisible(!d->panelOpen());
 }
 
-void MainWindow::clearPlaylist()
+void MainWindow::Private::clearPlaylist()
 {
     // A folder still being read adds nothing more; Undo reads it again.
     std::vector<ClearedList::Resume> resume;
@@ -2596,8 +2830,8 @@ void MainWindow::clearPlaylist()
     m_cleared.files = m_playlist->files();
     m_cleared.current = m_playlist->currentIndex();
     m_cleared.loaded = loaded;
-    m_cleared.position = loaded && !m_player->isIdle() ? m_player->position() : 0.0;
-    m_cleared.paused = loaded && m_player->isPaused();
+    m_cleared.position = loaded && (keepsStoppedPlace() || !m_player->isIdle()) ? place() : 0.0;
+    m_cleared.paused = loaded && (keepsStoppedPlace() ? m_stopped.paused : m_player->isPaused());
     m_clearedUntil = QDeadlineTimer(uitiming::ms(ControlBar::kUndoMs), Qt::PreciseTimer);
     m_loadPending = false;
     endDownloadWait();
@@ -2605,6 +2839,7 @@ void MainWindow::clearPlaylist()
     m_player->stop();
     settleIfIdle();
     m_fitUndoOffered = false;   // the newest offer: the bar shows one
+    m_controls->endAllMessages();
     m_controls->showUndo(tr("Playlist cleared"));
     updateUndo();
 }
@@ -2614,14 +2849,14 @@ void MainWindow::undoFit()
     // The bar's offer goes only if it is the Fit's: a cleared playlist's
     // stays, with its own time and its undo.
     // A playlist cleared just before the Fit takes the bar again.
-    const bool offered = std::exchange(m_fitUndoOffered, false);
-    m_sizer->undoFit();
+    const bool offered = std::exchange(d->m_fitUndoOffered, false);
+    d->m_sizer->undoFit();
     if (offered)
-        endFitUndoOffer();
-    updateUndo();
+        d->endFitUndoOffer();
+    d->updateUndo();
 }
 
-void MainWindow::endFitUndoOffer()
+void MainWindow::Private::endFitUndoOffer()
 {
     m_fitUndoOffered = false;
     if (!m_cleared.files.isEmpty() && !m_clearedUntil.hasExpired()) {
@@ -2638,15 +2873,15 @@ void MainWindow::undoLast()
     // The bar's offer first (the newer of the two), so the button and
     // Ctrl+Z undo the same: a Fit after the Clear, before the list; the
     // list cleared after a Fit, before the Fit.
-    if (m_fitUndoOffered && m_sizer->canUndoFit())
+    if (d->m_fitUndoOffered && d->m_sizer->canUndoFit())
         undoFit();
-    else if (!m_cleared.files.isEmpty())
+    else if (!d->m_cleared.files.isEmpty())
         undoClear();
     else
         undoFit();
 }
 
-void MainWindow::updateUndo()
+void MainWindow::Private::updateUndo()
 {
     const bool cleared = !m_cleared.files.isEmpty();
     const bool fit = m_sizer->canUndoFit();
@@ -2656,7 +2891,7 @@ void MainWindow::updateUndo()
     m_actUndo->setText(fitFirst ? tr("Undo Fit") : tr("Undo Clear Playlist"));
 }
 
-void MainWindow::undoClear()
+void MainWindow::Private::undoClear()
 {
     if (m_cleared.files.isEmpty())
         return;
@@ -2708,7 +2943,7 @@ void MainWindow::undoClear()
     if (!resume.empty()) {
         // Next in turn (after a folder opened since, if one is being read).
         m_queue.insert(m_queue.begin(), resume.begin(), resume.end());
-        QTimer::singleShot(0, this, [this] {
+        QTimer::singleShot(0, q, [this] {
             runQueue();
             runQuickWaiting();
         });
@@ -2734,7 +2969,7 @@ void MainWindow::undoClear()
 
 void MainWindow::showRestored()
 {
-    m_sizer->showRestored();
+    d->m_sizer->showRestored();
 }
 
 void MainWindow::showForFile(const QString &firstFile)
@@ -2755,15 +2990,16 @@ void MainWindow::showForFile(const QString &firstFile)
     // measures what is around it as it will be.
     if (QLayout *l = layout())
         l->activate();
-    layoutOverlays();
-    m_sizer->showFittedTo(video);
+    d->layoutOverlays();
+    d->m_sizer->showFittedTo(video);
 }
 
-void MainWindow::fitWindowToVideo()
+void MainWindow::Private::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
-    if (m_vrToggleAsked || (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad)) {
+    if (m_vrToggleAsked || m_vrFinder->isAsked()
+        || (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad)) {
         m_fitAfterVrSize = true;   // once the view's size is known
         showControls();
         return;
@@ -2776,12 +3012,12 @@ void MainWindow::fitWindowToVideo()
 
 void MainWindow::setAutoFit(bool on)
 {
-    m_actAutoFit->setChecked(on);
+    d->m_actAutoFit->setChecked(on);
     QSettings().setValue(QLatin1String(kAutoFitKey), on);
-    m_sizer->setAutoFit(on);
+    d->m_sizer->setAutoFit(on);
 }
 
-void MainWindow::toggleVrViewIfAsked()
+void MainWindow::Private::toggleVrViewIfAsked()
 {
     if (!m_vrToggleAsked || !m_player->isVideoSizeSettled())
         return;
@@ -2789,7 +3025,7 @@ void MainWindow::toggleVrViewIfAsked()
     // is a moment later. The player asks mpv that as the file loads
     // (MpvPlayer::readVrView()), and on a busy computer hears it after the
     // picture's size: mpv answers in turn, so it is known once this is.
-    m_player->readMpvProperty(QStringLiteral("vf"), this, [this, file = m_player->fileGeneration()](const QVariant &) {
+    m_player->readMpvProperty(QStringLiteral("vf"), q, [this, file = m_player->fileGeneration()](const QVariant &) {
         if (!m_vrToggleAsked || !m_player->isVideoSizeSettled() || file != m_player->fileGeneration())
             return;
         // The viewer's own choice for it from before waits for the size of
@@ -2805,7 +3041,7 @@ void MainWindow::toggleVrViewIfAsked()
     });
 }
 
-void MainWindow::toggleVrView()
+void MainWindow::Private::toggleVrView()
 {
     // The menu item has checked itself already: what it shows is the
     // player's, which says each change (vrViewChanged()).
@@ -2814,14 +3050,29 @@ void MainWindow::toggleVrView()
         // from its frames, whose size isn't known, so the press waits.
         m_actVrView->setChecked(m_player->isVrViewOn());
         m_vrToggleAsked = !m_vrToggleAsked;
-        m_controls->showMessage(m_vrToggleAsked ? tr("VR view: changes as the video appears")
-                                                : tr("VR view: left as the video opens"));
+        // (Of the film asked for: it goes as another is.)
+        m_controls->showFilmMessage(m_vrToggleAsked ? tr("VR view: changes as the video appears")
+                                                    : tr("VR view: left as the video opens"));
         if (!m_vrToggleAsked && std::exchange(m_fitAfterVrSize, false))
             fitWindowToVideo();
         return;
     }
     const bool on = !m_player->isVrViewOn();
-    if (!m_player->setVrView(on)) {
+    vrview::Layout as;
+    if (m_vrFinder->isAsked()) {   // pressed again before it came on
+        m_vrFinder->forgetAsked();
+        m_actVrView->setChecked(false);
+        m_controls->showMessage(tr("VR view off: shown as stored"));
+        if (std::exchange(m_fitAfterVrSize, false))
+            fitWindowToVideo();
+        return;
+    }
+    if (on && !m_vrFinder->flatView(&as)) {
+        m_actVrView->setChecked(false);   // until it is: VrFinder::answered() comes here again
+        m_controls->showMessage(tr("VR view: looking at how this file is stored"));
+        return;
+    }
+    if (!m_player->setVrView(on, as)) {
         m_actVrView->setChecked(m_player->isVrViewOn());
         return;
     }
@@ -2832,13 +3083,22 @@ void MainWindow::toggleVrView()
     m_vrSizeLoad = m_player->loadSerial();
     m_vrSizeWait->start();
     // The window keeps its size, as for any change of picture (rule 1 of
-    // docs/sizing.md); Fit fits it to the view. On, the player says so
-    // (vrViewChanged()), and the window what it shows.
-    if (!on)
-        m_controls->showMessage(tr("VR view off: shown as stored"));
+    // docs/sizing.md); Fit fits it to the view.
+    if (on)
+        sayVrViewOn(SayWhen::AtOnce);
+    else
+        sayOfFilm(SayWhen::AtOnce, tr("VR view off: shown as stored"), ControlBar::kMessageMs);
 }
 
-void MainWindow::noteVrChoice()
+void MainWindow::Private::sayVrViewOn(SayWhen when)
+{
+    // What it shows, and how to look round it.
+    m_vrMessage = tr("Flat VR view: %1. Drag to look around; V shows it as stored")
+                      .arg(vrview::describe(m_player->vrLayout()));
+    sayOfFilm(when, m_vrMessage, ControlBar::kMessageMs, QString(), tr("Flat VR view: drag to look around"));
+}
+
+void MainWindow::Private::noteVrChoice()
 {
     // Seen so each time this file opens again while the player runs, with
     // frames of this size (a file put in its place is another): once mpv
@@ -2852,15 +3112,16 @@ void MainWindow::noteVrChoice()
 
 void MainWindow::turnVrView(double right, double up)
 {
-    if (!m_player->isVrViewOn())
+    if (!d->m_player->isVrViewOn())
         return;
-    const bool turned = m_player->turnVrView(right, up);
-    const QString where = vrview::describe(m_player->vrLook());
-    m_controls->showMessage(turned ? tr("Looking %1").arg(where)
-                                   : tr("Looking %1: the picture goes no further").arg(where));
+    const bool turned = d->m_player->turnVrView(right, up);
+    const QString where = vrview::describe(d->m_player->vrLook());
+    d->sayOfFilm(SayWhen::AtOnce,
+              turned ? tr("Looking %1").arg(where) : tr("Looking %1: the picture goes no further").arg(where),
+              ControlBar::kMessageMs);
 }
 
-void MainWindow::dragVrView(const QMouseEvent *event)
+void MainWindow::Private::dragVrView(const QMouseEvent *event)
 {
     // Each event comes twice (the filter on the picture and the one on the
     // whole app): the second finds nothing left to do.
@@ -2901,8 +3162,8 @@ void MainWindow::dragVrView(const QMouseEvent *event)
 void MainWindow::pictureClicked()
 {
     // Still held on a flat VR view, it may yet become a drag.
-    if (m_vrHold.held)
-        m_vrHold.clickDue = true;
+    if (d->m_vrHold.held)
+        d->m_vrHold.clickDue = true;
     else
         togglePlayPause();
 }
@@ -2910,11 +3171,23 @@ void MainWindow::pictureClicked()
 // ---------------------------------------------------------------------------
 // Playback flow
 
-void MainWindow::playCurrent()
+void MainWindow::Private::sayOfFilm(SayWhen when, const QString &text, int ms, const QString &name, const QString &shortText)
+{
+    // Another film was asked for since, or the list was cleared: mpv's word
+    // on the one before (that it opened as a VR video) can come after that.
+    if (m_loadPending || m_player->currentFile() != m_playlist->current())
+        return;
+    m_controls->showFilmMessage(text, ms, name, shortText, when);
+}
+
+void MainWindow::Private::playCurrent()
 {
     const QString path = m_playlist->current();
     if (path.isEmpty())
         return;
+    // What was said of the film before goes with it, and this one's name
+    // shows.
+    m_controls->endFilmMessages();
     // Whatever asks for a file now, it is not the list moving on by itself
     // (playCurrentAfterEnd() says so again after this).
     m_afterEnd = {};
@@ -2924,6 +3197,9 @@ void MainWindow::playCurrent()
     ++m_goneCheck;
     m_goneCheckPath.clear();
     m_goneCheckWaits = false;
+    endStoppedWait();
+    ++m_versionLook;
+    m_openedVersion.reset();
     m_waitingForMore = false;
     m_endedPaused = false;
     // Something plays now (a row picked, Play, Next, a new list): files that
@@ -2935,6 +3211,9 @@ void MainWindow::playCurrent()
     // report that it loaded must not seek this one.
     m_resumeAt = -1;
     m_resumePath.clear();
+    m_resumeInNewVersion = false;
+    m_newVersionWaits = false;
+    m_resumedAt = 0.0;
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     // A song follows a song (its card or its cover shows, or one was on
@@ -2950,18 +3229,31 @@ void MainWindow::playCurrent()
     m_seekKeyClock.invalidate();
     endDownloadWait();
     m_vrToggleAsked = false;   // V, and a Fit after it, were for the last file
+    if (m_vrFinder->isAsked())
+        m_vrFinder->forgetAsked();   // else its answer turns the view on for this one
     m_fitAfterVrSize = false;
+    m_vrSizeWait->stop();   // else it ends as this one's size comes, and takes a Fit pressed for it
     if (cloudfiles::isCloudOnly(path)) {
         waitForDownload(path);
         return;
     }
+    missing::versionLater(q, path, [this, look = m_versionLook, asked = QDateTime::currentMSecsSinceEpoch()](
+                                          std::optional<missing::Version> version) {
+        if (look != m_versionLook)
+            return;
+        // Written since it was asked for: mpv may have opened it before that
+        // or after. Taken for another, it is opened once more at most.
+        if (version && version->modified >= asked && version->modified <= QDateTime::currentMSecsSinceEpoch())
+            version->size = -1;
+        m_openedVersion = version;
+    });
     m_player->load(path);
     m_player->play();
     // The window fitted to the new video before its first picture shows,
     // rather than that picture shown at the last one's size, then the
     // window resized, black, to fit it (WindowSizer::fitAhead()).
-    if (isVisible() && media::hasMediaExtension(path)) {
-        videoprobe::displaySizeLater(path, this, [this, path, load = m_player->loadSerial()](const QSize &video) {
+    if (q->isVisible() && media::hasMediaExtension(path)) {
+        videoprobe::displaySizeLater(path, q, [this, path, load = m_player->loadSerial()](const QSize &video) {
             if (video.isValid() && m_player->loadSerial() == load && !m_player->isVideoSizeSettled()
                 && m_playlist->current() == path)
                 m_sizer->fitAhead(video);
@@ -2972,14 +3264,14 @@ void MainWindow::playCurrent()
     updateNowPlaying();
 }
 
-void MainWindow::waitForDownload(const QString &path)
+void MainWindow::Private::waitForDownload(const QString &path)
 {
     qInfo("Not on this computer yet, being downloaded: %s", qPrintable(path));
     m_player->stop();
     m_player->play();   // not paused once it is here, whatever the last file was
-    m_download = new cloudfiles::Download(path, this);
-    connect(m_download, &cloudfiles::Download::progressed, this, &MainWindow::showDownload);
-    connect(m_download, &cloudfiles::Download::finished, this, [this, path] {
+    m_download = new cloudfiles::Download(path, q);
+    connect(m_download, &cloudfiles::Download::progressed, q, [this] { showDownload(); });
+    connect(m_download, &cloudfiles::Download::finished, q, [this, path] {
         qInfo("Downloaded: %s", qPrintable(path));
         if (m_playlist->current() != path) {
             endDownloadWait();   // the list was replaced, and its new files are still to come
@@ -2999,16 +3291,17 @@ void MainWindow::waitForDownload(const QString &path)
         if (paused)
             m_player->pause();
     });
-    connect(m_download, &cloudfiles::Download::failed, this, [this, path](const QString &why) {
+    connect(m_download, &cloudfiles::Download::failed, q, [this, path](const QString &why) {
         endDownloadWait();
         m_loadPending = false;
+        m_stopped = {};   // opened again after its disk stopped: no longer waited for
         onLoadFailed(path, tr("it couldn't be downloaded (%1)").arg(why));
         settleIfIdle();
         if (!moveOnBack(path))
             advanceOrFinish();
     });
     const QString name = QFileInfo(path).fileName();
-    setWindowTitle(tr("%1 — Video Player").arg(name));
+    q->setWindowTitle(tr("%1 — Video Player").arg(name));
     m_controls->setDuration(0);
     m_controls->setPosition(0);
     updatePictureState();
@@ -3017,17 +3310,17 @@ void MainWindow::waitForDownload(const QString &path)
     showControls();
 }
 
-void MainWindow::endDownloadWait()
+void MainWindow::Private::endDownloadWait()
 {
     if (!m_download)
         return;
     // Later: this may be its own signal's doing.
-    m_download->disconnect(this);
+    m_download->disconnect(q);
     m_download->deleteLater();
     m_download = nullptr;
 }
 
-void MainWindow::showDownload()
+void MainWindow::Private::showDownload()
 {
     if (!m_download)
         return;
@@ -3055,7 +3348,7 @@ void MainWindow::showDownload()
                           detail, fraction);
 }
 
-void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
+void MainWindow::Private::playCurrentAfterEnd(const QString &ended, double endedAt)
 {
     // Paused as the file ended, the person's Pause holds: the next file
     // waits at its start, as a film paused at its end waits on its last
@@ -3074,7 +3367,7 @@ void MainWindow::playCurrentAfterEnd(const QString &ended, double endedAt)
     m_afterEnd.since.start();
 }
 
-bool MainWindow::movingOnByItself() const
+bool MainWindow::Private::movingOnByItself() const
 {
     // The control bar names the file it moved on to at once, while the
     // picture of the file that ended stays until the new one has loaded.
@@ -3092,7 +3385,7 @@ bool MainWindow::movingOnByItself() const
            && row > 0 && m_playlist->fileAt(row - 1) == m_afterEnd.from;
 }
 
-MainWindow::MoveBack MainWindow::moveBackFrom() const
+MainWindow::Private::MoveBack MainWindow::Private::moveBackFrom() const
 {
     MoveBack from;
     from.fromRow = m_playlist->currentIndex();
@@ -3109,25 +3402,26 @@ MainWindow::MoveBack MainWindow::moveBackFrom() const
     // that is stopped, or that couldn't play: that stays so.
     if (m_player->requestedFile() == from.from && (m_loadPending || !m_player->isIdle())) {
         from.playing = true;
-        from.paused = m_player->isPaused();
+        from.paused = keepsStoppedPlace() ? m_stopped.paused : m_player->isPaused();
         // Where it stands, once it has loaded (until then the place is
         // the last file's).
-        if (!m_loadPending && m_player->currentFile() == from.from)
-            from.fromAt = m_player->position();
+        if (keepsStoppedPlace() || (!m_loadPending && m_player->currentFile() == from.from))
+            from.fromAt = place();
     }
     return from;
 }
 
-void MainWindow::playCurrentBack(MoveBack from)
+void MainWindow::Private::playCurrentBack(MoveBack from)
 {
     playCurrent();
     if (!m_loadPending)
         return;   // nothing was asked for (waiting for a download is asked)
     from.to = m_playlist->current();
+    from.firstAt = 0.0;   // that of a file before it, passed already
     m_back = std::move(from);
 }
 
-bool MainWindow::moveOnBack(const QString &failed)
+bool MainWindow::Private::moveOnBack(const QString &failed)
 {
     if (m_back.to.isEmpty() || m_back.to != failed || m_playlist->current() != failed)
         return false;
@@ -3166,19 +3460,28 @@ bool MainWindow::moveOnBack(const QString &failed)
     return true;
 }
 
-void MainWindow::onPlayedSince(double seconds)
+void MainWindow::Private::onPlayedSince(double seconds)
 {
-    // The file a move back asked for plays: its time has moved. Any end of
+    // The file a move back asked for plays: its time moves on. Any end of
     // it from now on, even a failure part way in, moves forward, as at any
     // file's end. (Only its own time: until it has loaded, the time said
     // may still be the last file's.)
     if (m_back.to.isEmpty() || seconds <= 0 || m_loadPending || m_player->isStarting()
         || m_player->currentFile() != m_back.to)
         return;
-    m_back = {};
+    // One time alone may be no playing. A download cut off a moment ago is
+    // held at its end, in case more of it comes; with nothing in it to play,
+    // mpv looks for a last picture there, and its time says the film's whole
+    // length, and stays. That was taken for playing, and when the file then
+    // failed, the list went forward again (where mpv met the end only after
+    // that hold: a busy computer).
+    if (m_back.firstAt <= 0)
+        m_back.firstAt = seconds;
+    else if (seconds != m_back.firstAt)
+        m_back = {};
 }
 
-void MainWindow::advanceOrFinish()
+void MainWindow::Private::advanceOrFinish()
 {
     const QString ended = m_playlist->current();
     const double endedAt = m_player->position();
@@ -3194,13 +3497,13 @@ void MainWindow::advanceOrFinish()
         finishScriptedRun();
 }
 
-void MainWindow::finishScriptedRun()
+void MainWindow::Private::finishScriptedRun()
 {
     qInfo("End of the list: %s", m_anyFailed ? "a file failed to play" : "every file played to its end");
     QApplication::exit(m_anyFailed ? 1 : 0);
 }
 
-void MainWindow::onFileLoaded(const QString &path)
+void MainWindow::Private::onFileLoaded(const QString &path)
 {
     // A file before the one asked for has loaded, even the same file (see
     // onEndOfFile()): the one asked for, and Undo's way back to where it
@@ -3212,15 +3515,22 @@ void MainWindow::onFileLoaded(const QString &path)
     // open and still hold nothing to play, as a download cut off after its
     // index, which then fails.
     m_playlist->clearFailed(path);   // it plays after all
+    m_controls->endFailure(path);
     // Undo of a cleared list: back where it was, in that file only (not in
     // the next one, if it failed to load or Next was pressed meanwhile).
     // This event can arrive after Next has already asked mpv for the next
     // file; a seek sent then would land in that file, so only seek while
     // this file is still the one asked for.
-    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path)
+    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path) {
         m_player->seek(m_resumeAt);
+        if (m_resumeInNewVersion)
+            m_resumedAt = m_resumeAt;
+        startOverIfPastTheEnd(m_player->duration());
+    }
     m_resumeAt = -1;
     m_resumePath.clear();
+    if (m_stopped.reopened && path == m_stopped.path)
+        m_stopped.loaded.start();
     // Whether a picture is to come at all, if mpv has said yet (else
     // videoTrackKnown(), a moment later): a song shows its card at once
     // (updatePictureState()).
@@ -3234,11 +3544,13 @@ void MainWindow::onFileLoaded(const QString &path)
     showControls();
 }
 
-void MainWindow::onReachedEnd()
+void MainWindow::Private::onReachedEnd()
 {
     // The file played to its end and stays on its last frame (MpvPlayer's
     // hold at end, set for the last file of the list): files may have been
     // added after it since.
+    if (keepsStoppedPlace())
+        return;   // its disk stopped, and a skip had mpv go to the end (onStoppedDiskTried())
     if (m_playlist->hasNext() && m_player->currentFile() == m_playlist->current()) {
         advanceOrFinish();
         return;
@@ -3253,7 +3565,7 @@ void MainWindow::onReachedEnd()
         finishScriptedRun();
 }
 
-void MainWindow::updateNowPlaying()
+void MainWindow::Private::updateNowPlaying()
 {
     m_mediaKeysTimer->start();
     if (nothingLoaded() || m_playlist->currentIndex() < 0) {
@@ -3271,7 +3583,7 @@ void MainWindow::updateNowPlaying()
     m_controls->setNowPlaying(text, name);
 }
 
-void MainWindow::updateMediaKeys()
+void MainWindow::Private::updateMediaKeys()
 {
     mediakeys::NowPlaying now;
     now.loaded = !nothingLoaded() && m_playlist->currentIndex() >= 0;
@@ -3279,10 +3591,10 @@ void MainWindow::updateMediaKeys()
         const QString path = m_playlist->current();
         const QString name = QFileInfo(path).fileName();
         now.title = name.isEmpty() ? path : name;
-        now.playing = !m_player->isPaused();
+        now.playing = m_stopped.waiting ? !m_stopped.paused : !m_player->isPaused();
         now.video = m_keepAwake->state().movingPicture;
-        now.duration = m_player->duration();
-        now.position = m_player->position();
+        now.duration = keepsStoppedPlace() ? m_stopped.length : m_player->duration();
+        now.position = place();
     }
     now.canPlay = now.loaded || !m_playlist->isEmpty();
     now.hasNext = m_actNext->isEnabled();
@@ -3290,7 +3602,7 @@ void MainWindow::updateMediaKeys()
     m_mediaKeys->setNowPlaying(now);
 }
 
-void MainWindow::onMediaCommand(mediakeys::Command command)
+void MainWindow::Private::onMediaCommand(mediakeys::Command command)
 {
     using mediakeys::Command;
     // With nothing to play, the window's Space asks for files; a key
@@ -3309,13 +3621,35 @@ void MainWindow::onMediaCommand(mediakeys::Command command)
     }
 }
 
-void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
+void MainWindow::Private::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
 {
     // While the file asked for last hasn't started, an end is of a file
     // before it, even of the same file: Undo of a Clear asks for the file
     // that was stopped again, and on a busy computer mpv's word that it
     // stopped can come after that. It says nothing of the file asked for.
     const bool ofCurrent = path == m_playlist->current() && !m_player->isStarting();
+    if (ofCurrent && reason == MpvPlayer::EndReason::Eof && m_stopped.waiting && m_stopped.path == path) {
+        // Its disk stopped giving its data: nothing moves on until that
+        // answers, or the wait is over (onReadStopped()). A file is on its
+        // way meanwhile, as far as the window shows.
+        m_stopped.ended = true;
+        m_loadPending = true;
+        return;
+    }
+    if (ofCurrent && reason == MpvPlayer::EndReason::Error && isWaitedFor()) {
+        // The disk answered, and stopped again before the film had opened,
+        // or before it had a picture or sound to play (its stop may have
+        // been said already, onReadStopped()): the same wait goes on, from
+        // the next try.
+        qInfo("It could not be opened again yet: %s", qPrintable(path));
+        if (!m_stopped.waiting)
+            m_stopped.paused = m_player->isPauseAsked();
+        m_stopped.ended = true;
+        m_stopped.diskFailed = true;
+        m_loadPending = true;
+        waitForDisk(false);
+        return;
+    }
     if (ofCurrent) {
         m_loadPending = false;
         settleIfIdle();
@@ -3350,12 +3684,21 @@ void MainWindow::onEndOfFile(MpvPlayer::EndReason reason, const QString &path)
     advanceOrFinish();
 }
 
-void MainWindow::onLoadFailed(const QString &path, const QString &message)
+void MainWindow::Private::onLoadFailed(const QString &path, const QString &message)
 {
+    // Its disk stopped again as it opened: it waits on (onEndOfFile()).
+    if (isWaitedFor() && path == m_stopped.path && !m_player->isStarting())
+        return;
     m_anyFailed = true;
     const QString name = QFileInfo(path).fileName();
     const QString shown = name.isEmpty() ? path : name;
-    m_controls->showMessage(tr("Can't play %1: %2").arg(shown, message), ControlBar::kMessageMs, shown);
+    m_controls->showFailure(path, tr("Can't play %1: %2").arg(shown, message), shown);
+    // The list's last film: no other one's start takes away what was still to
+    // be said of it. (Of a film before it, a slow drive can say so late.)
+    // Only now: ended first, one that shows gave way to what waits under it
+    // ("Added 3 files"), which this failure then replaced before it was read.
+    if (path == m_playlist->current())
+        m_controls->endFilmMessages();
     m_playlist->setFailed(path, message);   // marked in the playlist, with why
     qWarning("Can't play %s: %s", qPrintable(path), qPrintable(message));
     // Gone, not just unreadable: the files after it may be gone with it (a
@@ -3365,12 +3708,17 @@ void MainWindow::onLoadFailed(const QString &path, const QString &message)
         checkGone(path, false);
 }
 
-void MainWindow::onFileIncomplete(const QString &path)
+void MainWindow::Private::onFileIncomplete(const QString &path)
 {
     // Its data ended early: a file cut short, or one whose drive or folder
     // went away while it played (a USB stick pulled out, a network share
     // that dropped, the folder moved), which mpv sees the same way. The
     // disk says which (onGoneChecked()).
+    if (m_stopped.waiting && m_stopped.path == path) {
+        m_stopped.cutShort = true;   // or its disk stopped: that is asked first
+        return;
+    }
+    m_stopped = {};   // an earlier stop's words are not for this
     if (path == m_playlist->current() && !m_player->isStarting() && missing::isLocal(path)) {
         checkGone(path, true);
         return;
@@ -3378,7 +3726,356 @@ void MainWindow::onFileIncomplete(const QString &path)
     showCutShort(path);
 }
 
-void MainWindow::onWaitingForDownload(bool waiting, bool atEnd)
+void MainWindow::Private::onReadStopped(const QString &path, double at, qint64 readTo)
+{
+    if (!missing::isLocal(path)) {
+        // No disk to try: a link ends there (saysDiskStopped()).
+        if (readTo >= 0)
+            showCutShort(path);
+        return;
+    }
+    if (path != m_playlist->current() || m_player->isStarting() || keepsStoppedPlace())
+        return;
+    // Opened again and stopped before it played on, the tries go on as
+    // before; else it is a stop of its own.
+    if (!m_stopped.reopened || m_stopped.path != path || at > m_stopped.at + kSameStopSeconds) {
+        m_stopped = {};
+        m_stopped.path = path;
+        m_stopped.length = m_player->duration();
+        m_stopped.version = m_openedVersion;
+        m_stopped.since.start();
+    } else if (m_stopped.loaded.isValid() && m_stopped.loaded.elapsed() > uitiming::ms(kPlayedAgainMs)
+               && !std::exchange(m_stopped.waitedAfresh, true)) {
+        // Once: on a disk so slow that only opening it takes that long, a
+        // damaged film would be opened again without end.
+        m_stopped.since.start();
+    }
+    // mpv pauses the last of the list, held where it ends, by itself.
+    m_stopped.paused = m_player->isPauseAsked()
+                       && (m_playlist->hasNext() || ReadStops::of(m_player)->wasPauseAsked());
+    // (Opened again and stopped before its place: that place stays. mpv takes
+    // it to an earlier one if the disk stopped before its length was read.)
+    m_stopped.at = m_stopped.reopened ? std::max(at, m_stopped.at) : at;
+    m_stopped.stoppedAt = m_stopped.at;
+    m_stopped.readTo = readTo;
+    m_stopped.unsure = readTo < 0;
+    m_stopped.cutShort = false;
+    m_stopped.ended = false;   // until mpv says so (onEndOfFile())
+    qWarning("Stopped at %.1f s of %.1f s, its data no longer given: %s", at, m_stopped.length, qPrintable(path));
+    waitForDisk();
+}
+
+void MainWindow::Private::waitForDisk(bool tryNow)
+{
+    m_stopped.waiting = true;
+    m_stopped.over = false;
+    // Neither a try still on its way nor the look after the last wait
+    // (giveUpOnStopped()) says anything of this one.
+    m_diskTryRuns = false;
+    ++m_goneCheck;
+    m_goneCheckPath.clear();
+    m_goneCheckWaits = false;
+    showPaused();
+    showStoppedPlace();
+    m_stoppedTimer->start(uitiming::ms(kDiskTryMs));
+    if (tryNow)
+        tryStoppedDisk();
+    else
+        sayStopped();
+}
+
+bool MainWindow::Private::keepsStoppedPlace() const
+{
+    return m_stopped.waiting
+           || (m_stopped.over && !m_player->isIdle() && !m_loadPending && m_playlist->current() == m_stopped.path);
+}
+
+double MainWindow::Private::place() const
+{
+    return keepsStoppedPlace() || isOpeningFromStop() ? m_stopped.at : m_player->position();
+}
+
+void MainWindow::Private::showStoppedPlace()
+{
+    m_controls->setAtEnd(false);
+    m_controls->setDuration(m_stopped.length);
+    m_controls->setPosition(m_stopped.at);
+    m_mediaKeysTimer->start();
+}
+
+void MainWindow::Private::showPaused()
+{
+    m_controls->setPaused(m_stopped.waiting ? m_stopped.paused : m_player->isPaused() || m_player->isIdle());
+}
+
+bool MainWindow::Private::isWaitedFor() const
+{
+    return (m_stopped.waiting || m_stopped.reopened) && m_playlist->current() == m_stopped.path;
+}
+
+bool MainWindow::Private::isOpeningFromStop() const
+{
+    return m_stopped.reopened && !m_stopped.waiting && !m_stopped.loaded.isValid()
+           && m_playlist->current() == m_stopped.path;
+}
+
+bool MainWindow::Private::goToWhileStopped(double seconds)
+{
+    if (isOpeningFromStop()) {
+        // On its way: it plays on from there instead (onFileLoaded()).
+        m_stopped.at = std::clamp(seconds, 0.0, std::max(0.0, m_stopped.length));
+        m_resumeAt = m_stopped.at;
+        return true;
+    }
+    if (!keepsStoppedPlace()) {
+        // Opened again, and skipped in: wherever it stops now, that is
+        // another stop.
+        if (m_stopped.reopened)
+            m_stopped = {};
+        return false;
+    }
+    const double from = m_stopped.at;
+    m_stopped.at = std::clamp(seconds, 0.0, std::max(0.0, m_stopped.length));
+    m_stopped.readTo = -1;   // the disk is tried about there
+    // Not known to have stopped, its disk still asked, and nothing to play
+    // was found there: nor is there further on. So if the disk answers, that
+    // is its end still, and a whole film isn't opened again for it (the bar
+    // dragged on, past the last keyframe of a recording).
+    if (m_stopped.waiting && m_stopped.unsure && !m_stopped.diskFailed && m_stopped.at >= from) {
+        m_stopped.skippedOn = true;
+        showStoppedPlace();
+        return true;
+    }
+    // Wherever it ended, it is to play from there.
+    m_stopped.unsure = false;
+    m_stopped.reopened = false;
+    m_stopped.since.start();
+    if (m_stopped.waiting)
+        showStoppedPlace();
+    else
+        waitForDisk();
+    return true;
+}
+
+void MainWindow::Private::pauseWhileStopped(bool paused)
+{
+    m_stopped.paused = paused;
+    if (m_stopped.waiting) {
+        showPaused();
+        m_mediaKeysTimer->start();
+    } else if (!paused) {
+        m_stopped.since.start();
+        waitForDisk();
+    }
+    showControls();
+}
+
+void MainWindow::Private::tryStoppedDisk()
+{
+    if (!m_stopped.waiting)
+        return;
+    if (m_stopped.since.elapsed() > uitiming::ms(kDiskWaitMs)) {
+        giveUpOnStopped();
+        return;
+    }
+    // Said once a try has failed, or hasn't answered for a while: a film that
+    // plays on at once needs no word.
+    if (m_diskTryRuns) {
+        if (m_diskTrySince.elapsed() > uitiming::ms(kDiskSlowMs)) {
+            m_stopped.diskFailed = true;
+            sayStopped();
+        }
+        return;
+    }
+    m_diskTryRuns = true;
+    m_diskTrySince.start();
+    m_stopped.changed = false;   // until it says so
+    missing::versionLater(q, m_stopped.path, [this, number = ++m_diskTry](const std::optional<missing::Version> &now) {
+        if (number != m_diskTry)
+            return;
+        m_stopped.changed = now && now->there && m_stopped.version && !(*now == *m_stopped.version);
+        const double part = m_stopped.length > 0 ? m_stopped.at / m_stopped.length : 0.0;
+        ReadStops::tryLater(q, m_stopped.path, m_stopped.readTo, part, [this, number](bool reads) {
+            if (number == m_diskTry)
+                onStoppedDiskTried(reads);
+        });
+    });
+}
+
+void MainWindow::Private::onStoppedDiskTried(bool reads)
+{
+    m_diskTryRuns = false;
+    if (!m_stopped.waiting || m_playlist->current() != m_stopped.path)
+        return;
+    if (!reads) {
+        m_stopped.diskFailed = true;
+        sayStopped();
+        return;
+    }
+    // It may have ended there; or, opened again there, with the disk answering
+    // all along, it ended there again: there is no more of it to play. (One
+    // that is damaged, or whose last picture stands for longer than those
+    // before it.) Not where the file was written over: what was opened ends
+    // anywhere then, and the new version plays on (but not out of the hand
+    // that drags the bar: playNewVersion()).
+    const bool newVersion = m_stopped.changed && !m_stopped.reopened && !m_seekBarHeld;
+    if ((m_stopped.unsure || m_stopped.reopened) && !m_stopped.diskFailed && !newVersion)
+        takeStopAsEnd();
+    else
+        playOnFromStop();
+}
+
+void MainWindow::Private::sayStopped()
+{
+    const QString name = QFileInfo(m_stopped.path).fileName();
+    if (!m_stopped.message.isEmpty())
+        return;
+    m_stopped.message = (m_stopped.changed
+                             ? tr("%1 stopped at %2: its file has changed and can't be played yet. It plays on once it can")
+                             : tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does"))
+                            .arg(name, ControlBar::formatTime(m_stopped.stoppedAt));
+    // Until it plays on or the wait is over (endStoppedWait()).
+    m_controls->showMessage(m_stopped.message, kDiskWaitMessageMs, name);
+    showControls();
+}
+
+void MainWindow::Private::playOnFromStop()
+{
+    // Opened again, not only sought in: the system's hold on a file of a
+    // network folder that dropped can be dead for good.
+    StoppedRead stopped = m_stopped;
+    qInfo("The disk answers again: %s plays on from %.1f s", qPrintable(stopped.path), stopped.at);
+    // V pressed as it was opened before, and a Fit after it, still count: it
+    // couldn't be opened then (toggleVrView()).
+    const bool vrAsked = m_vrToggleAsked, fitAsked = m_vrToggleAsked && m_fitAfterVrSize;
+    playCurrent();   // ends the wait
+    m_vrToggleAsked = vrAsked;
+    m_fitAfterVrSize = fitAsked;
+    m_sizer->opensAgain();
+    ReadStops::of(m_player)->opensAgain(stopped.path, stopped.length);
+    m_resumeAt = stopped.at;
+    m_resumePath = stopped.path;
+    m_resumeInNewVersion = stopped.changed;
+    if (stopped.paused)
+        m_player->pause();
+    stopped.waiting = false;
+    stopped.ended = false;
+    stopped.reopened = true;
+    stopped.loaded.invalidate();
+    stopped.message.clear();
+    m_stopped = std::move(stopped);
+    // If it stops there again, by whether the disk fails again.
+    m_stopped.diskFailed = false;
+}
+
+void MainWindow::Private::sayDiskStopped()
+{
+    const QString name = QFileInfo(m_stopped.path).fileName();
+    const QString at = ControlBar::formatTime(m_stopped.stoppedAt);
+    m_anyFailed = true;
+    const QString why = m_stopped.changed ? tr("its file has changed and can't be played as it is now")
+                                          : tr("its disk or network folder stopped answering");
+    m_playlist->setFailed(m_stopped.path, tr("it stopped at %1: %2").arg(at, why));
+    m_controls->showFailure(m_stopped.path, tr("%1 stopped at %2: %3").arg(name, at, why), name);
+    qWarning("Stopped at %.1f s, %s: %s", m_stopped.stoppedAt,
+             m_stopped.changed ? "changed, and not to be played" : "its disk no longer answers", qPrintable(m_stopped.path));
+}
+
+void MainWindow::Private::giveUpOnStopped()
+{
+    StoppedRead stopped = m_stopped;
+    const bool noAnswer = m_diskTryRuns;   // the last try, a second ago or more, still waits for the disk
+    endStoppedWait();
+    m_endedPaused = stopped.paused;   // as in onEndOfFile()
+    if (stopped.ended) {
+        m_loadPending = false;
+        settleIfIdle();
+    }
+    // (Held as the last of the list, it goes on to what came after it since,
+    // as at its end: onReachedEnd().)
+    const bool advance = std::exchange(stopped.ended, false) || m_playlist->hasNext() || isReadingFolders() || m_exitOnEnd;
+    stopped.waiting = false;
+    stopped.over = true;
+    stopped.reopened = false;
+    stopped.diskFailed = true;
+    stopped.message.clear();
+    m_stopped = std::move(stopped);
+    showPaused();
+    if (noAnswer) {
+        // Nor would it say whether the file is still there.
+        sayDiskStopped();
+        if (advance)
+            advanceOrFinish();
+        return;
+    }
+    // The disk may be gone, and the files after this one with it.
+    checkGone(m_stopped.path, true);
+    m_goneCheckWaits = advance;
+}
+
+void MainWindow::Private::takeStopAsEnd()
+{
+    // The bar let go further on as its disk was asked, and mpv, its hold on
+    // the film's end gone with it, has ended the film: opened again, it goes
+    // there, as it would have at once.
+    if (m_stopped.ended && m_stopped.skippedOn && !m_stopped.reopened) {
+        playOnFromStop();
+        return;
+    }
+    const StoppedRead stopped = m_stopped;
+    endStoppedWait();
+    // Pause or Play pressed while its disk was asked holds, as at any end.
+    // Play lets go of an end that is held, so it comes once that is said.
+    const bool pausedBefore = ReadStops::of(m_player)->wasPauseAsked();
+    if (stopped.paused && !pausedBefore)
+        m_player->pause();
+    const auto playIfAsked = [this, play = !stopped.paused && pausedBefore] {
+        if (play)
+            m_player->play();
+    };
+    showPaused();
+    m_controls->setDuration(m_player->duration());
+    if (!stopped.ended && stopped.skippedOn) {
+        // Nor is a skip further on lost (the bar let go there): mpv, which
+        // still holds the film, goes where it would have gone at once, and
+        // plays on from there unless the person paused it (the last of the
+        // list was paused by mpv, as it held its end).
+        m_player->seekTo(stopped.at, true);
+        if (!stopped.paused)
+            m_player->play();
+        return;
+    }
+    if (!stopped.ended) {
+        m_controls->setPosition(m_player->position());
+        if (m_player->isAtEnd()) {
+            m_controls->setAtEnd(heldAtEnd());
+            if (stopped.cutShort)
+                onFileIncomplete(stopped.path);
+            onReachedEnd();   // said while its disk was asked
+        } else {
+            ReadStops::of(m_player)->takeAsEnd();   // onReachedEnd()
+        }
+        playIfAsked();
+        return;
+    }
+    playIfAsked();
+    m_controls->setPosition(m_player->position());
+    if (stopped.cutShort)
+        onFileIncomplete(stopped.path);
+    onEndOfFile(MpvPlayer::EndReason::Eof, stopped.path);
+}
+
+void MainWindow::Private::endStoppedWait()
+{
+    m_stoppedTimer->stop();
+    ++m_diskTry;
+    m_diskTryRuns = false;
+    if (!m_stopped.message.isEmpty())
+        m_controls->endMessage(m_stopped.message);
+    m_stopped = {};
+}
+
+void MainWindow::Private::onWaitingForDownload(bool waiting, bool atEnd)
 {
     // Playback has caught up with a file still being written (a download
     // or a copy): it waits for more, picture and time standing still, and
@@ -3400,24 +4097,25 @@ void MainWindow::onWaitingForDownload(bool waiting, bool atEnd)
     // to whole seconds), and came back once the second had gone.
     if (text != m_waitingMessage)
         m_controls->endMessage(std::exchange(m_waitingMessage, text));
-    m_controls->showMessage(m_waitingMessage, kWaitingForDownloadMessageMs, name);
+    sayOfFilm(SayWhen::AfterFailure, m_waitingMessage, kWaitingForDownloadMessageMs, name);
 }
 
-void MainWindow::showCutShort(const QString &path)
+void MainWindow::Private::showCutShort(const QString &path)
 {
-    m_controls->showMessage(tr("%1 ended early: the file is cut short "
-                               "(an unfinished download or copy?)")
-                                .arg(QFileInfo(path).fileName()));
+    // Still so if it plays again.
+    m_controls->showFailure(QString(), tr("%1 ended early: the file is cut short "
+                                          "(an unfinished download or copy?)")
+                                           .arg(QFileInfo(path).fileName()));
     qWarning("Ended early, the file is cut short: %s", qPrintable(path));
 }
 
-void MainWindow::startAfresh()
+void MainWindow::Private::startAfresh()
 {
     m_anyFailed = false;
     m_player->forgetEarlierFailures();
 }
 
-void MainWindow::checkGone(const QString &path, bool whilePlaying)
+void MainWindow::Private::checkGone(const QString &path, bool whilePlaying)
 {
     // Asked on a thread of its own: on a network share that has just
     // dropped, the answer can take as long as the system's network
@@ -3427,14 +4125,14 @@ void MainWindow::checkGone(const QString &path, bool whilePlaying)
     m_goneCheckPath = path;
     m_goneCheckWaits = false;
     const QStringList following = m_playlist->files().mid(row + 1);
-    missing::checkLater(this, path, whilePlaying, following, kGoneLookAheadMs,
+    missing::checkLater(q, path, whilePlaying, following, kGoneLookAheadMs,
                         [this, check, path, whilePlaying, following](const missing::Run &run) {
                             if (check == m_goneCheck)
                                 onGoneChecked(path, whilePlaying, following.mid(0, run.following), run);
                         });
 }
 
-void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QStringList &goneAfter,
+void MainWindow::Private::onGoneChecked(const QString &path, bool whilePlaying, const QStringList &goneAfter,
                                const missing::Run &run)
 {
     const bool advance = std::exchange(m_goneCheckWaits, false);
@@ -3448,8 +4146,12 @@ void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QSt
     // is now. The files after it are those that still follow it.
     const int row = m_playlist->currentIndex();
     const QString name = QFileInfo(path).fileName();
-    if (whilePlaying && !run.gone)
+    const bool diskStopped = whilePlaying && m_stopped.path == path && m_stopped.over;   // giveUpOnStopped()
+    if (diskStopped && !run.gone) {
+        sayDiskStopped();
+    } else if (whilePlaying && !run.gone) {
         showCutShort(path);
+    }
     if (whilePlaying && run.gone) {
         m_playlist->setFailed(path, tr("it stopped: the file is no longer there"));
         qWarning("Stopped, the file is no longer there: %s", qPrintable(path));
@@ -3478,13 +4180,13 @@ void MainWindow::onGoneChecked(const QString &path, bool whilePlaying, const QSt
         else if (more > 0)
             note = tr("Can't play %1 or %Ln more: they are no longer there", nullptr, more).arg(name);
         if (!note.isEmpty())
-            m_controls->showMessage(note, ControlBar::kMessageMs, name);
+            m_controls->showFailure(path, note, name);
     }
     if (advance)
         advanceOrFinish();
 }
 
-void MainWindow::onCurrentRemoved()
+void MainWindow::Private::onCurrentRemoved()
 {
     // The playing entry was deleted from the list: go on with the one that
     // followed it, or stop if it was the last.
@@ -3495,12 +4197,13 @@ void MainWindow::onCurrentRemoved()
     } else {
         m_loadPending = false;
         endDownloadWait();
+        m_controls->endFilmMessages();
         m_player->stop();
         settleIfIdle();
     }
 }
 
-void MainWindow::settleIfIdle()
+void MainWindow::Private::settleIfIdle()
 {
     // Nothing is on its way now. If mpv went idle while a file was still
     // on its way (one that failed, while the disk was asked why: that can
@@ -3511,7 +4214,7 @@ void MainWindow::settleIfIdle()
         m_idleTimer->start();
 }
 
-void MainWindow::updateTitle()
+void MainWindow::Private::updateTitle()
 {
     // The next file is starting: keep the title until it does. mpv need
     // not be idle meanwhile, and its currentFile() is still the last file
@@ -3519,13 +4222,13 @@ void MainWindow::updateTitle()
     if (m_loadPending)
         return;
     const QString file = m_player->isIdle() ? QString() : m_player->currentFile();
-    setWindowTitle(file.isEmpty() ? tr("Video Player")
+    q->setWindowTitle(file.isEmpty() ? tr("Video Player")
                                   : tr("%1 — Video Player").arg(QFileInfo(file).fileName()));
 }
 
-void MainWindow::updateNavigation()
+void MainWindow::Private::updateNavigation()
 {
-    const bool loaded = !m_player->isIdle();
+    const bool loaded = !m_player->isIdle() || keepsStoppedPlace();
     m_controls->setHasNext(m_playlist->hasNext());
     m_controls->setHasPrevious(loaded || m_playlist->hasPrevious());
     m_actNext->setEnabled(m_playlist->hasNext());
@@ -3537,28 +4240,29 @@ void MainWindow::updateNavigation()
     m_mediaKeysTimer->start();
 }
 
-bool MainWindow::nothingLoaded() const
+bool MainWindow::Private::nothingLoaded() const
 {
     return m_player->isIdle() && !m_loadPending;
 }
 
-bool MainWindow::listFinished() const
+bool MainWindow::Private::listFinished() const
 {
-    // The last file played to its end and is held on its last frame.
-    return !m_player->isIdle() && !m_loadPending && m_player->isAtEnd();
+    // The last file played to its end and is held on its last frame, or
+    // where its disk stopped, no longer waited for.
+    return !m_player->isIdle() && !m_loadPending && !m_stopped.waiting && (m_player->isAtEnd() || keepsStoppedPlace());
 }
 
-bool MainWindow::hasPicture() const
+bool MainWindow::Private::hasPicture() const
 {
     return !m_player->isIdle() && m_player->videoSize().isValid();
 }
 
-void MainWindow::updatePictureState()
+void MainWindow::Private::updatePictureState()
 {
     // An Open button the keyboard is on may hide below (a file starts): the
     // keyboard then goes back to the video, not on to the seek bar, which
     // would hold the bar up for the whole film.
-    const bool emptyHadFocus = m_empty->isAncestorOf(focusWidget());
+    const bool emptyHadFocus = m_empty->isAncestorOf(q->focusWidget());
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
@@ -3644,13 +4348,13 @@ void MainWindow::updatePictureState()
     m_video->setBlanked(m_soundCard);
     layoutOverlays();
     if (emptyHadFocus) {
-        QWidget *f = focusWidget();
+        QWidget *f = q->focusWidget();
         if (!f || !f->isVisible() || !m_empty->isAncestorOf(f))
             m_area->setFocus(Qt::OtherFocusReason);
     }
 }
 
-void MainWindow::showSoundCard(const QString &path)
+void MainWindow::Private::showSoundCard(const QString &path)
 {
     const QString name = QFileInfo(path).fileName();
     m_empty->showNowPlaying(name.isEmpty() ? path : name,
@@ -3660,7 +4364,7 @@ void MainWindow::showSoundCard(const QString &path)
     showControls();   // with no picture the controls stay up
 }
 
-void MainWindow::showStoppedList()
+void MainWindow::Private::showStoppedList()
 {
     const int count = m_playlist->count();
     const QString path = m_playlist->current();
@@ -3695,7 +4399,7 @@ void MainWindow::showStoppedList()
 // ---------------------------------------------------------------------------
 // Overlays: layout and fading
 
-void MainWindow::layoutOverlays()
+void MainWindow::Private::layoutOverlays()
 {
     const QRect r = m_area->rect();
     // The open playlist stands beside the picture, not over it: the video
@@ -3716,7 +4420,7 @@ void MainWindow::layoutOverlays()
     m_dropZone->setGeometry(0, 0, r.width() - panelWidth, r.height());
 }
 
-void MainWindow::showControls()
+void MainWindow::Private::showControls()
 {
     m_area->unsetCursor();
     if (!m_controlsShown)
@@ -3724,7 +4428,7 @@ void MainWindow::showControls()
     m_hideTimer->start(uitiming::ms(kHideDelayMs));
 }
 
-bool MainWindow::controlsMustStay() const
+bool MainWindow::Private::controlsMustStay() const
 {
     if (m_player->isIdle() || m_player->isPaused() || !hasPicture())
         return true;
@@ -3744,7 +4448,7 @@ bool MainWindow::controlsMustStay() const
     return false;
 }
 
-void MainWindow::hideControlsIfIdle()
+void MainWindow::Private::hideControlsIfIdle()
 {
     if (controlsMustStay()) {
         m_hideTimer->start(uitiming::ms(kHideDelayMs));
@@ -3752,11 +4456,11 @@ void MainWindow::hideControlsIfIdle()
     }
     fadeControls(false);
     // Hide the pointer too while it rests on the picture.
-    if (m_area->rect().contains(m_area->mapFromGlobal(QCursor::pos())) && isActiveWindow())
+    if (m_area->rect().contains(m_area->mapFromGlobal(QCursor::pos())) && q->isActiveWindow())
         m_area->setCursor(Qt::BlankCursor);
 }
 
-void MainWindow::fadeControls(bool show)
+void MainWindow::Private::fadeControls(bool show)
 {
     m_controlsShown = show;
     m_fadeAnimation->stop();
@@ -3768,7 +4472,7 @@ void MainWindow::fadeControls(bool show)
     m_fadeAnimation->start();
 }
 
-void MainWindow::onMouseMoved(const QPoint &globalPos)
+void MainWindow::Private::onMouseMoved(const QPoint &globalPos)
 {
     if (globalPos == m_lastMousePos)
         return;   // some systems repeat a move without movement
@@ -3789,8 +4493,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         // action is done: the twin that comes after counts from then.
         if (auto *action = qobject_cast<QAction *>(watched);
             action && !static_cast<QShortcutEvent *>(event)->isAmbiguous()
-            && (action == m_actPlayPause || action == m_actPlay || action == m_actPause
-                || action == m_actPrevious || action == m_actNext)) {
+            && (action == d->m_actPlayPause || action == d->m_actPlay || action == d->m_actPause
+                || action == d->m_actPrevious || action == d->m_actNext)) {
             using mediakeys::Command;
             std::optional<Command> command;
             switch (static_cast<QShortcutEvent *>(event)->key()[0].key()) {
@@ -3802,7 +4506,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             default: break;
             }
             if (command) {
-                m_mediaKeys->windowKey(*command, [action] { action->activate(QAction::Trigger); });
+                d->m_mediaKeys->windowKey(*command, [action] { action->activate(QAction::Trigger); });
                 return true;
             }
         }
@@ -3810,17 +4514,17 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     case QEvent::MouseMove:
     case QEvent::HoverMove:
         if (auto *w = qobject_cast<QWidget *>(watched); w && w->window() == this)
-            onMouseMoved(QCursor::pos());
-        if (watched == m_video && event->type() == QEvent::MouseMove)
+            d->onMouseMoved(QCursor::pos());
+        if (watched == d->m_video && event->type() == QEvent::MouseMove)
             dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::MouseButtonRelease:
-        if (watched == m_video)
+        if (watched == d->m_video)
             dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::Resize:
-        if (watched == m_area)
-            layoutOverlays();
+        if (watched == d->m_area)
+            d->layoutOverlays();
         break;
     case QEvent::KeyPress:
         // Tab with the controls faded out: back first, so Tab reaches them.
@@ -3832,22 +4536,22 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     case QEvent::MouseButtonPress:
         // A click on the picture ends the keyboard's stay on the bar (which
         // keeps the bar from fading).
-        if ((watched == m_video || watched == m_empty) && m_controls->hasKeyboardFocus())
-            m_area->setFocus(Qt::MouseFocusReason);
-        if ((watched == m_video || watched == m_empty)
-            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !m_player->isIdle()
-            && !pressBringsWindowForward()) {
+        if ((watched == d->m_video || watched == d->m_empty) && d->m_controls->hasKeyboardFocus())
+            d->m_area->setFocus(Qt::MouseFocusReason);
+        if ((watched == d->m_video || watched == d->m_empty)
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton && !d->m_player->isIdle()
+            && !d->pressBringsWindowForward()) {
             // Wait to see whether it becomes a double click (fullscreen).
-            m_clickTimer->start();
+            d->m_clickTimer->start();
         }
-        if (watched == m_video)
+        if (watched == d->m_video)
             dragVrView(static_cast<QMouseEvent *>(event));
         break;
     case QEvent::MouseButtonDblClick:
-        if ((watched == m_video || watched == m_empty)
+        if ((watched == d->m_video || watched == d->m_empty)
             && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
-            m_clickTimer->stop();
-            m_vrHold = {};
+            d->m_clickTimer->stop();
+            d->m_vrHold = {};
             toggleFullscreen();
             return true;
         }
@@ -3858,33 +4562,33 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
-bool MainWindow::pressBringsWindowForward() const
+bool MainWindow::Private::pressBringsWindowForward() const
 {
     // Asked twice for one press (the filter on the picture and the one on
     // the whole app): it changes nothing, so both get the same answer.
-    return !isActiveWindow() || (m_activatedAt.isValid() && m_activatedAt.elapsed() < kBringForwardMs);
+    return !q->isActiveWindow() || (m_activatedAt.isValid() && m_activatedAt.elapsed() < kBringForwardMs);
 }
 
 void MainWindow::changeEvent(QEvent *event)
 {
     if (event->type() == QEvent::WindowStateChange) {
-        m_controls->setFullscreen(isFullScreen());
-        m_actFullscreen->setChecked(isFullScreen());
-        updateWindowItems();
+        d->m_controls->setFullscreen(isFullScreen());
+        d->m_actFullscreen->setChecked(isFullScreen());
+        d->updateWindowItems();
     } else if (event->type() == QEvent::ActivationChange) {
         if (isActiveWindow())
-            m_activatedAt.start();
+            d->m_activatedAt.start();
         else
-            m_activatedAt.invalidate();
+            d->m_activatedAt.invalidate();
     }
     QMainWindow::changeEvent(event);
 }
 
 void MainWindow::contextMenuEvent(QContextMenuEvent *event)
 {
-    m_clickTimer->stop();
-    m_vrHold = {};
-    QMenu *menu = buildContextMenu();
+    d->m_clickTimer->stop();
+    d->m_vrHold = {};
+    QMenu *menu = d->buildContextMenu();
     menu->popup(event->globalPos());
     event->accept();
 }
@@ -3895,16 +4599,16 @@ void MainWindow::wheelEvent(QWheelEvent *event)
     // Moving the wheel or fingers away from you turns it up, as on the volume
     // slider: with macOS's natural scrolling the delta comes inverted.
     const int dy = event->angleDelta().y();
-    m_wheelAccum += event->inverted() ? -dy : dy;
-    const int notches = m_wheelAccum / 120;
+    d->m_wheelAccum += event->inverted() ? -dy : dy;
+    const int notches = d->m_wheelAccum / 120;
     if (notches != 0) {
-        m_wheelAccum -= notches * 120;
+        d->m_wheelAccum -= notches * 120;
         changeVolume(notches * kVolumeStep);
     }
     event->accept();
 }
 
-void MainWindow::showDropZone(bool show)
+void MainWindow::Private::showDropZone(bool show)
 {
     m_dropZone->setVisible(show);
     if (show)
@@ -3918,18 +4622,18 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
         return;
     event->setDropAction(Qt::CopyAction);
     event->accept();
-    if (nothingLoaded()) {
+    if (d->nothingLoaded()) {
         // Nothing to choose: the files will play.
-        m_empty->setDragHighlight(true);
+        d->m_empty->setDragHighlight(true);
         return;
     }
     // Over a video: "Play now" or "Add to playlist", by where it is dropped.
     // Once the list has finished, what is dropped plays whichever half it
     // lands on (addPaths()): one panel then, "Play".
-    m_dropZone->setSingle(listFinished());
-    m_dropZone->setSortsBySize(sortsBySize());
-    m_dropZone->setPointer(m_dropZone->mapFrom(this, event->position().toPoint()));
-    showDropZone(true);
+    d->m_dropZone->setSingle(d->listFinished());
+    d->m_dropZone->setSortsBySize(d->sortsBySize());
+    d->m_dropZone->setPointer(d->m_dropZone->mapFrom(this, event->position().toPoint()));
+    d->showDropZone(true);
 }
 
 void MainWindow::dragMoveEvent(QDragMoveEvent *event)
@@ -3938,23 +4642,23 @@ void MainWindow::dragMoveEvent(QDragMoveEvent *event)
         return;
     event->setDropAction(Qt::CopyAction);
     event->accept();
-    if (m_dropZone->isVisible())
-        m_dropZone->setPointer(m_dropZone->mapFrom(this, event->position().toPoint()));
+    if (d->m_dropZone->isVisible())
+        d->m_dropZone->setPointer(d->m_dropZone->mapFrom(this, event->position().toPoint()));
 }
 
 void MainWindow::dragLeaveEvent(QDragLeaveEvent *event)
 {
-    m_empty->setDragHighlight(false);
-    showDropZone(false);
+    d->m_empty->setDragHighlight(false);
+    d->showDropZone(false);
     QMainWindow::dragLeaveEvent(event);
 }
 
-void MainWindow::takeKeyboardAfterDrop()
+void MainWindow::Private::takeKeyboardAfterDrop()
 {
     // The keyboard on its resting place, the video, unless the person put
     // it on the bar or in the list: an Open button of the empty window
     // would take Space as its own click.
-    QWidget *focus = focusWidget();
+    QWidget *focus = q->focusWidget();
     if (!focus || !focus->isVisible() || m_empty->isAncestorOf(focus))
         m_area->setFocus(Qt::OtherFocusReason);
     // The app that started the drag is the one in front, with the keyboard:
@@ -3966,21 +4670,21 @@ void MainWindow::takeKeyboardAfterDrop()
     // manager nothing else restacks it). activateWindow(): the keyboard.
     // takeFront(): what the system asks more of an app in the background
     // (ui/ComeForward.h). Not while minimized: no drop lands there.
-    QTimer::singleShot(0, this, [this] {
-        if (!isVisible() || isMinimized())
+    QTimer::singleShot(0, q, [this] {
+        if (!q->isVisible() || q->isMinimized())
             return;
-        comeforward::takeFront(this);
-        raise();
-        activateWindow();
+        comeforward::takeFront(q);
+        q->raise();
+        q->activateWindow();
     });
 }
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
-    const bool zone = m_dropZone->isVisible();
-    const DropZone::Choice choice = m_dropZone->choiceAt(m_dropZone->mapFrom(this, event->position().toPoint()));
-    m_empty->setDragHighlight(false);
-    showDropZone(false);
+    const bool zone = d->m_dropZone->isVisible();
+    const DropZone::Choice choice = d->m_dropZone->choiceAt(d->m_dropZone->mapFrom(this, event->position().toPoint()));
+    d->m_empty->setDragHighlight(false);
+    d->showDropZone(false);
     const QStringList paths = localPaths(event->mimeData());
     if (paths.isEmpty())
         return;
@@ -3998,7 +4702,7 @@ void MainWindow::dropEvent(QDropEvent *event)
     const bool play = zone && choice == DropZone::Choice::Play;
     // A drag from within the window (a row of the list) leaves it in front.
     if (!event->source())
-        takeKeyboardAfterDrop();
+        d->takeKeyboardAfterDrop();
     // The file manager that started the drag waits for the drop to return
     // (Windows): read the folders afterwards. The drop plays in a fixed order
     // (loose files, then folders, each by name), whichever item the drag
@@ -4007,11 +4711,11 @@ void MainWindow::dropEvent(QDropEvent *event)
         const FolderScan::Order order = FolderScan::Order::AsDrop;
         // A file in the list already plays in its row, as one opened from
         // outside does (openFromOutside()), not as a second row of it.
-        if (playNow && !replace && m_playlist->currentIndex() >= 0)
-            playNowAfterCurrent(paths, order, true);
+        if (playNow && !replace && d->m_playlist->currentIndex() >= 0)
+            d->playNowAfterCurrent(paths, order, true);
         else if (play && !replace)
-            playNowAt(paths, -1, order, true);   // at the end of the list, as before
+            d->playNowAt(paths, -1, order, true);   // at the end of the list, as before
         else
-            addPaths(paths, replace, -1, false, order, true);   // none listed twice
+            d->addPaths(paths, replace, -1, false, order, true);   // none listed twice
     });
 }

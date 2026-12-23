@@ -348,10 +348,14 @@ first, then fits the window to the picture that is left.
   (`PictureTrim`, `BarProbe`). Later presses for that file use what was
   found and fit at once. The trim stays while the file plays (the window
   resized by hand, full screen and back) and ends when another file starts,
-  the same file is opened again, or playback stops. No setting, no menu.
+  the same file is opened again, playback stops, or the Fit is undone (below,
+  rule 4): it is set for that one file (`file-local-options/video-crop`), so
+  mpv takes it off as the file ends, whatever was pressed in between. No
+  setting, no menu.
 - **The person's size wins.** If the window is resized, moved or
   maximised (or made full screen, or minimised) while the look still runs
-  (up to 2 s, 4 s on a busy computer, or longer on a drive slow to answer),
+  (up to 2 s, 4 s on a busy computer or for a short clip, or longer on a
+  drive slow to answer),
   that Fit is dropped, and the log says so: the window keeps what the
   person gave it, and that is what is remembered. The picture is trimmed
   all the same. A Fit pressed after that is a new one, whose Undo goes
@@ -376,6 +380,54 @@ first, then fits the window to the picture that is left.
   has enough, by 4 s at the latest. Measured on a test machine kept busy
   on purpose (the full test suite at once on two cores): the 640x360 test
   clips gave 1-3 frames in 2 s.
+- **Short clips:** encoders put a keyframe every 8 to 10 s if nothing else
+  asks for one (x264's default at 25-30 frames a second), so a clip often
+  has one, two or three, and the 10 places show those same few pictures
+  again and again: too few to be sure of any bar. Up to 0.7.0 such clips
+  kept their bars. If the 10 places, looked at within 2 s, give fewer than 10
+  different frames, a bar is still possible, and the file lasts up to 60 s, a
+  closer look decodes it once from start to end and takes 40 frames evenly
+  spread over it, wherever they lie between keyframes. Going through once is
+  much faster than 40 exact seeks, each of which decodes from the last
+  keyframe on again: 0.3 s against 1.1 s for 10 s of 720p.
+  - If the keyframes show no bar for certain, Fit waits for the closer look,
+    up to 4 s from the press. Measured on a computer with 4 cores, from
+    press to answer: 0.2-0.35 s for 3 to 20 s of 360p, 0.5 s for 10 s of
+    720p, 0.9 s for 10 s of 1080p, 1.7 s for 20 s of 1080p at 60 frames a
+    second, 2.9 s for 5 s of 4K HEVC. A clip it isn't through by then (4K
+    on a slower or busy computer, or at a high bitrate) keeps its bars. A
+    clip with picture at every edge still answers at its first frame.
+  - Frames that no other is made from are not decoded: with them the look
+    took about 0.45 s longer at 4K (3.85 s instead of 3.4 s for 4 s of light
+    HEVC), so fewer clips would be through in time, and they are the
+    roughest ones of a hard-compressed clip, which blurs the bars' edges. In
+    a clip of fewer than 10 frames a second, all are decoded: at 1 or 2 a
+    second such a frame can be a whole scene. The rate is the one the file
+    names, which can be wrong; if the frames looked at then lie further
+    apart than 10 a second allows, the bars stay.
+  - Recordings joined end to end in a `.ts` or `.mpg` start their time again
+    in the middle. mpv takes the last one's length for the whole; the look
+    takes frames from every one of them.
+  - The trim is made from 10 of those frames, by the rules below, as if they
+    were a film's keyframes. All the others can only make it smaller, or
+    none: every one of them must be black in the bars too (but for dark
+    specks, below).
+  - It must have seen all 40, up to the clip's end, or the bars stay, since
+    any frame it missed may fill the frame. Each frame that comes out of
+    mpv's filters carries its number and its own time, so the look notices
+    when mpv went past one that it hadn't scanned. mpv 0.37 would do that on
+    a drive that falls behind (0.41 didn't when tried): it pauses for the
+    data, which ends a step to the next frame, and then plays on by itself;
+    so the look has mpv wait without pausing (`cache-pause=no`). And the
+    last frame must be within 0.5 s, and a 40th of the clip, of the clip's
+    end: a file that is still being downloaded, or that a disk error cuts
+    short, ends early for mpv. (Not a part of a transport stream: it names
+    no length, so mpv takes what is there for the whole.) So a clip that was
+    cut off for good, or whose sound goes on for longer than that after its
+    picture, keeps its bars too.
+  - If the keyframes do show a bar, Fit trims at once, as for a film, and
+    the closer look takes the place of the second round (below).
+  - Longer files with too few keyframes keep their bars. They are rare.
 - **When it trims** (`src/sizing/BlackBars.h`, pure functions, unit-tested
   on made-up frames in `tst_black_bars`): only what is black in *every*
   frame looked at is a bar (no pixel above luma 20, on average at most 6),
@@ -402,7 +454,14 @@ first, then fits the window to the picture that is left.
     average), as a film does, cutting from shot to shot. A camera standing
     still on a lit painting on a black wall, on a night view, shows the
     same edge in every frame (grain and noise make well under 1 level), and
-    is left whole.
+    is left whole. In a short clip (above), a fade or a light going on can
+    take up a good part of the frames, so there, pictures that differ only
+    in brightness count as one.
+  Among the many frames of a short clip some have dark specks of the picture
+  in the part of a bar that shares an 8-row block with it, from hard
+  compression. There, specks of up to 8 rows (`kSpill`) in fewer than half
+  of the frames don't end a bar. A single pixel above luma 48 does: the tail
+  of a "g" in a subtitle is narrower than clear picture, but it is picture.
   Black that is flat, with no grain, was tried as a rule too, and doesn't
   tell them apart after compression: a dark wall's grain and a bar's black
   near the picture's edge vary about as much (0.6 against 0.7 luma).
@@ -415,6 +474,8 @@ first, then fits the window to the picture that is left.
   its size then (rule 1): the picture gets bars back rather than losing any
   of itself. The trim never grows after the first answer. The round stops
   when the file ends, is stopped or another starts.
+  For a short clip with few keyframes, the closer look (above) does this in
+  one go through the clip, with the same pauses.
 - **Changes within the margin:** a smaller trim that would show again only
   the rows or columns Fit cuts beyond each bar anyway (below, "Two rows
   more"), that is no more than 2 less on every side, and still all of each
@@ -475,6 +536,10 @@ Measured on the test clips (`tests/data/make_bar_clips.py`, 640 x 360):
 | a painting on a black wall, grain, a still camera | none (the same picture next to the black in every frame) | 640 x 360 | |
 | the letterboxed film as 10-bit HEVC, reaching 2 rows into the top bar and 1 into the bottom one for 0.3 s | 45 rows each at first; 43 and 44 once the second round reaches those frames: within the margin | 640 x 266 throughout | 1600 x 665 |
 | the same, reaching 3 rows into the top bar only | 45 rows each at first; then none (the top's black ends too far from the picture's usual edge to be a bar, and the bottom's has no pair) | 640 x 266, then 640 x 360 | |
+| a 4 s letterboxed clip with one keyframe (320 x 180, 22 black rows above and below) | 22 rows each, from the closer look | 320 x 132 | |
+| the same, reaching the frame's top for 0.3 s | none (one frame of the closer look is enough) | 320 x 180 | |
+| the same clip with five keyframes, filling the frame for 0.3 s between two of them | 22 rows at first, none once the closer look reaches those frames | 320 x 132, then 320 x 180 | |
+| a lit painting on a black wall, 4 s, one keyframe, the light going up and down again | none (one picture, however bright) | 320 x 180 | |
 
 `tst_window_size` checks, in the pixels mpv drew, that the fitted window
 shows no black edge and no edge row or column darker than the picture
@@ -618,20 +683,22 @@ the fitted size survives a restart; keep-size then keeps it for every file
 opened afterwards. Fit that did nothing (audio) changes nothing.
 
 A Fit by the button (or **W**) can be taken back: `WindowSizer::undoFit()`
-puts back the normal geometry and maximised state from before the press,
-and saves that as the remembered placement, so keep-size goes back to the
-person's own size. It is offered (the bar's **Undo**, **Ctrl+Z**, **Undo
-Fit** in the menus) only while the window still has the fitted geometry,
-is normal and has no Fit on its way (`canUndoFit()`); moving or resizing
-the window ends it. Fits pressed one after another go back to the size
-from before the first. The automatic Fit can't be undone (its setting is
-the way back), and nothing of this is kept across a restart. If that
-window is no longer on a screen, or larger than its screen now (a monitor
-unplugged or made smaller since the Fit), Undo places it as a start-up
-would (`restorePlacement()`); shrunk onto a smaller screen, the person's
-own size stays the remembered one, as when a screen gets smaller under the
-window, also when it is lost and when it is maximised again and then made
-normal.
+puts back the normal geometry and maximised state from before the press, and
+saves that as the remembered placement, so keep-size goes back to the person's
+own size. A picture that Fit trimmed of its bars shows whole again
+(`PictureTrim::takeOff()`), also if an earlier press trimmed it: if it was cut
+wrongly, that is the way back. Fit pressed after that looks for bars again. It
+is offered (the bar's **Undo**, **Ctrl+Z**, **Undo Fit** in the menus) only
+while the window still has the fitted geometry, is normal and has no Fit on
+its way (`canUndoFit()`); moving or resizing the window ends it. Fits pressed
+one after another go back to the size from before the first. The automatic Fit
+can't be undone (its setting is the way back), and nothing of this is kept
+across a restart. If that window is no longer on a screen, or larger than its
+screen now (a monitor unplugged or made smaller since the Fit), Undo places it
+as a start-up would (`restorePlacement()`); shrunk onto a smaller screen, the
+person's own size stays the remembered one, as when a screen gets smaller
+under the window, also when it is lost and when it is maximised again and then
+made normal.
 
 With a playlist cleared just before the Fit, both can be undone: the bar,
 and **Ctrl+Z**, take the newer one first (the Fit), and then offer the list

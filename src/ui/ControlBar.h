@@ -3,7 +3,7 @@
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QFont>
-#include <QHash>
+#include <QList>
 #include <QWidget>
 
 class JumpSlider;
@@ -15,6 +15,11 @@ class QTimer;
 class QToolButton;
 class SeekSlider;
 
+/// Whether a message shows at once, as the answer to what the person did
+/// must, or, coming by itself, only after why a file didn't play
+/// (ControlBar::showFailure()), if that shows: it would be gone half read.
+enum class SayWhen { AtOnce, AfterFailure };
+
 /// The controls, overlaid on the bottom of the video (docs/design.md, 3):
 ///
 ///   [seek bar ───────────────────●─────────────────────────────────]
@@ -22,7 +27,8 @@ class SeekSlider;
 ///
 /// The spot after the time shows what plays ("2 of 8 · name", or just the
 /// name for a single file); a short message (an error, the volume, "Undo")
-/// takes its place for a moment.
+/// takes its place for a moment. One whose words don't fit there shows whole
+/// just above the bar, on as many lines as it needs, and the bar stays as it is.
 ///
 /// In a window too narrow for the volume slider, the volume button stays, and
 /// pointing at it opens the slider upright above it (the volume pop-up).
@@ -58,28 +64,45 @@ public:
     void setFitEnabled(bool enabled);
     void setPlaylistVisible(bool visible);
     void setFullscreen(bool fullscreen);
-    /// Shows a short message (e.g. a file that could not be played) for
-    /// `ms` milliseconds, in place of what plays. If `name` (a file name) is
+    /// Shows a short message (e.g. how many files were added) for `ms`
+    /// milliseconds, in place of what plays. If `name` (a file name) is
     /// part of `text`, a message too long for the bar shortens the name and
-    /// keeps the rest whole. Shown over an Undo offer, it leaves the Undo
+    /// keeps the rest whole; if even that doesn't fit, it shows above the bar
+    /// (placeWholeMessage()). Shown over an Undo offer, it leaves the Undo
     /// button in place, and the offer's message returns after it.
     /// `shortText`, if given, shows instead where all of `text` doesn't fit
     /// ("75 %" for "Volume 75 %").
     void showMessage(const QString &text, int ms = kMessageMs, const QString &name = QString(),
-                     const QString &shortText = QString());
+                     const QString &shortText = QString(), SayWhen when = SayWhen::AtOnce);
+    /// The same, for a message about the film on screen ("Looking 30° right"):
+    /// it goes with that film (endFilmMessages()).
+    void showFilmMessage(const QString &text, int ms = kMessageMs, const QString &name = QString(),
+                         const QString &shortText = QString(), SayWhen when = SayWhen::AtOnce);
+    /// Another film is asked for: takes away what showFilmMessage() said,
+    /// showing or waiting to. Other messages stay.
+    void endFilmMessages();
+    /// The list was cleared: nothing said before is of use now.
+    void endAllMessages();
+    /// Why the file `path` didn't play, or stopped: it stands its time,
+    /// whatever the next film has to say (SayWhen), unless another file fails.
+    /// With no `path`, it stands also if that file plays again.
+    void showFailure(const QString &path, const QString &text, const QString &name = QString());
+    /// The file `path` plays after all: takes away what showFailure() said of
+    /// it, showing or waiting to. Of other files, it stays.
+    void endFailure(const QString &path);
     /// The volume level said briefly: "Volume 75 %" ("75 %" where that
     /// alone fits), or "Muted". The slider always leaves room for it.
     void showVolume(int level, bool muted);
-    /// Takes the message `text` away now, if it shows, or waits under a
-    /// briefer one to show again.
+    /// Takes the message `text` away now, if it shows, or waits to.
     void endMessage(const QString &text);
     /// The whole message showing now (the short one, else the Undo offer's);
     /// empty with none.
     QString message() const;
     /// A short message other than the volume's shows (showMessage()): the
     /// bar is to stay in sight for its time.
-    bool hasStandingMessage() const { return !m_messageText.isEmpty() && !m_volumeMessage; }
-    /// The text the bar draws for it now, shortened to fit if need be.
+    bool hasStandingMessage() const { return !m_shown.text.isEmpty() && m_shown.kind != Message::Volume; }
+    /// The text drawn for it now, in the bar or above it, its file name
+    /// shortened to fit if need be.
     QString shownMessage() const;
     /// A message with an Undo button beside it, for `ms` milliseconds;
     /// undoClicked() if it is pressed. Later short messages don't hide it.
@@ -140,6 +163,9 @@ signals:
     /// Seek to `seconds`; `exact` is false while the handle is dragged (fast
     /// keyframe seeks) and true when it is let go or clicked.
     void seekRequested(double seconds, bool exact);
+    /// The seek bar is held with the mouse, or let go again: said before the
+    /// seek of the press, and before that of letting go.
+    void seekBarHeld(bool held);
     /// The wheel over the seek bar: this many steps forward (back if
     /// negative), each as far as a press of Right (SeekSlider::wheelSteps()).
     void seekStepsRequested(int steps);
@@ -162,6 +188,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void moveEvent(QMoveEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
 
 private:
@@ -174,6 +201,12 @@ private:
     /// The room a volume message needs at the least (volumeMessageNeed in
     /// the .cpp): kept beside the volume slider.
     int volumeMessageNeed() const;
+    /// Whether the message to show, or its short form, reads in `room` pixels
+    /// of the bar: all its words, the file name shortened if need be.
+    bool messageFits(int room) const;
+    /// Shows the message above the bar, over the video, where the bar has no
+    /// room for its words (m_messageAbove); else takes it away from there.
+    void placeWholeMessage();
 
     /// The volume pop-up: opened by pointing at the volume button while the
     /// slider beside it is hidden; closed a moment after the pointer has
@@ -191,7 +224,25 @@ private:
     void updateTime();
     void updateVolumeIcon();
     void updateInfo();
+
+    struct Message
+    {
+        enum Kind { Note, Volume, Film, Failure };
+        Kind kind = Note;
+        QString text;             // empty: none
+        QString name;             // the file name in it, shortened first
+        QString shortText;        // shown in its place where it doesn't fit
+        QString path;             // a Failure's file
+        int ms = 0;               // how long it shows
+        QDeadlineTimer until {};  // when it ends; Forever: it waits for a Failure, not shown yet
+        bool underUndo = false;   // it waits for an Undo offer (showUndoUntil())
+    };
+    void say(Message message, SayWhen when);
+    /// Ends the message showing: the next one waiting shows.
     void clearMessage();
+    /// Ends those that `which` picks, showing or waiting.
+    template<typename Which>
+    void endMessages(Which which);
 
     SeekSlider *m_seek;
     QToolButton *m_previous;
@@ -208,6 +259,8 @@ private:
     bool m_popupPointerAway = false;
     QLabel *m_time;
     QLabel *m_message;
+    QLabel *m_wholeMessage;     // a sibling of the bar, over the video
+    bool m_messageAbove = false;   // the message shows there, not in the bar
     QLabel *m_nowPlaying;
     QToolButton *m_undo;
     QString m_nowPlayingText;
@@ -221,23 +274,14 @@ private:
     QSpacerItem *m_gapAfterTime = nullptr;
     QTimer *m_messageTimer;
     QTimer *m_undoTimer;
-    QString m_messageText;      // the short message, while it shows
-    QString m_messageName;      // the file name in it, shortened first
-    QString m_messageShort;     // shown in its place where it doesn't fit
+    Message m_shown;            // the short message, while it shows
+    // Longer ones that briefer ones interrupted, and what waits for a
+    // Failure to be read: the last one shows next.
+    QList<Message> m_waiting;
     QString m_undoText;         // the Undo offer's message, while offered
     QElapsedTimer m_undoPressed;   // the Undo button's last press taken
-    QString m_heldText;         // a longer message a brief one interrupted
-    QString m_heldName;
-    QString m_heldShort;        // and its short form
-    QDeadlineTimer m_heldUntil; // when it would have ended
-    bool m_volumeMessage = false;   // the message is showVolume()'s
-    bool m_sayingVolume = false;    // showVolume() is showing it now
-    bool m_heldVolume = false;      // the held one is
-    int m_messageRoom = 0;      // room made for the message showing
-    int m_messageNeedRoom = 0;  // readableRoom() of the message, for:
-    int m_messageNeedFitted = 0;   // ...as fitControlsToWidth() last used it
-    QHash<QString, int> m_messageNeeds;   // readableRoom() by message, in:
-    QFont m_messageNeedFont;
+    int m_messageRoom = 0;      // room made for the message showing:
+    QString m_messageFitted;    // that one, as fitControlsToWidth() last saw it
     int m_labelNeed = 0;        // readableRoom() of what plays, for:
     QString m_labelNeedText;
     QString m_labelNeedName;

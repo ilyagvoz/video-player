@@ -229,6 +229,16 @@ QSlider#VolumeSlider::handle:horizontal:focus {
     border: 2px solid #FF8A3D;
 }
 
+/* A message whose words don't fit in the control bar: whole, just above it. */
+
+#WholeMessageLabel {
+    color: #FFB547;
+    font-size: 12px;
+    background: rgba(22, 24, 30, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 8px;
+}
+
 /* The volume pop-up of a narrow window: the slider upright above the volume
    button, where the window has no room for it beside the button. */
 

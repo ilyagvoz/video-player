@@ -42,6 +42,12 @@ clip declares them (transfer, primaries, YCbCr matrix, range: mpv's
 `video-out-params`), which is exact: a wrong matrix or range moves the
 picture too little to tell from the measured colours alone.
 
+With no monitor, or one that is off or locked, every point can read as white,
+as on the owner's PC in the first two checks of 0.7.0. So where all patches read
+alike, the test looks for plain colours in a window of its own, without the
+player. If those are missing too, it fails with `NO SCREEN`: nothing was
+measured. If they are there, it is the player's fault, and fails as one.
+
 ### One renderer, two pictures
 
 mpv's gpu renderer (Linux and macOS builds) measures each frame's

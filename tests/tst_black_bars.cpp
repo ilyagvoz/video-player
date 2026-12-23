@@ -8,24 +8,27 @@
 //  2. BarProbe on real clips (tests/data/make_bar_clips.py), headless: the
 //     frames it takes from across a file give the same answers, in a
 //     moment, and a later round takes off a trim that a scene with no bars
-//     contradicts.
+//     contradicts. A short clip with a keyframe or a few is looked at
+//     between them too.
 //  3. PictureTrim with the player: the picture is shown cropped, mpv
 //     reports its new size, and the next file starts as stored; a file
 //     with a crop of its own is left as that crop shows it.
 //
 // No display needed.
 
-#include "Skip.h"
+#include "SlowDrive.h"
 #include "player/BarProbe.h"
 #include "player/MpvPlayer.h"
 #include "player/PictureTrim.h"
 #include "sizing/BlackBars.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QImage>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <functional>
@@ -257,6 +260,83 @@ private slots:
             qInfo("%s", qPrintable(d.why));
             COMPARE_MARGINS(d.trim, QMargins());
         }
+    }
+
+    // Many frames of a hard-compressed clip: some have dark specks of the
+    // picture in the rows of a bar that share a block with it. With
+    // Rules::specksAreNoPicture they don't end the bar, unless they are in
+    // half the frames, further in, or as bright as picture, however narrow.
+    void specksOfAFewFramesDontEndABar()
+    {
+        const auto specked = [](int seed, int rows, int luma) {
+            QImage img = frame(k169, kLetterbox, bright(seed));
+            QPainter(&img).fillRect(QRect(200, 46 - rows, 3, rows), QColor(luma, luma, luma));
+            return scan(img);
+        };
+        const auto trimWith = [&](int frames, int rows, int luma, const Rules &rules) {
+            QVector<FrameScan> all = brightFrames(kLetterbox, 10 - frames);
+            for (int i = 0; i < frames; ++i)
+                all << specked(100 + i, rows, luma);
+            return decide(all, rules).trim;
+        };
+        const QMargins bars(0, 46 + kEdgeMargin, 0, 46 + kEdgeMargin);
+        const Rules specks{true, false};
+        COMPARE_MARGINS(trimWith(3, 6, 30, specks), bars);
+        COMPARE_MARGINS(trimWith(3, 6, 30, Rules()), QMargins());
+        COMPARE_MARGINS(trimWith(5, 6, 30, specks), QMargins());
+        COMPARE_MARGINS(trimWith(3, kSpill + 2, 30, specks), QMargins());
+        COMPARE_MARGINS(trimWith(3, 6, 200, specks), QMargins());
+        // The same picture with a dark speck and with a bright one: two
+        // frames, though they differ in nothing else.
+        QVector<FrameScan> same = brightFrames(kLetterbox, 8);
+        same << specked(100, 6, 30) << specked(100, 6, 200);
+        QCOMPARE(same.at(8).signature, same.at(9).signature);
+        QCOMPARE(decide(same, specks).frames, 10);
+        COMPARE_MARGINS(decide(same, specks).trim, QMargins());
+
+        // Subtitles in the bottom bar in 4 frames of 10, the tails of two
+        // letters 6 rows lower than the rest: too narrow for clear picture
+        // (content), but nothing of them may be cut.
+        QVector<FrameScan> subtitled = brightFrames(kLetterbox, 6);
+        for (int i = 0; i < 4; ++i) {
+            QImage img = frame(k169, kLetterbox, bright(50 + i));
+            QPainter p(&img);
+            p.fillRect(QRect(220, 325, 200, 10), Qt::white);
+            p.fillRect(QRect(250, 335, 3, 6), Qt::white);
+            p.fillRect(QRect(300, 335, 3, 6), Qt::white);
+            p.end();
+            subtitled << scan(img);
+            QCOMPARE(subtitled.last().content.bottom(), 360 - 335);
+        }
+        QVERIFY(decide(subtitled, specks).trim.bottom() <= 360 - 341);
+    }
+
+    // One picture on a black wall, brighter and brighter: with
+    // Rules::brightnessIsNoChange still one picture, however far its light
+    // goes. A film's shots are other pictures, at any brightness.
+    void aStillPictureInAnyLightIsKept()
+    {
+        const Rules light{false, true};
+        QVector<FrameScan> still, film;
+        for (int i = 0; i < 10; ++i) {
+            const double bright = 0.4 + 0.06 * i;
+            const auto stripes = [&](int shot) {
+                return [&, shot](QImage &img, const QRect &r) {
+                    QPainter p(&img);
+                    for (int k = 0; k < 8; ++k) {
+                        const int v = int(bright * (110 + 140 * ((k * 5 + shot * (k + 3)) % 8) / 8));
+                        p.fillRect(QRect(r.left() + k * r.width() / 8, r.top(), r.width() / 8, r.height()), QColor(v, v, v));
+                    }
+                };
+            };
+            still << scan(frame(k169, QRect(160, 80, 320, 200), stripes(0)));
+            film << scan(frame(k169, kLetterbox, stripes(i / 3)));
+        }
+        QVERIFY(decide(still).trims());   // as a film's keyframes: ten different pictures
+        const Decision d = decide(still, light);
+        qInfo("%s", qPrintable(d.why));
+        COMPARE_MARGINS(d.trim, QMargins());
+        COMPARE_MARGINS(decide(film, light).bars, QMargins(0, 46, 0, 46));
     }
 
     // A frame with picture at every edge settles it: no bar (black in every
@@ -672,6 +752,124 @@ private slots:
         QCOMPARE(probe.decision().trim, QMargins());
     }
 
+    // Clips of 40 frames with one keyframe, or five: the ten places of the first
+    // round show the same few pictures again and again, which say nothing
+    // for certain. The closer look at the frames between them does.
+    void probeLooksCloserAtAShortClip_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<QMargins>("first");
+        QTest::addColumn<QMargins>("last");
+        const QMargins none, bars(0, 22 + kEdgeMargin, 0, 22 + kEdgeMargin);
+        QTest::newRow("letterbox, one keyframe") << "bars_short.mp4" << bars << bars;
+        // Not one frame of the clip may show picture in a bar.
+        QTest::newRow("0.3 s fill the top, one keyframe") << "bars_short_change.mp4" << none << none;
+        // At one frame a second, each frame counts, also those that no other
+        // is made from. One of them fills the frame in the second clip, whose
+        // file says that it has 25 a second.
+        QTest::newRow("letterbox, one frame a second") << "bars_short_slow.mp4" << bars << bars;
+        QTest::newRow("one frame of 1 s fills the frame") << "bars_short_change_says_25.mkv" << none << none;
+        // Time jumps back in the middle; the 0.3 s come after that.
+        QTest::newRow("0.3 s fill the top, joined end to end") << "bars_short_change_joined.ts" << none << none;
+        // Here the keyframes are enough for a trim, and none shows the 0.3 s.
+        QTest::newRow("0.3 s fill the frame, five keyframes")
+            << "bars_short_change_5_keyframes.mp4" << bars << none;
+        // Brighter, then darker again, but one picture, on a black wall.
+        QTest::newRow("a still picture fading in and out, no bars") << "bars_none_short_fade.mp4" << none << none;
+    }
+
+    void probeLooksCloserAtAShortClip()
+    {
+        QFETCH(QString, file);
+        QFETCH(QMargins, first);
+        QFETCH(QMargins, last);
+        BarProbe probe;
+        probe.setSecondRoundPause(10);
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        QSignalSpy revised(&probe, &BarProbe::revised);
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(media(file.toUtf8().constData()), QSize(320, 180));
+        // (In an event loop: QTRY_ sleeps 10 ms at each of the many steps.)
+        QVERIFY(finished.wait(20000));
+        QCOMPARE(decided.count(), 1);
+        const Decision d = decided.first().first().value<Decision>();
+        qInfo("%s", qPrintable(d.why));
+        COMPARE_MARGINS(d.trim, first);
+        COMPARE_MARGINS(probe.decision().trim, last);
+        QCOMPARE(revised.count(), first == last ? 0 : 1);
+    }
+
+    // (Linux only, as SlowDrive.h is. Left out elsewhere rather than skipped:
+    // scripts/wine/check-wine.py lets none of these tests skip.)
+#ifdef Q_OS_LINUX
+    // The drive can't keep up: the look has scanned a third of the clip
+    // when it has to wait for the rest, for a quarter of a second.
+    void probeLooksAtAllOfAClipOnASlowDrive()
+    {
+        QVERIFY2(slowdrive::available(), "the stand-in for a slow drive doesn't work in this build");
+        const QString path = media("bars_short.mp4");
+        BarProbe probe;
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(path, QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        const int allFrames = probe.framesScanned();
+
+        const slowdrive::Scope scope;
+        slowdrive::stallReads(path, 4000, 250);
+        probe.start(path, QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        QVERIFY(slowdrive::readsStalled() >= 2);   // as it opened, and in the closer look
+        QCOMPARE(probe.framesScanned(), allFrames);
+        COMPARE_MARGINS(probe.decision().trim, QMargins(0, 22 + kEdgeMargin, 0, 22 + kEdgeMargin));
+
+        // If mpv does pause for the drive, it goes on by itself, past frames
+        // that nobody looked at: the look notices, and leaves the bars. (On
+        // a very busy computer the data may be there before it is missed.)
+        probe.setPausesForTheDriveForTests(true);
+        probe.start(path, QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        qInfo("%d of %d frames, %s", probe.framesScanned(), allFrames, qPrintable(probe.decision().why));
+        QCOMPARE(probe.decision().trims(), probe.framesScanned() == allFrames);
+    }
+#endif
+
+    // A clip that is still being downloaded, or that a disk error cuts short:
+    // it ends early for mpv, and what is to come may fill the frame, as here.
+    void probeTrimsNoClipThatBreaksOff()
+    {
+        QFile whole(media("bars_short_change.mp4"));
+        QVERIFY(whole.open(QIODevice::ReadOnly));
+        const QByteArray data = whole.readAll();
+        QTemporaryDir dir;
+        QFile part(dir.filePath(QStringLiteral("part.mp4")));
+        QVERIFY(part.open(QIODevice::WriteOnly));
+        QCOMPARE(part.write(data.left(data.size() * 6 / 10)), data.size() * 6 / 10);
+        part.close();
+        BarProbe probe;
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(part.fileName(), QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        qInfo("%d frames, %s", probe.framesScanned(), qPrintable(probe.decision().why));
+        QVERIFY(probe.framesScanned() > BarProbe::kFirstRound + 10);   // it did look closer
+        QVERIFY2(!probe.decision().trims(), qPrintable(describe(probe.decision().trim)));
+    }
+
+    // Another file in the middle of a closer look (Fit pressed, then Next):
+    // the one answer that comes is the new file's.
+    void probeStartedAgainInACloserLook()
+    {
+        BarProbe probe;
+        QSignalSpy decided(&probe, &BarProbe::decided);
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(media("bars_short_change.mp4"), QSize(320, 180));
+        QTRY_VERIFY_WITH_TIMEOUT(probe.framesScanned() > BarProbe::kFirstRound + 2, 10000);
+        QCOMPARE(decided.count(), 0);
+        probe.start(media("bars_short.mp4"), QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        QCOMPARE(decided.count(), 1);
+        COMPARE_MARGINS(probe.decision().trim, QMargins(0, 22 + kEdgeMargin, 0, 22 + kEdgeMargin));
+    }
+
     // bars_size_change.mkv's frames are 480x360 for 0.3 s, between two
     // places of the first round: it trims; the second round meets those
     // frames, whose pixels the trim doesn't fit, and takes it off.
@@ -768,6 +966,50 @@ private slots:
         player.load(media("bars_pillarbox.mp4"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize() == k169, 10000);
         QVERIFY(!player.isPictureTrimmed());
+    }
+
+    // A trim belongs to one film: whatever is done with the flat VR view (V)
+    // before the next file starts, that file shows whole. (A trim set for all
+    // files came back as the view's own video-crop ended with its file: mpv
+    // put back what it had found, and every later film was cut.)
+    void trimNeverReachesAnotherFilm()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.setMpvProperty(QStringLiteral("loop-file"), QStringLiteral("inf"));
+        player.pause();
+        const QRect pillarbox(81, 0, 477, 360);
+        const struct {
+            const char *name;
+            QByteArray keys;   // F: trimmed, as Fit does; V: the view on or off; ".": mpv shows it before going on
+        } orders[] = {
+            {"Fit, V, V, next", "F.V.V."},
+            {"Fit, V, next at once", "F.V"},
+            {"V, V, Fit, V, V, Fit, next", "V.V.F.V.V.F."},
+        };
+        for (const auto &order : orders) {
+            player.load(media("bars_pillarbox.mp4"));
+            QTRY_VERIFY2_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize() == k169, order.name, 10000);
+            QSize shown = k169;
+            for (const char key : order.keys) {
+                if (key == 'F') {
+                    QVERIFY2(player.setPictureTrim(pillarbox), order.name);
+                    shown = pillarbox.size();
+                } else if (key == 'V') {
+                    const bool on = !player.isVrViewOn();
+                    QVERIFY2(player.setVrView(on), order.name);
+                    QVERIFY2(!player.isPictureTrimmed(), order.name);
+                    shown = on ? vrview::flatSize(player.vrLayout(), k169) : k169;
+                } else {
+                    QTRY_VERIFY2_WITH_TIMEOUT(player.videoSize() == shown, order.name, 10000);
+                }
+            }
+            player.load(media("bars_letterbox.mp4"));
+            QTRY_VERIFY2_WITH_TIMEOUT(player.isVideoSizeSettled() && player.videoSize().isValid(), order.name, 10000);
+            const QString crop = player.getMpvProperty(QStringLiteral("video-crop")).toString();
+            QVERIFY2(crop.isEmpty() && player.videoSize() == k169 && player.videoCrop() == QRect(QPoint(0, 0), k169),
+                     qPrintable(QStringLiteral("%1: the next film is cut to %2 (video-crop \"%3\")")
+                                    .arg(QLatin1String(order.name), describe(player.videoCrop()), crop)));
+        }
     }
 
     // Stopped while the second round still looks: it stops too (nothing

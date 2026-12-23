@@ -113,6 +113,55 @@ QByteArray trackerSongWithTextStart()
     return song;
 }
 
+/// `names` sort one way: the key gives the order of the compare, both ways
+/// round, and no three go round in a circle. Every pair is compared once and
+/// every three are looked at (hundreds of millions of them): for each a < b,
+/// all the names after b at once, 64 to a word, must come after a too.
+void checkSortsOneWay(const QStringList &names)
+{
+    const size_t n = size_t(names.size());
+    const size_t words = (n + 63) / 64;
+    std::vector<std::u32string> keys;
+    for (const QString &name : names)
+        keys.push_back(media::naturalSortKey(name));
+    std::vector<signed char> order(n * n);
+    std::vector<quint64> after(n * words, 0);   // a row for each name: the names after it
+    for (size_t a = 0; a < n; ++a) {
+        const QString &nameA = names.at(qsizetype(a));
+        const std::u32string &keyA = keys[a];
+        signed char *const row = order.data() + a * n;
+        for (size_t b = 0; b < n; ++b) {
+            const QString &nameB = names.at(qsizetype(b));
+            const int r = media::naturalCompare(nameA, nameB);
+            row[b] = r < 0 ? -1 : (r > 0 ? 1 : 0);
+            if (r < 0)
+                after[a * words + b / 64] |= quint64(1) << (b % 64);
+            const int byKey = keyA.compare(keys[b]);
+            const int k = byKey != 0 ? byKey : nameA.compare(nameB);
+            if (row[b] != (k < 0 ? -1 : (k > 0 ? 1 : 0)))
+                QFAIL(qPrintable(QStringLiteral("key and compare differ: [%1] [%2]").arg(nameA, nameB)));
+        }
+    }
+    for (size_t a = 0; a < n; ++a) {
+        const signed char *const row = order.data() + a * n;
+        const quint64 *const afterA = after.data() + a * words;
+        for (size_t b = 0; b < n; ++b) {
+            if (row[b] != -order[b * n + a])
+                QFAIL(qPrintable(QStringLiteral("both ways: [%1] [%2]").arg(names.at(qsizetype(a)), names.at(qsizetype(b)))));
+            if (row[b] >= 0)
+                continue;
+            const quint64 *const afterB = after.data() + b * words;
+            for (size_t w = 0; w < words; ++w) {
+                const quint64 astray = afterB[w] & ~afterA[w];
+                if (astray)
+                    QFAIL(qPrintable(QStringLiteral("a cycle: [%1] < [%2] < [%3]")
+                                         .arg(names.at(qsizetype(a)), names.at(qsizetype(b)),
+                                              names.at(qsizetype(w * 64 + qCountTrailingZeroBits(astray))))));
+            }
+        }
+    }
+}
+
 } // namespace
 
 class TestPlaylist : public QObject
@@ -922,39 +971,9 @@ private slots:
                     names << QString(c1) + c2 + c3;
             }
         }
-        const qsizetype n = names.size();
-        std::vector<std::u32string> keys;
-        for (const QString &name : names)
-            keys.push_back(media::naturalSortKey(name));
-        std::vector<signed char> order(size_t(n * n));
-        const auto at = [&](qsizetype a, qsizetype b) -> signed char & {
-            return order[size_t(a * n + b)];
-        };
-        for (qsizetype a = 0; a < n; ++a) {
-            for (qsizetype b = 0; b < n; ++b) {
-                const int r = media::naturalCompare(names.at(a), names.at(b));
-                at(a, b) = r < 0 ? -1 : (r > 0 ? 1 : 0);
-                const int byKey = keys[size_t(a)].compare(keys[size_t(b)]);
-                const int k = byKey != 0 ? byKey : names.at(a).compare(names.at(b));
-                QVERIFY2(at(a, b) == (k < 0 ? -1 : (k > 0 ? 1 : 0)),
-                         qPrintable(QStringLiteral("key and compare differ: [%1] [%2]")
-                                        .arg(names.at(a), names.at(b))));
-            }
-        }
-        for (qsizetype a = 0; a < n; ++a) {
-            for (qsizetype b = 0; b < n; ++b) {
-                QVERIFY2(at(a, b) == -at(b, a),
-                         qPrintable(QStringLiteral("both ways: [%1] [%2]")
-                                        .arg(names.at(a), names.at(b))));
-                if (at(a, b) >= 0)
-                    continue;
-                for (qsizetype c = 0; c < n; ++c) {
-                    if (at(b, c) < 0 && at(a, c) >= 0)
-                        QFAIL(qPrintable(QStringLiteral("a cycle: [%1] < [%2] < [%3]")
-                                             .arg(names.at(a), names.at(b), names.at(c))));
-                }
-            }
-        }
+        checkSortsOneWay(names);
+        if (QTest::currentTestFailed())
+            return;
         // The three names that went round in a circle, sorted from every
         // order they can come in.
         QStringList three = {"xx", "Xx൘", "X൘x"};
@@ -1072,39 +1091,7 @@ private slots:
                     names << QString(c1) + c2 + c3;
             }
         }
-        const qsizetype n = names.size();
-        std::vector<std::u32string> keys;
-        for (const QString &name : names)
-            keys.push_back(media::naturalSortKey(name));
-        std::vector<signed char> order(size_t(n * n));
-        const auto at = [&](qsizetype a, qsizetype b) -> signed char & {
-            return order[size_t(a * n + b)];
-        };
-        for (qsizetype a = 0; a < n; ++a) {
-            for (qsizetype b = 0; b < n; ++b) {
-                const int r = media::naturalCompare(names.at(a), names.at(b));
-                at(a, b) = r < 0 ? -1 : (r > 0 ? 1 : 0);
-                const int byKey = keys[size_t(a)].compare(keys[size_t(b)]);
-                const int k = byKey != 0 ? byKey : names.at(a).compare(names.at(b));
-                QVERIFY2(at(a, b) == (k < 0 ? -1 : (k > 0 ? 1 : 0)),
-                         qPrintable(QStringLiteral("key and compare differ: [%1] [%2]")
-                                        .arg(names.at(a), names.at(b))));
-            }
-        }
-        for (qsizetype a = 0; a < n; ++a) {
-            for (qsizetype b = 0; b < n; ++b) {
-                QVERIFY2(at(a, b) == -at(b, a),
-                         qPrintable(QStringLiteral("both ways: [%1] [%2]")
-                                        .arg(names.at(a), names.at(b))));
-                if (at(a, b) >= 0)
-                    continue;
-                for (qsizetype c = 0; c < n; ++c) {
-                    if (at(b, c) < 0 && at(a, c) >= 0)
-                        QFAIL(qPrintable(QStringLiteral("a cycle: [%1] < [%2] < [%3]")
-                                             .arg(names.at(a), names.at(b), names.at(c))));
-                }
-            }
-        }
+        checkSortsOneWay(names);
     }
 
     // Each such sign followed by "x", in Explorer's order (Windows' sort
@@ -7064,6 +7051,8 @@ private slots:
             best = best < 0 ? share : std::min(best, share);
             rounds.append(QStringLiteral("(%1 ms - %2 ms) / %3 ms = %4")
                               .arg(scanUs / 1000).arg(listUs / 1000).arg(yardstickUs / 1000).arg(share, 0, 'f', 2));
+            if (best < kHugeFolderFirstFileCpuShare)
+                break;   // the best round decides, and this one is good enough: more can't change it
         }
         const QString detail = rounds.join(QStringLiteral("; "));
         if (qEnvironmentVariableIsSet("VP_BIG_FOLDER_REPORT"))

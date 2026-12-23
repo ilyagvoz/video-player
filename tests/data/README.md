@@ -64,6 +64,18 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=10:duration=25" \
        -c:v libx264 -preset veryslow -crf 51 -g 100 -keyint_min 100 \
        -sc_threshold 0 -pix_fmt yuv420p -an -f mpegts seek_gop10s.ts
 
+# 20 s MPEG-TS of one picture a second, with B-frames, and 4 s MPEG-PS, a
+# keyframe every 10 s and 2 s (tst_player: back to the start shows the
+# first picture, not the next keyframe's)
+ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=1:duration=20" \
+       -c:v libx264 -preset veryslow -crf 40 -g 10 -keyint_min 10 \
+       -sc_threshold 0 -bf 4 -pix_fmt yuv420p -an \
+       -f mpegts -fflags +bitexact slides_1fps.ts
+ffmpeg -f lavfi -i "testsrc2=size=64x48:rate=25:duration=4" \
+       -c:v mpeg2video -g 50 -bf 2 -sc_threshold 1000000000 -q:v 2 \
+       -pix_fmt yuv420p -an -f mpeg -fflags +bitexact -flags:v +bitexact \
+       ps_gop2s.mpg
+
 # 12 s MPEG-TS, HEVC 160x90, 25 fps, x265's open GOPs: an IDR picture, then
 # a CRA picture every 2 s, with RASL pictures before each (tst_player: an
 # exact seek between two shows the film, not grey blocks; tst_ts_joins: the
@@ -116,6 +128,15 @@ ffmpeg -f lavfi -i "nullsrc=s=160x90:r=25:d=15,geq=lum='16+14*T':cb=128:cr=128" 
        -c:v libx264 -preset veryslow -crf 30 -g 125 -keyint_min 125 \
        -sc_threshold 0 -bf 2 -pix_fmt yuv420p -an -pat_period 1 -sdt_period 1 \
        -f mpegts -fflags +bitexact ts_gop5s_no_sound.ts
+
+# 12 s FLV and MPEG-PS with no sound, 25 fps, a keyframe every 10 s
+# (tst_player: paused, the bar dragged to the end stays on the last picture)
+ffmpeg -f lavfi -i "testsrc2=size=64x36:rate=25:duration=12" -c:v libx264 \
+       -preset slow -crf 35 -g 250 -sc_threshold 0 -pix_fmt yuv420p -an \
+       -fflags +bitexact -flags:v +bitexact flv_gop10s.flv
+ffmpeg -f lavfi -i "testsrc2=size=64x48:rate=25:duration=12" -c:v mpeg2video \
+       -g 250 -sc_threshold 1000000000 -b:v 60k -maxrate 100k -bufsize 200k \
+       -an -f vob -fflags +bitexact -flags:v +bitexact ps_gop10s.mpg
 
 # 12 s VBR MP3 without a Xing header: a quiet tone, then noise, so FFmpeg's
 # guess of its length from the first frames' bitrate is about 23 s
@@ -193,13 +214,16 @@ ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=25:duration=1" \
 
 # Solid colour, for the window-size test: a black row or column at the
 # picture's edge is a bar. tallpixels: 720x480 stored with 8:9 pixels, shown
-# as 720x540 (DVD-like).
+# as 720x540 (DVD-like). One picture a second: every picture is the same,
+# and each one drawn costs a repaint of the whole window and, in 4K, its
+# decoding, all on the processor on CI (at 5 a second, a quarter of what
+# the window-size tests cost there).
 for s in 3840x2160 1920x804 720x1280 40x3200 3200x40 160x90; do
-  ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=$s:rate=5:duration=2" \
+  ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=$s:rate=1:duration=2" \
          -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
          -movflags +faststart color_$s.mp4
 done
-ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=720x480:rate=5:duration=2,setsar=8/9" \
+ffmpeg -f lavfi -i "color=c=0x2f8fd8:size=720x480:rate=1:duration=2,setsar=8/9" \
        -c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an \
        -movflags +faststart color_720x480_tallpixels.mp4
 ffmpeg -display_rotation 90 -i color_160x90.mp4 -c copy color_160x90_rotated90.mp4
@@ -208,35 +232,35 @@ ffmpeg -display_rotation 90 -i color_160x90.mp4 -c copy color_160x90_rotated90.m
 # shown upright (720x1280). 16:9 DVD: wide pixels (NTSC 32:27, PAL 64:45).
 V="-c:v libx264 -preset veryslow -crf 45 -g 10 -pix_fmt yuv420p -an -movflags +faststart"
 C="color=c=0x2f8fd8"
-ffmpeg -f lavfi -i "$C:size=1280x720:rate=5:duration=2" $V phone.mp4
+ffmpeg -f lavfi -i "$C:size=1280x720:rate=1:duration=2" $V phone.mp4
 ffmpeg -display_rotation 270 -i phone.mp4 -c copy color_1280x720_rotated270.mp4
 ffmpeg -display_rotation 180 -i color_160x90.mp4 -c copy color_160x90_rotated180.mp4
-ffmpeg -f lavfi -i "$C:size=720x480:rate=5:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
-ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
+ffmpeg -f lavfi -i "$C:size=720x480:rate=1:duration=2,setsar=32/27" $V color_720x480_widepixels.mp4
+ffmpeg -f lavfi -i "$C:size=720x576:rate=1:duration=2,setsar=64/45" $V color_720x576_widepixels.mp4
 ffmpeg -display_rotation 90 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated90.mp4
 # The same shapes in Matroska and WebM, whose sizes are read from their
 # headers by hand (videoprobe, tst_open_size): a display size (-aspect),
 # ProjectionPoseRoll (-display_rotation), pixels as wide or tall.
 M="-c:v libx264 -preset veryslow -crf 40 -pix_fmt yuv420p -an"
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M color_640x360.mkv
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M -aspect 4:3 color_640x360_aspect43.mkv
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" $M -aspect 2.35 color_640x360_aspect235.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" $M color_640x360.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" $M -aspect 4:3 color_640x360_aspect43.mkv
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" $M -aspect 2.35 color_640x360_aspect235.mkv
 ffmpeg -display_rotation 90 -i color_640x360.mkv -c copy color_640x360_rotated90.mkv
 ffmpeg -i color_720x480_tallpixels.mp4 -c copy color_720x480_tallpixels.mkv
 ffmpeg -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels.mkv
 ffmpeg -display_rotation 270 -i color_720x480_widepixels.mp4 -c copy color_720x480_widepixels_rotated270.mkv
-ffmpeg -f lavfi -i "$C:size=640x360:rate=5:duration=2" -c:v libvpx-vp9 -crf 50 -b:v 0 -an color_640x360.webm
+ffmpeg -f lavfi -i "$C:size=640x360:rate=1:duration=2" -c:v libvpx-vp9 -crf 50 -b:v 0 -an color_640x360.webm
 # 4:3 PAL DVD (16:15 pixels, shown 768x576) and HDV camcorder video (1440x1080
 # with 4:3 pixels, shown 1920x1080)
-ffmpeg -f lavfi -i "$C:size=720x576:rate=5:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
-ffmpeg -f lavfi -i "$C:size=1440x1080:rate=5:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
+ffmpeg -f lavfi -i "$C:size=720x576:rate=1:duration=2,setsar=16/15" $V color_720x576_43pixels.mp4
+ffmpeg -f lavfi -i "$C:size=1440x1080:rate=1:duration=2,setsar=4/3" $V color_1440x1080_anamorphic.mp4
 # A phone's full HD video, stored 1920x1080 with a note to turn it either
 # way (back and front camera); and a 4:3 picture whose MP4 says it is 16:9
 # in its pasp box alone (the H.264 stream says nothing of its pixels)
-ffmpeg -f lavfi -i "$C:size=1920x1080:rate=5:duration=2" $V phone1080.mp4
+ffmpeg -f lavfi -i "$C:size=1920x1080:rate=1:duration=2" $V phone1080.mp4
 ffmpeg -display_rotation 90 -i phone1080.mp4 -c copy color_1920x1080_rotated90.mp4
 ffmpeg -display_rotation 270 -i phone1080.mp4 -c copy color_1920x1080_rotated270.mp4
-ffmpeg -f lavfi -i "$C:size=640x480:rate=5:duration=2" $V plain43.mp4
+ffmpeg -f lavfi -i "$C:size=640x480:rate=1:duration=2" $V plain43.mp4
 ffmpeg -i plain43.mp4 -c copy -aspect 16:9 color_640x480_flagged169.mp4
 # The letterboxed film (bars_letterbox.mp4, below) turned by a note, and
 # with pixels not square (in the H.264 stream and the MP4's pasp box, as a
@@ -298,6 +322,10 @@ ffmpeg -f lavfi -i "$S" -c:a aac -b:a 24k -ac 1 -movflags +faststart tone.m4a
 # silent (tst_playlist: a real one under .722, the name a split archive's
 # 722nd part has too)
 ffmpeg -f lavfi -i "$S,adelay=500" -ar 16000 -ac 1 -c:a g722 -f g722 tone_quiet_start.722
+# Raw AAC, 8 s, silent after 3 s: its length, guessed from its start's
+# bitrate, is 3.6 s (tst_player)
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=16000:duration=8" -af "volume='if(lt(t,3),1,0)':eval=frame" \
+       -c:a aac -b:a 16k -ac 1 tone_quiet_end.aac
 # D-Cinema sound (.daud, the .302 reader's other name: blocks of 24-bit 96 kHz
 # 5.1, each after its size and 80 10), its first 10 ms silent (zero bytes),
 # 25 ms in all (tst_playlist: a real one, where random bytes are left out)
@@ -478,12 +506,16 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | clip_211f_30fps.mp4 | H.264 160x90, no audio, 211 frames at 30 fps (7.0333 s), a keyframe every 1 s |
 | seek_longgop.mp4 | H.264 640x360, no audio, 120 s, 10 fps, a keyframe every 20 s (about 540 KB) |
 | seek_gop10s.ts | MPEG-TS, H.264 160x90, no audio, 25 s, a keyframe every 10 s (about 160 KB) |
+| slides_1fps.ts | MPEG-TS, H.264 64x36, one picture a second with B-frames, no audio, 20 s, a keyframe every 10 s (17 KB) |
+| ps_gop2s.mpg | MPEG-PS, MPEG-2 64x48 25 fps with B-frames, no audio, 4 s, a keyframe every 2 s (20 KB) |
 | ts_sound_past_picture.ts | MPEG-TS whose sound runs on past its picture: H.264 160x90 25 fps with B-frames, a keyframe every 5 s, 10 s; MP2 mono, 13 s (120 KB) |
 | seek_hevc_opengop2s.ts | MPEG-TS, HEVC 160x90 (x265, open GOPs), no audio, 12 s, a random-access picture (CRA) every 2 s (about 185 KB) |
 | tv_recording_12s.ts | MPEG-TS as a TV recording: H.264 160x90 25 fps with B-frames, a keyframe every 1 s, MP2 mono, 12 s (188 KB) |
 | tv_mpeg2_8s.ts | MPEG-TS as a DVB broadcast: MPEG-2 160x90 25 fps, a GOP of 12 with B-frames, MP2 mono, 8 s (162 KB) |
 | screen_recording_gop10s.ts | MPEG-TS as a screen recording: H.264 160x90 5 fps with B-frames, a keyframe every 10 s, MP2 mono, 40 s (176 KB) |
 | ts_gop5s_no_sound.ts | MPEG-TS with no sound: H.264 160x90 25 fps with B-frames, a keyframe every 5 s, a flat grey that brightens with time, 15 s (78 KB) |
+| flv_gop10s.flv | FLV, H.264 64x36 25 fps with B-frames, no sound, a keyframe every 10 s, 12 s, no index (14 KB) |
+| ps_gop10s.mpg | MPEG-PS, MPEG-2 64x48 25 fps, no sound, a keyframe every 10 s, 12 s (41 KB) |
 | vbr_noxing.mp3 | VBR MP3 mono, 12 s, no Xing/VBRI length header (FFmpeg guesses 23 s) |
 | noindex.avi | AVI written to a pipe: MPEG-4 160x90 + MP3 mono, 12 s, no index, header claims 2^30 frames (about 180 KB) |
 | tone.opus | Opus audio only, 2 s |
@@ -531,13 +563,15 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | vrmeta_hemi_sbs.mp4 | VR180, the eyes side by side (1024x512), said by Google's spherical video boxes in the MP4: a wall of squares straight ahead, a disc on it red for the left eye and blue for the right; shown flat 388x218 (tst_vr_view, tst_player, tst_window_size, tst_open_size on a Mac) |
 | vrmeta_sphere_tb.mkv | 360, the eyes one above the other (1024x1024), said by Matroska's Projection and StereoMode; shown flat 388x218 (tst_vr_view, tst_player, tst_open_size) |
 | vrname_lens_MKX200.mp4 | two 200-degree fisheye pictures side by side (1024x512), VR by the tag in its name alone; shown flat 350x196 |
-| vrname_walk_360.mp4 | 360, one picture (1024x512), VR by the tag in its name alone; shown flat 388x218 |
+| vrname_walk_360.mp4 | 360, one picture (1024x512). At this size the "360" that ends its name could be any film's, so it plays as stored; copied under a name that says VR ("walk_VR_360") it is shown flat 388x218 |
+| vrname_walk_360.ts, vrname_walk_360.avi | the same in MPEG-TS and AVI, whose headers the player doesn't read: there a name that says VR counts once mpv has opened the file (tst_player) |
 | notvr_match_180.mp4 | an ordinary 640x360 picture whose name ends in "180": not VR, as its shape doesn't fit (tst_vr_view, tst_player) |
 | color_640x480_clap352_rotated90.mp4 | the clean aperture clip turned 90°: cut, then shown 352x640 (tst_player) |
 | clap_offcentre_320x240.mp4 | MP4 320x240 whose clean aperture is 160x120 at 120,90: off the centre (tst_container_crop, tst_player) |
 | pixelcrop_uneven_320x240.mkv | Matroska 320x240 with PixelCrop left 10, top 20, right 30, bottom 40: shows 280x180 |
 | tone.mp3, tone.flac, tone.m4a | audio only, 2 s |
 | tone_quiet_start.722 | raw G.722 (no header), 16 kHz mono: 0.5 s of silence, then 2 s of the tone. A real one under the name a split archive's 722nd part has too (tst_playlist) |
+| tone_quiet_end.aac | raw AAC (ADTS), 16 kHz mono, 8 s: the tone, silent after 3 s (7.5 KB). FFmpeg guesses 3.6 s from its start's bitrate (tst_player rawAacShowsItsLengthOnceLeftAlone) |
 | tone_quiet_start.daud | D-Cinema sound, 24-bit 96 kHz 5.1 in FFmpeg's three blocks: 10 ms of silence, then 15 ms of the tone (tst_playlist: random bytes under .daud are left out of folders, this is kept) |
 | tone_cover.mp3 | MP3 with a 300x300 PNG cover |
 | tone_cover.m4a | AAC in MP4 with a 320x240 JPEG cover |
@@ -582,7 +616,7 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | hdr_dv5.mp4 | Dolby Vision profile 5, as streaming services send it: hdr_pq's picture in Dolby's IPTPQc2 colour space (10-bit HEVC, full range, no colour tags) with a profile 5 RPU in every frame, in MP4 (dvh1). Shows hdr_pq's picture only where the player applies Dolby Vision (mpv's gpu-next renderer), else green and purple (needs dovi_tool, x265 and MP4Box to make) |
 | bars_letterbox_rotated90.mp4, bars_letterbox_rotated270.mp4 | bars_letterbox.mp4 turned by its display matrix: shown 360x640, the bars at its sides (tst_window_size). About 7 KB each |
 | bars_letterbox_widepixels.mp4, bars_letterbox_tallpixels.mp4 | bars_letterbox.mp4 with 4:3 or 3:4 pixels (H.264 stream and pasp box): shown 853x360 or 640x480; trimmed, the picture keeps its pixels' shape (tst_window_size). About 7 KB each |
-| bars_letterbox.mp4 | H.264 640x360, 6 s at 5 frames a second: a 2.39:1 picture (640x268) with 46 black rows above and below it, burnt in, as many films are stored (Fit trims them: tst_black_bars, tst_window_size). About 7 KB. This and the nine below are written by `python3 make_bar_clips.py` (needs numpy, ffmpeg with libx265, and mkvmerge) |
+| bars_letterbox.mp4 | H.264 640x360, 6 s at 5 frames a second: a 2.39:1 picture (640x268) with 46 black rows above and below it, burnt in, as many films are stored (Fit trims them: tst_black_bars, tst_window_size). About 7 KB. This and the others named bars_ below are written by `python3 make_bar_clips.py` (needs numpy, ffmpeg with libx265, and mkvmerge) |
 | bars_pillarbox.mp4 | the same with a 4:3 picture (480x360) and 80 black columns at each side. About 8 KB |
 | bars_fade_in.mp4 | the letterboxed film starting with 2 s of fade from black. About 8 KB |
 | bars_none_fade_in.mp4 | a picture filling the frame, no bars, starting with the same fade: nothing to trim. About 6 KB |
@@ -592,7 +626,17 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | bars_letterbox_pixelcrop.mkv | bars_letterbox.mp4 in Matroska with a crop of its own (PixelCrop, 10 rows off the top and the bottom), which mpv applies (shown 640x340): Fit leaves it as its crop shows it. About 13 KB |
 | bars_edge_hevc10.mkv | the letterboxed film as 10-bit HEVC (Main 10), 10 frames a second, each a keyframe, whose picture reaches 2 rows further into the top bar and 1 into the bottom one from 2.9 s to 3.2 s (an uneven edge): the second round finds a trim smaller by no more than the margin Fit cuts beyond the bars, and the trim stays (tst_black_bars, tst_window_size). Needs ffmpeg with libx265. About 24 KB |
 | bars_edge_far_hevc10.mkv | the same, reaching 3 rows further into the top bar only: more than the margin, so the second round's change is shown (the trim comes off). About 24 KB |
+| bars_short.mp4 | H.264 320x180, 4 s at 10 frames a second, one keyframe: a letterboxed film (22 black rows above and below) with another shot every 0.6 s. Its keyframe alone can't tell bars from a dark scene; the closer look at its other frames can (tst_black_bars). About 8 KB |
+| bars_short_change.mp4 | the same, but its picture reaches up to the frame's top from 2.3 s to 2.6 s: nothing is trimmed. About 8 KB |
+| bars_short_slow.mp4 | bars_short.mp4's 40 frames at one a second: trimmed. About 8 KB |
+| bars_short_change_says_25.mkv | the same, but a single frame (a B-frame that no other is made from) fills the frame, and the file says that it has 25 a second: nothing is trimmed. About 13 KB |
+| bars_short_change_joined.ts | bars_short.mp4's film, then bars_short_change.mp4's, joined end to end as MPEG-TS, so time jumps back in the middle: nothing is trimmed. About 57 KB |
+| bars_short_change_5_keyframes.mp4 | the same film with a keyframe every 0.9 s, its picture filling the frame for those 0.3 s, where no keyframe is: trimmed at first, then the closer look takes the trim off. About 9 KB |
+| bars_none_short_fade.mp4 | a lit painting in the middle of a black wall, 4 s, one keyframe, the light going up and down again: no bars, nothing is trimmed. About 3 KB |
 | sound_spatial_first.mov | H.264 160x90, 1 s; a 4-channel sound track (660 Hz) marked as Apple's spatial APAC, which no FFmpeg decodes, first and default, then AAC stereo (440 Hz), not default: newer iPhones' spatial sound (tst_player: the stereo track plays). Written by `python3 make_spatial_sound.py` (FFmpeg writes both in AAC; the first sample entry is then renamed "apac"). About 14 KB |
 | sound_spatial_first.m4a | the same two sound tracks alone, as a Voice Memos recording (tst_player: it plays, the stereo track). About 10 KB |
 | sound_spatial_only.mov | H.264 160x90, 1 s, with the APAC track alone (tst_player: the picture plays, and the player says its sound can't be decoded). About 9 KB |
 | sound_two_tracks.mov | sound_spatial_first.mov as FFmpeg wrote it, before the rename: AAC 4-channel (660 Hz) first and default, then AAC stereo (440 Hz) (tst_player: played after sound_spatial_first.mov, it plays its first track). About 14 KB |
+| fragmented_6s.mp4 | 160x90, 5 fps, 6 s, a fragment each second, as recorders write an MP4 they are still recording (tst_vanished_files: its first 5,121 bytes are the first 2 s): `ffmpeg -f lavfi -i "testsrc2=size=160x90:rate=5:duration=6" -c:v libx264 -preset veryslow -crf 45 -g 5 -pix_fmt yuv420p -an -movflags +frag_keyframe+empty_moov+default_base_moof fragmented_6s.mp4`. About 14 KB |
+| slides_80s.mp4 | a slide show without sound: H.264 320x180, a grey picture for 80 s, then one of noise for 0.5 s, so that nearly all of the file is its last picture (tst_vanished_files): `ffmpeg -f lavfi -i "color=0x204080:s=320x180:r=25,format=yuv420p,geq=lum='if(eq(N,1),random(1)*255,90)':cb=128:cr=128" -frames:v 2 -vf "setpts='N*80'/TB" -fps_mode vfr -enc_time_base 1:1000 -c:v libx264 -preset veryslow -crf 26 -x264-params keyint=1:scenecut=0 -bsf:v "setts=duration='if(eq(N,1),0.5/TB,DURATION)'" -pix_fmt yuv420p -movflags +faststart -video_track_timescale 1000 slides_80s.mp4`. About 33 KB |
+| slides_last_long.mp4 | the same with five grey pictures in the first half second, the last of them until 80 s (`eq(N,5)` twice, `-frames:v 6`, and `setpts='if(lt(N,5),N/10,80)'/TB`): no two pictures tell how long that one stands. About 34 KB |

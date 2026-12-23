@@ -12,6 +12,7 @@
 //    in a process of its own),
 // in the folder order a file manager shows (natural, accents beside their
 // letter), and a file that can't be played says so under its own name.
+// And a name of one character with no ending never hangs the bar.
 //
 // The same test runs on Linux (CI) and, built for Windows, under Wine
 // (scripts/wine/check-wine.py). Needs a display and OpenGL (opt-in:
@@ -35,6 +36,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QMimeData>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -47,7 +49,10 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <memory>
+#include <thread>
 
 namespace {
 
@@ -414,6 +419,37 @@ private slots:
                  qPrintable(m_window->controls()->nowPlaying()));
         QCOMPARE(nfc(m_window->playlist()->data(m_window->playlist()->index(0), Qt::DisplayRole).toString()),
                  nfc(name));
+    }
+
+    // A file whose whole name is one character ("a", with no ending) froze
+    // the window for good: Qt never shortens such a name, and the bar waited
+    // for it to get shorter. In every room too small for the whole text, the
+    // bar shows the place in the list, or nothing where a name stands alone.
+    void nameOfOneCharacterNeverHangsTheBar()
+    {
+        // This thread is the one that would hang, so another ends the test.
+        std::promise<void> done;
+        std::thread watchdog([ended = done.get_future()] {
+            if (ended.wait_for(std::chrono::seconds(10)) == std::future_status::timeout)
+                qFatal("ControlBar::fitText() hangs on a file name of one character");
+        });
+        const QFontMetrics fm(m_window->controls()->font());
+        const QString place = QStringLiteral("3 of 8");
+        QStringList wrong;
+        for (const QString &name : {QStringLiteral("a"), QStringLiteral("7"), QStringLiteral("日")}) {
+            for (const QString &before : {QString(), place + QStringLiteral(" · ")}) {
+                const QString text = before + name;
+                for (int room = 1; room < fm.horizontalAdvance(text); ++room) {
+                    const bool placeFits = !before.isEmpty() && fm.horizontalAdvance(place) <= room;
+                    const QString shown = ControlBar::fitText(fm, text, name, room);
+                    if (shown != (placeFits ? place : QString()))
+                        wrong.append(QStringLiteral("\"%1\" in %2 px: \"%3\"").arg(text).arg(room).arg(shown));
+                }
+            }
+        }
+        done.set_value();
+        watchdog.join();
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join(QLatin1Char('\n'))));
     }
 
     // Open Folder: the folder's media files in a file manager's order, then

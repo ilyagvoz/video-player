@@ -3,6 +3,7 @@
 #include "player/EngineClose.h"
 #include "playlist/FolderScan.h"
 #include "player/MediaLength.h"
+#include "player/MpvPlayer.h"
 #include "player/StartupTrace.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
@@ -26,6 +27,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 
@@ -96,6 +101,19 @@ void useMediaKeysFromEnvironment()
     qInfo("Media keys: the system's are left alone (VP_NO_SYSTEM_MEDIA_KEYS)");
 }
 
+/// Windows shows a box of its own, "There is no disk in the drive", when a
+/// program looks at a card reader whose card was taken out: the player does
+/// once a second while a film waits for its disk (MainWindow::tryStoppedDisk()),
+/// and says so itself. Microsoft asks each app to turn that box off at its
+/// start (SetErrorMode()); the flags it was started with stay. Before any
+/// thread starts, as the setting is the whole process's.
+void keepSystemDiskBoxesAway()
+{
+#ifdef Q_OS_WIN
+    SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+#endif
+}
+
 /// How long the app's end waits, at most, for the looks at files and the
 /// counts of a file's length that are still going (finish()). A look on a
 /// drive that answers takes well under a millisecond, but for the look at a
@@ -149,6 +167,7 @@ int finish(int code)
 
 int main(int argc, char *argv[])
 {
+    keepSystemDiskBoxesAway();
     QElapsedTimer sinceStart;   // files given at the start wait from here (ExternalOpen)
     sinceStart.start();
     startuptrace::begin();

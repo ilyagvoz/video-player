@@ -53,6 +53,17 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   reaches it (`MpvPlayer::m_resumeHeld`), or turns out to be 1 s or more
   short of it (mpv was moved without the player asking), or the next seek
   or file comes.
+- **A song with a cover, taken to its end**, keeps the place it was sent to
+  (`placeInASongWithACover()`). An exact seek there lands
+  past the last sound, and mpv 0.37 then gives the picture's own time, which
+  for a cover is 0:00, with `eof-reached` set: the song stood at 0:00, and Left
+  and then Play started it over. A click at the end of the bar and Right past
+  the end always did that. A drag did it only once letting go sent an exact
+  seek (`tst_window` `aSongWithACoverStaysAtItsEnd`). A film whose sound goes
+  on past its picture reads the same way in MP4 and `.mpg`: 20 s of picture
+  with 30 s of sound shows 0:19 at its end. That stays, since a film cut off at
+  0:19 reads just the same, and its early end is how the player knows that it
+  was cut.
 - **mpv's late report of its time:** mpv sends changed properties only
   once its other reports are read, so its first report of the time after
   a seek can come after the seek's end (playback-restart), with the time it
@@ -64,6 +75,26 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   The first time report after a seek ends is now checked against mpv's time
   read then (`MpvPlayer::m_checkNextTime`; tst_player
   `seekEndsAtMpvsOwnTime`).
+- **The window never waits for mpv in a film's skips:** a plain read or
+  set of an mpv property waits until mpv's core ends its turn, and the core
+  waits up to 200 ms for its video output, which waits for the window to
+  draw. So in a 4K film, with Left or Right held, the window stood still for
+  0.2 s at a time, up to 0.7 s where such waits came together: at each
+  Right past the end (the length read), as a seek landed (mpv's time
+  read), at each seek of a `.ts` that needs another offset (below), and a
+  second into a slow seek. Now mpv is asked, and its answer comes as an
+  event. As a seek lands, and at mpv's first word of its time after that,
+  what the player needs to know (`endplace::Readings`) is asked for on the
+  mpv client that watches the time (`endplace::Watch::ask()`), and that event
+  and all after it wait for the answer (`MpvPlayer::Private::readAheadFor()`),
+  so everything is still decided in the order mpv said it. Sent queued,
+  the offset still counts for the very next seek: mpv empties its queue
+  before it makes one (`tellDemuxerOffset()`). mpv runs plain calls ahead
+  of queued ones, so a plain set beside a queued seek changed the seek
+  before it too. Still plain: the look whether mpv holds the end, made
+  with no seek running (at most 0.2 ms measured), sound files read
+  straight through, and files still being written (tst_player
+  `skipsNeverWaitForMpv`).
 - **mpv's late report of a length that grows:** a seek is cut to the
   length, and a file read straight through (a chained Ogg recording,
   `LocalStreams.h`) has a length that grows as mpv reads it, which mpv
@@ -75,7 +106,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   tst_player `longChainedOggSeeksBackToItsStart`). mpv's own `duration`
   wasn't enough: mpv takes it from its reader only at the start of each of
   its turns, and answered a read with the last turn's in 1 seek of 40
-  with the Windows and Mac builds' mpv.
+  with the Windows and Mac builds' mpv. In any other file the seek goes at
+  once, as far as the length known, and again if mpv then answers that the
+  file is longer (`askLengthForSeek()`).
 - **A seek past what mpv has read** of a file read straight through: mpv
   can't seek there yet ("Cannot seek in this stream"), and cut to the
   length read so far, the seek landed there. Undo of a cleared list goes
@@ -150,6 +183,21 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   file's seeks land on the first try. With three tries (2, 4 and 8 s back)
   a seek to 9 s in a TS with a keyframe every 10 s showed 10 s, and stayed
   there.
+- **MPEG-TS and MPEG-PS, back to the start** (B, the bar, Play at the
+  end): FFmpeg finds the place by the time each picture is decoded. In a
+  film with B-frames that comes before the time it is shown, so at the
+  start's own time FFmpeg finds the second or third picture, past the first
+  keyframe, and the film started at the next one: 10 s in where keyframes
+  are 10 s apart, up to 1 s in in a TV recording, with mpv 0.37 and with the
+  Windows and Mac builds' alike. A `.mts` clip with one keyframe kept the
+  picture from before the seek. A seek to within a second of the start now
+  goes from the file's first byte (an offset of 60 s, until it has landed), so
+  it decodes a second at most and later seeks start no further back. So
+  does a keyframe seek there (the bar held at its start), sent as an exact
+  one, since keyframe seeks take no offset (`tst_player`
+  `backToTheStartShowsTheFirstPicture`). An offset of a second or two isn't
+  enough: a film of one picture a second decodes its first picture seconds
+  before it shows.
 - **MPEG-TS, past its last keyframe** (a screen recording, or a film made
   with FFmpeg's x264 defaults: a keyframe every 250 pictures, 10 s at 25 a
   second): FFmpeg reads on from the place it finds to the next keyframe,
@@ -162,20 +210,59 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   not paused there; it goes back to the last picture, and the seek goes
   again from further back, as above, until it lands. The end it met isn't
   said, and the hold goes as the seek lands, so the film plays on to its
-  own end as before. A seek to the end itself, or past it, is unchanged
+  own end as before
   (`tst_player` `exactSeekInTransportStreamPastItsLastKeyframeLands`,
-  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`). So is
-  one into the file's last second (where a late landing isn't sought
-  again), or in a film with one keyframe, more than a minute past it: mpv
-  ends the file there, as before. The end it met then is left to mpv, not
-  said as an end held: the window took that for a film played to its end
-  and played the next file, though paused, where it had waited paused
-  (`tst_player` `exactSeekIntoTheLastSecondOfATransportStreamEndsItAsBefore`,
-  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`). On a
-  network drive mpv keeps what it has read in its cache and finds the
-  keyframe there: once it has read to the film's end, such a seek lands and
-  the film stays, paused
-  (`tst_player` `exactSeekIntoTheLastSecondOfACachedTransportStreamLands`).
+  `tst_window` `undoIntoTheLastStretchOfALongGopRecordingLands`).
+  **Playing**, a seek to the end itself, or past it, ends the film there
+  and the next file plays, as in any film. So does one into the file's last
+  second (where a late landing isn't sought again), or in a film with one
+  keyframe, more than a minute past it. The end it met then is left to mpv,
+  not said as an end held: the window took that for a film played to its
+  end and moved on by itself too (`tst_player`
+  `exactSeekIntoTheLastSecondOfATransportStream`). On a network drive mpv
+  keeps what it has read in its cache and finds the keyframe there: once it
+  has read to the film's end, such a seek lands (`tst_player`
+  `exactSeekIntoTheLastSecondOfACachedTransportStreamLands`).
+- **Paused in a film, a skip near its end or to it stays in that film**, on
+  its last picture (or the one asked for), whatever the format and the way
+  of skipping (an arrow key pressed or held, the bar clicked or dragged, the
+  wheel over it), with more files after it in the list too. Play then
+  finishes it, and the next file plays. mpv does so by itself only while it
+  has a picture on the screen (`handle_eof()` in its `playloop.c`): an MP4 or
+  Matroska film stayed. Where FFmpeg's seek found no keyframe after the
+  place, mpv ended the film, and the next file came, waiting paused at 0:00.
+  With 51 films in the real window (Linux, mpv 0.37), the bar or Right to
+  the end did so in nearly every MPEG-TS, with sound too, and in some
+  `.mpg`, `.vob` and FLV files. Now the hold above is taken by any seek made
+  while paused in a film, and stays past its landing until Play
+  (`MpvPlayer::staysAtItsEnd()`; as the file opens, also before mpv has said
+  its tracks: the answer lets go of a song); the end mpv meets meanwhile isn't said, or
+  the window would move on and play (the review of #573;
+  `tst_window` `reviewPausedJumpIntoTheLastSecondKeepsThePause`). There an
+  exact seek into the last second goes again from further back until the
+  picture is there, as in a TS file at its very end (below), in MPEG-PS and
+  FLV too (`MpvPlayer::mayMissItsPicture()`, `tst_player`
+  `pausedDragToTheEndStaysOnTheLastPicture`). Two limits: more than a minute
+  past a film's only keyframe the film stays, but on the picture from before
+  the skip; and a file still being written has holds of its own (below). A
+  song is as before: paused and taken to its end it ends, and the next file
+  waits paused (`tst_window` `aSongPausedAtItsEndLeavesTheNextPaused`).
+- **While the seek bar is held with the mouse, the file stays**, playing or
+  paused, film or song: the hand may still go back into it. Dragged to the
+  end of a playing film and held there, the bar let the next file start, and
+  the way back moved through that one. The bar now takes the hold above as it
+  is pressed (`MpvPlayer::setSeekBarHeld()`, `staysAtItsEnd()`), so a film
+  that plays on to its end under a still hand waits there too. Let go at the
+  end, a playing file ends and the next one plays, and a paused film stays.
+  A click at the end counts as it is let go. The end met under the hold isn't
+  said in the last file of a list either, until it is let go: there, a
+  paused `.ts`, `.mpg` or FLV film counted as played to its end by the drag
+  itself (a keyframe seek past its last keyframe), and moving the bar on
+  played it (`tst_window` `aFilmStaysWhileTheSeekBarIsHeldAtItsEnd`).
+  The bar also lets go when it goes out of sight, the window minimised or
+  hidden under the hand: that release may never come, and the file would wait
+  at its end (`SeekSlider::hideEvent()`,
+  `tst_window` `heldSeekBarLetsGoWhenItGoesOutOfSight`).
 - **HEVC in MPEG-TS** (DVB-T2 broadcasts, TV recorders, x265's own TS
   output): FFmpeg's TS reader keeps no list of keyframes, so a seek lands on
   whatever picture its search finds, in any FFmpeg (8.0 and its newest code
@@ -319,7 +406,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   `tsSeekToTheEndShowsTheLastPicture`, which compares the picture shown
   with the last one decoded from the file's start). Seeks elsewhere
   in a TS file, and other formats, are unchanged (the format check's 18
-  TS clips play as before). In an HEVC TS the offset that goes back is
+  TS clips play as before; MPEG-PS and FLV films paused at their end came
+  later, above). In an HEVC TS the offset that goes back is
   the one the look at its keyframes (above) set, also when that look
   answers while the retries run: else the seeks after the jump started
   from where the file opened, and showed grey blocks again
@@ -481,8 +569,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   nothing of the cut (a Matroska file with its index first). An MP4 whose
   index comes last
   (FFmpeg's default) and was cut doesn't open at all; a Matroska file of
-  unknown size (written live) says nothing of its end and is left to mpv.
-  So is an MP4 whose cut leaves every frame (padding after them cut off),
+  unknown size (written live) says nothing of its end: see the next point.
+  Left to mpv is an MP4 whose cut leaves every frame (padding after them cut off),
   a file only in the cloud (any read of it waits for the whole download),
   and a Matroska file whose clusters tried hold more elements than a real
   file's (a crafted one: the look gives up rather than take hours).
@@ -500,6 +588,37 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   drive that doubled the traffic of the download). Playback that passes
   the length grows it at once. A length found only after Next (mpv still
   taking the file down) isn't shown beside the next file's name.
+- **Matroska and WebM written live**, front to back with nothing filled in
+  after: a browser's recording of a screen or a webcam (MediaRecorder), or
+  that of a recorder that stopped half-way. The Segment states no size,
+  and there is no length and no index. mpv's length is then how far it has
+  read: a 29.8 s recording from Chrome showed 0:02, and a click at 95 % of
+  the bar went 2 s ahead, cut to that. mpv itself can seek anywhere in such
+  a file: it reads on to the place, noting the keyframes on its way (mpv
+  0.37, 0.41 and the Windows and Mac builds' commit, built on Linux). So
+  only the length was missing. The player takes the last frame's time
+  (`medialength::scanLiveLength()`), looked for from the file's end as in a
+  file cut short, once the file has loaded: a few MB read at most in an
+  ordinary recording. A file of up to 16 MB is walked through whole, for
+  the latest time in it: some pages save a recording joined to the ones
+  made before it. Such a file plays on through them all, but its clock
+  starts again with each, so the bar reaches only as far as the longest.
+  (Of a bigger one it knows the last recording's end only, until mpv reads
+  a later frame.)
+  Nothing in the file tells one that has stopped from one still being
+  recorded. So only a file that nothing was written to for 10 s
+  (`kLiveSettledMs`) gets this length; a newer one keeps mpv's until then.
+  It is looked at each second (its size only) until it hasn't grown for
+  30 s. If it grows meanwhile, its length is mpv's again, until those 30 s
+  have passed (`MpvPlayer::lookForLiveLength()`; tst_player
+  `liveRecordingShowsItsLengthOnceItHasStopped`). One written to again
+  later still, as after a long pause in the recording, isn't noticed: its
+  length then grows as mpv reads past it.
+  The first skip far ahead reads all of the file up to there: in an hour of
+  720p (1.2 GB), to 90 %, 0.3 s from the disk cache and 10 s from a drive
+  of 100 MB/s that had 30 % read already. The picture stands still
+  meanwhile; Next works. Skips back, and to places passed before, take no
+  such time.
 - **An MP3 or AVI cut short, or still being written as it opens**: its
   length is the frames counted (`countMpegAudio`, `countAvi`), and the
   bar's end grows as playback passes it. Once the file reaches the size
@@ -507,6 +626,32 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   again and has its whole length; its end is judged against the length
   the header states, so a download that finished while it played isn't
   called cut short.
+- **A song cut short, or that states no length** (`player/SoundLength.h`,
+  `soundlength::count()`): FFmpeg takes the header's word in FLAC, APE,
+  WavPack, TTA, AIFF, AU, DSF and WAV of compressed sound, so a song cut in
+  half showed all of its length, and a skip past the cut ended it. What is
+  there is counted from its own marks, not decoded: in FLAC and WavPack the
+  last whole frame says its place (a FLAC's checked by its checksum), looked
+  for in the last 64 KB and up to 4 MB back; APE and TTA keep a table of
+  their frames; the others' bytes last alike. Then it is as an MP3 cut short:
+  told at its end, held at the edge of a download, and longer as more comes.
+  WAV and AIFF whose sizes were never filled in claim nothing, nor does a
+  FLAC or WavPack made in a pipe from such a WAV, which states 2 or 4 GB of
+  sound. Songs joined end to end in one file number their frames afresh:
+  16 places are looked at, and where the numbers don't rise there is no count
+  (mpv's length, the first song's, stays; all of it plays). FLAC and
+  WavPack don't say how big the whole file is, so one that grows is counted
+  again at each look (its end alone is read).
+  A FLAC or WavPack file may state no length (one recorded, or made through
+  a pipe), and raw AAC never does: mpv then shows how far it has read, or a
+  guess from the bitrate. Its count is its length (raw AAC's frames are
+  walked through, as an MP3's), but only once nothing has been written to it
+  for 10 s (`kSongSettledMs`): nothing in it tells one that has ended from
+  one still being recorded. Such a file says nothing of a cut.
+  Left to mpv: raw AAC in LATM or ADIF, DSD and odd sample rates in WavPack,
+  a FLAC whose sample rate or depth changes part-way. Formats that show what
+  is there but say nothing of a cut: Ogg (Vorbis, Opus, Speex), CAF, W64,
+  VOC, AC-3, DTS and WMA (a cut WMA's length is a few seconds off, too).
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's

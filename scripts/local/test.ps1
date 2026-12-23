@@ -42,7 +42,7 @@ $liteTests  = 'tst_playlist', 'tst_playback', 'tst_sizing', 'tst_container_crop'
 $noWindow   = @($liteTests | Where-Object { $_ -ne 'tst_media_keys' }) + 'tst_player', 'tst_keep_awake'
 # These press keys or look at what is on screen, so nothing may cover them;
 # tst_seek times pictures, so nothing may run beside it.
-$needsFocus = 'tst_seek', 'tst_access', 'tst_window', 'tst_window_size'
+$needsFocus = 'tst_vanished_files', 'tst_seek', 'tst_access', 'tst_window', 'tst_window_size'
 
 if (-not (Test-Path "$Build\CMakeCache.txt")) { Write-Host "No build in $Build (see BUILDING.md)."; exit 2 }
 $cache = @{}
@@ -139,7 +139,7 @@ if ($scriptsFailed) { $ctest | Select-Object -Last 40 | ForEach-Object { Write-H
 
 if ($Full) {
     # The longest first, so that none is left running alone at the end.
-    $long = 'tst_vanished_files', 'tst_player', 'tst_mixed_folder', 'tst_big_folder'
+    $long = 'tst_player', 'tst_mixed_folder', 'tst_big_folder'
     $side = @($all | Where-Object { $needsFocus -notcontains $_ })
     Invoke-Tests (@($long | Where-Object { $side -contains $_ }) + @($side | Where-Object { $long -notcontains $_ })) 4
     Write-Host 'Now the tests that need the keyboard: please leave mouse and keyboard alone.'

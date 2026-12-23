@@ -16,6 +16,11 @@
 // tst_big_folder, tst_open_files and tst_odd_names start short too (17
 // December 2026): 51.5 CPU-s to 37.7 for their five tests on CI.
 //
+// 200 px since 22 December 2026: the picture is drawn a third smaller again,
+// and the same lines of the app run (a coverage build). The tests that press
+// or drop on the playlist's fourth row ask for the height it needs
+// (roomForRows()).
+//
 // The width stays the first start's (WindowSizer::kDefaultSize): the
 // control bar lays itself out by its width alone (ControlBar::
 // fitControlsToWidth), so it shows the same controls as before, and every
@@ -82,6 +87,15 @@ inline void apply(QWidget *window)
 {
     if (height() > 0)
         resize(window, WindowSizer::kDefaultSize);
+}
+
+/// For a test that presses or drops on rows of the playlist: the window at
+/// least as tall as four rows need (300 px), where it is made shorter.
+inline void roomForRows(QWidget *window)
+{
+    constexpr int kFourRows = 300;
+    if (height() > 0 && window->height() < kFourRows)
+        window->resize(window->width(), kFourRows);
 }
 
 } // namespace shortwindow

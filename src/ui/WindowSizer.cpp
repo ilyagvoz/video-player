@@ -450,8 +450,21 @@ void WindowSizer::showFittedTo(const QSize &video)
     showRestored();
 }
 
+void WindowSizer::opensAgain()
+{
+    m_againLoad = m_player->loadSerial();
+    m_trim->keepForOpeningAgain();
+}
+
+bool WindowSizer::hasOpenedAgain() const
+{
+    return m_player->loadSerial() == m_againLoad;
+}
+
 void WindowSizer::fitAhead(const QSize &video)
 {
+    if (hasOpenedAgain())
+        return;
     // Only where the automatic Fit will fit it anyway, as it is now: a normal
     // window, no state change or Fit of the button's under way. Not after a
     // Fit that trimmed bars, which leaves the next episode where the person
@@ -900,7 +913,8 @@ void WindowSizer::onVideoSizeSettled()
                                             qPrintable(how));
                                       return;
                                   }
-                                  fitAutomatically();
+                                  if (!hasOpenedAgain())
+                                      fitAutomatically();
                               });
 }
 
@@ -1017,6 +1031,9 @@ void WindowSizer::undoFit()
     // size from before for the system's and fit again: it is the person's.
     m_verifyTimer.stop();
     m_fitRetried = true;
+    // The bars it trimmed off the picture are back, and whatever was
+    // trimmed with them.
+    m_trim->takeOff();
     // That window may no longer be on a screen (its monitor unplugged, or
     // made smaller, since the Fit): placed as at start-up then (restore()).
     // One the person left hanging partly off a screen's edge stays as it was.

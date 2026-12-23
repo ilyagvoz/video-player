@@ -5,7 +5,8 @@
 /// Looks at a file on disk taken on a thread of their own, so that a drive
 /// that is slow to answer never holds up the window: why a file failed to
 /// open (MpvPlayer::failLoad()), its size as it starts (checkLength()),
-/// whether it and the files after it are gone (missing::checkLater()), and
+/// whether it and the files after it are gone (missing::checkLater()),
+/// whether it is still the file that was opened (missing::versionLater()), and
 /// how the app's own streams read it (LocalStreams.h), whether a file
 /// found cut short has grown since (MpvPlayer::lookForCutGrowth()), and
 /// how far apart an MPEG-TS file's HEVC keyframes are
@@ -39,9 +40,11 @@ bool waitForAll(int ms);
 inline constexpr const char kFailedFileName[] = "look:failed";
 inline constexpr const char kFileSizeName[] = "look:size";
 inline constexpr const char kGoneFilesName[] = "look:gone";
+inline constexpr const char kVersionName[] = "look:version";
 inline constexpr const char kStreamRouteName[] = "look:route";
 inline constexpr const char kPictureSizeName[] = "look:picture";
 inline constexpr const char kCutGrowthName[] = "look:grown";
 inline constexpr const char kKeyframesName[] = "look:keyframes";
+inline constexpr const char kStoppedReadName[] = "look:stopped";
 
 } // namespace disklooks

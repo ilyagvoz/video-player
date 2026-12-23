@@ -25,6 +25,17 @@ struct EyesSeen {
     int detail = 0;         ///< the blocks of the left half with detail found in one place only (of kBlocks)
     bool darkCorners = false;   ///< black outside each half's circle, as around a lens's picture
     bool litRim = false;    ///< picture just inside that circle, near the corners
+    /// Whether it goes on across its middle, or from its right edge to its
+    /// left, as one picture of a whole sphere does; or is cut at both, as two
+    /// pictures side by side are.
+    enum class Joins { Unsaid, GoOn, Cut } joins = Joins::Unsaid;
+    /// How much more it steps than beside: across its middle, round from its
+    /// right edge to its left, and from its upper half to its lower. About 1
+    /// where it goes on; below 0 where it doesn't say.
+    double middleStep = -1, roundStep = -1, halfwayStep = -1;
+    /// `alike` and `detail` of its upper half and its lower one.
+    double alikeBelow = 0;
+    int detailBelow = 0;
     bool informative() const { return detail >= kEnoughDetail; }
     static constexpr int kBlocks = 64, kEnoughDetail = 12;
 };
@@ -35,6 +46,14 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine);
 /// by side; None if they show no two eyes. `sure`: more pictures wouldn't
 /// change it.
 Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure = nullptr);
+
+/// The layout `seen` shows (in frames of `frame`) once the viewer has said
+/// that they are VR: 2:1 frames two eyes' halves side by side, one whole sphere
+/// or two squeezed one above the other; 16:9 frames these, squeezed, or
+/// YouTube's cube map; 4:3 frames YouTube's VR180; 1:1 frames, whose upper half
+/// was seen as the left one, two whole spheres one above the other or one eye's
+/// half. None if they don't say.
+Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame);
 
 /// What the container of `path` says of its picture has been read (as the
 /// file opens, on any thread): `spoke` if it calls it flat, or VR of any
@@ -89,12 +108,31 @@ public:
 
     /// For tests, whose sample clips are small.
     void setLeastHeight(int height) { m_leastHeight = height; }
+    /// For tests: the time a look that V waits for has, in place of the
+    /// app's kLongestAskedMs, so that a slow machine doesn't decide what is seen.
+    void setLongestAsked(int ms) { m_longestAskedMs = ms; }
+    int longestAsked() const { return m_longestAskedMs; }
     /// For tests: a file's pictures are being looked at now.
     bool isLooking() const { return m_mpv; }
+
+    /// The viewer asked for the flat view (V) of the file playing now, which
+    /// didn't open in one: how to show it, by its name, else by its pictures
+    /// where its shape can be two kinds of VR (docs/vr.md, "V on a file that
+    /// doesn't say"). None: as the player guesses (MpvPlayer::setVrView()).
+    /// False if its pictures have still to be looked at: answered() comes
+    /// once they have been, within kLongestAskedMs.
+    bool flatView(vrview::Layout *layout);
+    /// flatView() is still to be answered, for the file playing now.
+    bool isAsked() const;
+    /// It needn't be any more: no answer comes, and no found().
+    void forgetAsked() { close(); }
+    static constexpr int kLongestAskedMs = 3000;
 
 signals:
     /// The file playing now is VR, laid out so.
     void found(const vrview::Layout &layout);
+    /// flatView() can say now.
+    void answered();
 
 private:
     enum class Step { Opening, FirstFrame, Seeking, Shooting };
@@ -112,9 +150,12 @@ private:
     mpv_handle *m_mpv = nullptr;
     Step m_step = Step::Opening;
     int m_leastHeight = kLeastHeight;
+    int m_longestAskedMs = kLongestAskedMs;
     int m_place = 0;
     quint64 m_serial = 0;
     quint64 m_generation = 0;     // MpvPlayer::fileGeneration() of the file looked at, or considered
+    bool m_asked = false;         // flatView() waits for this look
+    quint64 m_viewed = 0;         // fileGeneration() of the last file shown in its flat view
     QSize m_frame;
     QString m_path;
     qint64 m_startedMs = 0;
@@ -123,7 +164,8 @@ private:
     // so at once. A file of another size at that path is another file.
     struct Known {
         QSize frame;
-        vrview::Layout layout;
+        vrview::Layout layout;   // layoutSeen(): shown so by itself
+        vrview::Layout asked;    // askedLayoutSeen(): shown so with V
     };
     QHash<QString, Known> m_known;
     QTimer m_timer;

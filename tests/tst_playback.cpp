@@ -4,8 +4,10 @@
 // test, which checks the options reach a real (headless) libmpv.
 
 #include "OwnSettings.h"
+#include "player/EndPlace.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
+#include "player/ReadStops.h"
 #include "player/SoundChoice.h"
 #include "player/WindowsPaths.h"
 
@@ -141,6 +143,77 @@ private slots:
         QCOMPARE(decoderDescription(QString()), QStringLiteral("software"));
         QCOMPARE(decoderDescription(QStringLiteral("d3d11va-copy")), QStringLiteral("hardware (d3d11va-copy)"));
         QCOMPARE(decoderDescription(QStringLiteral("videotoolbox")), QStringLiteral("hardware (videotoolbox)"));
+    }
+
+    // A file whose disk stopped giving its data (ReadStops.h) has much of its
+    // bytes left as of its time; one that played to its end, or to the end
+    // of what there is of it, was read to its last bytes.
+    void aFileThatEndsWithMuchOfItUnreadWasStopped_data()
+    {
+        QTest::addColumn<double>("endedAt");
+        QTest::addColumn<double>("length");
+        QTest::addColumn<qlonglong>("readTo");
+        QTest::addColumn<qlonglong>("size");
+        QTest::addColumn<double>("step");
+        QTest::addColumn<ReadStops::End>("end");
+        using End = ReadStops::End;
+        QTest::newRow("disk gone at 0:08") << 8.0 << 40.0 << 220LL << 1000LL << 0.04 << End::Stopped;
+        QTest::newRow("a quiet end left, of few bytes") << 6600.0 << 7200.0 << 960000LL << 1000000LL << 0.04 << End::Stopped;
+        QTest::newRow("played to its end") << 40.0 << 40.0 << 1000LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("at its end, its index after it") << 39.9 << 40.0 << 900LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("states a few seconds too many") << 7190.0 << 7200.0 << 985000LL << 1000000LL << 0.04 << End::Whole;
+        QTest::newRow("cut short") << 8.0 << 40.0 << 1000LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("states twice its length") << 40.0 << 80.0 << 985LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("still being written") << 8.0 << 40.0 << 1000LL << 990LL << 0.04 << End::Whole;
+        QTest::newRow("no length") << 8.0 << 0.0 << 220LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("no size") << 8.0 << 40.0 << 220LL << -1LL << 0.04 << End::Unsure;
+        QTest::newRow("a skip near its end") << 39.0 << 40.0 << -1LL << 1000LL << 0.04 << End::Whole;
+        QTest::newRow("place not known") << 8.0 << 40.0 << -1LL << 1000LL << 0.04 << End::Unsure;
+        QTest::newRow("the last minutes of a big film") << 7000.0 << 7200.0 << 3900000000LL << 4000000000LL << 0.04 << End::Stopped;
+        QTest::newRow("a slide show, its last picture") << 12.0 << 15.0 << 780LL << 1000LL << 3.0 << End::Whole;
+        QTest::newRow("a slide show, ended as that came") << 9.0 << 15.0 << 780LL << 1000LL << 3.0 << End::Whole;
+        QTest::newRow("a slide show, disk gone at 0:03") << 3.0 << 15.0 << 380LL << 1000LL << 3.0 << End::Stopped;
+    }
+    void aFileThatEndsWithMuchOfItUnreadWasStopped()
+    {
+        QFETCH(double, endedAt);
+        QFETCH(double, length);
+        QFETCH(qlonglong, readTo);
+        QFETCH(qlonglong, size);
+        QFETCH(double, step);
+        QTEST(ReadStops::howItEnded(endedAt, length, endplace::Place{endedAt, readTo, size, 1.0, step}, false), "end");
+    }
+
+    // After a skip past a film's last keyframe mpv reads on to its end, and
+    // may last have said how far on the way there: that is no word of its
+    // disk. It was taken for one on a busy computer, and the film opened
+    // again in place of the next one.
+    void aSkipNearTheEndDoesNotSayThatTheDiskStopped()
+    {
+        using End = ReadStops::End;
+        const auto ended = [](double at, double length, qlonglong readTo, qlonglong size) {
+            return ReadStops::howItEnded(at, length, endplace::Place{at, readTo, size, 1.0, 0.04}, true);
+        };
+        QCOMPARE(ended(22.7, 25.0, 148520, 161116), End::Unsure);   // seen: tst_vanished_files' film
+        QCOMPARE(ended(22.7, 25.0, 160364, 161116), End::Whole);    // read to its end
+        QCOMPARE(ended(22.7, 25.0, -1, 161116), End::Unsure);
+        QCOMPARE(ended(7150.0, 7200.0, 3800000000LL, 4000000000LL), End::Unsure);
+        // Further back there is a keyframe to come.
+        QCOMPARE(ended(6000.0, 7200.0, 3300000000LL, 4000000000LL), End::Stopped);
+        // A slide show's pictures count here too, and one more of them: it
+        // shows the next one from where the skip went. 40 s each, six of them.
+        const auto slides = [](double at, bool skipped, double seen, double stated, bool sound = false) {
+            return ReadStops::howItEnded(at, 240.0, endplace::Place{200.0, 3000000, 16000000, 1.0, seen, stated, sound}, skipped);
+        };
+        QCOMPARE(slides(164.0, true, 40.0, 0.0), End::Unsure);
+        QCOMPARE(slides(121.0, true, 40.0, 0.0), End::Unsure);
+        QCOMPARE(slides(121.0, false, 40.0, 0.0), End::Stopped);
+        QCOMPARE(slides(90.0, true, 40.0, 0.0), End::Stopped);
+        // Skipped before two of them were seen: by what the file states, but
+        // not where it has sound, whose time goes on under a picture.
+        QCOMPARE(slides(164.0, true, 0.0, 40.0), End::Unsure);
+        QCOMPARE(slides(164.0, true, 0.04, 40.0), End::Stopped);
+        QCOMPARE(slides(164.0, true, 0.0, 40.0, true), End::Stopped);
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the

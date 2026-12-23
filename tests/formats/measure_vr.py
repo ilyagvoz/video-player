@@ -249,9 +249,10 @@ def check_clip(path):
 
 class Run:
     """One run of the app: its player's IPC, the app's own messages, and a
-    watchdog that ends it at RUN_LIMIT whatever happens."""
+    watchdog that ends it at RUN_LIMIT whatever happens. `settings`: what
+    its settings file says, to start with other than the app's defaults."""
 
-    def __init__(self, app, clip):
+    def __init__(self, app, clip, settings=None):
         self.tmpdir = tempfile.mkdtemp(prefix="vp-vr-")
         self.ipc_path = (r"\\.\pipe\vp-vr-" + os.path.basename(self.tmpdir)) if IS_WINDOWS \
             else os.path.join(self.tmpdir, "ipc.sock")
@@ -262,6 +263,11 @@ class Run:
         # with the person's own player (src/main.cpp).
         env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1", VP_NO_SYSTEM_MEDIA_KEYS="1",
                    VP_SETTINGS_DIR=os.path.join(self.tmpdir, "settings"))
+        if settings:
+            folder = os.path.join(env["VP_SETTINGS_DIR"], "VideoPlayer")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "Video Player.ini"), "w", encoding="utf-8") as f:
+                f.write(settings)
         self.log_path = os.path.join(self.tmpdir, "app.log")
         self.log = open(self.log_path, "wb")
         self.t0 = time.monotonic()

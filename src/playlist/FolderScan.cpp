@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
+#include <system_error>
 #include <thread>
 
 namespace {
@@ -32,6 +34,16 @@ std::condition_variable &liveChanged()
     return c;
 }
 int g_live = 0;   // under liveLock()
+
+// Whether the system lets no one in here read `folder`. Asked by reading it:
+// macOS says yes to a question about the permissions of a folder it guards
+// (Downloads, say, if the person refused the player), and then refuses.
+bool isRefused(const QString &folder)
+{
+    std::error_code error;
+    const std::filesystem::directory_iterator entries(QFileInfo(folder).filesystemAbsoluteFilePath(), error);
+    return error == std::errc::permission_denied || error == std::errc::operation_not_permitted;   // the second: macOS's
+}
 
 // Lives as long as the program, on the thread of the first look() (the
 // window's): the answers of looks that came late are handed to it, never to
@@ -201,10 +213,12 @@ void FolderScan::start()
         // What the window says if nothing was found, or something left out,
         // names the folder if one was asked for: told here, as the look can
         // take a while on a network drive.
-        bool oneFolder = false;
+        bool oneFolder = false, refused = false;
         if (paths.size() == 1 && (leftOut.any() || !foundAny) && !shared->stopping.load()) {
             const QUrl url(paths.first());
-            oneFolder = QFileInfo(url.isLocalFile() ? url.toLocalFile() : paths.first()).isDir();
+            const QString path = url.isLocalFile() ? url.toLocalFile() : paths.first();
+            oneFolder = QFileInfo(path).isDir();
+            refused = oneFolder && !foundAny && isRefused(path);
         }
         // What it left out as not video or audio, by name, bar a folder
         // named so: told here, as the look can take a while on a network
@@ -219,10 +233,11 @@ void FolderScan::start()
                 [&shared](const QString &path) { return shared->stopping.load() || media::looksLikeMedia(path); });
         }
 
-        post([this, shared, leftOut, oneFolder, notMedia] {
+        post([this, shared, leftOut, oneFolder, refused, notMedia] {
             m_running = false;
             m_leftOut = leftOut;
             m_oneFolder = oneFolder;
+            setProperty("refused", refused);   // that one folder may not be read (MainWindow::reportNothingToPlay())
             m_notMedia = notMedia;
             sendFound();
             if (!shared->stopping.load())

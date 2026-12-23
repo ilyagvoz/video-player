@@ -86,7 +86,7 @@ system title bar, which keeps the Fit rule simple.
 | Playlist | `PlaylistButton` | `playlist` | Playlist (P) | Checkable; shows/hides the panel |
 | Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (F) | Esc also leaves fullscreen |
 | Now playing | `NowPlayingLabel` | | | "2 of 8 · name" when the list has more than one file, else the name; elided in the middle. It shows with the controls, which come up for 2 s whenever a new file starts, so the name is seen in fullscreen too |
-| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel |
+| Message | `MessageLabel`, `WholeMessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel. One whose words don't fit there, even with its file name shortened and the volume slider out of its way, shows whole just above the bar instead, over the video, on as many lines as it needs (`ControlBar::placeWholeMessage()`), and nothing in the bar moves. What is said of the film on screen ("Flat VR view: …", "Looking 30° right", "This file can't be skipped through", "No sound: this player can't decode …") goes as another file is asked for, and that one's name shows (`MainWindow::sayOfFilm()`); the rest stands its time: files added or left out, the sound device, the volume. Why a file didn't play or stopped ("Can't play …") is read first: what the next film says by itself (that it shows in its flat VR view, has no sound, or waits for a download), what a folder added or left out once it is read, and the sound device wait until its 6 s are over (`ControlBar::showFailure()`, `SayWhen`), and only the volume, the answer to a key or a drop, an Undo offer, or another file that fails shows over it. It goes as soon as the file it names plays after all; "… ended early: the file is cut short" stays, being true still |
 | Undo | `UndoButton` | | Undo (Ctrl+Z) | Beside "Playlist cleared" for 8 s after the playlist's Clear; brings the list back at the same file and time |
 
 A click never focuses a button or slider, so for a mouse user Space and the
@@ -286,7 +286,12 @@ for 12 s, what was left out first, e.g. "Some files were left out: added
 the first 200,000 of Music" (a long folder name is shortened in its
 middle; the rest always shows whole in the first-run window). It says so
 only when a file was really left out: reached exactly, with nothing more
-to add after it (an empty folder, say), it says nothing.
+to add after it (an empty folder, say), it says nothing. One folder opened
+with nothing to play in it is named: "No video or audio files in Music", or,
+if the system doesn't let the player read it (macOS asks the person first
+for Downloads, say), "Can't open Music: there is no permission to read the
+folder". A folder inside it that may not be read is passed over without a
+word: every drive has some of the system's own.
 
 Dropped or opened files that can't play by their names (a photo, a text
 file) are left out of the list, and the message line says so, again what
@@ -506,8 +511,8 @@ download" once the file has been seen to grow, and mpv reads on once 4 s
 more have come (by the length counted for a Matroska or MP4 film, by the
 bytes a second its header states for an MP3 or AVI), or the file is whole
 (`MpvPlayer::onDownloadEdge()`, `afterGrowthLook()`). One that hasn't
-grown for 30 s ends there, told as cut short, or, the last of a list, is
-held there as at any end, after playing what came since mpv last read it,
+grown for 30 s ends there, told as cut short (the last of a list is
+held there, as at any end), after playing what came since mpv last read it,
 if anything (what mpv's reader still followed as it came counts as read):
 the message stays until playback moves on from there, or it ends. One
 never seen to grow ends at the next look, within a second; one cut short
@@ -586,6 +591,44 @@ before its index (an unfinished download or copy?)"), or that its index is
 missing, for a recording that was never finished
 (`medialength::mp4Index()`), in place of "not a video or audio file".
 
+**Copy-protected files.** An MP4 film or song whose every picture and sound
+track is encrypted (saved from a streaming service, bought from iTunes, an
+Audible book) can't play here, and says so: "Can't play Film.mp4: it is
+copy-protected", short enough to be read whole in the bar, and marked in the
+list, which goes on. It isn't opened at all
+(`containercrop::Header::copyProtected`, `localstreams::Route`): mpv showed
+grey pictures with no sound to the end, or jumped there, and saw no fault in
+it. The player only names the reason, and nothing in it unlocks anything. A
+file that would play must never be called protected, so the file's own word is
+checked against what else it holds:
+
+- one track that isn't encrypted is enough to play the file as before (a film
+  with only its picture locked shows grey over its sound, with no message).
+  Only an iTunes film's chapter pictures don't count: JPEG or PNG ones that a
+  locked track names as its chapters';
+- so is a track with some parts not encrypted, each with its own description;
+- a "pssh" box, a key's place, says nothing: it stays in unlocked files;
+- streaming services' "encv" and "enca" count only where their "tenc" box says
+  that the samples are encrypted, and the records of how ("senc", "saiz") are
+  there. Where the samples share one start value, sound may do without them: a
+  locked song of that kind, or a film not in fragments, can then get no
+  message, since nothing else tells it from an unlocked one;
+- where the sound can be read as AAC, as an encoder writes it, the file has
+  been unlocked and kept its old description: it plays. (A locked clip of a
+  few tenths of a second can pass for that by chance: no message.)
+
+Two rare kinds of unlocked file are refused all the same. Both kept their old
+description and the records: a film in fragments with AAC sound (its movie box
+lists no pieces of sound to check), and a film or song with no AAC sound. A
+film whose start is unlocked, under the same description as the rest, mostly
+isn't opened either, so that start no longer plays.
+
+Not told, as nothing in the file is sure enough or it hasn't been looked into:
+a DVD copied as it is (its packs' "scrambled" bits can stay set in a copy that
+plays), and protected WebM, Matroska, Windows Media and transport streams.
+`tst_container_crop` and `tst_mixed_folder` check all of this on stand-ins
+(`tests/LockedClip.h`); no real protected file has been tried.
+
 Files can go away under a playing list: deleted, renamed, a folder moved,
 a USB stick or network share gone. A file that is gone is skipped with a
 note ("Can't play 2.mp4: the file is no longer there") and marked in the
@@ -605,6 +648,43 @@ about the next ones: "Can't play 2.mp4 or 1 more". The same for a
 transport stream, of which mpv never says so.) Rows added, removed or
 dragged while the answer is out don't stop the list: it goes on from
 where the file is then. A gone file plays again once it is back.
+
+A disk or network folder can also stop giving its data for a moment, the
+file still there. mpv takes a read that fails for the file's end, with
+no word of it, so the player looks at how much of the file was read by
+then (`ReadStops`): one that ends more than 2 s short of its length,
+with a good part of its bytes unread, was stopped. The film waits there,
+its place kept, and the disk is tried once a second, off the window's
+thread: "2.mp4 stopped at 0:08: its disk or network folder doesn't
+answer. It plays on once that does". When it answers, the file is opened
+again at that place, paused if it was, trimmed of its black bars if Fit
+had trimmed them, and in the window as it is, also with the automatic
+Fit on. If it can't be opened yet, the same wait goes on. A skip
+meanwhile (the keys, the bar, Previous) moves the place it goes on from,
+and Pause has it wait there: the window keeps both itself and asks
+nothing of mpv, which holds the last film of a list open where it
+stopped and goes to its end after a skip that finds nothing to show.
+After 20 s the wait ends: the file is marked, the note says that its
+disk or network folder stopped answering, and the list goes on; the last
+film of a list stays there, and Play or a skip tries the disk again. If
+the disk answers all along and the film ends at the same place once
+more, that is its end, as at any (a damaged file, or a slide show whose
+last picture stands much longer than the others): the list goes on
+without a word. A film stopped in the last 3% of its bytes (32 MB at
+most) ends as if played, since a whole file can hold its index there.
+After a skip that finds nothing to play, mpv's time is that of the file's
+end. So the place skipped to counts, and the disk is tried first: if it
+answers, that was the end, as before.
+
+A film saved over while it plays, as by a program that exports it once
+more, mostly ends the same way: what was opened is empty, or no longer a
+film from there on. So each try also asks whether the file is still the one
+that was opened (`missing::versionLater()`, as in section 7a). If it has
+changed, the new version is opened at the place kept, or plays from its
+start if it is shorter than that. While that can't be opened (an MP4's index
+comes last), the note says "2.mp4 stopped at 0:08: its file has changed and
+can't be played yet. It plays on once it can", and no disk is blamed; after
+the 20 s, that it can't be played as it is now.
 `tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state
@@ -623,13 +703,16 @@ empty it shows (a list that stopped on a file it couldn't play: see 7a):
 
 No picture, so the window shows the empty-state background with the app icon
 and the file name in place of the hint, and the controls stay visible. Fit is
-disabled. The window size does not change.
+disabled. The window size does not change. A song whose cover gives no picture
+(an empty or damaged one) is shown so too: mpv's video output keeps the last
+film's picture and size then, so the size counts for a cover only once its
+decoder has given a picture (`MpvPlayer::Private::isCoverUnread()`).
 
 ## 7. Keyboard shortcuts
 
 | Key | Action |
 |---|---|
-| Space | Play / pause |
+| Space | Play / pause. With an empty list, the Open Files window; not while a folder just opened is still being read, whose first film plays by itself |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Previous / next item |
@@ -701,6 +784,36 @@ then play at once. A seek back into it from there (a click on the bar,
 Left, the wheel over the bar) plays on from that place, as a seek in a
 playing file does (`MainWindow::playsOnFromTheEnd()`); one that was paused
 by the person and then taken to its end stays paused, as any paused seek.
+Who paused it is the person's own last word, Play or Pause, and not mpv's: a
+skip to the end of an MPEG-TS or MPEG-PS film often lands once mpv has
+paused there (its last picture is sought again), which looks like a paused
+film taken to its end (`MainWindow::pausedByItsEnd()`, `tst_window`
+`leftFromTheEndOfARecordingPlaysOn`).
+
+A file can change while it is open: an export saved once more over the same
+file, a recording still being written, a file deleted or emptied. mpv holds
+on to the one it opened, and one written over in place stood still at its
+end, whatever was pressed. So when it is played again from its end, the disk
+is asked whether the file is still the one that was opened (its size and the
+time it was last written: `missing::versionLater()`), and if not it is opened
+again and plays from the same place, or says why it can't
+(`MainWindow::playNewVersion()`). The disk is asked on a thread of its own
+while the file plays again as ever, so a slow or sleeping disk holds nothing
+up, and an unchanged file isn't opened again. A seek bar still held is let go
+first, a skip pressed while the new version opens counts from the place it
+is to play from, and one shorter than that place plays from its start. A disk that doesn't answer for
+the file's folder either says nothing of the file, and nothing changes. On
+Windows a file that is open may keep the other program from saving over it.
+`tests/tst_vanished_files` checks this too.
+
+A last file that is cut short says so there, by the same rule as any other
+(`MpvPlayer::endedEarly()`): held, it never ends for mpv, so the player tells
+it as it reaches that end (`sayIfCutShort()`), each time it is played to it.
+
+A last file of which nothing could be decoded (an unfinished download whose
+pictures are all zeros) has no last frame to stay on: the player lets go of
+it there, so that mpv says that it failed, and it shows as "Can't play", as
+it would with another file after it (`endIfNothingPlayed()`).
 
 Paused before the end of any other file, a seek to its end (Right, the bar
 dragged there) keeps the pause: a film waits on its last frame, and a song,
