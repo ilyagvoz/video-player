@@ -596,17 +596,18 @@ QT_QPA_PLATFORM=offscreen python3 tests/formats/skip_sound.py --app build/bin/Vi
 #   in longer copies of the clips
 ```
 
-## A key held down, and a disk pulled out
+## A key held down, a disk pulled out, and a film saved again
 
 `hold_and_unplug.py` is a tool for the PC and the Mac, not run on CI. It holds
 Right and Left in a 4K film and measures how long the window stands still (PC
-only), takes a disk away while a film on it plays, is paused, and for good, and
-looks for a black picture after V:
+only), takes a disk away while a film on it plays, is paused, and for good,
+saves a film again while the app has it open, and looks for a black picture
+after V:
 
 ```sh
 python3 tests/formats/hold_and_unplug.py --app PATH/TO/VideoPlayer
 #   --libmpv PATH/TO/libmpv-2.dll: where there is no FFmpeg (the PC)
-#   --only keys|disk|black: one part; --clean-up: only clean up after a killed run
+#   --only keys|disk|saved|black: one part; --clean-up: only clean up after a killed run
 ```
 
 The disk is an image that it makes itself, an ISO file on Windows and a `.dmg`
