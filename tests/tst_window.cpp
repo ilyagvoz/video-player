@@ -1896,6 +1896,37 @@ private slots:
         QVERIFY(card->isVisible() && video->isBlanked());
     }
 
+    // A song after a film, with a cover beside it that is no picture (a
+    // download cut off, a web page saved as one): its card shows, as for a
+    // song with no cover, and Fit has nothing to fit to. mpv keeps its
+    // video output as the film left it, and says the film's size of it.
+    void aBrokenCoverDoesntKeepTheLastFilmsPicture()
+    {
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: a film plays as sound alone, with its card");
+        MpvPlayer *player = m_window->player();
+        auto *card = m_window->findChild<QWidget *>(QStringLiteral("EmptyState"));
+        auto *video = m_window->findChild<MpvVideoWidget *>();
+        auto *fit = m_window->findChild<QAbstractButton *>(QStringLiteral("FitButton"));
+        QVERIFY(card && video && fit);
+        QTemporaryDir dir;
+        const QString song = dir.filePath(QStringLiteral("song.mp3"));
+        QVERIFY(QFile::copy(data("tone.mp3"), song));
+        QFile cover(dir.filePath(QStringLiteral("cover.jpg")));
+        QVERIFY(cover.open(QIODevice::WriteOnly) && cover.write("<html>Not found</html>") > 0);
+        cover.close();
+        m_window->playlist()->insert(0, {data("clip_160x90.mp4"), song});
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->videoSize().isValid(), 10000);
+        QVERIFY(fit->isEnabled());
+        m_window->playRow(1);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), song) && player->isVideoSizeSettled(), 10000);
+        QCOMPARE(player->videoTrack(), MpvPlayer::VideoTrack::Still);   // mpv took it for a cover
+        QTRY_VERIFY(card->isVisible() && video->isBlanked());
+        QVERIFY(!fit->isEnabled());
+        player->stop();   // so the copy can go
+    }
+
     // A film after a song starts as any film does: black until its
     // picture, never under a card that names it as sound ("Audio").
     void aFilmAfterASongShowsNoCardForIt()

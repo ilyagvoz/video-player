@@ -623,7 +623,10 @@ empty it shows (a list that stopped on a file it couldn't play: see 7a):
 
 No picture, so the window shows the empty-state background with the app icon
 and the file name in place of the hint, and the controls stay visible. Fit is
-disabled. The window size does not change.
+disabled. The window size does not change. A song whose cover gives no picture
+(an empty or damaged one) is shown so too: mpv's video output keeps the last
+film's picture and size then, so the size counts for a cover only once its
+decoder has given a picture (`MpvPlayer::Private::isCoverUnread()`).
 
 ## 7. Keyboard shortcuts
 

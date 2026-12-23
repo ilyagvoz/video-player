@@ -5722,8 +5722,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             if (m_videoSizeSettled || m_starting)
                 break;
             const auto *prop = static_cast<const mpv_event_property *>(event.data);
-            const bool has = event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data;
-            if (!has && m_videoSize.isValid() && ++m_videoParamsReads < kVideoParamsReads) {
+            const bool has = event.error >= 0 && prop->format == MPV_FORMAT_NODE && prop->data && !isCoverUnread();
+            if (!has && !isCoverUnread() && m_videoSize.isValid() && ++m_videoParamsReads < kVideoParamsReads) {
                 // No picture size although the last file had one: a file
                 // without video, or mpv's video output between two setups.
                 // Never wipe the size on one read: mpv reports a real loss
@@ -6353,6 +6353,10 @@ void MpvPlayer::Private::handlePropertyChange(const mpv_event &event)
         break;
     }
     case PropVideoParams:
+        // Of the film before (isCoverUnread()): the read after the song's
+        // first sound says what its cover gave.
+        if (has && isCoverUnread())
+            break;
         applyVideoParams(has ? static_cast<mpv_node *>(prop->data) : nullptr);
         // A picture size reported once the file has shown its first
         // picture, with no newer file asked for, is this file's. Not one
@@ -6945,8 +6949,22 @@ void MpvPlayer::Private::readStoredFrame()
     });
 }
 
+bool MpvPlayer::Private::isCoverUnread() const
+{
+    return m_videoTrack == VideoTrack::Still && q->storedFrameSize().isEmpty();
+}
+
 void MpvPlayer::Private::readVideoParams()
 {
+    // First what the decoder gave, for a cover (or where mpv hasn't said yet
+    // whether it is one): a damaged or empty one gives no picture, and mpv's
+    // video output then stays as the last film left it, and says that film's
+    // size of this song.
+    if (m_videoTrack.value_or(VideoTrack::Still) == VideoTrack::Still && q->storedFrameSize().isEmpty()) {
+        q->readMpvProperty(QStringLiteral("video-dec-params"), q, [this, generation = m_fileGeneration](const QVariant &value) {
+            noteStoredFrame(value.toMap(), generation);
+        });
+    }
     // Without blocking, like the length: the reply settles the size.
     mpv_get_property_async(m_mpv, kVideoParamsReplyTag | m_fileGeneration, "video-out-params", MPV_FORMAT_NODE);
 }
