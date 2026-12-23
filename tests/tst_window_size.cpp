@@ -1646,7 +1646,7 @@ private slots:
             "#define HOOKED_tex(p) textureLod(frame, p, 0.0)\n"
             "vec4 linearize(vec4 c) { return pow(max(c, 0.0), vec4(2.4)); }\n"
             "vec4 delinearize(vec4 c) { return pow(max(c, 0.0), vec4(1.0 / 2.4)); }\n"
-            "#define vr_projection 1\n#define vr_stereo 0\n#define vr_fov 180.0\n#define vr_yaw 0.0\n"
+            "#define vr_projection 1\n#define vr_stereo 0\nuniform float vr_fov;\n#define vr_yaw 0.0\n"
             "#define vr_pitch 0.0\n" + text.mid(text.indexOf("#define VR_PI")) + "void main() { colour = hook(); }"),
             qPrintable(program.log()));
         QVERIFY2(program.link(), qPrintable(program.log()));
@@ -1655,17 +1655,18 @@ private slots:
         // The middle row's middle third in a view `width` wide, of stripes
         // `fine` times as fine as the file can hold, `high` above and below
         // the middle grey: their mean and their height (of even waves), and
-        // the darkest and brightest place there. With `fine` 0, of bars.
+        // the darkest and brightest place there. With `fine` 0, of bars; below
+        // 0, bright from column 296 on. `across`: the file's degrees.
         constexpr float kDark = 0.15f, kBright = 0.9f;
         struct Shown {
             double mean, height, darkest, brightest;
         };
-        const auto draw = [&](int width, double fine, double high) {
+        const auto draw = [&](int width, double fine, double high, float across = 180) {
             const int height = width * vrview::kShapeH / vrview::kShapeW;
             QList<float> pixels(kEye * kEye * 4, 1.0f);
             for (int i = 0; i < kEye * kEye; ++i)
                 std::fill_n(pixels.begin() + 4 * i, 3, fine > 0 ? float(0.5 + high * std::sin(M_PI * fine * (i % kEye)))
-                                                       : i % kEye / 20 % 2 ? kBright : kDark);
+                                                       : (fine < 0 ? i % kEye >= 296 : i % kEye / 20 % 2) ? kBright : kDark);
             GLuint textures[2], target = 0;
             gl->glGenTextures(2, textures);
             for (int i = 0; i < 2; ++i) {
@@ -1682,6 +1683,7 @@ private slots:
             gl->glViewport(0, 0, width, height);
             program.bind();
             program.setUniformValue("frame", 0);
+            program.setUniformValue("vr_fov", across);
             program.setUniformValue("target_size", QVector2D(width, height));
             gl->glDrawArrays(GL_TRIANGLES, 0, 3);
             QList<float> row(width * 4);
@@ -1723,6 +1725,14 @@ private slots:
             QVERIFY2(bars.darkest < 0.2 && bars.brightest > 0.8, qPrintable(says(bars)));
             QVERIFY2(bars.darkest > kDark - 0.005 && bars.brightest < kBright + 0.005,
                      qPrintable(QStringLiteral("%1 wide: %2").arg(width).arg(says(bars))));
+        }
+        // Where the file's column 296 comes out: further from the middle, the
+        // more degrees the file has across (YouTube's VR180 has 207).
+        for (const float across : {150.0f, 180.0f, 207.479f}) {
+            const double place = std::tan((296.0 / kEye - 0.5) * across * M_PI / 180) / std::tan(50 * M_PI / 180);
+            const double bright = (1.0 / 3 - place) * 1.5;   // of the middle third
+            const auto edge = draw(800, -1, 0, across);
+            QVERIFY2(std::abs(edge.mean - (kDark + (kBright - kDark) * bright)) < 0.01, qPrintable(says(edge)));
         }
         QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
         qInfo("larger: %s; smaller: %s; a third: %s", qPrintable(says(larger)), qPrintable(says(smaller)),
@@ -1900,6 +1910,12 @@ private slots:
         QTest::newRow("one whole sphere") << "vrname_walk_360.mp4" << vrview::Layout{Projection::Equirect, Stereo::Mono, 0} << true;
         QTest::newRow("VR180") << "vrmeta_hemi_sbs.mp4" << vr180 << true;
         QTest::newRow("one eye's VR180") << "square.y4m" << vrview::Layout{Projection::HalfEquirect, Stereo::Mono, 0} << true;
+        // 16:9 and named 360, but not which: the name alone says YouTube's
+        // cube map for one eye (a film of two eyes is stored turned).
+        QTest::newRow("a 360 in 16:9, a sphere") << "Title 360 [round].y4m"
+                                                 << vrview::Layout{Projection::Equirect, Stereo::Mono, 0} << true;
+        QTest::newRow("a 360 in 16:9, two eyes") << "Title 360 [twice].y4m"
+                                                 << vrview::Layout{Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0} << true;
         QTest::newRow("one whole sphere, out of time") << "vrname_walk_360.mp4" << vr180 << false;
     }
     void vLooksAtAFileNotLookedAtYet()
@@ -1908,10 +1924,25 @@ private slots:
         QFETCH(vrview::Layout, layout);
         QFETCH(bool, inTime);
         QTemporaryDir dir;
-        const QString path = dir.filePath(file.endsWith(QLatin1String(".y4m")) ? "plain.y4m" : "plain.mp4");
+        const bool wide = file.startsWith(QLatin1String("Title"));
+        const QString path = dir.filePath(wide ? file : file.endsWith(QLatin1String(".y4m")) ? "plain.y4m" : "plain.mp4");
         QFile copy(path);
         QVERIFY(copy.open(QIODevice::WriteOnly));
-        if (file.endsWith(QLatin1String(".y4m"))) {
+        if (wide) {
+            // Shades in squares, going on round its edges, or the same in
+            // both halves.
+            const int across = file.contains(QLatin1String("round")) ? 640 : 320;
+            copy.write("YUV4MPEG2 W640 H360 F1:1 Ip A1:1 C420jpeg\n");
+            QByteArray luma(640 * 360, '\0');
+            for (int y = 0; y < 360; ++y) {
+                for (int x = 0; x < 640; ++x) {
+                    const int column = (x + 20) % across / 40;
+                    luma[y * 640 + x] = char(40 + (column * 7 + (y / 40) * 3 + column * (y / 40)) % 5 * 40);
+                }
+            }
+            for (int frame = 0; frame < 5; ++frame)
+                copy.write("FRAME\n" + luma + QByteArray(2 * 320 * 180, '\x80'));
+        } else if (file.endsWith(QLatin1String(".y4m"))) {
             // Shades in squares, the lower half's others than the upper's.
             copy.write("YUV4MPEG2 W512 H512 F1:1 Ip A1:1 C420jpeg\n");
             QByteArray luma(512 * 512, '\0');
@@ -1945,7 +1976,9 @@ private slots:
         sizeWait->setInterval(kAllItNeedsMs);
         // What decided: the pictures, or the clock. (A VR180 comes on either way.)
         QTest::ignoreMessage(QtInfoMsg, QRegularExpression(
-            inTime ? QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$").arg(vrview::describe(layout))
+            inTime ? QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$")
+                         .arg(layout.projection == vrview::Projection::TurnedEquiAngularCubemap ? QStringLiteral("VR180 side by side")   // its pictures'
+                                                                                                : vrview::describe(layout))
                    : QStringLiteral("\\(V: not said; .* ms, it took too long\\)$")));
         m_window->openFiles({path});
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);

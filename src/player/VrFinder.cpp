@@ -48,6 +48,13 @@ constexpr double kSameBeside = 0.8;
 // many times the steps beside it. Measured on eight photographed whole
 // spheres (docs/vr.md, "V on a file that doesn't say").
 constexpr double kGoesOn = 1.5;
+// In 16:9, a shape that most films have, the middle picture of the file goes
+// on round its edges up to this much: real whole spheres came to 0.2 to 1.9,
+// ordinary footage to 3.1 and more (docs/vr.md, "Widescreen frames").
+constexpr double kGoesRound = 2.0;
+// And its upper and lower half are two pictures from this much on, as the two
+// rows of YouTube's cube map are.
+constexpr double kTwoRows = 3.0;
 
 // `frame` is `wide` times as wide as high, give or take 2 %.
 bool hasShape(const QSize &frame, double wide)
@@ -55,9 +62,17 @@ bool hasShape(const QSize &frame, double wide)
     return frame.height() > 0 && std::abs(frame.width() / wide / frame.height() - 1) <= 0.02;
 }
 
-// The middle one of how alike the halves of the pictures with something to
-// compare are (`detail` blocks of it or more); -1 with fewer than three of
-// those.
+// The middle one of `values`; -1 with fewer than three.
+double middleOf(std::vector<double> values)
+{
+    if (values.size() < 3)
+        return -1;
+    std::sort(values.begin(), values.end());
+    return values[(values.size() - 1) / 2];
+}
+
+// How alike the halves of the pictures with something to compare are
+// (`detail` blocks of it or more), at the middle one of them.
 double alikeSeen(const QVector<EyesSeen> &seen, int detail = EyesSeen::kEnoughDetail)
 {
     std::vector<double> alike;
@@ -65,15 +80,46 @@ double alikeSeen(const QVector<EyesSeen> &seen, int detail = EyesSeen::kEnoughDe
         if (s.detail >= detail)
             alike.push_back(s.alike);
     }
-    if (alike.size() < 3)
-        return -1;
-    std::sort(alike.begin(), alike.end());
-    return alike[(alike.size() - 1) / 2];
+    return middleOf(std::move(alike));
+}
+
+// The same of one of the steps in them that say something.
+double stepSeen(const QVector<EyesSeen> &seen, double EyesSeen::*step)
+{
+    std::vector<double> steps;
+    for (const EyesSeen &s : seen) {
+        if (s.*step >= 0)
+            steps.push_back(s.*step);
+    }
+    return middleOf(std::move(steps));
+}
+
+// Whether the pictures' two halves are too unlike for two eyes', by what
+// little there is to compare if need be.
+bool halvesDiffer(const QVector<EyesSeen> &seen)
+{
+    const double alike = alikeSeen(seen);
+    const double little = alike < 0 ? alikeSeen(seen, kLittleDetail) : alike;
+    return little >= 0 && little < kRatherAlike;
+}
+
+// A whole sphere, or two squeezed one above the other: the same scene twice.
+Layout wholeSphereSeen(const QVector<EyesSeen> &seen)
+{
+    std::vector<double> alike;
+    for (const EyesSeen &s : seen) {
+        if (s.detailBelow >= EyesSeen::kEnoughDetail)
+            alike.push_back(s.alikeBelow);
+    }
+    return {Projection::Equirect, middleOf(std::move(alike)) >= kAlike ? Stereo::TopBottom : Stereo::Mono, 0};
 }
 
 } // namespace
 
-EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
+namespace {
+
+// eyesIn(), but for its upper and lower half.
+EyesSeen sideBySideIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
 {
     EyesSeen seen;
     if (!bgr0 || half < 4 * kAcross)
@@ -138,11 +184,31 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
             || b.mean < statsOf(last + 5).mean / 2)
             continue;
         const double beside = std::max(0.5, (step(last - 1) + step(last + 1)) / 2);   // 0.5: rounding
+        (last < half ? seen.middleStep : seen.roundStep) = step(last) / beside;
         if (step(last) <= kGoesOn * beside)
             seen.joins = EyesSeen::Joins::GoOn;
         else if (seen.joins == EyesSeen::Joins::Unsaid)
             seen.joins = EyesSeen::Joins::Cut;
     }
+
+    // From its upper half to its lower in the same way: one picture goes on
+    // there, two rows of a cube's faces don't.
+    const auto rowStep = [&](int y) {   // from row y to the next
+        double sum = 0;
+        for (int x = 0; x < 2 * half; ++x)
+            sum += std::abs(column(x, y) - column(x, y + 1));
+        return sum / (2 * half);
+    };
+    const auto rowSpread = [&](int y) {
+        double s = 0, ss = 0;
+        for (int x = 0; x < 2 * half; ++x) {
+            s += column(x, y);
+            ss += double(column(x, y)) * column(x, y);
+        }
+        return std::sqrt(std::max(0.0, ss / (2 * half) - s / (2 * half) * s / (2 * half)));
+    };
+    if (const int last = half / 2 - 1; std::min(rowSpread(last), rowSpread(last + 1)) >= kLeastSpread)
+        seen.halfwayStep = rowStep(last) / std::max(0.5, (rowStep(last - 1) + rowStep(last + 1)) / 2);
 
     // Each block of the left half, looked for in the right one: at the same
     // height (give or take a row or two: a lens a little off), moved by what
@@ -230,6 +296,29 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
     }
     if (seen.detail > 0)
         seen.alike = std::max(sumLeft, sumRight) / seen.detail;
+    return seen;
+}
+
+} // namespace
+
+EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
+{
+    EyesSeen seen = sideBySideIn(bgr0, half, bytesPerLine);
+    if (!bgr0)
+        return seen;
+    // Its upper and lower half, side by side, each squeezed into a square.
+    const int small = half / 2;
+    std::vector<uchar> stacked(size_t(small) * small * 2 * 4);
+    for (int y = 0; y < small; ++y) {
+        for (int x = 0; x < 2 * small; ++x) {
+            const uchar *four = bgr0 + (x < small ? y : y + small) * bytesPerLine + qsizetype(x % small) * 4 * 4;
+            for (int c = 0; c < 3; ++c)
+                stacked[(size_t(y) * 2 * small + x) * 4 + c] = uchar((four[c] + four[4 + c] + four[8 + c] + four[12 + c] + 2) / 4);
+        }
+    }
+    const EyesSeen below = sideBySideIn(stacked.data(), small, qsizetype(small) * 2 * 4);
+    seen.alikeBelow = below.alike;
+    seen.detailBelow = below.detail;
     return seen;
 }
 
@@ -321,7 +410,10 @@ Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure)
         return {};
     std::sort(alike.begin(), alike.end());
     if (sure)
-        *sure = alike.front() >= kAlike || alike.back() < kNotAlike;
+        *sure = alike.front() >= kAlike
+                || (alike.back() < kNotAlike
+                    // In 16:9 what is round its edges counts as well.
+                    && (!hasShape(frame, 16.0 / 9) || stepSeen(seen, &EyesSeen::roundStep) >= 0));
     if (alikeSeen(seen) < kAlike)
         return {};
     // A lens's circles: black corners in every picture, with picture up to
@@ -343,8 +435,22 @@ Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame)
         const double alike = alikeSeen(seen);
         return alike >= 0 && alike < kNotAlike ? Layout{Projection::HalfEquirect, Stereo::Mono, 0} : Layout();
     }
+    // YouTube's VR180, whose picture fades to black at a lens's edge.
+    if (hasShape(frame, 4.0 / 3))
+        return found.isVr() ? Layout{Projection::HalfEquirect, Stereo::SideBySide, kYouTubesAcross} : Layout();
     if (found.isVr())
         return found;
+    if (hasShape(frame, 16.0 / 9)) {
+        // It may as well be an ordinary film, which goes on across its
+        // middle too: so a whole sphere is told by going on round its edges,
+        // and a cube map by being in two rows. If neither, they don't say.
+        const double round = stepSeen(seen, &EyesSeen::roundStep), middle = stepSeen(seen, &EyesSeen::middleStep);
+        if (round >= 0 && round <= kGoesRound)
+            return halvesDiffer(seen) ? wholeSphereSeen(seen) : Layout();
+        if (middle >= 0 && middle <= kGoesRound && stepSeen(seen, &EyesSeen::halfwayStep) >= kTwoRows)
+            return {Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        return {};
+    }
     int goOn = 0, cut = 0;
     for (const EyesSeen &s : seen) {
         goOn += s.joins == EyesSeen::Joins::GoOn;
@@ -356,11 +462,9 @@ Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame)
         // to be seen to differ, by what little there is to compare if need
         // be. If they aren't, so little says nothing: the name or the shape
         // decides.
-        const double alike = alikeSeen(seen);
-        const double little = alike < 0 ? alikeSeen(seen, kLittleDetail) : alike;
-        if (little >= 0 && little < kRatherAlike)
-            return {Projection::Equirect, Stereo::Mono, 0};
-        if (alike < 0)
+        if (halvesDiffer(seen))
+            return wholeSphereSeen(seen);
+        if (alikeSeen(seen) < 0)
             return {};
     }
     return goOn + cut > 0 ? Layout{Projection::HalfEquirect, Stereo::SideBySide, 0} : Layout();
@@ -493,6 +597,14 @@ vrview::Layout byJoined360(const QString &path, const QSize &frame)
     return layout.stereo == vrview::Stereo::Mono ? layout : vrview::Layout();
 }
 
+// The frames' shapes that V asks the pictures about (askedLayoutSeen()):
+// more than one kind of VR comes in them, and in most ordinary films' too.
+bool picturesCanTell(const QSize &frame)
+{
+    return vrview::hasShape(frame, 2) || vrview::hasShape(frame, 1) || vrview::hasShape(frame, 16.0 / 9)
+           || vrview::hasShape(frame, 4.0 / 3);
+}
+
 } // namespace
 
 bool VrFinder::flatView(vrview::Layout *layout)
@@ -507,6 +619,10 @@ bool VrFinder::flatView(vrview::Layout *layout)
     const QSize frame = m_player->videoFrameSize();
     *layout = forFlatView(path, frame);
     const Layout byShape = forFlatView({}, frame);
+    // A "360" in its name on 16:9 frames: a whole sphere squeezed into them,
+    // or YouTube's cube map, for one eye or for two. Its pictures know better.
+    const bool a360 = hasShape(frame, 16.0 / 9)
+                      && (layout->projection == Projection::Equirect || layout->projection == Projection::EquiAngularCubemap);
     // Where neither its name's own words nor its pictures say.
     const Layout joined = *layout == byShape ? byJoined360(path, frame) : Layout();
     const auto orJoined = [&] {
@@ -518,18 +634,20 @@ bool VrFinder::flatView(vrview::Layout *layout)
     // will do); or its shape says all there is to say.
     if (fromFileName(path, frame, true).isVr())
         return true;
-    if (!hasShape(frame, 2) && !hasShape(frame, 1))
+    if (!picturesCanTell(frame))
         return orJoined();
     // By its pictures.
     if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {
         if (!known->asked.isVr())
             return orJoined();
         *layout = known->asked;
+        if (a360 && layout->stereo == Stereo::SideBySide)   // two eyes', but no VR180's
+            *layout = {Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0};
         return true;
     }
-    // Not looked at yet. A "360" or "180" in its name is enough, and a file
-    // that isn't all here isn't fetched for this.
-    if (*layout != byShape || path.isEmpty() || path.contains(QLatin1String("://"))
+    // Not looked at yet. A "360" or "180" in its name is enough, if it leaves
+    // no doubt, and a file that isn't all here isn't fetched for this.
+    if ((*layout != byShape && !a360) || path.isEmpty() || path.contains(QLatin1String("://"))
         || cloudfiles::isCloudOnly(path))
         return orJoined();
     if (!m_mpv) {
@@ -696,15 +814,19 @@ void VrFinder::finish(const char *why)
     const bool asked = m_asked;
     close();
     const vrview::Layout shown = vrview::askedLayoutSeen(m_seen, m_frame);
-    const bool square = vrview::hasShape(m_frame, 1);   // looked at only when asked for
-    const vrview::Layout layout = square ? shown : vrview::layoutSeen(m_seen, m_frame);
+    // Other shapes than 2:1 are looked at only when asked for.
+    const vrview::Layout layout = vrview::hasShape(m_frame, 2) ? vrview::layoutSeen(m_seen, m_frame) : shown;
     QStringList pictures;
     for (const vrview::EyesSeen &s : std::as_const(m_seen))
         pictures << QStringLiteral("%1 of %2%3%4").arg(s.alike, 0, 'f', 2).arg(s.detail).arg(
             s.darkCorners ? QStringLiteral(" round") : QString(),
             s.joins == vrview::EyesSeen::Joins::GoOn ? QStringLiteral(" whole") : QString());
     qInfo("VR: a %s file that doesn't say it is VR (%dx%d): its pictures show %s (V: %s; %s; %d ms, %s)",
-          square ? "1:1" : "2:1", m_frame.width(), m_frame.height(),
+          vrview::hasShape(m_frame, 2)         ? "2:1"
+          : vrview::hasShape(m_frame, 1)       ? "1:1"
+          : vrview::hasShape(m_frame, 4.0 / 3) ? "4:3"
+                                               : "16:9",
+          m_frame.width(), m_frame.height(),
           layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
           shown.isVr() ? qPrintable(vrview::describe(shown)) : "not said",
           qPrintable(pictures.join(QStringLiteral(", "))), int(QDateTime::currentMSecsSinceEpoch() - m_startedMs), why);

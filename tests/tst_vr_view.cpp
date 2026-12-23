@@ -6,6 +6,7 @@
 
 #include "player/ContainerCrop.h"
 #include "player/VrFinder.h"
+#include "player/VrMesh.h"
 #include "player/VrShader.h"
 #include "player/VrView.h"
 
@@ -19,6 +20,8 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <functional>
 
 using namespace vrview;
 
@@ -128,6 +131,86 @@ QByteArray sphericalXml(const QString &extra = QString())
                           "</rdf:SphericalVideo>")
         .arg(extra)
         .toUtf8();
+}
+
+/// Where a mesh puts the place (u, v) of its picture (0 to 1, from the left
+/// and from the bottom): right, up and behind.
+using Surface = std::function<std::array<double, 3>(double u, double v)>;
+
+/// A picture even in angle both ways, `across` degrees by `down`.
+Surface sphere(double across, double down = 180)
+{
+    return [=](double u, double v) -> std::array<double, 3> {
+        const double yaw = (u - 0.5) * across * M_PI / 180, pitch = (v - 0.5) * down * M_PI / 180;
+        return {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
+    };
+}
+
+/// YouTube's cube map: left, front and right above, and below, behind and
+/// above on their side. `even`: in angle; else as a plain cube is.
+std::array<double, 3> cube(double u, double v, bool even)
+{
+    const int column = std::min(2, int(u * 3)), row = std::min(1, int(v * 2));   // row 0: the lower one
+    const auto place = [even](double at) { return even ? std::tan((at - 0.5) * M_PI / 2) : 2 * at - 1; };
+    const double a = place(u * 3 - column), b = place(v * 2 - row);
+    switch (row * 3 + column) {
+    case 0: return {b, -1, a};
+    case 1: return {b, a, 1};
+    case 2: return {b, 1, -a};
+    case 3: return {-1, b, -a};
+    case 4: return {a, b, -1};
+    default: return {1, b, a};
+    }
+}
+
+/// The body of a "mshp" box (Google's Spherical Video V2, "Mesh Projection"):
+/// `surface` by a grid of points, inside of each of its picture's sixths and
+/// `inset` from their edges. Packed as qCompress() does at `level` (0: stored
+/// blocks, else whichever codes are shorter), or not at all (-2).
+QByteArray meshBody(const Surface &surface, int level = -1, double inset = 0.0005, int steps = 6)
+{
+    std::vector<float> numbers{0};
+    std::vector<int> fields;
+    for (int row = 0; row < 6; ++row) {
+        for (int column = 0; column < 6; ++column) {
+            for (int i = 0; i < steps * steps; ++i) {
+                const auto at = [&](int cell, int step) { return (cell + inset * 6 + (1 - inset * 12) * step / (steps - 1)) / 6; };
+                const double u = at(column, i % steps), v = at(row, i / steps);
+                const std::array<double, 3> way = surface(u, v);
+                for (const double value : {way[0], way[1], way[2], u, v}) {
+                    fields.push_back(int(numbers.size()));
+                    numbers.push_back(float(value));
+                }
+            }
+        }
+    }
+    QByteArray mesh = be32(quint32(numbers.size()));
+    for (const float number : numbers) {
+        quint32 bits;
+        std::memcpy(&bits, &number, 4);
+        mesh += be32(bits);
+    }
+    mesh += be32(quint32(fields.size() / 5));
+    int width = 1, bit = 0;
+    while ((size_t(1) << width) < 2 * numbers.size())
+        ++width;
+    std::array<int, 5> before{};
+    for (size_t i = 0; i < fields.size(); ++i) {
+        const int step = fields[i] - before[i % 5];
+        before[i % 5] = fields[i];
+        const quint32 stored = step < 0 ? quint32(-step) * 2 - 1 : quint32(step) * 2;
+        for (int b = width - 1; b >= 0; --b, ++bit) {
+            if (bit % 8 == 0)
+                mesh.append('\0');
+            mesh.back() = char(quint8(mesh.back()) | (stored >> b & 1) << (7 - bit % 8));
+        }
+    }
+    const QByteArray boxes = box("mesh", mesh + be32(0));   // no lists of how they join up
+    if (level == -2)
+        return be32(0) + be32(0) + "raw " + boxes;
+    // zlib's own: its length, two bytes of a header, and a checksum at the end.
+    const QByteArray packed = qCompress(boxes, level);
+    return be32(0) + be32(0) + "dfl8" + packed.mid(6, packed.size() - 10);
 }
 
 const Layout kVr180Sbs{Projection::HalfEquirect, Stereo::SideBySide, 0};
@@ -267,6 +350,14 @@ private slots:
         QTest::newRow("360 in 16:9: YouTube's cube map") << "Title 360 [abc123].mp4" << QSize(3840, 2160) << eac;
         QTest::newRow("tagged 360 in 16:9: squeezed") << "Title_360.mp4" << QSize(1920, 1080) << k360Mono;
         QTest::newRow("360 in 16:9, two eyes") << "Title_360_TB.mp4" << QSize(3840, 2160) << k360Tb;
+        // YouTube's VR180: eyes of 2:3, 207 degrees across.
+        const Layout youTubes{Projection::HalfEquirect, Stereo::SideBySide, kYouTubesAcross};
+        const Layout oneEye{Projection::HalfEquirect, Stereo::Mono, kYouTubesAcross};
+        QTest::newRow("180 in 4:3: YouTube's VR180") << "Title 180 [abc123].mp4" << QSize(1920, 1440) << youTubes;
+        QTest::newRow("tagged 180 LR in 4:3") << "Title_180_LR.mp4" << QSize(3840, 2880) << youTubes;
+        QTest::newRow("180 in 2:3: one eye of it") << "Title_180_left.mp4" << QSize(960, 1440) << oneEye;
+        QTest::newRow("2:3: one eye of it") << "a.mp4" << QSize(960, 1440) << oneEye;
+        QTest::newRow("4:3: 360 top-bottom, squeezed") << "a.mp4" << QSize(1440, 1080) << k360Tb;
         QTest::newRow("no picture") << "a.mp4" << QSize() << Layout{};
     }
 
@@ -277,6 +368,81 @@ private slots:
         QFETCH(Layout, layout);
         const Layout found = vrview::forFlatView(QStringLiteral("/videos/") + name, frame);
         QVERIFY2(found == layout, qPrintable(describe(found)));
+    }
+
+    // ------------------------------------------------------------ meshes --
+
+    // A mesh that puts a layout the flat view knows into words is read as
+    // that; any other is left alone (docs/vr.md, "A mesh").
+    void layoutOfMesh_data()
+    {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<Layout>("layout");
+        const auto half = [](double fov) { return Layout{Projection::HalfEquirect, Stereo::Mono, fov}; };
+        const Layout cubeMap{Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        const Layout turnedCube{Projection::TurnedEquiAngularCubemap, Stereo::Mono, 0};
+        const Surface upright = [](double u, double v) { return cube(u, v, true); };
+        const Surface turned = [](double u, double v) { return cube(v, 1 - u, true); };
+        QTest::newRow("YouTube's VR180") << meshBody(sphere(207.479)) << half(207.479);
+        QTest::newRow("the same in stored blocks") << meshBody(sphere(207.479), 0) << half(207.479);
+        QTest::newRow("the same not packed") << meshBody(sphere(207.479), -2) << half(207.479);
+        QTest::newRow("half a sphere") << meshBody(sphere(180)) << half(0);
+        QTest::newRow("narrower") << meshBody(sphere(150)) << half(150);
+        QTest::newRow("all round") << meshBody(sphere(360)) << k360Mono;
+        QTest::newRow("YouTube's cube map") << meshBody(upright) << cubeMap;
+        QTest::newRow("a small one, its edges further in") << meshBody(upright, -1, 0.003) << cubeMap;
+        QTest::newRow("turned, as for two eyes") << meshBody(turned) << turnedCube;
+        // Surfaces that it would show wrong.
+        QTest::newRow("too narrow for the view") << meshBody(sphere(100)) << Layout{};
+        QTest::newRow("not all the way up") << meshBody(sphere(207.479, 160)) << Layout{};
+        QTest::newRow("a plain cube") << meshBody([](double u, double v) { return cube(u, v, false); }) << Layout{};
+        QTest::newRow("turned the other way") << meshBody([](double u, double v) { return cube(1 - v, u, true); }) << Layout{};
+        QTest::newRow("mirrored") << meshBody([](double u, double v) { return sphere(207.479)(1 - u, v); }) << Layout{};
+        QTest::newRow("part of the picture") << meshBody([](double u, double v) { return sphere(207.479)(u, v); }, -1, 0.04) << Layout{};
+        QTest::newRow("a lens's, bent") << meshBody([](double u, double v) {
+            return sphere(207.479)(u + 0.02 * std::sin(2 * M_PI * u), v);
+        }) << Layout{};
+        QTest::newRow("no two points apart") << meshBody([](double, double) { return std::array<double, 3>{0, 0, 0}; }) << Layout{};
+        QTest::newRow("packed some other way") << QByteArray(8, '\0') + "lzma" + meshBody(sphere(180)).mid(12) << Layout{};
+        QTest::newRow("nothing") << QByteArray() << Layout{};
+    }
+    void layoutOfMesh()
+    {
+        QFETCH(QByteArray, body);
+        QFETCH(Layout, layout);
+        Layout found = vrview::layoutOfMesh(body);
+        found.fov = std::round(found.fov * 100) / 100;   // as near as its numbers say it
+        layout.fov = std::round(layout.fov * 100) / 100;
+        QVERIFY2(found == layout, qPrintable(QStringLiteral("%1, %2").arg(describe(found)).arg(found.fov)));
+        QVERIFY(!vrview::layoutOfMesh(body.left(body.size() * 2 / 3)).isVr());   // cut short
+    }
+
+    // It comes from the file: whatever its numbers say, no more is read than
+    // is there, and no more unpacked than kMostMeshBytes. (Damage is only
+    // noticed if it reads past its end or crashes; the sanitizers see more.)
+    void aDamagedMeshIsSafe()
+    {
+        QRandomGenerator random(3);
+        for (const QByteArray &whole : {meshBody(sphere(180), -2, 0.0005, 2), meshBody(sphere(180), -1, 0.0005, 2)}) {
+            for (int i = 0; i < 150; ++i) {
+                QByteArray body = whole;
+                for (int n = 1 + random.bounded(3); n > 0; --n)
+                    body[12 + random.bounded(i % 2 ? 24 : int(body.size()) - 12)] = char(random.bounded(256));
+                vrview::layoutOfMesh(body);
+            }
+            // How many numbers, and how many points: more than there are.
+            for (const quint32 count : {0u, 0x7fffffffu, 0xffffffffu, 0x40000000u}) {
+                QVERIFY(!vrview::layoutOfMesh(be32(0) + be32(0) + "raw " + box("mesh", be32(count) + QByteArray(64, '\0'))).isVr());
+                QVERIFY(!vrview::layoutOfMesh(be32(0) + be32(0) + "raw " + box("mesh", be32(1) + be32(0) + be32(count) + QByteArray(64, '\0'))).isVr());
+            }
+        }
+        const QByteArray bomb = qCompress(QByteArray(2 << 20, 'a'), 9);
+        QVERIFY(inflated(bomb.mid(6), 1 << 20).isEmpty());
+        QCOMPARE(inflated(bomb.mid(6), 2 << 20), QByteArray(2 << 20, 'a'));
+        // In the codes that every reader knows, a "a" as deflate writes it.
+        QCOMPARE(inflated(QByteArray::fromHex("4b0400"), 10), QByteArray("a"));
+        QVERIFY(inflated(QByteArray::fromHex("4b04"), 10).isEmpty());
+        QVERIFY(inflated(QByteArray::fromHex("07"), 10).isEmpty());   // no such kind of block
     }
 
     // ---------------------------------------------------------- metadata --
@@ -303,6 +469,10 @@ private slots:
         QTest::newRow("cubemap") << avcC() + sv3d(fullBox("cbmp", be32(0) + be32(0))) << true << false
                                  << Layout{Projection::Cubemap, Stereo::Mono, 0};
         QTest::newRow("mesh") << avcC() + sv3d(box("mshp", QByteArray(16, '\0'))) << true << false << Layout{};
+        QTest::newRow("a mesh of half a sphere") << avcC() + sv3d(box("mshp", meshBody(sphere(180)))) + st3d(2) << true << false
+                                                 << kVr180Sbs;
+        QTest::newRow("YouTube's box for it, wider") << avcC() + st3d(2) + sv3d(box("ytmp", meshBody(sphere(200)))) << true << false
+                                                     << Layout{Projection::HalfEquirect, Stereo::SideBySide, 200};
         QTest::newRow("stereo box alone (flat 3D)") << avcC() + st3d(2) << false << false << Layout{};
         QTest::newRow("Apple half sphere side by side") << avcC() + vexu("hequ", "side") << true << false
                                                         << kVr180Sbs;
@@ -368,6 +538,23 @@ private slots:
                  == Layout{Projection::Cubemap, Stereo::Mono, 0}));
         const Metadata mesh = vrview::fromMatroska(3, {}, 1);
         QVERIFY(mesh.marked && !mesh.layout.isVr());
+        QVERIFY(vrview::fromMatroska(3, meshBody(sphere(180)), 1).layout == kVr180Sbs);
+        // In a file: a mesh is far longer than the other bodies (YouTube's
+        // have 10 KB), and all of it is read.
+        const auto element = [](const QByteArray &id, const QByteArray &body) {
+            return QByteArray::fromHex(id) + QByteArray::fromHex("01000000") + be32(quint32(body.size())) + body;
+        };
+        const QByteArray longBody = meshBody(sphere(180), -2);
+        QVERIFY(longBody.size() > 20000);
+        const QByteArray video = element("e0", element("b0", be32(1920)) + element("ba", be32(1080)) + element("53b8", be32(1))
+                                                   + element("7670", element("7671", be32(3)) + element("7672", longBody)));
+        QByteArray file = element("1a45dfa3", element("4282", "webm"))
+                          + element("18538067", element("1654ae6b", element("ae", element("d7", be32(1)) + element("83", be32(1)) + video)));
+        QBuffer buffer(&file);
+        QVERIFY(buffer.open(QIODevice::ReadOnly));
+        const containercrop::Header header = containercrop::readMatroskaHeader(buffer);
+        QCOMPARE(header.frame, QSize(1920, 1080));
+        QVERIFY2(header.vr.layout == kVr180Sbs, qPrintable(header.vr.what));
         const Metadata rectangular = vrview::fromMatroska(0, {}, 1);
         QVERIFY(!rectangular.marked && rectangular.flat);
         QVERIFY(!vrview::fromMatroska(std::nullopt, {}, 1).marked);
@@ -522,7 +709,7 @@ private slots:
         QTest::addColumn<QString>("picture");
         QTest::addColumn<QSize>("frame");
         QTest::addColumn<Layout>("layout");
-        const QSize wide(3840, 1920), square(2880, 2880);
+        const QSize wide(3840, 1920), square(2880, 2880), film(1920, 1080), tall(1920, 1440);
         const Layout oneEye{Projection::HalfEquirect, Stereo::Mono, 0};
         QTest::newRow("a whole sphere") << "sphere" << wide << k360Mono;
         QTest::newRow("a whole sphere, an edge in the middle") << "door" << wide << k360Mono;
@@ -530,6 +717,19 @@ private slots:
         QTest::newRow("two halves that fade out") << "faded" << wide << Layout{};
         QTest::newRow("a square of one eye") << "halves" << square << oneEye;
         QTest::newRow("a square of two spheres") << "twice" << square << k360Tb;
+        QTest::newRow("two spheres, squeezed") << "stacked" << wide << k360Tb;
+        // 16:9, as most films are: a sphere goes on round its edges, YouTube's
+        // cube map has two rows. An ordinary picture says nothing.
+        QTest::newRow("16:9, a whole sphere") << "sphere" << film << k360Mono;
+        QTest::newRow("16:9, a whole sphere, an edge in the middle") << "door" << film << k360Mono;
+        QTest::newRow("16:9, two spheres") << "stacked" << film << k360Tb;
+        QTest::newRow("16:9, two eyes") << "twice" << film << kVr180Sbs;
+        QTest::newRow("16:9, a cube map") << "rows" << film << Layout{Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        QTest::newRow("16:9, a film") << "film" << film << Layout{};
+        QTest::newRow("16:9, two halves") << "halves" << film << Layout{};
+        QTest::newRow("4:3, YouTube's VR180") << "twice" << tall
+                                              << Layout{Projection::HalfEquirect, Stereo::SideBySide, kYouTubesAcross};
+        QTest::newRow("4:3, a film") << "film" << tall << Layout{};
     }
     void askedForThePicturesSayWhichVr()
     {
@@ -539,8 +739,9 @@ private slots:
         constexpr int half = 128;
         // Soft shapes that go on round the whole width; or a half's own in
         // each half, or one half's in both.
-        const bool sphere = picture == QLatin1String("sphere") || picture == QLatin1String("door");
-        const int width = sphere ? 2 * half : half;
+        const bool sphere = picture == QLatin1String("sphere") || picture == QLatin1String("door") || picture == QLatin1String("stacked");
+        const bool one = sphere || picture == QLatin1String("film") || picture == QLatin1String("rows");
+        const int width = one ? 2 * half : half;
         QRandomGenerator random(7);
         const auto scene = [&] {
             std::vector<double> s(size_t(width) * half, 128);
@@ -558,11 +759,16 @@ private slots:
             return s;
         };
         const std::vector<double> left = scene();
-        const std::vector<double> right = sphere || picture == QLatin1String("twice") ? left : scene();
+        const std::vector<double> right = one || picture == QLatin1String("twice") ? left : scene();
+        const std::vector<double> below = picture == QLatin1String("rows") ? scene() : left;
         QByteArray bgr0(2 * half * half * 4, '\0');
         for (int y = 0; y < half; ++y) {
             for (int x = 0; x < 2 * half; ++x) {
                 double level = (x < half ? left : right)[size_t(y) * width + x % width];
+                if (picture == QLatin1String("rows") && y >= half / 2)
+                    level = below[size_t(y) * width + x];
+                if (picture == QLatin1String("stacked"))
+                    level = left[size_t(y * 2 % half) * width + x];
                 if (picture == QLatin1String("door") && x >= half && x < half + 20)
                     level -= 70;
                 const double fromMiddle = std::abs(x + 0.5 - half);
@@ -581,7 +787,7 @@ private slots:
         EyesSeen alike = seen;
         alike.alike = 0.66;
         if (layout == k360Mono)
-            QVERIFY(askedLayoutSeen({alike, alike, alike}, frame) == kVr180Sbs);
+            QVERIFY(askedLayoutSeen({alike, alike, alike}, frame) == (frame == QSize(1920, 1080) ? Layout{} : kVr180Sbs));
     }
 
     // V on dim or plain pictures, that seem to go on across their middle as a
@@ -800,6 +1006,12 @@ private slots:
         QTest::newRow("12K VR180: at most 3840") << kVr180Sbs << QSize(16384, 8192) << QSize(3840, 2160);
         QTest::newRow("fisheye 200") << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(8192, 4096)
                                      << QSize(2796, 1572);
+        // As sharp as its height, the most of the two: 458.4 a radian.
+        QTest::newRow("YouTube's VR180") << Layout{Projection::HalfEquirect, Stereo::SideBySide, kYouTubesAcross}
+                                         << QSize(1920, 1440) << QSize(1092, 614);
+        // A face, 360 pixels for 90 degrees: 229.2 a radian.
+        QTest::newRow("YouTube's cube map for two eyes")
+            << Layout{Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0} << QSize(1920, 1080) << QSize(546, 306);
         QTest::newRow("not VR") << Layout{} << QSize(1920, 1080) << QSize();
         QTest::newRow("no frame") << kVr180Sbs << QSize() << QSize();
     }
@@ -827,13 +1039,20 @@ private slots:
         QVERIFY(filterEntryFor(Layout{}, frame).isEmpty());
         for (const Layout &layout : {kVr180Sbs, kVr180Tb, k360Mono, k360Tb, k360Sbs, fisheye,
                                      Layout{Projection::Cubemap, Stereo::Mono, 0},
-                                     Layout{Projection::EquiAngularCubemap, Stereo::SideBySide, 0}}) {
+                                     Layout{Projection::EquiAngularCubemap, Stereo::SideBySide, 0},
+                                     Layout{Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0},
+                                     Layout{Projection::HalfEquirect, Stereo::SideBySide, kYouTubesAcross}}) {
             const QVariantMap entry = filterEntryFor(layout, frame);
             QVERIFY(isFlatViewEntry(entry));
             // Among other filters, as mpv lists them (the crop first).
             const QVariantList list{QVariantMap{{QStringLiteral("name"), QStringLiteral("lavfi-crop")}}, entry};
             QVERIFY2(layoutOfFilters(list) == layout, qPrintable(describe(layout)));
             QCOMPARE(vrview::videoCropForFilters(list), videoCropFor(layout, frame));
+            // And from the shader's options, where it draws the view.
+            QVariantMap options;
+            for (const QString &one : vrshader::options(layout, frame).split(QLatin1Char(','), Qt::SkipEmptyParts))
+                options.insert(one.section(QLatin1Char('='), 0, 0), one.section(QLatin1Char('='), 1));
+            QCOMPARE(vrshader::layoutOf(options) == layout, vrshader::knows(layout.projection));
         }
         QVERIFY(!layoutOfFilters({}).isVr());
         QVERIFY(vrview::videoCropForFilters({}).isEmpty());
@@ -856,6 +1075,12 @@ private slots:
         QTest::newRow("VR180 right") << kVr180Sbs << Look{} << 30.0 << 0.0 << Look{30, 0};
         QTest::newRow("VR180 right to its edge") << kVr180Sbs << Look{30, 0} << 30.0 << 0.0 << Look{40, 0};
         QTest::newRow("VR180 at its edge") << kVr180Sbs << Look{40, 0} << 30.0 << 0.0 << Look{40, 0};
+        // A picture that ends sooner or later than a half sphere: the view
+        // ends with it, but never past the half in front.
+        QTest::newRow("150 degrees, right to its edge") << Layout{Projection::HalfEquirect, Stereo::Mono, 150} << Look{} << 30.0
+                                                        << 0.0 << Look{25, 0};
+        QTest::newRow("207 degrees, right to its edge") << Layout{Projection::HalfEquirect, Stereo::Mono, 207.479} << Look{30, 0}
+                                                        << 30.0 << 0.0 << Look{40, 0};
         QTest::newRow("VR180 left") << kVr180Sbs << Look{} << -30.0 << 0.0 << Look{-30, 0};
         QTest::newRow("VR180 up") << kVr180Sbs << Look{} << 0.0 << 30.0 << Look{0, 30};
         QTest::newRow("VR180 up to the top") << kVr180Tb << Look{0, 30} << 0.0 << 30.0 << Look{0, 56.163};
