@@ -71,6 +71,11 @@ struct Route {
     /// The part of the picture its container says to show (ContainerCrop.h);
     /// invalid: all of it, or as mpv reads it itself.
     containercrop::Crop crop;
+    /// Nothing in it plays, as all of it is copy-protected
+    /// (containercrop::Header::copyProtected): not opened at all, so that it
+    /// fails at once, with that reason (MpvPlayer::describeLoadError()),
+    /// where mpv would show grey pictures and no sound to its end.
+    bool copyProtected = false;
     /// A VR picture, shown as one flat view (VrView.h): how its container
     /// or its name says it is laid out; None for any other picture. Looked
     /// for where the crop is.
