@@ -63,6 +63,10 @@ struct Drive
     std::string failingFolder;   // failReads(): "" for none
     long long failFrom = 0;
     int readsFailed = 0;
+    std::string stallingFolder;  // stallReads(): "" for none
+    long long stallAt = 0;
+    int stallMs = 0;
+    int readsStalled = 0;
 };
 
 // Never destroyed: threads of the program may still make file calls as it
@@ -77,6 +81,8 @@ std::atomic<bool> g_on{false};   // a folder is slow: look at the paths
 std::atomic<bool> g_closingOn{false};   // closings under a folder wait (holdClosing())
 
 std::atomic<bool> g_failingOn{false};   // reads under a folder fail (failReads())
+
+std::atomic<bool> g_stallingOn{false};   // reads under a folder stall (stallReads())
 
 // `path` is `folder` or under it (`folder` with no "/" at the end).
 bool isUnder(const char *path, const std::string &folder)
@@ -187,6 +193,32 @@ ssize_t readable(int fd, size_t size)
         return ssize_t(std::min<long long>(left, (long long)size));
     ++d.readsFailed;
     return -1;
+}
+
+// How much of a read of `size` bytes of `fd`, from where it stands, the drive
+// gives at once: up to where it stalls, or, after the wait there, all of it
+// (stallReads()).
+size_t readyToRead(int fd, size_t size)
+{
+    if (!g_stallingOn.load(std::memory_order_acquire) || fd < 0)
+        return size;
+    char path[4096];
+    if (!pathOf(fd, path))
+        return size;
+    Drive &d = drive();
+    std::unique_lock<std::mutex> lock(d.lock);
+    if (!isUnder(path, d.stallingFolder))
+        return size;
+    const long long left = d.stallAt - lseek(fd, 0, SEEK_CUR);
+    if (left > 0)
+        return size_t(std::min<long long>(left, (long long)size));
+    if (left == 0 && size > 0) {
+        ++d.readsStalled;
+        const int ms = d.stallMs;
+        lock.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }
+    return size;
 }
 
 void start(const QString &folder)
@@ -330,11 +362,12 @@ int openat(int dirfd, const char *path, int flags, ...)
     return f(dirfd, path, flags, mode);
 }
 
-// Reading a file: readable() has it fail, or end where the drive does.
+// Reading a file: readable() has it fail, or end where the drive does, and
+// readyToRead() has it wait.
 ssize_t read(int fd, void *buf, size_t size)
 {
     static const auto f = real<ssize_t (*)(int, void *, size_t)>("read");
-    const ssize_t given = readable(fd, size);
+    const ssize_t given = readable(fd, readyToRead(fd, size));
     if (given < 0) {
         errno = EIO;
         return -1;
@@ -417,9 +450,11 @@ void letGo()
         d.delayMs = 0;
         d.closingFolder.clear();
         d.failingFolder.clear();
+        d.stallingFolder.clear();
     }
     g_closingOn.store(false, std::memory_order_release);
     g_failingOn.store(false, std::memory_order_release);
+    g_stallingOn.store(false, std::memory_order_release);
     d.changed.notify_all();
 }
 
@@ -467,6 +502,28 @@ int readsFailed()
     Drive &d = drive();
     const std::lock_guard<std::mutex> lock(d.lock);
     return d.readsFailed;
+}
+
+void stallReads(const QString &folder, long long atByte, int ms)
+{
+    const QString canonical = QFileInfo(folder).canonicalFilePath();   // as holdClosing()
+    const std::string name = canonical.isEmpty() ? cleanFolder(folder) : canonical.toStdString();
+    Drive &d = drive();
+    {
+        const std::lock_guard<std::mutex> lock(d.lock);
+        d.stallingFolder = name;
+        d.stallAt = atByte;
+        d.stallMs = ms;
+        d.readsStalled = 0;
+    }
+    g_stallingOn.store(true, std::memory_order_release);
+}
+
+int readsStalled()
+{
+    Drive &d = drive();
+    const std::lock_guard<std::mutex> lock(d.lock);
+    return d.readsStalled;
 }
 
 bool closingHeld()
@@ -523,6 +580,11 @@ void letGo(const QString &) {}
 void holdClosing(const QString &, int) {}
 void failReads(const QString &, long long) {}
 int readsFailed()
+{
+    return 0;
+}
+void stallReads(const QString &, long long, int) {}
+int readsStalled()
 {
     return 0;
 }

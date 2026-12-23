@@ -253,6 +253,13 @@ vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
+# Its drive that can't keep up with the closer look at a clip (SlowDrive.h:
+# calls that mpv's reach only if the program exports them).
+target_sources(tst_black_bars PRIVATE SlowDrive.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(tst_black_bars PROPERTIES ENABLE_EXPORTS ON)
+    target_link_libraries(tst_black_bars PRIVATE ${CMAKE_DL_LIBS})
+endif()
 vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska containers, no display or libmpv
 vp_add_test(tst_vr_view)   # VR videos: which are, how laid out, the flat view's size and filter; no display or libmpv
 vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv

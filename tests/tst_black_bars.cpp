@@ -17,16 +17,19 @@
 // No display needed.
 
 #include "Skip.h"
+#include "SlowDrive.h"
 #include "player/BarProbe.h"
 #include "player/MpvPlayer.h"
 #include "player/PictureTrim.h"
 #include "sizing/BlackBars.h"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QImage>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <functional>
@@ -788,6 +791,58 @@ private slots:
         COMPARE_MARGINS(d.trim, first);
         COMPARE_MARGINS(probe.decision().trim, last);
         QCOMPARE(revised.count(), first == last ? 0 : 1);
+    }
+
+    // The drive can't keep up: the look has scanned a third of the clip
+    // when it has to wait for the rest, for a quarter of a second.
+    void probeLooksAtAllOfAClipOnASlowDrive()
+    {
+        if (!slowdrive::available())
+            VP_SKIP("no slow drive to be had here (SlowDrive.h)");
+        const QString path = media("bars_short.mp4");
+        BarProbe probe;
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(path, QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        const int allFrames = probe.framesScanned();
+
+        const slowdrive::Scope scope;
+        slowdrive::stallReads(path, 4000, 250);
+        probe.start(path, QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        QVERIFY(slowdrive::readsStalled() >= 2);   // as it opened, and in the closer look
+        QCOMPARE(probe.framesScanned(), allFrames);
+        COMPARE_MARGINS(probe.decision().trim, QMargins(0, 22 + kEdgeMargin, 0, 22 + kEdgeMargin));
+
+        // If mpv does pause for the drive, it goes on by itself, past frames
+        // that nobody looked at: the look notices, and leaves the bars. (On
+        // a very busy computer the data may be there before it is missed.)
+        probe.setPausesForTheDriveForTests(true);
+        probe.start(path, QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        qInfo("%d of %d frames, %s", probe.framesScanned(), allFrames, qPrintable(probe.decision().why));
+        QCOMPARE(probe.decision().trims(), probe.framesScanned() == allFrames);
+    }
+
+    // A clip that is still being downloaded, or that a disk error cuts short:
+    // it ends early for mpv, and what is to come may fill the frame, as here.
+    void probeTrimsNoClipThatBreaksOff()
+    {
+        QFile whole(media("bars_short_change.mp4"));
+        QVERIFY(whole.open(QIODevice::ReadOnly));
+        const QByteArray data = whole.readAll();
+        QTemporaryDir dir;
+        QFile part(dir.filePath(QStringLiteral("part.mp4")));
+        QVERIFY(part.open(QIODevice::WriteOnly));
+        QCOMPARE(part.write(data.left(data.size() * 6 / 10)), data.size() * 6 / 10);
+        part.close();
+        BarProbe probe;
+        QSignalSpy finished(&probe, &BarProbe::finished);
+        probe.start(part.fileName(), QSize(320, 180));
+        QVERIFY(finished.wait(20000));
+        qInfo("%d frames, %s", probe.framesScanned(), qPrintable(probe.decision().why));
+        QVERIFY(probe.framesScanned() > BarProbe::kFirstRound + 10);   // it did look closer
+        QVERIFY2(!probe.decision().trims(), qPrintable(describe(probe.decision().trim)));
     }
 
     // Another file in the middle of a closer look (Fit pressed, then Next):

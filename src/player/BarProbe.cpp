@@ -22,6 +22,7 @@ namespace {
 constexpr quint64 kSeekReply = quint64(1) << 60;
 constexpr quint64 kShotReply = quint64(2) << 60;
 constexpr quint64 kDurationReply = quint64(3) << 60;
+constexpr quint64 kEndReply = quint64(4) << 60;
 constexpr quint64 kKindMask = quint64(0xf) << 60;
 
 // Where the frames are taken, in percent of the file: kFirstRound +
@@ -162,6 +163,7 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     m_keyframeScans = 0;
     m_position = -1;
     m_atEnd = false;
+    m_missed = false;
     m_step = Step::Opening;
     m_clock.start();
 
@@ -184,6 +186,10 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     setOption(m_mpv, "hr-seek", "no");
     setOption(m_mpv, "hwdec", "no");
     setOption(m_mpv, "cache", "no");
+    // On a drive that falls behind, mpv would pause to wait for it. That ends
+    // a step to the next frame (lookCloser()), and once the data is there the
+    // clip runs on by itself, past frames that nobody looks at.
+    setOption(m_mpv, "cache-pause", m_pausesForTheDrive ? "yes" : "no");
     setOption(m_mpv, "keep-open", "always");   // a seek near the end keeps the file open
     setOption(m_mpv, "idle", "yes");
     setOption(m_mpv, "config", "no");
@@ -285,6 +291,8 @@ void BarProbe::handle(const mpv_event &event)
     case MPV_EVENT_GET_PROPERTY_REPLY:
         if (event.reply_userdata == (kDurationReply | m_serial) && event.error >= 0)
             m_duration = *static_cast<const double *>(static_cast<const mpv_event_property *>(event.data)->data);
+        else if (event.reply_userdata == (kEndReply | m_serial))
+            endReply(event);
         break;
     case MPV_EVENT_PROPERTY_CHANGE:
         propertyChanged(event);
@@ -344,7 +352,11 @@ void BarProbe::next()
         return;
     if (m_closer) {
         if (m_atEnd) {
-            finish("all of the clip looked at");
+            // Is the last frame that mpv showed the last one looked at?
+            m_step = Step::Ending;
+            m_stepTimer.start();
+            if (mpv_get_property_async(m_mpv, kEndReply | m_serial, "time-pos", MPV_FORMAT_DOUBLE) < 0)
+                finish("mpv refused to say where it ended");
             return;
         }
         const char *step[] = {"frame-step", nullptr};
@@ -391,8 +403,11 @@ bool BarProbe::lookCloser()
     // one begins is in it, however its time is rounded). Frames that no
     // other is made from needn't be decoded.
     const QByteArray part = QByteArray::number(m_duration / kClipFrames, 'f', 6);
+    // Each gets its number as its time, so that a frame missed shows
+    // (frameNumber()), and its own time in the clip as a fraction.
     const QByteArray filters = "lavfi=[select='isnan(prev_selected_t)+gt(floor(t/" + part + "+0.01),floor(prev_selected_t/"
-                               + part + "+0.01))']," + m_filters;
+                               + part + "+0.01))',setpts='(N+0.1+clip(if(isnan(T),0,T),0,1000)/2000)/TB'],"
+                               + m_filters;
     const QByteArray file = m_file.toUtf8();
     const char *vf = filters.constData();
     const char *skip = "nonref";
@@ -420,11 +435,53 @@ void BarProbe::propertyChanged(const mpv_event &event)
         if (m_atEnd && m_step == Step::Stepping)
             next();
     } else if (property->format == MPV_FORMAT_DOUBLE) {
-        const double position = *static_cast<const double *>(property->data);
-        if (position > m_position && m_step == Step::Stepping)
-            shoot();
-        m_position = position;
+        moved(*static_cast<const double *>(property->data));
     }
+}
+
+void BarProbe::moved(double position)
+{
+    if (position <= m_position)
+        return;
+    // One step, one frame (a filter of the player's may make two of one). If
+    // mpv went on by itself, or further, there are frames that were not
+    // looked at.
+    if (m_step != Step::Stepping || frameNumber(position) > frameNumber(m_position) + 1) {
+        if (!m_missed)
+            qInfo("Fit: bars: the clip ran on from frame %d to %d of the closer look", frameNumber(m_position),
+                  frameNumber(position));
+        m_missed = true;
+    }
+    m_position = position;
+    if (m_missed && !m_decided)
+        decideFirst();   // no trim: what was missed may fill the frame
+    else if (m_step == Step::Stepping)
+        shoot();
+}
+
+void BarProbe::endReply(const mpv_event &event)
+{
+    if (!m_closer || m_step != Step::Ending)
+        return;
+    const double seen = m_position;
+    m_step = Step::Stepping;
+    if (event.error >= 0)
+        moved(*static_cast<const double *>(static_cast<const mpv_event_property *>(event.data)->data));
+    if (m_mpv && m_position == seen)
+        finish(sawAllOfTheClip() ? "all of the clip looked at" : "not all of the clip looked at");
+}
+
+int BarProbe::frameNumber(double position)
+{
+    return int(std::floor(position));
+}
+
+bool BarProbe::sawAllOfTheClip() const
+{
+    // A file still being downloaded, or one that a disk error cuts short,
+    // ends for mpv where its data does.
+    const double reached = (m_position - frameNumber(m_position) - 0.1) * 2000;
+    return m_atEnd && !m_missed && m_duration - reached <= m_duration / kClipFrames + kClipEndSlackS;
 }
 
 void BarProbe::shoot()
@@ -517,17 +574,18 @@ void BarProbe::decideFirst()
     m_firstRoundTimer.stop();
     if (m_wrongSize) {
         m_decision = blackbars::decide({});
-    } else if (m_closer && m_atEnd) {
+    } else if (m_closer && sawAllOfTheClip()) {
         // As sure of a bar as a film's keyframes would be, from as many of
         // the clip's frames; and black in every other frame too.
         m_decision = blackbars::decide(spread(m_scans, m_keyframeScans, kFirstRound), kClipRules);
         if (m_decision.trims())
             m_decision = blackbars::atMost(blackbars::decide(m_scans, kMoreOfClipRules), m_decision);
     } else if (m_closer) {
-        // What the keyframes showed: no bar for certain, or it wouldn't have
-        // waited for the closer look.
+        // Any frame not looked at may fill the frame. What the keyframes
+        // showed: no bar for certain, or it wouldn't have waited for the
+        // closer look.
         m_decision = blackbars::decide(m_scans.mid(0, m_keyframeScans));
-        m_decision.why = QStringLiteral("not all of the clip looked at in time; ") + m_decision.why;
+        m_decision.why = QStringLiteral("not all of the clip looked at; ") + m_decision.why;
     } else {
         m_decision = blackbars::decide(m_scans);
     }

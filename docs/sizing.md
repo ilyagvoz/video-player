@@ -401,6 +401,19 @@ first, then fits the window to the picture that is left.
     were a film's keyframes. All the others can only make it smaller, or
     none: every one of them must be black in the bars too (but for dark
     specks, below).
+  - It must have seen all 40, up to the clip's end, or the bars stay, since
+    any frame it missed may fill the frame. Each frame that comes out of
+    mpv's filters carries its number and its own time, so the look notices
+    when mpv went past one that it hadn't scanned. mpv 0.37 would do that on
+    a drive that falls behind (0.41 didn't when tried): it pauses for the
+    data, which ends a step to the next frame, and then plays on by itself;
+    so the look has mpv wait without pausing (`cache-pause=no`). And the
+    last frame must be within 0.5 s, and a 40th of the clip, of the clip's
+    end: a file that is still being downloaded, or that a disk error cuts
+    short, ends early for mpv. (Not a part of a transport stream: it names
+    no length, so mpv takes what is there for the whole.) So a clip that was
+    cut off for good, or whose sound goes on for longer than that after its
+    picture, keeps its bars too.
   - If the keyframes do show a bar, Fit trims at once, as for a film, and
     the closer look takes the place of the second round (below).
   - Longer files with too few keyframes keep their bars. They are rare.
