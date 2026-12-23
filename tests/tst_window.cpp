@@ -6573,8 +6573,13 @@ private slots:
                 muteAction = a;
         QVERIFY(volume && button && muteAction);
         QTRY_VERIFY(volume->isVisible() && button->isVisible());
+        // A level stands once it is saved, a moment after the slider settles.
+        // (Waited for by that, not by the time: on a crowded machine 700 ms
+        // could go by in one long turn of the window, with the save still
+        // due.)
+        const auto saved = [] { return QSettings().value(QStringLiteral("playback/volume")).toDouble(); };
         m_window->setVolumeLevel(70);
-        QTest::qWait(700);   // it stands: longer than the wait before it is saved
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 70.0, 10000);
 
         // Dragged down to 0, past every low level on the way.
         const int y = volume->height() / 2;
@@ -6618,14 +6623,14 @@ private slots:
 
         // A low level that stood: it comes back at 25 %, to be heard.
         m_window->setVolumeLevel(10);
-        QTest::qWait(700);
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 10.0, 10000);
         m_window->setVolumeLevel(0);
-        QTest::qWait(700);   // 0 is saved too
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 0.0, 10000);   // 0 is saved too
         QTest::keyClick(m_window.get(), Qt::Key_M);
         QCOMPARE(volume->value(), 25);
         // The level it came back at is saved, as any other: the next start
         // has it, not the 0 before it.
-        QTest::qWait(700);
+        QTRY_COMPARE_WITH_TIMEOUT(saved(), 25.0, 10000);
         m_window.reset();
         init();
         volume = m_window->findChild<QSlider *>(QStringLiteral("VolumeSlider"));
