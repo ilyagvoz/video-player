@@ -11,9 +11,11 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
@@ -470,6 +472,29 @@ void VrFinder::consider()
     start(path);
 }
 
+namespace {
+
+// What a "360" joined to letters in the name of `path` says of it, as if it
+// stood by itself: "Insta360 beach", "Kyoto360 [abc]". None without one, or
+// where it says no more than the frame's shape does. Only a hint, for V: a
+// camera's or a channel's name, whose films may be VR180 too. Not a picture's
+// lines or a rate ("360p", "720x360", "360fps").
+vrview::Layout byJoined360(const QString &path, const QSize &frame)
+{
+    static const QRegularExpression kJoined(
+        QStringLiteral("(?<![0-9])(?<![0-9]x)(?:(?<=[a-z])360|360(?=[a-z]))(?![0-9])"
+                       "(?!(?:[pik]|fps|kbps|hz|x[0-9]+)(?![a-z0-9]))"));
+    QString name = QFileInfo(path).completeBaseName().toLower();
+    if (!name.contains(kJoined))
+        return {};
+    name.replace(kJoined, QStringLiteral(" 360 "));
+    // Two eyes: the shape's own guess is as good, and fits the frame.
+    const vrview::Layout layout = vrview::forFlatView(name + QStringLiteral(".mp4"), frame);
+    return layout.stereo == vrview::Stereo::Mono ? layout : vrview::Layout();
+}
+
+} // namespace
+
 bool VrFinder::flatView(vrview::Layout *layout)
 {
     using namespace vrview;
@@ -481,27 +506,38 @@ bool VrFinder::flatView(vrview::Layout *layout)
     const QString path = m_player->currentFile();
     const QSize frame = m_player->videoFrameSize();
     *layout = forFlatView(path, frame);
+    const Layout byShape = forFlatView({}, frame);
+    // Where neither its name's own words nor its pictures say.
+    const Layout joined = *layout == byShape ? byJoined360(path, frame) : Layout();
+    const auto orJoined = [&] {
+        if (joined.isVr())
+            *layout = joined;
+        return true;
+    };
     // By its name's tags (the viewer says that it is VR, so a bare number
     // will do); or its shape says all there is to say.
-    if (fromFileName(path, frame, true).isVr() || (!hasShape(frame, 2) && !hasShape(frame, 1)))
+    if (fromFileName(path, frame, true).isVr())
         return true;
+    if (!hasShape(frame, 2) && !hasShape(frame, 1))
+        return orJoined();
     // By its pictures.
     if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {
-        if (known->asked.isVr())
-            *layout = known->asked;
+        if (!known->asked.isVr())
+            return orJoined();
+        *layout = known->asked;
         return true;
     }
     // Not looked at yet. A "360" or "180" in its name is enough, and a file
     // that isn't all here isn't fetched for this.
-    if (*layout != forFlatView({}, frame) || path.isEmpty() || path.contains(QLatin1String("://"))
+    if (*layout != byShape || path.isEmpty() || path.contains(QLatin1String("://"))
         || cloudfiles::isCloudOnly(path))
-        return true;
+        return orJoined();
     if (!m_mpv) {
         m_frame = frame;
         m_path = path;
         start(path);
         if (!m_mpv)
-            return true;
+            return orJoined();
     }
     m_asked = true;
     m_timer.start(m_longestAskedMs);

@@ -17,6 +17,7 @@
 #include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "player/VrFinder.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
 #include "ui/ControlBar.h"
@@ -4390,6 +4391,51 @@ private slots:
         QCOMPARE(m_window->controls()->message(), QString());
         QTest::qWait(300);
         QCOMPARE(m_window->controls()->message(), QString());
+    }
+
+    // V on a file named "360" joined to letters, as a 360 camera's or a
+    // channel's name has it: a hint, where the pictures can't tell (here the
+    // look at them gets no time). What they show counts first, as that camera
+    // also films VR180. A picture's lines ("360p") are no such name.
+    void vReadsA360JoinedToLettersWhereThePicturesDontTell_data()
+    {
+        QTest::addColumn<QString>("clip");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("inTime");
+        QTest::addColumn<QString>("shown");
+        const QString sphere = QStringLiteral("vrname_walk_360.mp4"), eyes = QStringLiteral("vrmeta_hemi_sbs.mp4");
+        QTest::newRow("dim") << sphere << "Insta360 beach.mp4" << false << "360 mono";
+        QTest::newRow("two eyes") << eyes << "Insta360 beach.mp4" << true << "VR180 side by side";
+        QTest::newRow("two eyes named, dim") << eyes << "Insta360 beach_LR.mp4" << false << "VR180 side by side";
+        QTest::newRow("a picture's lines") << eyes << "beach 360p.mp4" << false << "VR180 side by side";
+        QTest::newRow("YouTube's 16:9") << "clip_160x90.mp4" << "Kyoto360 [abc].mp4" << true
+                                        << vrview::describe({vrview::Projection::EquiAngularCubemap, vrview::Stereo::Mono, 0});
+    }
+    void vReadsA360JoinedToLettersWhereThePicturesDontTell()
+    {
+        QFETCH(QString, clip);
+        QFETCH(QString, name);
+        QFETCH(bool, inTime);
+        QFETCH(QString, shown);
+        if (!m_hasVideo)
+            VP_SKIP("No OpenGL video here: nothing to show flat");
+        QTemporaryDir dir;
+        QFile copy(dir.filePath(name)), stored(data(qPrintable(clip)));
+        QVERIFY(copy.open(QIODevice::WriteOnly) && stored.open(QIODevice::ReadOnly));
+        copy.write(stored.readAll().replace("sv3d", "free").replace("st3d", "free"));   // says nothing of VR
+        copy.close();
+        MpvPlayer *player = m_window->player();
+        auto *finder = m_window->findChild<VrFinder *>();
+        QVERIFY(finder);
+        finder->setLongestAsked(inTime ? 60000 : 1);
+        m_window->openFiles({copy.fileName()});
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), copy.fileName())
+                                     && player->isVideoSizeSettled() && player->videoSize().isValid(), 10000);
+        QVERIFY(!player->isVrViewOn());   // the name doesn't open it so by itself
+        QTest::keyClick(m_window.get(), Qt::Key_V);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 65000);
+        QCOMPARE(vrview::describe(player->vrLayout()), shown);
+        player->stop();   // so the copy can go
     }
 
     // What the bar says of a film goes with it: V twice on a VR video, then N,
