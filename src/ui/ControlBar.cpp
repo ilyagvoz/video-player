@@ -708,6 +708,9 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
     // follows fits the text.
     if (room <= 0 || fm.horizontalAdvance(text) <= room)
         return text;
+    // elidedText() never shortens a text of one character (a file named "a").
+    if (text.size() == 1)
+        return QString();
     // Too little room for even a few letters ("…", "3 o…") says nothing,
     // and "3 o…" can mislead: show nothing then; the tooltip has it all
     // (the review of the third first-use walk).
@@ -730,9 +733,13 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
         QString shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest);
         // The parts measured apart can come to a pixel or two less than
         // together (kerning across the joins, rounding; seen on macOS 26):
-        // shorter, until the whole fits.
-        for (int less = 1; lettersIn(shortName) > 0 && fm.horizontalAdvance(before + shortName + after) > room; ++less)
-            shortName = fm.elidedText(name, Qt::ElideMiddle, room - rest - less);
+        // shorter, until the whole fits. With no room left the name goes: one
+        // of one character comes back whole at any width, and waiting for it
+        // to get shorter froze the window.
+        for (int less = 1; lettersIn(shortName) > 0 && fm.horizontalAdvance(before + shortName + after) > room; ++less) {
+            const int left = room - rest - less;
+            shortName = left > 0 ? fm.elidedText(name, Qt::ElideMiddle, left) : QString();
+        }
         if (lettersIn(shortName) >= kNameLetters)
             return before + shortName + after;
         // "3 of 8 · E…4" says nothing of the file (the first-use walk of
