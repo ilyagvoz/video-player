@@ -812,6 +812,10 @@ private:
         bool waitedAfresh = false;   // it played there for a while, and the wait began anew: once
         bool over = false;        // no longer waited for (giveUpOnStopped())
         QString message;          // the note while it waits
+        // The file as it was opened, and whether it has been written since
+        // (the last try): how long it was says nothing of it then.
+        std::optional<missing::Version> version;
+        bool changed = false;
         QElapsedTimer since;      // since it stopped, or the person's last press
         QElapsedTimer loaded;     // since it loaded, opened again
     };

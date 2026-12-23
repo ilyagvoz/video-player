@@ -669,6 +669,16 @@ most) ends as if played, since a whole file can hold its index there.
 After a skip that finds nothing to play, mpv's time is that of the file's
 end. So the place skipped to counts, and the disk is tried first: if it
 answers, that was the end, as before.
+
+A film saved over while it plays, as by a program that exports it once
+more, mostly ends the same way: what was opened is empty, or no longer a
+film from there on. So each try also asks whether the file is still the one
+that was opened (`missing::versionLater()`, as in section 7a). If it has
+changed, the new version is opened at the place kept, or plays from its
+start if it is shorter than that. While that can't be opened (an MP4's index
+comes last), the note says "2.mp4 stopped at 0:08: its file has changed and
+can't be played yet. It plays on once it can", and no disk is blamed; after
+the 20 s, that it can't be played as it is now.
 `tests/tst_vanished_files` checks all of this.
 
 ## 5. Empty state

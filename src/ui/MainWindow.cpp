@@ -2501,6 +2501,8 @@ void MainWindow::playNewVersion(double from)
             m_newVersionWaits = true;
             return;
         }
+        if (keepsStoppedPlace())
+            return;   // its disk stopped: opened again as that answers (playOnFromStop())
         qInfo("Changed since it was opened, so it is opened again: %s", qPrintable(path));
         // On a slow disk the old one may have played on from there by now, or
         // be at its end again, or have failed there.
@@ -2519,7 +2521,15 @@ void MainWindow::startOverIfPastTheEnd(double length)
 {
     if (length <= 0 || m_player->isStarting() || m_player->isLengthEstimated())
         return;   // not said yet
-    if (std::exchange(m_resumedAt, 0.0) < length)
+    const double at = std::exchange(m_resumedAt, 0.0);
+    if (at > 0 && m_stopped.reopened) {
+        // A stop from now on is one of this version, with its own length.
+        ReadStops::of(m_player)->opensAgain({}, 0.0);
+        m_stopped.length = length;
+        if (at >= length)
+            m_stopped = {};
+    }
+    if (at < length)
         return;
     // Shorter than the version before, which ended, or was at that place:
     // there is no such place in it.
@@ -3625,6 +3635,7 @@ void MainWindow::onReadStopped(const QString &path, double at, qint64 readTo)
         m_stopped = {};
         m_stopped.path = path;
         m_stopped.length = m_player->duration();
+        m_stopped.version = m_openedVersion;
         m_stopped.since.start();
     } else if (m_stopped.loaded.isValid() && m_stopped.loaded.elapsed() > uitiming::ms(kPlayedAgainMs)
                && !std::exchange(m_stopped.waitedAfresh, true)) {
@@ -3771,10 +3782,16 @@ void MainWindow::tryStoppedDisk()
     }
     m_diskTryRuns = true;
     m_diskTrySince.start();
-    const double part = m_stopped.length > 0 ? m_stopped.at / m_stopped.length : 0.0;
-    ReadStops::tryLater(this, m_stopped.path, m_stopped.readTo, part, [this, number = ++m_diskTry](bool reads) {
-        if (number == m_diskTry)
-            onStoppedDiskTried(reads);
+    m_stopped.changed = false;   // until it says so
+    missing::versionLater(this, m_stopped.path, [this, number = ++m_diskTry](const std::optional<missing::Version> &now) {
+        if (number != m_diskTry)
+            return;
+        m_stopped.changed = now && now->there && m_stopped.version && !(*now == *m_stopped.version);
+        const double part = m_stopped.length > 0 ? m_stopped.at / m_stopped.length : 0.0;
+        ReadStops::tryLater(this, m_stopped.path, m_stopped.readTo, part, [this, number](bool reads) {
+            if (number == m_diskTry)
+                onStoppedDiskTried(reads);
+        });
     });
 }
 
@@ -3791,8 +3808,11 @@ void MainWindow::onStoppedDiskTried(bool reads)
     // It may have ended there; or, opened again there, with the disk answering
     // all along, it ended there again: there is no more of it to play. (One
     // that is damaged, or whose last picture stands for longer than those
-    // before it.)
-    if ((m_stopped.unsure || m_stopped.reopened) && !m_stopped.diskFailed)
+    // before it.) Not where the file was written over: what was opened ends
+    // anywhere then, and the new version plays on (but not out of the hand
+    // that drags the bar: playNewVersion()).
+    const bool newVersion = m_stopped.changed && !m_stopped.reopened && !m_seekBarHeld;
+    if ((m_stopped.unsure || m_stopped.reopened) && !m_stopped.diskFailed && !newVersion)
         takeStopAsEnd();
     else
         playOnFromStop();
@@ -3803,7 +3823,9 @@ void MainWindow::sayStopped()
     const QString name = QFileInfo(m_stopped.path).fileName();
     if (!m_stopped.message.isEmpty())
         return;
-    m_stopped.message = tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does")
+    m_stopped.message = (m_stopped.changed
+                             ? tr("%1 stopped at %2: its file has changed and can't be played yet. It plays on once it can")
+                             : tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does"))
                             .arg(name, ControlBar::formatTime(m_stopped.stoppedAt));
     // Until it plays on or the wait is over (endStoppedWait()).
     m_controls->showMessage(m_stopped.message, kDiskWaitMessageMs, name);
@@ -3821,6 +3843,7 @@ void MainWindow::playOnFromStop()
     ReadStops::of(m_player)->opensAgain(stopped.path, stopped.length);
     m_resumeAt = stopped.at;
     m_resumePath = stopped.path;
+    m_resumeInNewVersion = stopped.changed;
     if (stopped.paused)
         m_player->pause();
     stopped.waiting = false;
@@ -3838,10 +3861,12 @@ void MainWindow::sayDiskStopped()
     const QString name = QFileInfo(m_stopped.path).fileName();
     const QString at = ControlBar::formatTime(m_stopped.stoppedAt);
     m_anyFailed = true;
-    m_playlist->setFailed(m_stopped.path, tr("it stopped at %1: its disk or network folder stopped answering").arg(at));
-    m_controls->showFailure(m_stopped.path,
-                            tr("%1 stopped at %2: its disk or network folder stopped answering").arg(name, at), name);
-    qWarning("Stopped at %.1f s, its disk no longer answers: %s", m_stopped.stoppedAt, qPrintable(m_stopped.path));
+    const QString why = m_stopped.changed ? tr("its file has changed and can't be played as it is now")
+                                          : tr("its disk or network folder stopped answering");
+    m_playlist->setFailed(m_stopped.path, tr("it stopped at %1: %2").arg(at, why));
+    m_controls->showFailure(m_stopped.path, tr("%1 stopped at %2: %3").arg(name, at, why), name);
+    qWarning("Stopped at %.1f s, %s: %s", m_stopped.stoppedAt,
+             m_stopped.changed ? "changed, and not to be played" : "its disk no longer answers", qPrintable(m_stopped.path));
 }
 
 void MainWindow::giveUpOnStopped()
@@ -3897,6 +3922,7 @@ void MainWindow::takeStopAsEnd()
             m_player->play();
     };
     showPaused();
+    m_controls->setDuration(m_player->duration());
     if (!stopped.ended && stopped.skippedOn) {
         // Nor is a skip further on lost (the bar let go there): mpv, which
         // still holds the film, goes where it would have gone at once, and
@@ -3919,7 +3945,6 @@ void MainWindow::takeStopAsEnd()
         return;
     }
     playIfAsked();
-    m_controls->setDuration(m_player->duration());
     m_controls->setPosition(m_player->position());
     if (stopped.cutShort)
         onFileIncomplete(stopped.path);
