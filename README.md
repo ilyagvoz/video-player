@@ -78,7 +78,9 @@ in the dialog's file-type list.
   says which; a video or song saved under the wrong name or none (a
   "clip.txt", a file with no extension) plays all the same, in a folder
   too, and a download cut off part-way plays up to the cut and says it
-  ended early. Clearing the
+  ended early. A copy-protected film or song (saved from a streaming
+  service, bought from iTunes) can't play, and the bar says that it is
+  copy-protected. Clearing the
   playlist can be undone for a few seconds.
 - **Opens files the usual way**: double-click a video in Explorer or Finder
   (once you have chosen Video Player for it), use **Open with**, drop files

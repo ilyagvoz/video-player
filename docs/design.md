@@ -586,6 +586,33 @@ before its index (an unfinished download or copy?)"), or that its index is
 missing, for a recording that was never finished
 (`medialength::mp4Index()`), in place of "not a video or audio file".
 
+**Copy-protected files.** An MP4 film or song whose every picture and sound
+track is encrypted (saved from a streaming service, bought from iTunes, an
+Audible book) can't play here, and says so: "Can't play Film.mp4: it is
+copy-protected", short enough to be read whole in the bar, and marked in the
+list, which goes on. It isn't opened at all
+(`containercrop::Header::copyProtected`, `localstreams::Route`): mpv showed
+grey pictures with no sound to the end, or jumped there, and saw no fault in
+it. The player only names the reason, and nothing in it unlocks anything. A
+file that would play must never be called protected, so the file's own word is
+checked against what else it holds:
+
+- one track that isn't encrypted is enough to play the file as before (a film
+  with only its picture locked shows grey over its sound, with no message);
+- so is a track with some parts not encrypted, each with its own description;
+- a "pssh" box, a key's place, says nothing: it stays in unlocked files;
+- streaming services' "encv" and "enca" count only where their "tenc" box says
+  that the samples are encrypted, and the records of how ("senc", "saiz") are
+  there, unless it says that none are needed;
+- where the sound can be read as AAC, as an encoder writes it, the file has
+  been unlocked and kept its old description: it plays.
+
+Not told, as nothing in the file is sure enough or it hasn't been looked into:
+a DVD copied as it is (its packs' "scrambled" bits can stay set in a copy that
+plays), and protected WebM, Matroska, Windows Media and transport streams.
+`tst_container_crop` and `tst_mixed_folder` check all of this on stand-ins
+(`tests/LockedClip.h`); no real protected file has been tried.
+
 Files can go away under a playing list: deleted, renamed, a folder moved,
 a USB stick or network share gone. A file that is gone is skipped with a
 note ("Can't play 2.mp4: the file is no longer there") and marked in the
