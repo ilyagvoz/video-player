@@ -1859,8 +1859,10 @@ private slots:
                     }
                     const QList<float> shown = alone.draw(pixels, frame, view);
                     const double yaw = qDegreesToRadians(look.yaw), pitch = qDegreesToRadians(look.pitch), side = std::tan(50 * M_PI / 180);
-                    double worst = 0, worstLimit = 1;   // the place nearest its limit, or furthest past it
-                    QPoint where;
+                    struct Worst {
+                        double limit, off = 0;
+                        QPoint at = {};
+                    } away{0.006}, atEdges{plain ? 0.012 : 0.021};
                     for (int y = 0; y < view.height(); ++y) {
                         for (int x = 0; x < view.width(); ++x) {
                             const double right = ((x + 0.5) / view.width() * 2 - 1) * side;
@@ -1870,20 +1872,23 @@ private slots:
                             // The longest is its face's; at an edge the next is as long.
                             Way sizes{std::abs(is[0]), std::abs(is[1]), std::abs(is[2])};
                             std::sort(sizes.begin(), sizes.end());
-                            const double limit = sizes[1] < 0.7 * sizes[2] ? 0.006 : plain ? 0.012 : 0.021;
+                            Worst &here = sizes[1] < 0.7 * sizes[2] ? away : atEdges;
+                            double &worst = here.off;
+                            QPoint &where = here.at;
                             for (int colour = 0; colour < 3; ++colour) {
                                 const double off = std::abs(shown[4 * (y * view.width() + x) + colour] - scene(is, colour));
-                                if (off / limit > worst / worstLimit) {
+                                if (off > worst) {
                                     worst = off;
-                                    worstLimit = limit;
                                     where = {x, y};
                                 }
                             }
                         }
                     }
-                    QVERIFY2(worst < worstLimit, qPrintable(QStringLiteral("%1, %2 wide, %3: off by %4 at %5, %6, more than %7")
-                        .arg(vrview::describe(layout)).arg(view.width()).arg(vrview::describe(look)).arg(worst).arg(where.x()).arg(where.y())
-                        .arg(worstLimit)));
+                    for (const Worst &one : {away, atEdges}) {
+                        QVERIFY2(one.off < one.limit, qPrintable(QStringLiteral("%1, %2 wide, %3: off by %4 at %5, %6, more than %7")
+                            .arg(vrview::describe(layout)).arg(view.width()).arg(vrview::describe(look)).arg(one.off)
+                            .arg(one.at.x()).arg(one.at.y()).arg(one.limit)));
+                    }
                 }
             }
         }
