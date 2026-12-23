@@ -481,8 +481,9 @@ bool VrFinder::flatView(vrview::Layout *layout)
     const QString path = m_player->currentFile();
     const QSize frame = m_player->videoFrameSize();
     *layout = forFlatView(path, frame);
-    // By its name's tags; or its shape says all there is to say.
-    if (fromFileName(path, frame).isVr() || (!hasShape(frame, 2) && !hasShape(frame, 1)))
+    // By its name's tags (the viewer says that it is VR, so a bare number
+    // will do); or its shape says all there is to say.
+    if (fromFileName(path, frame, true).isVr() || (!hasShape(frame, 2) && !hasShape(frame, 1)))
         return true;
     // By its pictures.
     if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {

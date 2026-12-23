@@ -148,7 +148,8 @@ private slots:
     // A name's tags make a file VR only where the frame's shape fits them:
     // a projection tag is needed, a bare number only among the tags that
     // end the name, "fisheye" alone only with a tag for two eyes, and
-    // without a stereo tag the shape must fit closely.
+    // without a stereo tag the shape must fit closely; a bare number alone
+    // counts only in exactly the shape, at a VR film's size.
     void fromFileName_data()
     {
         QTest::addColumn<QString>("name");
@@ -202,6 +203,35 @@ private slots:
         QTest::newRow("f180 on a 16:9 film") << "f180.mp4" << QSize(1920, 1080) << Layout{};
         QTest::newRow("MKX200 alone, 16:9") << "lens_MKX200.mp4" << QSize(3840, 2160) << Layout{};
         QTest::newRow("no frame") << "trip_180_LR.mp4" << QSize() << Layout{};
+        // A bare number and nothing else for VR: an ordinary film's title or
+        // quality, in the shapes near a VR film's.
+        QTest::newRow("2:1 series in 1080p") << "Skate 360.mkv" << QSize(1920, 960) << Layout{};
+        QTest::newRow("2:1 series in 720p") << "Turn.180.mp4" << QSize(1280, 640) << Layout{};
+        QTest::newRow("2:1 on YouTube in 1440p") << "Skate 360.webm" << QSize(2560, 1280) << Layout{};
+        QTest::newRow("360 for the quality") << "video_360.ts" << QSize(720, 360) << Layout{};
+        QTest::newRow("Super Video CD") << "One Piece - 360.mpg" << QSize(480, 480) << Layout{};
+        QTest::newRow("2:1 phone") << "Turn 180.mp4" << QSize(2160, 1080) << Layout{};
+        QTest::newRow("2:1 phone, its sharpest screen") << "Turn 180.mp4" << QSize(2880, 1440) << Layout{};
+        QTest::newRow("the same upright") << "Turn 180.mp4" << QSize(1440, 2880) << Layout{};
+        QTest::newRow("IMAX in 1080p") << "Skate 360.mkv" << QSize(1920, 1012) << Layout{};
+        QTest::newRow("IMAX in 4K") << "Skate 360.mkv" << QSize(3840, 2024) << Layout{};
+        QTest::newRow("cinema 4K, drones") << "Turn 180.mov" << QSize(4096, 2160) << Layout{};
+        QTest::newRow("drone in 5.1K") << "Skate 360.mp4" << QSize(5120, 2700) << Layout{};
+        QTest::newRow("cinema camera in 8K") << "Skate 360.mov" << QSize(8192, 4320) << Layout{};
+        QTest::newRow("square, for a phone") << "Skate 360.mp4" << QSize(1080, 1080) << Layout{};
+        QTest::newRow("square 4K") << "Skate 360.mp4" << QSize(2160, 2160) << Layout{};
+        // The same number at the sizes VR cameras write, or with a word for
+        // VR beside it at any size.
+        QTest::newRow("360 camera in 3K") << "trip_360.mp4" << QSize(3008, 1504) << k360Mono;
+        QTest::newRow("360 camera, a few lines more") << "trip_360.mp4" << QSize(3000, 1504) << k360Mono;
+        QTest::newRow("360 camera in 5.7K") << "Trip 360.mp4" << QSize(5760, 2880) << k360Mono;
+        QTest::newRow("180 camera in 4K") << "trip_180.mp4" << QSize(3840, 1920) << kVr180Sbs;
+        QTest::newRow("small, one eye said") << "trip_360_mono.mp4" << QSize(1920, 960) << k360Mono;
+        QTest::newRow("small, two eyes said") << "trip_180_LR.mp4" << QSize(1920, 960) << kVr180Sbs;
+        QTest::newRow("small, VR said") << "VR Trip 360.mp4" << QSize(1920, 960) << k360Mono;
+        QTest::newRow("small, VR said before the number") << "trip_VR_180.mp4" << QSize(2560, 1280) << kVr180Sbs;
+        QTest::newRow("small, as Plex names it") << "Trip - Proj-360.mp4" << QSize(1920, 960) << k360Mono;
+        QTest::newRow("small, VR180 in one word") << "trip_vr180.mp4" << QSize(1920, 960) << kVr180Sbs;
     }
 
     void fromFileName()
@@ -358,6 +388,18 @@ private slots:
         meta.flat = true;
         QVERIFY(!vrview::decide(meta, named, QSize(4096, 2048)).isVr());
         QVERIFY(vrview::decide(Metadata(), named, QSize(4096, 2048)) == k360Mono);
+        // A small file under a bare number: not VR by its name alone, but
+        // once its container has said that it is VR, the number says how: for
+        // a mesh, and where the frame can't be what the container says.
+        const QSize little(1920, 960);
+        QVERIFY(!vrview::decide(Metadata(), named, little).isVr());
+        meta = Metadata();
+        meta.marked = true;
+        QVERIFY(vrview::decide(meta, named, little) == k360Mono);
+        meta.layout = k360Sbs;
+        QVERIFY(vrview::decide(meta, QStringLiteral("/v/trip_180.mp4"), little) == kVr180Sbs);
+        // Or once the viewer has (V).
+        QVERIFY(vrview::fromFileName(QStringLiteral("/v/trip_180.mp4"), little, true) == kVr180Sbs);
     }
 
     // An MP4 whose sample entry says the picture is flat stays flat,
@@ -395,8 +437,8 @@ private slots:
                                                        << k360Tb << QSize(388, 218);
         QTest::newRow("named MKX200") << "vrname_lens_MKX200.mp4" << false << QSize(1024, 512)
                                       << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(350, 196);
-        QTest::newRow("named 360") << "vrname_walk_360.mp4" << false << QSize(1024, 512) << k360Mono
-                                   << QSize(388, 218);
+        QTest::newRow("named 360 and no more, small: not VR") << "vrname_walk_360.mp4" << false << QSize(1024, 512)
+                                                              << Layout{} << QSize();
         QTest::newRow("named 180, 16:9: not VR") << "notvr_match_180.mp4" << false << QSize(640, 360) << Layout{}
                                                  << QSize();
         QTest::newRow("ordinary clip") << "clip_160x90.mp4" << false << QSize(160, 90) << Layout{} << QSize();

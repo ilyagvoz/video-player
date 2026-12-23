@@ -138,11 +138,19 @@ double shapeMiss(const Layout &layout, const QSize &frame)
 // sphere or VR180 side by side, and an ordinary film of 2.00:1 is neither.
 constexpr double kLooseFit = 0.29;    // ln 1.34
 constexpr double kCloseFit = 0.058;   // ln 1.06
+// With nothing but a "180" or "360" to go by, which a film's title or its
+// quality may end in ("Skate 360", "video_360"): exactly the shape, give or
+// take 2 %, and as many lines to an eye as VR is filmed in. Cinema 4K, IMAX
+// and drones' 17:9 are 5 % off 2:1; series and phones film in exactly 2:1,
+// up to 1440 lines high, but for 4K ones (docs/vr.md has the sizes).
+constexpr double kExactFit = 0.0199;   // ln 1.02
+constexpr int kLeastLines = 1500;
 
 struct NameTags {
     std::optional<Layout> projection;   // projection (and fisheye fov) only
     bool conflict = false;              // two projections named
     bool needsTwoEyes = false;          // named by a word for any lens's picture
+    bool onlyNumber = false;            // named by a "180" or "360", and no word for VR beside it
     std::optional<Layout> number;       // "180" or "360" (not both) anywhere, a title's too
     std::optional<Stereo> stereo;
     bool stereoConflict = false;
@@ -156,7 +164,9 @@ struct NameTags {
 // tags that end it, as DeoVR asks for them: "The.360.Show.2160p" is a film
 // whose title has a number, "trip_360" a VR video. "fisheye" alone names
 // any lens's picture (an action camera's, a dashcam's, a doorbell's): it
-// makes a file VR only with a tag for two eyes ("_LR", "_TB").
+// makes a file VR only with a tag for two eyes ("_LR", "_TB"). A number that
+// ends the name may be a title's too ("Skate 360"): a word for VR anywhere
+// beside it ("VR", or Plex's "Proj-360") says that it isn't (onlyNumber).
 NameTags tagsOf(const QString &path)
 {
     struct ProjectionTag {
@@ -223,6 +233,7 @@ NameTags tagsOf(const QString &path)
     while (ending > 0 && (projectionTag(words.at(ending - 1)) || stereoTag(words.at(ending - 1))))
         --ending;
     NameTags tags;
+    bool wordForVr = words.contains(QLatin1String("vr")) || words.contains(QLatin1String("proj"));
     const bool has180 = words.contains(QLatin1String("180")), has360 = words.contains(QLatin1String("360"));
     if (has180 != has360)
         tags.number = Layout{has180 ? Projection::HalfEquirect : Projection::Equirect, Stereo::Mono, 0};
@@ -233,6 +244,8 @@ NameTags tagsOf(const QString &path)
                 tags.conflict = true;
             tags.projection = found;
             tags.needsTwoEyes = t->needsTwoEyes;
+            if (words.at(i) != QLatin1String("180") && words.at(i) != QLatin1String("360"))
+                wordForVr = true;
         }
         if (const StereoTag *t = stereoTag(words.at(i))) {
             if (tags.stereo && *tags.stereo != t->stereo)
@@ -240,6 +253,7 @@ NameTags tagsOf(const QString &path)
             tags.stereo = t->stereo;
         }
     }
+    tags.onlyNumber = tags.projection && !wordForVr;
     return tags;
 }
 
@@ -447,7 +461,7 @@ Metadata fromMatroska(std::optional<quint64> projectionType, const QByteArray &p
 
 // ------------------------------------------------------------- deciding --
 
-Layout fromFileName(const QString &path, const QSize &frame)
+Layout fromFileName(const QString &path, const QSize &frame, bool knownVr)
 {
     const NameTags tags = tagsOf(path);
     if (!tags.projection || tags.conflict || frame.width() <= 0 || frame.height() <= 0)
@@ -465,6 +479,8 @@ Layout fromFileName(const QString &path, const QSize &frame)
     // eyes 0.95:1) is side by side; a 16:9 frame (eyes 0.89:1) fits none.
     double miss = 0;
     layout.stereo = bestStereo(layout, frame, &miss);
+    if (tags.onlyNumber && !knownVr && (miss > kExactFit || eyeOf(frame, layout.stereo).height() < kLeastLines))
+        return {};
     return miss <= kCloseFit ? layout : Layout();
 }
 
@@ -487,7 +503,7 @@ bool nameBeatsWholeSphere(const Layout &said, const QString &path, const Layout 
 Layout decide(const Metadata &metadata, const QString &path, const QSize &frame)
 {
     if (metadata.marked && metadata.layout.isVr()) {
-        const Layout named = fromFileName(path, frame);
+        const Layout named = fromFileName(path, frame, true);
         if (nameBeatsWholeSphere(metadata.layout, path, named))
             return named;
         // Said to be what the frame's shape can't be, and named as what it
@@ -499,7 +515,7 @@ Layout decide(const Metadata &metadata, const QString &path, const QSize &frame)
     }
     if (metadata.flat)
         return {};   // said to be flat: its name's tags are words of its title
-    return fromFileName(path, frame);
+    return fromFileName(path, frame, metadata.marked);
 }
 
 Layout forFlatView(const QString &path, const QSize &frame)

@@ -82,6 +82,13 @@ QString media(const char *name)
 {
     return QStringLiteral(VP_TEST_DATA_DIR "/") + QLatin1String(name);
 }
+// The 360 sample in `dir` under a name that says VR: at its small size the
+// "360" that ends its own could be any film's (vrview::fromFileName()).
+QString named360(const QTemporaryDir &dir, const QString &suffix)
+{
+    const QString path = dir.filePath(QStringLiteral("walk_VR_360.") + suffix);
+    return QFile::copy(media("vrname_walk_360.") + suffix, path) ? path : QString();
+}
 constexpr int kTimeoutMs = 10000;
 // A seek in sound decoded again from the file's start (MpvPlayer::sendSeek(),
 // medialength::soundFromStart()): its time is the decode's, up to the place,
@@ -2072,12 +2079,12 @@ private slots:
             << "vrname_lens_MKX200.mp4" << QSize(350, 196)
             << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
         QTest::newRow("360 one eye, by its name")
-            << "vrname_walk_360.mp4" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+            << "walk_VR_360.mp4" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
         // Containers whose headers the player doesn't read (showNamedVrFlat() in LocalStreams.cpp).
         QTest::newRow("360 one eye, by its name, MPEG-TS")
-            << "vrname_walk_360.ts" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+            << "walk_VR_360.ts" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
         QTest::newRow("360 one eye, by its name, AVI")
-            << "vrname_walk_360.avi" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
+            << "walk_VR_360.avi" << QSize(388, 218) << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
     }
 
     void vrVideoShowsItsFlatView()
@@ -2085,10 +2092,14 @@ private slots:
         QFETCH(QString, file);
         QFETCH(QSize, shown);
         QFETCH(vrview::Layout, layout);
+        QTemporaryDir dir;
+        const QString path = file.startsWith(QLatin1String("walk_VR_360")) ? named360(dir, QFileInfo(file).suffix())
+                                                                           : media(qPrintable(file));
+        QVERIFY(!path.isEmpty());
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         player.pause();
-        player.load(media(qPrintable(file)));
+        player.load(path);
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), shown, kTimeoutMs);
         QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn(), kTimeoutMs);
         QVERIFY2(player.vrLayout() == layout, qPrintable(vrview::describe(player.vrLayout())));
@@ -2116,8 +2127,10 @@ private slots:
     {
         QFETCH(bool, named);
         QTemporaryDir dir;
-        QString path = media("vrname_walk_360.ts");
+        QString path;
         if (named) {
+            path = named360(dir, QStringLiteral("ts"));
+            QVERIFY(!path.isEmpty());
             vrview::noteViewersChoice(path, QSize(1024, 512), vrview::Layout());
         } else {
             path = dir.filePath(QStringLiteral("The.360.Show.2160p.ts"));
@@ -2183,6 +2196,9 @@ private slots:
     // A quick run of turns ends where the last one asked.
     void flatVrViewTurns()
     {
+        QTemporaryDir dir;
+        const QString sphere = named360(dir, QStringLiteral("mp4"));
+        QVERIFY(!sphere.isEmpty());
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         player.pause();
@@ -2242,9 +2258,8 @@ private slots:
         QVERIFY(shows({}));
         // The next file: straight ahead, as it opens.
         QVERIFY(player.turnVrView(-30, 0));
-        player.load(media("vrname_walk_360.mp4"));
-        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == media("vrname_walk_360.mp4") && player.isVrViewOn(),
-                                 kTimeoutMs);
+        player.load(sphere);
+        QTRY_VERIFY_WITH_TIMEOUT(player.currentFile() == sphere && player.isVrViewOn(), kTimeoutMs);
         QVERIFY(player.vrLook() == vrview::Look{});
         // A whole sphere's view goes round: 180 right is behind.
         for (int i = 0; i < 6; ++i)

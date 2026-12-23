@@ -1545,17 +1545,25 @@ private slots:
                                         << vrview::Layout{Projection::Equirect, Stereo::TopBottom, 0};
         QTest::newRow("fisheye 200 side by side") << "vrname_lens_MKX200.mp4"
                                                   << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
-        QTest::newRow("360 one eye") << "vrname_walk_360.mp4"
+        QTest::newRow("360 one eye") << "walk_VR_360.mp4"
                                      << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
     }
     void flatVrViewIsDrawnStraight()
     {
         QFETCH(QString, file);
         QFETCH(vrview::Layout, layout);
+        // The 360 clip is too small to be VR by the number in its own name.
+        QTemporaryDir dir;
+        QString path = data(file);
+        if (file == QLatin1String("walk_VR_360.mp4")) {
+            path = dir.filePath(file);
+            QVERIFY(QFile::copy(data("vrname_walk_360.mp4"), path));
+        }
         STEP(openWindow(false, true));
         MpvPlayer *player = m_window->player();
-        STEP(play(file, vrshader::viewSize(layout, layout.stereo == vrview::Stereo::TopBottom ? QSize(1024, 1024)
-                                                                                              : QSize(1024, 512))));
+        m_window->openFiles({path});
+        const QSize stored(1024, layout.stereo == vrview::Stereo::TopBottom ? 1024 : 512);
+        STEP(waitForPicture(file, vrshader::viewSize(layout, stored)));
         QTRY_VERIFY(player->isVrViewOn());
         QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
         player->pause();
@@ -1584,6 +1592,7 @@ private slots:
         QVERIFY(player->turnVrView(20, 10));
         QVERIFY2(matches(player->vrLook(), match), qPrintable(off(match)));
         qInfo("turned: %s", qPrintable(off(match)));
+        player->stop();   // so the copy can go
     }
 
     // The renderer's shader alone, drawn here by OpenGL with stand-ins for
