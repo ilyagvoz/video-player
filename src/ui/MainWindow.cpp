@@ -4000,6 +4000,8 @@ void MainWindow::Private::takeStopAsEnd()
         m_controls->setPosition(m_player->position());
         if (m_player->isAtEnd()) {
             m_controls->setAtEnd(heldAtEnd());
+            if (stopped.cutShort)
+                onFileIncomplete(stopped.path);
             onReachedEnd();   // said while its disk was asked
         } else {
             ReadStops::of(m_player)->takeAsEnd();   // onReachedEnd()
