@@ -628,6 +628,9 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | bars_edge_far_hevc10.mkv | the same, reaching 3 rows further into the top bar only: more than the margin, so the second round's change is shown (the trim comes off). About 24 KB |
 | bars_short.mp4 | H.264 320x180, 4 s at 10 frames a second, one keyframe: a letterboxed film (22 black rows above and below) with another shot every 0.6 s. Its keyframe alone can't tell bars from a dark scene; the closer look at its other frames can (tst_black_bars). About 8 KB |
 | bars_short_change.mp4 | the same, but its picture reaches up to the frame's top from 2.3 s to 2.6 s: nothing is trimmed. About 8 KB |
+| bars_short_slow.mp4 | bars_short.mp4's 40 frames at one a second: trimmed. About 8 KB |
+| bars_short_change_says_25.mkv | the same, but a single frame (a B-frame that no other is made from) fills the frame, and the file says that it has 25 a second: nothing is trimmed. About 13 KB |
+| bars_short_change_joined.ts | bars_short.mp4's film, then bars_short_change.mp4's, joined end to end as MPEG-TS, so time jumps back in the middle: nothing is trimmed. About 57 KB |
 | bars_short_change_5_keyframes.mp4 | the same film with a keyframe every 0.9 s, its picture filling the frame for those 0.3 s, where no keyframe is: trimmed at first, then the closer look takes the trim off. About 9 KB |
 | bars_none_short_fade.mp4 | a lit painting in the middle of a black wall, 4 s, one keyframe, the light going up and down again: no bars, nothing is trimmed. About 3 KB |
 | sound_spatial_first.mov | H.264 160x90, 1 s; a 4-channel sound track (660 Hz) marked as Apple's spatial APAC, which no FFmpeg decodes, first and default, then AAC stereo (440 Hz), not default: newer iPhones' spatial sound (tst_player: the stereo track plays). Written by `python3 make_spatial_sound.py` (FFmpeg writes both in AAC; the first sample entry is then renamed "apac"). About 14 KB |

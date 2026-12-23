@@ -63,7 +63,7 @@ clips a review of the trim made, which an earlier version cut):
                        a black wall, with film grain all over: black on all
                        four sides, the same picture in every frame
 
-and four short clips, 320x180, 4 s at 10 frames a second, for the closer look
+and seven short clips, 320x180, 4 s at 10 frames a second, for the closer look
 at a clip with too few keyframes (src/player/BarProbe.h):
 
   bars_short.mp4       letterboxed (22 black rows above and below), with one
@@ -73,11 +73,18 @@ at a clip with too few keyframes (src/player/BarProbe.h):
   bars_short_change.mp4  the same, but from 2.3 s to 2.6 s its picture reaches
                        up to the frame's top, between two of the ten frames
                        a trim is made from: only the clip's other frames
-                       show it (no B-frames, so the look decodes them all)
+                       show it
   bars_short_change_5_keyframes.mp4  the same film with a keyframe every
                        0.9 s, its picture filling the frame for those 0.3 s:
                        they are enough for a trim at first, but none of
                        them shows the frames that fill the picture
+  bars_short_slow.mp4  bars_short.mp4's 40 frames at one a second
+  bars_short_change_says_25.mkv  the same, but a single frame, which no other is
+                       made from, fills the frame; and the file says that
+                       it has 25 a second
+  bars_short_change_joined.ts  bars_short.mp4's film, then the one that reaches
+                       up to the top, joined end to end: in the middle,
+                       time jumps back to the start
   bars_none_short_fade.mp4  a lit painting on a black wall, the light on
                        it going up for 1.5 s and down again for 1.5 s, one
                        keyframe: no bars, one still picture, however bright
@@ -86,7 +93,7 @@ The pictures of the first ones are the window test's solid blue (0x2f8fd8), a li
 lighter or darker from frame to frame, with a light square moving across
 it, so each frame differs from the others.
 
-  python3 make_bar_clips.py     (in tests/data; needs numpy, ffmpeg with libx265, and mkvmerge)
+  python3 make_bar_clips.py     (in tests/data; needs numpy, ffmpeg with libx265, and MKVToolNix)
 """
 import os
 import subprocess
@@ -272,12 +279,12 @@ def shot(h, i):
     return img
 
 
-def short_film(i, change=0):
+def short_film(i, change=0, when=range(23, 26)):
     """shot() letterboxed: 136 rows, 22 black ones above and below. With
     `change`, the picture is that many rows high, from the frame's top on,
-    from 2.3 s to 2.6 s."""
+    from 2.3 s to 2.6 s (the frames `when`)."""
     img = np.zeros((180, 320, 3), float)
-    if change and 23 <= i < 26:
+    if change and i in when:
         img[:change] = shot(change, i)
     else:
         img[22:22 + 136] = shot(136, i)
@@ -291,8 +298,25 @@ def short_painting(i):
     return img * min(1.0, i / 15, (39 - i) / 15)
 
 
+def joined(name, *films):
+    with open(name, "wb") as whole:
+        for frames in films:
+            write("part.ts", frames, fps=10, gop=40)
+            with open("part.ts", "rb") as part:
+                whole.write(part.read())
+            os.remove("part.ts")
+
+
 FOUR_S = range(40)
 write("bars_short.mp4", [short_film(i) for i in FOUR_S], fps=10, gop=40)
 write("bars_short_change.mp4", [short_film(i, 158) for i in FOUR_S], fps=10, gop=40, extra=("-bf", "0"))
 write("bars_short_change_5_keyframes.mp4", [short_film(i, 180) for i in FOUR_S], fps=10, gop=9)
+write("bars_short_slow.mp4", [short_film(i) for i in FOUR_S], fps=1, gop=40)
+write("slow.mp4", [short_film(i, 180, when=[23]) for i in FOUR_S], fps=1, gop=40)
+subprocess.run(["mkvmerge", "-q", "--deterministic", "8", "-o", "bars_short_change_says_25.mkv", "slow.mp4"],
+               check=True)
+subprocess.run(["mkvpropedit", "-q", "bars_short_change_says_25.mkv", "--edit", "track:v1",
+                "--set", "default-duration=40000000"], check=True)
+os.remove("slow.mp4")
+joined("bars_short_change_joined.ts", [short_film(i) for i in FOUR_S], [short_film(i, 158) for i in FOUR_S])
 write("bars_none_short_fade.mp4", [short_painting(i) for i in FOUR_S], fps=10, gop=40)
