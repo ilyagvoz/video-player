@@ -21,7 +21,8 @@ class MpvPlayer;
 /// is pressed. The first press for a file looks for bars in
 /// frames from across it (BarProbe, blackbars::decide()), which takes a
 /// moment (0.2 s for a 1080p film to 2 s for a 4K one, measured; up to 4 s
-/// on a computer too busy to give enough frames in 2 s), then
+/// on a computer too busy to give enough frames in 2 s, or for a short clip
+/// with few keyframes), then
 /// crops them off with mpv's video-crop (MpvPlayer::setPictureTrim()), and
 /// ready() says when mpv shows the cropped picture and has said its new
 /// size, for Fit to size the window to. Later presses for the same file
