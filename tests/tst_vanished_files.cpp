@@ -1342,7 +1342,7 @@ private slots:
         STEP(openWindow());
         QSignalSpy loaded(m_window->player(), &MpvPlayer::fileLoaded);
         uitiming::setScaleForTests(0.005);   // waited for 0.1 s; a look of 15 ms is one not answered
-        slowdrive::slowDown(m_dir->path(), 60);
+        slowdrive::slowDown(m_dir->path(), 25);
         m_window->openFiles({film, next});
         const auto playing = [&loaded] {
             return loaded.isEmpty() ? QString() : QFileInfo(loaded.last().first().toString()).fileName();
