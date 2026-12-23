@@ -254,9 +254,10 @@ vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no medi
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
 # Its drive that can't keep up with the closer look at a clip (SlowDrive.h:
-# calls that mpv's reach only if the program exports them).
-target_sources(tst_black_bars PRIVATE SlowDrive.cpp)
+# calls that mpv's reach only if the program exports them). Linux only: the
+# test that uses it is built nowhere else.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(tst_black_bars PRIVATE SlowDrive.cpp)
     set_target_properties(tst_black_bars PROPERTIES ENABLE_EXPORTS ON)
     target_link_libraries(tst_black_bars PRIVATE ${CMAKE_DL_LIBS})
 endif()

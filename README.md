@@ -120,8 +120,9 @@ in the dialog's file-type list.
   stays whole. The fitted size is then the one kept. Changed your mind? Right
   after a Fit the bar offers **Undo** for a few seconds, and until you move
   or resize the window **Ctrl+Z** (Cmd+Z) or right-click > **Undo Fit** puts
-  back the size, place and maximised state from before the Fit (kept for
-  this session, not across a restart). See [docs/sizing.md](docs/sizing.md).
+  back the size, place and maximised state from before the Fit, and the
+  picture whole if Fit trimmed its bars (kept for this session, not across a
+  restart). See [docs/sizing.md](docs/sizing.md).
 - **Files still in iCloud play once they're here.** On a Mac, a video whose
   file is only in iCloud Drive (not downloaded yet) shows how much has come
   while macOS downloads it, then plays; you can pick another file meanwhile.

@@ -94,6 +94,21 @@ void PictureTrim::forget()
     m_decision = blackbars::Decision();
     m_shown = blackbars::Decision();
     m_applied = QRect();
+    m_takenOff = QRect();
+}
+
+void PictureTrim::takeOff()
+{
+    m_again = {};
+    if (trim().isNull())
+        return;
+    if (m_state != State::Idle)
+        drop("the Fit was undone");
+    const QRect crop = m_applied;
+    forget();
+    qInfo("Fit: showing all of the %dx%d frames again", m_frameSize.width(), m_frameSize.height());
+    m_player->setPictureTrim(QRect());
+    m_takenOff = crop;
 }
 
 bool PictureTrim::prepare()
@@ -102,6 +117,7 @@ bool PictureTrim::prepare()
         return false;   // ready() comes
     if (sameFile() && m_looked)
         return true;    // looked at before: trimmed if it has bars
+    const QRect takenOff = m_takenOff;   // mpv may show that crop for a moment yet
     forget();
     m_generation = m_player->fileGeneration();
     m_load = m_player->loadSerial();
@@ -130,7 +146,8 @@ bool PictureTrim::prepare()
         return true;
     }
     const QRect whole(QPoint(0, 0), m_frameSize);
-    if ((m_player->videoCrop().isValid() && m_player->videoCrop() != whole) || m_player->isVideoCropSetForFile()) {
+    if ((m_player->videoCrop().isValid() && m_player->videoCrop() != whole && m_player->videoCrop() != takenOff)
+        || m_player->isVideoCropSetForFile()) {
         // The file asks for a crop of its own (an MKV's PixelCrop, or one
         // its container names that the player sets as the file opens):
         // shown as that crop has it, not trimmed. Both would be mpv's

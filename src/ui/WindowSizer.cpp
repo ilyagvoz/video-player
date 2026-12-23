@@ -1031,6 +1031,9 @@ void WindowSizer::undoFit()
     // size from before for the system's and fit again: it is the person's.
     m_verifyTimer.stop();
     m_fitRetried = true;
+    // The bars it trimmed off the picture are back, and whatever was
+    // trimmed with them.
+    m_trim->takeOff();
     // That window may no longer be on a screen (its monitor unplugged, or
     // made smaller, since the Fit): placed as at start-up then (restore()).
     // One the person left hanging partly off a screen's edge stays as it was.

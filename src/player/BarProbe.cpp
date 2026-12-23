@@ -23,6 +23,7 @@ constexpr quint64 kSeekReply = quint64(1) << 60;
 constexpr quint64 kShotReply = quint64(2) << 60;
 constexpr quint64 kDurationReply = quint64(3) << 60;
 constexpr quint64 kEndReply = quint64(4) << 60;
+constexpr quint64 kRateReply = quint64(5) << 60;
 constexpr quint64 kKindMask = quint64(0xf) << 60;
 
 // Where the frames are taken, in percent of the file: kFirstRound +
@@ -159,6 +160,7 @@ void BarProbe::start(const QString &path, const QSize &frameSize, const QString 
     m_wrongSize = false;
     m_file = path;
     m_duration = 0;
+    m_rate = 0;
     m_closer = false;
     m_keyframeScans = 0;
     m_position = -1;
@@ -285,12 +287,16 @@ void BarProbe::handle(const mpv_event &event)
     switch (event.event_id) {
     case MPV_EVENT_FILE_LOADED:
         m_step = Step::FirstFrame;
-        if (!m_closer)
+        if (!m_closer) {
             mpv_get_property_async(m_mpv, kDurationReply | m_serial, "duration", MPV_FORMAT_DOUBLE);
+            mpv_get_property_async(m_mpv, kRateReply | m_serial, "container-fps", MPV_FORMAT_DOUBLE);
+        }
         break;
     case MPV_EVENT_GET_PROPERTY_REPLY:
         if (event.reply_userdata == (kDurationReply | m_serial) && event.error >= 0)
             m_duration = *static_cast<const double *>(static_cast<const mpv_event_property *>(event.data)->data);
+        else if (event.reply_userdata == (kRateReply | m_serial) && event.error >= 0)
+            m_rate = *static_cast<const double *>(static_cast<const mpv_event_property *>(event.data)->data);
         else if (event.reply_userdata == (kEndReply | m_serial))
             endReply(event);
         break;
@@ -400,17 +406,21 @@ bool BarProbe::lookCloser()
     // The file once more from its start, now with only the frames wanted
     // coming out of the filters: the first in each of kClipFrames equal parts
     // of the clip (moved by a hundredth of one, so that a frame right where
-    // one begins is in it, however its time is rounded). Frames that no
-    // other is made from needn't be decoded.
+    // one begins is in it, however its time is rounded), and any where time
+    // jumps back (recordings joined end to end in a .ts or .mpg).
     const QByteArray part = QByteArray::number(m_duration / kClipFrames, 'f', 6);
     // Each gets its number as its time, so that a frame missed shows
     // (frameNumber()), and its own time in the clip as a fraction.
     const QByteArray filters = "lavfi=[select='isnan(prev_selected_t)+gt(floor(t/" + part + "+0.01),floor(prev_selected_t/"
-                               + part + "+0.01))',setpts='(N+0.1+clip(if(isnan(T),0,T),0,1000)/2000)/TB'],"
+                               + part + "+0.01))+lt(t,prev_selected_t)',"
+                                 "setpts='(N+0.1+clip(if(isnan(T),0,T),0,1000)/2000)/TB'],"
                                + m_filters;
     const QByteArray file = m_file.toUtf8();
     const char *vf = filters.constData();
-    const char *skip = "nonref";
+    // Frames that no other is made from needn't be decoded, unless there are
+    // few a second: one can be a whole scene then.
+    m_leavesOut = m_rate >= kManyPerSecond;
+    const char *skip = m_leavesOut ? "nonref" : "default";
     // After decided() the film plays while this goes on: one thread only.
     const char *threads = m_decided ? "1" : "0";
     const char *load[] = {"loadfile", file.constData(), nullptr};
@@ -452,6 +462,15 @@ void BarProbe::moved(double position)
                   frameNumber(position));
         m_missed = true;
     }
+    // A file can name a rate that it doesn't keep to. What was left out may
+    // then be long enough to matter.
+    if (m_leavesOut && m_position >= 0
+        && ownTime(position) - ownTime(m_position) > m_duration / kClipFrames + kLeftOutLongestS) {
+        if (!m_missed)
+            qInfo("Fit: bars: no frame from %.2f to %.2f s of the closer look", ownTime(m_position),
+                  ownTime(position));
+        m_missed = true;
+    }
     m_position = position;
     if (m_missed && !m_decided)
         decideFirst();   // no trim: what was missed may fill the frame
@@ -476,12 +495,16 @@ int BarProbe::frameNumber(double position)
     return int(std::floor(position));
 }
 
+double BarProbe::ownTime(double position)
+{
+    return (position - frameNumber(position) - 0.1) * 2000;
+}
+
 bool BarProbe::sawAllOfTheClip() const
 {
     // A file still being downloaded, or one that a disk error cuts short,
     // ends for mpv where its data does.
-    const double reached = (m_position - frameNumber(m_position) - 0.1) * 2000;
-    return m_atEnd && !m_missed && m_duration - reached <= m_duration / kClipFrames + kClipEndSlackS;
+    return m_atEnd && !m_missed && m_duration - ownTime(m_position) <= m_duration / kClipFrames + kClipEndSlackS;
 }
 
 void BarProbe::shoot()
