@@ -85,6 +85,8 @@ constexpr double kLongSeek = 30.0;
 // Seek keys closer together than this are one burst (a key held down
 // repeats every 30-90 ms; separate presses are 150 ms or more apart).
 constexpr int kSeekBurstMs = 200;
+// A key held down repeats within this of its last press; fingers seldom do.
+constexpr int kKeyRepeatMs = 120;
 // The burst is over when no seek key came for this long: land exactly.
 constexpr int kSeekSettleMs = 250;
 // How long "This file can't be skipped through" shows after a seek key.
@@ -402,13 +404,13 @@ void MainWindow::Private::setUp()
     connect(m_controls, &ControlBar::seekRequested, q, [this](double seconds, bool exact) {
         if (goToWhileStopped(seconds) || m_player->isIdle())
             return;
-        const bool playAgain = playsOnFromTheEnd(seconds);
+        const bool playAgain = playsOnFromTheEnd(seconds), meetsEnd = mayMeetTheEnd(seconds);
         m_resumedAt = 0.0;
         m_player->seekTo(seconds, exact);
-        if (playAgain) {
+        if (playAgain || meetsEnd)
             m_player->play();
+        if (playAgain)
             playNewVersion(seconds);
-        }
     });
     connect(m_controls, &ControlBar::seekBarHeld, m_player, &MpvPlayer::setSeekBarHeld);
     connect(m_controls, &ControlBar::seekBarHeld, q, [this](bool held) {
@@ -2371,6 +2373,17 @@ bool MainWindow::Private::playsOnFromTheEnd(double target) const
     return heldAtEnd() && pausedByItsEnd() && target < m_player->duration();
 }
 
+bool MainWindow::Private::mayMeetTheEnd(double target) const
+{
+    // Playing, in the last moments of the list's last file, or on the way to
+    // its end (Right, and Left at once): mpv may have paused at that end by
+    // now, or do so before it runs the seek back, and the window hasn't heard
+    // of it. So Play goes with the seek, as from the end itself.
+    constexpr double kLastMoments = 1.0;
+    return !m_playlist->hasNext() && !keepsStoppedPlace() && !ReadStops::of(m_player)->wasPauseAsked()
+           && m_player->duration() - m_player->position() < kLastMoments && target < m_player->duration();
+}
+
 bool MainWindow::Private::pausedByItsEnd() const
 {
     // Played on to its end; or a skip there landed once mpv had paused at
@@ -2623,6 +2636,19 @@ void MainWindow::Private::seekBy(double seconds)
         showControls();
         return;
     }
+    if (m_loadPending && !m_download) {
+        // The film asked for is still opening (a slow drive takes seconds),
+        // and mpv takes no seek in it yet: it goes once the film has loaded
+        // (onFileLoaded()). Not one meant in the film that just ended, nor
+        // the repeats of a key held down (also from that film on): nothing
+        // shows how far they go, and the film would start minutes in.
+        const bool held = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kKeyRepeatMs;
+        m_seekKeyClock.start();
+        if (!held && !movingOnByItself())
+            m_skippedAsItOpens = std::max(0.0, m_skippedAsItOpens + seconds);
+        showControls();
+        return;
+    }
     if (m_player->isIdle())
         return;
     if (!m_player->canSeek()) {
@@ -2648,14 +2674,14 @@ void MainWindow::Private::seekBy(double seconds)
     // before the next press, and every press is just exact.
     const bool overtakes = !repeat && m_player->isSeeking();
     const double target = m_player->position() + seconds;
-    const bool playAgain = seconds < 0 && playsOnFromTheEnd(target);
+    const bool playAgain = seconds < 0 && playsOnFromTheEnd(target), meetsEnd = seconds < 0 && mayMeetTheEnd(target);
     m_seekKeyClock.start();
     m_resumedAt = 0.0;
     m_player->seekRelative(seconds, !repeat && !overtakes);
-    if (playAgain) {
+    if (playAgain || meetsEnd)
         m_player->play();
+    if (playAgain)
         playNewVersion(target);
-    }
     if (repeat) {
         m_seekSettleTimer->start();
     } else if (overtakes) {
@@ -3174,6 +3200,7 @@ void MainWindow::Private::playCurrent()
     m_resumeInNewVersion = false;
     m_newVersionWaits = false;
     m_resumedAt = 0.0;
+    m_skippedAsItOpens = 0.0;
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     // A song follows a song (its card or its cover shows, or one was on
@@ -3485,6 +3512,9 @@ void MainWindow::Private::onFileLoaded(const QString &path)
     }
     m_resumeAt = -1;
     m_resumePath.clear();
+    const double skipped = std::exchange(m_skippedAsItOpens, 0.0);
+    if (skipped > 0 && m_player->requestedFile() == path)
+        m_player->seekRelative(skipped, true);
     if (m_stopped.reopened && path == m_stopped.path)
         m_stopped.loaded.start();
     // Whether a picture is to come at all, if mpv has said yet (else

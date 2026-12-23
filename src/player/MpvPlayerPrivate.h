@@ -107,7 +107,8 @@ public:
         Nothing,
         DiskFails,   ///< it couldn't be read, or is gone
     };
-    void lookOnceMore(const QString &path, std::function<void(Found)> looked);
+    /// (`place`: where mpv says that it ended.)
+    void lookOnceMore(const QString &path, const std::optional<endplace::Place> &place, std::function<void(Found)> looked);
     /// The list's last file is at its end, held there, and may have played
     /// nothing: true while that is looked at. Then its end is said
     /// (applyEndReached()), or it is let go of, to end as failed.
@@ -576,6 +577,7 @@ public:
     std::optional<bool> m_pauseAsked;
     int m_pauseAsksQueued = 0;
     bool m_pauseLastAsked = false;   // by the window: never mpv's own pause at a held end
+    bool m_playFromSeek = false;     // asked to play as a seek ran: from where it lands (endSeek())
     bool m_idle = true;
     bool m_atEnd = false;
     bool m_saidCutShort = false;   // there (sayIfCutShort()), and not left since
@@ -648,6 +650,7 @@ public:
     bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
     bool m_dropWithNextSeek = false; // readOnFromHere(): the next seek goes with a drop
     bool m_askingReadOn = false;     // readOnFromHere() calls seekTo()
+    bool m_askingSkip = false;       // seekRelative() does
     bool m_readOnIsNext = false;     // the seek asked last is a read on's own (seekTo(), startSeek())
     bool m_seekNotRunYet = false;    // the seek running is taken, not run yet (MPV_EVENT_SEEK, onSeekTaken())
     double m_pendingTarget = 0.0;

@@ -8,6 +8,7 @@
 #include "player/DssEnd.h"
 #include "player/EngineClose.h"
 #include "player/EndPlace.h"
+#include "player/FileBytes.h"
 #include "player/GrowingMatroska.h"
 #include "player/LocalStreams.h"
 #include "player/StartupTrace.h"
@@ -1768,8 +1769,9 @@ namespace {
 
 /// The disk gives an error (a drive with a fault or being pulled out, a
 /// network folder that drops) where the file is read as it opens: at its
-/// start, or at its end, where an MP4's index can be. A file that is only
-/// short, or that can't be opened, isn't that.
+/// start, or at its end, where an MP4's index can be; and where a song's sound
+/// begins, after a tag with a cover in it. A file that is only short, or that
+/// can't be opened, isn't that.
 bool diskFailsToRead(const QString &path)
 {
     if (cloudfiles::isCloudOnly(path))
@@ -1777,8 +1779,10 @@ bool diskFailsToRead(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
         return false;
+    const QByteArray start = file.peek(10);
+    const qint64 sound = start.size() == 10 ? medialength::id3v2Bytes(reinterpret_cast<const uchar *>(start.constData())) : 0;
     QByteArray bytes(64 * 1024, Qt::Uninitialized);
-    for (const qint64 from : {qint64(0), std::max<qint64>(0, file.size() - bytes.size())}) {
+    for (const qint64 from : {qint64(0), sound, std::max<qint64>(0, file.size() - bytes.size())}) {
         if (!file.seek(from))
             return false;
         // A read that got some of it gives that; the next one fails.
@@ -2003,6 +2007,7 @@ void MpvPlayer::togglePause()
 void MpvPlayer::Private::askPause(bool paused)
 {
     m_pauseLastAsked = paused;
+    m_playFromSeek = !paused && m_seeking;
     ReadStops::of(q)->pauseAsked(paused);
     if (m_reach.active) {
         // mpv is held paused for a reach, out of sight: this is the pause
@@ -2036,6 +2041,7 @@ void MpvPlayer::seekRelative(double seconds, bool exact)
     // Forward from a place past the length that mpv is still being asked
     // about, it counts from there (askLengthForSeek()).
     const double base = d->seekBase();
+    d->m_askingSkip = true;
     d->seekTo((seconds > 0 ? std::max(base, d->m_askedPastLength) : base) + seconds, exact);
 }
 
@@ -2063,6 +2069,7 @@ void MpvPlayer::Private::seekTo(double seconds, bool exact)
     // with it (m_dropWithNextSeek): mpv's reader reads on from where it
     // lands.
     m_readOnIsNext = std::exchange(m_askingReadOn, false);
+    const bool skip = std::exchange(m_askingSkip, false);
     if (!std::isfinite(seconds))
         return;
     const quint64 ask = ++m_lengthAsk;   // the one before is over (askLengthForSeek())
@@ -2198,9 +2205,13 @@ void MpvPlayer::Private::seekTo(double seconds, bool exact)
     // seek doesn't use that offset, and a film's way back after Undo goes
     // as it did (tst_player seekAsAFileOpensLandsThere). Such sound under
     // another name keeps the race.
+    //
+    // And so does any skip (seekRelative()): the format says whether the
+    // file can be seeked in at all (medialength::seekingFor()), and until
+    // then a Right pressed as a raw H.264 film opened ended it.
     const bool waitsForFormat
         = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty()
-          && ((exact && hasOggName(m_currentFile))
+          && (skip || (exact && hasOggName(m_currentFile))
               || (m_duration > 0 && !m_durationEstimated && seconds > m_duration));
     // An exact seek asked before the look at an MPEG-TS file's HEVC
     // keyframes has answered, or, in a file named as MPEG-TS, before mpv
@@ -2323,7 +2334,7 @@ void MpvPlayer::Private::seekTo(double seconds, bool exact)
             m_seekWaitsForFormat = true;
             qCDebug(lcSeek, "[%05lld] %s: waits for the file's format", seekLogClock(),
                     seconds > m_duration ? qPrintable(QStringLiteral("past the %1 s mpv has said").arg(m_duration, 0, 'f', 3))
-                                         : "exact, in a file named as Ogg");
+                                         : skip ? "a skip" : "exact, in a file named as Ogg");
             emit q->positionChanged(q->position());
             return;
         }
@@ -2992,6 +3003,13 @@ void MpvPlayer::Private::endSeek(bool landed)
     // A reach's seek has landed (startReach()): pause goes back.
     if (!m_seeking && !m_seekPending)
         endReach();
+    // Asked to play from where this seek goes (askPause()): mpv may have met
+    // the end of the last of a list after that, and paused there by itself
+    // (a keyframe seek back from the end of an MPEG-TS film can land on the
+    // end again). Asked once more: playing already, mpv changes nothing.
+    if (!m_seeking && (m_seekExact || !landed) && std::exchange(m_playFromSeek, false) && landed && m_holdAtEnd
+        && m_seekTarget < m_duration - 1.0)
+        askPause(false);
     if (endLanded && !m_atEnd && !m_endBySeek) {
         qCDebug(lcSeek, "[%05lld] paused at the end: held there", seekLogClock());
         m_endBySeek = true;
@@ -5461,6 +5479,7 @@ void MpvPlayer::Private::resetSeeking()
     m_readingWait->stop();
     m_seeking = false;
     m_seekPending = false;
+    m_playFromSeek = false;
     m_seekAfterReadOn = -1;
     m_seekReadOnMade = false;
     m_dropWithNextSeek = false;
@@ -6402,7 +6421,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             if (letGo) {
                 failLoad(failure);   // looked at already (looksIfAnythingPlayed())
             } else {
-                lookOnceMore(path, [this, ended, failure, stopped = howEnded != ReadStops::End::Whole](Found found) {
+                lookOnceMore(path, mpvEnd, [this, ended, failure, stopped = howEnded != ReadStops::End::Whole](Found found) {
                     if (found == Found::Nothing || (found == Found::DiskFails && !stopped))
                         failLoad(failure);
                     else if (failure.loads == m_nextLoadToken && failure.stops == m_stops)
@@ -6897,7 +6916,8 @@ bool MpvPlayer::Private::mayHavePlayedNothing(const QString &path, const std::op
            && !path.contains(QLatin1String("://"));
 }
 
-void MpvPlayer::Private::lookOnceMore(const QString &path, std::function<void(Found)> looked)
+void MpvPlayer::Private::lookOnceMore(const QString &path, const std::optional<endplace::Place> &place,
+                                      std::function<void(Found)> looked)
 {
     qInfo("mpv: over at once with no sound of it known: looked at once more: %s", qPrintable(QFileInfo(path).fileName()));
     auto *other = new MpvPlayer(Mode::Headless, q);
@@ -6912,9 +6932,22 @@ void MpvPlayer::Private::lookOnceMore(const QString &path, std::function<void(Fo
         other->deleteLater();
         looked(found);
     };
-    connect(other, &MpvPlayer::loadFailed, q, [say, other] { say(other->d->m_failedByDisk ? Found::DiskFails : Found::Nothing); });
+    connect(other, &MpvPlayer::loadFailed, q, [say, other, limit, path, readTo = place ? place->readTo : -1] {
+        if (other->d->m_failedByDisk) {
+            say(Found::DiskFails);
+            return;
+        }
+        // That look reads the file's start and end alone. A disk that fails
+        // only where the sound begins, after a cover of some size, is met
+        // where mpv had read to.
+        ReadStops::tryLater(other, path, readTo, 0.0, [say, limit](bool reads) {
+            if (limit->isActive())   // else it was said already
+                say(reads ? Found::Nothing : Found::DiskFails);
+        });
+    });
     connect(other, &MpvPlayer::endOfFile, q, [say](EndReason reason) {
-        if (reason != EndReason::Redirect)   // what it names plays next
+        // What a redirect names plays next; a failure is told above.
+        if (reason != EndReason::Redirect && reason != EndReason::Error)
             say(Found::MayPlay);
     });
     connect(limit, &QTimer::timeout, q, [say] { say(Found::MayPlay); });
@@ -6931,8 +6964,9 @@ bool MpvPlayer::Private::looksIfAnythingPlayed()
         return false;
     m_lookedOnceMoreAt = m_fileGeneration;
     m_looksOnceMore = true;
-    lookOnceMore(m_currentFile, [this, generation = m_fileGeneration, loads = m_nextLoadToken, stops = m_stops,
-                                 seeks = m_seekSerial](Found found) {
+    lookOnceMore(m_currentFile, m_endPlaces->last(m_playingEntry),
+                 [this, generation = m_fileGeneration, loads = m_nextLoadToken, stops = m_stops,
+                  seeks = m_seekSerial](Found found) {
         if (generation != m_fileGeneration)
             return;
         m_looksOnceMore = false;
