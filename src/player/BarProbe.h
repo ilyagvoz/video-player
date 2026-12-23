@@ -31,6 +31,20 @@ struct mpv_event;
 /// (an IMAX scene of a film whose bars change): a smaller trim, or none.
 /// The trim never grows after decided().
 ///
+/// A short clip often has only a keyframe or three, and the first round
+/// lands on the same few again and again. If it finds fewer than
+/// kFirstRound different frames, and a bar is still possible, a closer look
+/// plays a file of up to kClipLongestS once from start to end, as fast as
+/// it decodes, and scans kClipFrames frames evenly spread over it, wherever
+/// they lie between the keyframes. If the keyframes show no bar for certain,
+/// decided() waits for it: bars are what kFirstRound of its frames show for
+/// certain, less whatever any other frame shows picture in; none if it isn't
+/// through by kFirstRoundLongestMs, or can't be sure that it saw every one of
+/// its frames up to the clip's end (a file that breaks off). If the keyframes
+/// do show one, decided() comes as for a film, and the closer look takes the
+/// place of the second round. (Dark specks of a hard-compressed picture in a
+/// bar are not counted as picture there: blackbars::Rules.)
+///
 /// The frames are scanned as stored: not turned, not stretched to their
 /// pixel shape, not cropped (mpv's video-crop set to all of the frame), so
 /// they are in the pixels mpv's video-crop takes. They must have the size
@@ -54,6 +68,13 @@ public:
     /// Between two frames of the second round: it runs while the film
     /// plays, so it takes turns with it.
     static constexpr int kSecondRoundPauseMs = 150;
+    /// The closer look at a clip with few keyframes (above).
+    static constexpr int kClipFrames = kFirstRound + kSecondRound;
+    static constexpr double kClipLongestS = 60;
+    /// It is through the clip if its last frame is at most this far from the
+    /// clip's end, and one part of the clip further (it takes a frame in each):
+    /// the sound often lasts a little longer than the picture.
+    static constexpr double kClipEndSlackS = 0.5;
     /// One frame taking longer than this (a file on a drive that stopped
     /// answering) ends the look, with the frames scanned by then.
     static constexpr int kStepTimeoutMs = 5000;
@@ -71,11 +92,15 @@ public:
     bool isRunning() const { return m_mpv != nullptr; }
     /// The newest decision (decided(), revised()).
     const blackbars::Decision &decision() const { return m_decision; }
-    /// Frames scanned so far (each place once).
+    /// Frames scanned so far (each place once, and the closer look's).
     int framesScanned() const { return int(m_scans.size()); }
-    /// The pause between two frames of the second round
+    /// The pause between two frames after decided()
     /// (kSecondRoundPauseMs): tests make it shorter.
     void setSecondRoundPause(int ms) { m_pauseTimer.setInterval(ms); }
+    /// For the looks started from now on, mpv pauses when a drive falls
+    /// behind, as it does by default: mpv 0.37 then plays on past frames of a
+    /// closer look.
+    void setPausesForTheDriveForTests(bool pauses) { m_pausesForTheDrive = pauses; }
 
 signals:
     void decided(const blackbars::Decision &decision);
@@ -85,13 +110,25 @@ signals:
     void finished();
 
 private:
-    enum class Step { Opening, FirstFrame, Seeking, Shooting, Pausing };
+    enum class Step { Opening, FirstFrame, Seeking, Stepping, Shooting, Pausing, Ending };
 
     void drain();
     void handle(const mpv_event &event);
     void next();
     void shoot();
     void scanReply(const mpv_event &event);
+    /// Starts the closer look, if the first round's frames call for it.
+    bool lookCloser();
+    void propertyChanged(const mpv_event &event);
+    /// The closer look shows a frame at `position`: scans it, or notes that
+    /// frames were missed.
+    void moved(double position);
+    /// Where mpv says that the clip ended.
+    void endReply(const mpv_event &event);
+    /// Which of the closer look's frames is at `position` (0 the first).
+    static int frameNumber(double position);
+    /// The closer look scanned every one of its frames, up to the clip's end.
+    bool sawAllOfTheClip() const;
     void decideFirst();
     /// The frames scanned are enough to be sure of a bar, if there is one.
     bool enoughToBeSure() const;
@@ -107,6 +144,14 @@ private:
     QVector<blackbars::FrameScan> m_scans;
     blackbars::Decision m_decision;
     bool m_decided = false;
+    QString m_file;
+    QByteArray m_filters;          // mpv's "vf" chain for this look
+    double m_duration = 0;         // seconds; 0 if not known
+    bool m_closer = false;         // the closer look runs, or is over
+    int m_keyframeScans = 0;       // of m_scans, those from before it
+    double m_position = -1;        // of the closer look's frame: its number, and its time as a fraction
+    bool m_atEnd = false;          // mpv says that the clip ended
+    bool m_missed = false;         // it ran on past frames of the closer look
     bool m_waitingOn = false;      // past kFirstRoundMs, for enough frames
     bool m_noBarCanBe = false;     // blackbars::barsStillPossible() said no
     bool m_wrongSize = false;
@@ -114,5 +159,6 @@ private:
     QElapsedTimer m_clock;
     QTimer m_firstRoundTimer;
     QTimer m_stepTimer;
+    bool m_pausesForTheDrive = false;
     QTimer m_pauseTimer;
 };

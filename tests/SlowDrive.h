@@ -58,6 +58,14 @@ void failReads(const QString &folder, long long fromByte);
 /// The reads that failed so.
 int readsFailed();
 
+/// From now on a file under `folder` (an absolute path; or the file itself)
+/// is read up to byte `atByte` as usual, and what comes from there on only
+/// after `ms`, each time that it is read, as from a drive that can't keep up:
+/// until letGo() or reset(). Looks at paths go on.
+void stallReads(const QString &folder, long long atByte, int ms);
+/// The reads that waited so.
+int readsStalled();
+
 /// Back to a normal drive.
 void reset();
 
