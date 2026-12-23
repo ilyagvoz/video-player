@@ -2106,7 +2106,6 @@ private slots:
         finder->setLongestAsked(inTime ? kAllItNeedsMs : 1);
         auto *sizeWait = m_window->findChild<QTimer *>(QStringLiteral("VrSizeWait"));
         QVERIFY(sizeWait);
-        sizeWait->setInterval(kAllItNeedsMs);
         // What decided: the pictures, or the clock. (A VR180 comes on either way.)
         QTest::ignoreMessage(QtInfoMsg, QRegularExpression(
             inTime ? QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$")
@@ -2122,13 +2121,20 @@ private slots:
         item->trigger();
         QVERIFY(!finder->isAsked() && !finder->isLooking() && !item->isChecked());
         const QSize stored = player->videoSize();
+        // A new size ends Fit's wait for the view, however slow the machine.
+        // Where mpv's renderer draws the view, a 16:9 file's is as large as
+        // its frames: then no size comes, and the app's own time ends it.
+        const QSize view = vrshader::viewSize(layout, stored);
+        QVERIFY(view != stored || (wide && vrshader::rendererHasIt()));
+        if (view != stored)
+            sizeWait->setInterval(kAllItNeedsMs);
         FitSpy fitted(m_window->sizer());
         item->trigger();
         m_window->fitWindowToVideo();   // Fit at once waits for the view, and fits that
         QVERIFY(QTest::qWaitFor([&] { return !finder->isAsked(); }, kAllItNeedsMs + 5000));
         QVERIFY(player->isVrViewOn());
         VP_TRY_FITS(fitted, 1, kAllItNeedsMs + 5000);
-        QVERIFY(player->videoSize() != stored);
+        QCOMPARE(player->videoSize(), view);
         QVERIFY(sizing::mpvFillsFramebuffer(player->videoSize(), m_window->sizer()->lastFit().framebuffer,
                                             player->videoSourceHeight()));
         QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
@@ -2335,8 +2341,10 @@ private slots:
         QTRY_COMPARE(player->videoSize(), openedFlat ? QSize(1024, 512)
                                                      : vrshader::viewSize(player->vrLayout(), QSize(1024, 512)));
 
-        // A film in its place, under the same name.
+        // A film in its place, under the same name, once mpv has let go of
+        // this one: Windows can keep the name of a file removed while open.
         player->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 10000);
         QVERIFY(QFile::remove(path));
         if (raw)
             QVERIFY(writeRaw(then.width(), then.height(), false));
