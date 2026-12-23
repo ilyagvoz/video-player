@@ -527,9 +527,12 @@ bool hasEncryptionRecords(Reader &file, const Box &trak, const Box &stbl, const 
 // old description kept, plays. The first 3 bits of each piece of AAC name
 // its first element, and no encoder starts one with a coupling channel (2)
 // or the end (7), while an encrypted piece does so one time in four: none
-// in 64 is chance once in 100 million. Pieces under 16 bytes (silence) are
-// passed over: Apple's encryption leaves those as they are.
-bool soundIsPlainAac(Reader &file, const Box &stbl, int &budget)
+// in 64 is chance once in 100 million. Fewer, in a short clip or one cut
+// off, are taken at their word too: better no message on a locked one than a
+// false one. Pieces under 16 bytes (silence) say nothing: Apple's encryption
+// leaves those as they are. False where no piece is listed (a film in
+// fragments) or there.
+bool soundReadsAsPlainAac(Reader &file, const Box &stbl, int &budget)
 {
     constexpr int kPieces = 64;
     constexpr int kMostPieces = 4096;   // looked at to find those
@@ -545,6 +548,7 @@ bool soundIsPlainAac(Reader &file, const Box &stbl, int &budget)
         places = table("co64", 8 + 8 * kMostPieces);
     if (sizes.size() < 12 || bigEndian(sizes, 4, 4) != 0 || runs.size() < 20)
         return false;   // all of one size: not AAC
+    const quint64 listed = qMin(bigEndian(sizes, 8, 4), quint64(sizes.size() - 12) / 4);
     file.setRegion(file.size(), 16 * 1024);
     int plain = 0, piece = 0, run = 8;
     for (int chunk = 1; 8 + chunk * width <= places.size(); ++chunk) {
@@ -552,12 +556,14 @@ bool soundIsPlainAac(Reader &file, const Box &stbl, int &budget)
             run += 12;
         qint64 at = qint64(bigEndian(places, 8 + (chunk - 1) * width, width));
         for (quint64 n = bigEndian(runs, run + 4, 4); n > 0; --n, ++piece) {
-            if (12 + 4 * piece + 4 > sizes.size())
-                return false;
+            if (quint64(piece) >= listed)
+                return piece > 0;
             const qint64 size = qint64(bigEndian(sizes, 12 + 4 * piece, 4));
             if (size >= 16) {
                 const QByteArray first = file.read(at, 1, file.size());
-                const int element = first.isEmpty() ? 7 : quint8(first[0]) >> 5;
+                if (first.isEmpty())
+                    return piece > 0;   // the file is cut off here
+                const int element = quint8(first[0]) >> 5;
                 if (element == 2 || element == 7)
                     return false;
                 if (++plain == kPieces)
@@ -566,7 +572,30 @@ bool soundIsPlainAac(Reader &file, const Box &stbl, int &budget)
             at += size;
         }
     }
-    return false;
+    return piece > 0;
+}
+
+// The track's number, as other tracks name it.
+quint64 trackId(Reader &file, const Box &trak, int &budget)
+{
+    const std::optional<Box> tkhd = findChild(file, trak.body, trak.end, "tkhd", budget);
+    const QByteArray head = tkhd ? file.read(tkhd->body, 24, tkhd->end) : QByteArray();
+    const int at = !head.isEmpty() && head[0] == 1 ? 20 : 12;   // after two times, of 8 bytes or 4
+    return at + 4 <= head.size() ? bigEndian(head, at, 4) : 0;
+}
+
+// The numbers of the tracks that hold this one's chapters: their names and
+// their pictures, which FFmpeg doesn't play as a film's.
+QList<quint64> chapterTracks(Reader &file, const Box &trak, int &budget)
+{
+    QList<quint64> ids;
+    const std::optional<Box> tref = findChild(file, trak.body, trak.end, "tref", budget);
+    const std::optional<Box> chap = tref ? findChild(file, tref->body, tref->end, "chap", budget) : std::nullopt;
+    const QByteArray named = chap ? file.read(chap->body, qMin<qint64>(chap->end - chap->body, 64), chap->end)
+                                  : QByteArray();
+    for (int at = 0; at + 4 <= named.size(); at += 4)
+        ids += bigEndian(named, at, 4);
+    return ids;
 }
 
 // Header::copyProtected of an MP4 or QuickTime file with this movie box,
@@ -576,11 +605,15 @@ bool mp4CopyProtected(Reader &file, const Box &moov, qint64 tracks)
 {
     int budget = kMaxBoxes;
     bool found = false;
+    QList<quint64> pictures, chapters;
     for (qint64 at = tracks; budget > 0;) {
         readInMovieBox(file, moov);
         const std::optional<Box> trak = findChild(file, at, moov.end, "trak", budget);
-        if (!trak)
-            return found && budget > 0;
+        if (!trak) {
+            return found && budget > 0 && std::all_of(pictures.cbegin(), pictures.cend(), [&](quint64 id) {
+                       return chapters.contains(id);
+                   });
+        }
         at = trak->end;
         const std::optional<Box> mdia = findChild(file, trak->body, trak->end, "mdia", budget);
         const std::optional<Box> hdlr = mdia ? findChild(file, mdia->body, mdia->end, "hdlr", budget) : std::nullopt;
@@ -594,9 +627,13 @@ bool mp4CopyProtected(Reader &file, const Box &moov, qint64 tracks)
         if (!box || box->end - box->body > kMaxStsdBytes)
             return false;
         const QByteArray stsd = file.read(box->body, box->end - box->body, box->end);
-        // An iTunes film's pictures for its chapters, which aren't locked.
-        if (kind == "vide" && (stsd.mid(12, 4) == "jpeg" || stsd.mid(12, 4) == "png "))
+        // An iTunes film's pictures for its chapters aren't locked. Those of
+        // a film of such pictures (Motion JPEG) play: a locked track has to
+        // name them as its chapters'.
+        if (kind == "vide" && (stsd.mid(12, 4) == "jpeg" || stsd.mid(12, 4) == "png ")) {
+            pictures += trackId(file, *trak, budget);
             continue;
+        }
         // More than one entry: a film can start unlocked, each part with
         // its own.
         const quint64 entries = stsd.size() < 16 ? 0 : bigEndian(stsd, 4, 4);
@@ -613,7 +650,8 @@ bool mp4CopyProtected(Reader &file, const Box &moov, qint64 tracks)
         }
         if (records && !hasEncryptionRecords(file, *trak, *stbl, moov, budget))
             return false;
-        if (kind == "soun" && soundIsPlainAac(file, *stbl, budget))
+        chapters += chapterTracks(file, *trak, budget);
+        if (kind == "soun" && soundReadsAsPlainAac(file, *stbl, budget))
             return false;
         found = true;
     }

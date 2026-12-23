@@ -598,14 +598,17 @@ file that would play must never be called protected, so the file's own word is
 checked against what else it holds:
 
 - one track that isn't encrypted is enough to play the file as before (a film
-  with only its picture locked shows grey over its sound, with no message);
+  with only its picture locked shows grey over its sound, with no message).
+  Only an iTunes film's chapter pictures don't count: JPEG or PNG ones that a
+  locked track names as its chapters';
 - so is a track with some parts not encrypted, each with its own description;
 - a "pssh" box, a key's place, says nothing: it stays in unlocked files;
 - streaming services' "encv" and "enca" count only where their "tenc" box says
   that the samples are encrypted, and the records of how ("senc", "saiz") are
   there, unless it says that none are needed;
 - where the sound can be read as AAC, as an encoder writes it, the file has
-  been unlocked and kept its old description: it plays.
+  been unlocked and kept its old description: it plays. (A locked clip of a
+  few tenths of a second can pass for that by chance: no message.)
 
 Not told, as nothing in the file is sure enough or it hasn't been looked into:
 a DVD copied as it is (its packs' "scrambled" bits can stay set in a copy that

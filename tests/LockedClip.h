@@ -44,6 +44,7 @@ struct Lock {
     QByteArray moreInMovie = {};   ///< boxes at the movie box's end
     QByteArray after = {};         ///< boxes at the file's end
     bool scramble = true;          ///< random bytes for the pictures and sound
+    QByteArray inTracks = {};      ///< boxes at each track's end
 };
 
 /// The entry under another format's name, with `boxes` added.
@@ -93,7 +94,8 @@ inline QByteArray make(const QByteArray &clip, const Lock &lock)
                 changed = now != entry;
                 out += box(type, be32(0) + be32(count) + now);
             } else if (type == "trak" || type == "mdia" || type == "minf" || type == "stbl") {
-                out += box(type, inside(body, type == "trak" ? QByteArray() : kind));
+                out += box(type, inside(body, type == "trak" ? QByteArray() : kind)
+                                     + (type == "trak" ? lock.inTracks : QByteArray()));
             } else {
                 out += box(type, body);
             }

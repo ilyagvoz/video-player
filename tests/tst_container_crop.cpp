@@ -488,10 +488,16 @@ private slots:
                }});
         // Its chapters' pictures aren't locked.
         const QByteArray stsd = box("stsd", be32(0) + be32(1) + box("jpeg", QByteArray(78, '\0')));
-        const QByteArray chapters = box("trak", box("mdia", box("hdlr", be32(0) + be32(0) + "vide" + be32(0))
+        const QByteArray chapters = box("trak", box("tkhd", QByteArray(12, '\0') + be32(9) + QByteArray(68, '\0'))
+                                                    + box("mdia", box("hdlr", be32(0) + be32(0) + "vide" + be32(0))
                                                                 + box("minf", box("stbl", stsd))));
-        QTest::newRow("iTunes film") << lockedclip::make(film, {lockedclip::iTunes, {}, chapters});
+        QTest::newRow("iTunes film")
+            << lockedclip::make(film, {lockedclip::iTunes, {}, chapters, {}, true, box("tref", box("chap", be32(8) + be32(9)))});
         QTest::newRow("iTunes song") << lockedclip::make(song, {lockedclip::iTunes});
+        // As in a film in fragments: its movie box lists no pieces of sound.
+        const qsizetype pieces = song.indexOf("stsz") + 12;   // how many it lists
+        QTest::newRow("song with no pieces listed")
+            << lockedclip::make(QByteArray(song).replace(pieces, 4, be32(0)), {lockedclip::iTunes, {}, {}, {}, false});
         QTest::newRow("Audible book") << lockedclip::make(song, {[](const QByteArray &, const QByteArray &entry) {
             return lockedclip::renamed(entry, "aavd");
         }});
@@ -542,6 +548,17 @@ private slots:
         QTest::newRow("unlocked streaming film, records kept")
             << lockedclip::make(film, {cenc, lockedclip::records(), {}, {}, false});
         QTest::newRow("unlocked iTunes song") << lockedclip::make(song, {lockedclip::iTunes, {}, {}, {}, false});
+        // 20 pieces of sound: a second's part.
+        const qsizetype pieces = song.indexOf("stsz") + 12;
+        QTest::newRow("unlocked iTunes song, a short one")
+            << lockedclip::make(QByteArray(song).replace(pieces, 4, be32(20)), {lockedclip::iTunes, {}, {}, {}, false});
+        // Motion JPEG with its sound locked. The chapters are another track's.
+        QTest::newRow("only its sound locked, its pictures JPEG")
+            << lockedclip::make(film, {[](const QByteArray &kind, const QByteArray &entry) {
+                                           return kind == "vide" ? lockedclip::renamed(entry, "jpeg")
+                                                                 : lockedclip::iTunes(kind, entry);
+                                       },
+                                       {}, {}, {}, true, box("tref", box("chap", be32(9)))});
     }
 
     void filesThatPlayAreNotCopyProtected()
