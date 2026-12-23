@@ -265,6 +265,7 @@ vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska con
 vp_add_test(tst_vr_view)   # VR videos: which are, how laid out, the flat view's size and filter; no display or libmpv
 vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
 vp_add_test(tst_iamf_mix)   # IAMF surround sound joined from its sub-streams: layouts, tracks, the samples; no display or libmpv
+vp_add_test(tst_ambisonic_sound)   # sound that turns with the view: what is changed in a file's header, the mix to stereo; no display or libmpv
 vp_add_test(tst_ts_joins)   # MPEG-TS joined from pieces whose clocks start again, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line

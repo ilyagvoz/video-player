@@ -33,6 +33,11 @@ namespace soundchoice {
 /// no "codec" entry): never.
 bool canDecode(const QVariantMap &track, const QSet<QString> &decoders);
 
+/// The sound track mpv would choose from `tracks` (its "track-list", as a
+/// list of maps, before it chooses), in the order told below; empty where
+/// there is none, or where a track belongs to a program.
+QVariantMap chosen(const QVariantList &tracks);
+
 /// The id of the sound track to play in place of the one mpv would choose
 /// from `tracks` (its "track-list", as a list of maps, before it chooses),
 /// or 0 to leave the choice to mpv: where mpv would choose a sound track

@@ -487,7 +487,9 @@ signals:
     void audioDeviceFailed();
     /// `path` plays its picture with no sound: it has sound tracks, but
     /// this player has no decoder for any of them (an iPhone's spatial
-    /// sound alone, say: SoundChoice.h).
+    /// sound alone, say: SoundChoice.h), or none that gives sound mpv can
+    /// use (sound that turns with the view, where AmbisonicSound.h has no
+    /// way to play it).
     void soundUndecodable(const QString &path);
     /// mpv log lines at warning level or worse (VP_MPV_LOG changes the level).
     void logMessage(const QString &level, const QString &text);

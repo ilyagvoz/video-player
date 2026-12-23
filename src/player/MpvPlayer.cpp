@@ -940,17 +940,21 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     // times moved on, so that its clock runs on and skips land
     // (TiVoClock.h).
     const bool ty = tivoclock::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the eight, and a file
+    // And sound that turns with the view, with other words for what its
+    // channels are, so that mpv takes them (AmbisonicSound.h).
+    const bool ambi = ambisonic::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the nine, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these eight don't.
-    if (wav && rm && ra1 && ts && growing && dss && iff && ty) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these nine don't.
+    if (wav && rm && ra1 && ts && growing && dss && iff && ty && ambi) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
     }
     if (!m_localStreams)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
+                 "360 films whose sound turns with the view play silent, "
                  "some RealVideo files lose their sound on a skip, old RealAudio files may play nothing, "
                  "joined MPEG-TS files show the length of their last piece, and dictation (.dss) may end in "
                  "a burst, and Amiga sound's clock may stand still, and skips in TiVo recordings whose "
@@ -3301,6 +3305,25 @@ void MpvPlayer::Private::sayIfSoundUndecodable()
               qPrintable(QFileInfo(m_currentFile).fileName()));
         emit q->soundUndecodable(m_currentFile);
     }
+}
+
+void MpvPlayer::Private::sayIfSoundUnusable()
+{
+    // Both, in either order: mpv's log comes after its other events. From
+    // the restart on, mpv has the sound of a file that has any it can use.
+    if (m_soundFailedFile != m_fileGeneration || m_restartedFile != m_fileGeneration
+        || std::exchange(m_soundFailureSeen, m_fileGeneration) == m_fileGeneration)
+        return;
+    q->readMpvProperty(QStringLiteral("audio-params"), q, [this, generation = m_fileGeneration](const QVariant &sound) {
+        // A line of the last file's, a track that did open in its place, or
+        // sound alone, which ends as a file that can't be played.
+        if (sound.isValid() || generation != m_fileGeneration
+            || m_videoTrack.value_or(VideoTrack::None) == VideoTrack::None)
+            return;
+        qInfo("mpv: %s plays with no sound: its decoder gives none that mpv can use",
+              qPrintable(QFileInfo(m_currentFile).fileName()));
+        emit q->soundUndecodable(m_currentFile);
+    });
 }
 
 void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
@@ -6441,6 +6464,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         }
 #endif
         onPlaybackRestart();
+        m_restartedFile = m_fileGeneration;
+        sayIfSoundUnusable();
         break;
 
     case MPV_EVENT_LOG_MESSAGE: {
@@ -6461,6 +6486,14 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // the next decoder (in the end FFmpeg's own).
         if (std::strstr(msg->text, "Attempting next decoding method"))
             onLeftHardwareDecoding();
+        // Its sound's decoder didn't open, or gives sound with channels that
+        // mpv has no use for, a line for each piece of it.
+        if (std::strcmp(msg->prefix, "ad") == 0 && m_soundFailedFile != m_fileGeneration
+            && (std::strstr(msg->text, "Could not open codec")
+                || std::strstr(msg->text, "Converting libavcodec frame to mpv frame failed"))) {
+            m_soundFailedFile = m_fileGeneration;
+            sayIfSoundUnusable();
+        }
         // mpv stopped the file it plays as a playlist that names itself
         // (MPV_EVENT_END_FILE). mpv hands out its log after its other
         // events: the file's end may have come already, said as a stop and

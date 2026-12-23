@@ -20,6 +20,8 @@
 # twice. MpvPlayer.h is the same in both: no #ifdef in it.
 # ---------------------------------------------------------------------------
 add_library(vp_core_parts OBJECT
+    player/AmbisonicSound.cpp
+    player/AmbisonicSound.h
     player/AmigaSound.cpp
     player/AmigaSound.h
     player/BarProbe.cpp

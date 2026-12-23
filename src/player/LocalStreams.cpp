@@ -3,6 +3,7 @@
 #include "player/AmigaSound.h"
 #include "player/DiskLooks.h"
 #include "player/DssEnd.h"
+#include "player/FileBytes.h"
 #include "player/GrowingMatroska.h"
 #include "player/IamfMix.h"
 #include "player/MatroskaStart.h"
@@ -130,6 +131,7 @@ constexpr StraightRead kStraightReads[] = {
     {isWestwoodAudFileName, isWestwoodAud},   // FFmpeg's seek fails, the start lost
     {isUnindexedFilmFileName, isUnindexedFilm},   // FFmpeg's seek ends them, or lands nowhere near
     {isTiVoFileName, isTiVoRecording},     // FFmpeg's seek lands at the start, or nowhere near
+    {isFlacFileName, isFlacOfBigFrames},   // FFmpeg's seek fails, or the file doesn't open
 };
 
 // Shows only `crop` of the file about to open, and a VR picture (`vr`,
@@ -289,7 +291,7 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.picturesOwnClock = true;             // and its sound has no times
     }
     containercrop::Header header;
-    if (containercrop::mayHaveCrop(path) || containercrop::mayBeCopyProtected(path))
+    if (containercrop::mayHaveCrop(path) || containercrop::mayBeCopyProtected(path) || mkvstart::isMatroskaFileName(path))
         header = containercrop::headerOf(path);
     route.copyProtected = header.copyProtected;
     if (route.copyProtected)
@@ -366,6 +368,17 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
             }
             break;
         }
+    }
+    // Sound that turns with the view, made stereo (AmbisonicSound.h): not in
+    // a file that is read through another stream (one still being written).
+    if (route.url.isEmpty()) {
+        QFile ogg;
+        if (isOggSoundFileName(path) && openToRead(ogg, path))
+            route.ambisonic = ambisonic::soundOfOgg(ogg);
+        else
+            route.ambisonic = ambisonic::soundOf(header.sounds);
+        if (!route.ambisonic.isEmpty())
+            route.url = ambisonic::streamUrl(path, route.ambisonic);
     }
     return route;
 }
@@ -518,8 +531,6 @@ bool isOggSoundFileName(const QString &path)
            || suffix == QLatin1String("spx") || suffix == QLatin1String("axa");
 }
 
-namespace {
-
 // An Ogg page's header (RFC 3533 6): "OggS", version 0, its flags (0x02:
 // the first page of a stream), granule position, the stream's serial
 // number at byte 14, page number, CRC, then the number of segments at
@@ -538,6 +549,8 @@ int oggPageLength(const QByteArray &bytes, qsizetype at)
         length += quint8(bytes[at + 27 + i]);
     return length;
 }
+
+namespace {
 
 quint32 oggSerial(const QByteArray &bytes, qsizetype at)
 {
@@ -688,6 +701,39 @@ bool isXwma(const QString &path)
     // As FFmpeg's reader tells it (libavformat/xwma.c, xwma_probe()).
     const QByteArray head = file.read(12);
     return head.size() == 12 && head.startsWith("RIFF") && head.mid(8, 4) == "XWMA";
+}
+
+bool isFlacFileName(const QString &path)
+{
+    return QFileInfo(path).suffix().compare(QLatin1String("flac"), Qt::CaseInsensitive) == 0;
+}
+
+bool isFlacOfBigFrames(const QString &path)
+{
+    // What FFmpeg's parser of FLAC holds to find a frame's start in
+    // (libavcodec/flac_parser.c, flac_parse_init()), less what it may lack
+    // of the header there: it is handed 1 KB at a time.
+    constexpr quint32 kFindsAStartWithin = 13 * 8192 - 2048;
+    QFile file;
+    if (!openToRead(file, path))
+        return false;
+    // After any ID3v2 tags, which FFmpeg steps over: "fLaC", then the first
+    // block's header (4 bytes), always the stream's description: the least
+    // and the most samples a frame holds (2 bytes each), then the bytes
+    // (3 each; 0: not known).
+    QByteArray head = file.read(18);
+    for (qint64 tags = 0; head.size() == 18; head = file.read(18)) {
+        const qint64 tag = medialength::id3v2Bytes(reinterpret_cast<const uchar *>(head.constData()));
+        if (tag == 0)
+            break;
+        tags += tag;
+        if (!file.seek(tags))
+            return false;
+    }
+    if (head.size() != 18 || !head.startsWith("fLaC") || (head.at(4) & 0x7f) != 0)
+        return false;
+    const auto byte = [&](int i) { return quint32(quint8(head.at(i))); };
+    return (byte(15) << 16 | byte(16) << 8 | byte(17)) > kFindsAStartWithin;
 }
 
 bool isWestwoodAudFileName(const QString &path)
@@ -1162,6 +1208,24 @@ bool OnLoad::joinSplitSound()
     return true;
 }
 
+bool OnLoad::mixAmbisonicSound(const ambisonic::Sound &sound)
+{
+    if (sound.isEmpty())
+        return false;
+    char *aid = mpv_get_property_string(m_client, "aid");
+    const bool chooses = aid && std::strcmp(aid, "auto") == 0;
+    mpv_free(aid);
+    qint64 id = 0;
+    const QByteArray filter = chooses ? ambisonic::filterFor(sound, trackList(m_client), &id) : QByteArray();
+    if (filter.isEmpty())
+        return false;
+    qInfo("mpv: sound track %lld turns with the view: played as stereo", qlonglong(id));
+    // For this file only, and for this track: another would be mixed wrong.
+    mpv_set_property_string(m_client, "file-local-options/aid", QByteArray::number(id).constData());
+    mpv_set_property_string(m_client, "file-local-options/af", filter.constData());
+    return true;
+}
+
 void OnLoad::chooseDecodableSound()
 {
     // Only where mpv is to choose the sound itself, no track asked for.
@@ -1204,6 +1268,7 @@ void OnLoad::run()
     // pool: there the memory is free already.)
     bool heldWhole = false;   // a file was held whole since the pool was emptied
     bool letGoOnLoad = false; // the file being opened empties it
+    ambisonic::Sound ambisonicSound;   // its (Route::ambisonic)
     bool frameRead = false;   // its header was read for its frame, and so for VR (Route::vrFrame)
     for (;;) {
         const mpv_event *event = mpv_wait_event(m_client, -1);
@@ -1220,6 +1285,7 @@ void OnLoad::run()
         if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnLoadHook) {
             bool holdsAll = false;
             frameRead = false;
+            ambisonicSound = {};
             const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
             // The name mpv is about to open: what the player handed it. A
             // local file that needs one of the streams is opened through it
@@ -1263,6 +1329,7 @@ void OnLoad::run()
                         mpv_set_property_string(m_client, "file-local-options/demuxer-donate-buffer", "yes");
                     }
                     frameRead = route.vrFrame.isValid();
+                    ambisonicSound = route.ambisonic;
                     if (route.crop.isValid() || route.vr.isVr())
                         applyPicture(m_client, route.crop, route.vr, route.vrFrame);
                     if (route.mkvStartAtZero)
@@ -1311,7 +1378,7 @@ void OnLoad::run()
         }
         if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == kOnPreloadedHook) {
             const uint64_t id = static_cast<const mpv_event_hook *>(event->data)->id;
-            if (!stopping() && !joinSplitSound())
+            if (!stopping() && !joinSplitSound() && !mixAmbisonicSound(ambisonicSound))
                 chooseDecodableSound();
             if (!stopping() && !frameRead)
                 showNamedVrFlat(m_client);
