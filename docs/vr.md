@@ -599,6 +599,10 @@ beside the field as a plain stereo pair ("head-locked") is mixed in.
 - **The mix:** half of W with half of Y added at the left and taken away at
   the right. A sound right at the left keeps its level there, one ahead is
   6 dB down in each speaker, and the field alone can never clip.
+- **On a network drive** mpv reads some 50 s ahead of a film, but only 1 s
+  of one that comes through a stream of the player's, which then stood still
+  whenever the drive did for a moment. So the player looks at the drive as
+  mpv does (`localstreams::isOnNetworkDrive()`) and has as much read ahead.
 - **Where it can't be done** (family 3 in MP4, a film that is still being
   downloaded, a damaged header), the film plays on and the player says "No
   sound: this player can't decode the sound of ...". A sound file with only

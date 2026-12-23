@@ -145,8 +145,8 @@ bool isRawVideoStillBeingWritten(const QString &path);
 /// drive).
 bool isTsStillBeingWritten(const QString &path);
 
-/// Registers the "vpgrowmkv", "vpgrowraw" and "vpgrowts" protocols on this
-/// mpv core (call once). False if libmpv refused any.
+/// Registers the "vpgrowmkv", "vpgrowraw", "vpgrowts" and "vpgrowline"
+/// protocols on this mpv core (call once). False if libmpv refused any.
 bool registerProtocol(mpv_handle *mpv);
 
 /// The URL to hand mpv's loadfile for the Matroska file at `path`; and for
@@ -158,6 +158,12 @@ QString rawStreamUrl(const QString &path);
 /// file grow since it opened (FFmpeg reads to a TS file's end as it opens
 /// it, for its length).
 QString tsStreamUrl(const QString &path);
+/// ... and for a song at `path` that mpv is to read straight through, and
+/// seeks in only among what it holds of it (localstreams::
+/// isFlacOfBigFrames()): the same, but the stream can't seek, and a seek of
+/// the player's ends no wait at its end (wake()).
+QString linearStreamUrl(const QString &path);
+bool isLinearStreamUrl(const QString &url);
 
 /// True if mpv opened `url` through this stream as an MPEG-TS recording
 /// (tsStreamUrl()): its length is looked at again as it grows (MpvPlayer).

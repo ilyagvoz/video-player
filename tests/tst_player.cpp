@@ -16375,20 +16375,40 @@ private slots:
     // (LocalStreams.h, isFlacOfBigFrames()): a click on the bar ended the
     // song. Read straight through and held, a skip on and one back land where
     // they were asked to: after them the sound goes to a file (mpv's ao=pcm)
-    // and must be the rest of the song, each second's tone in place.
+    // and must be the rest of the song, each second's tone in place. So too
+    // one still being copied: it ended where the file had, as it opened.
+    void flacOfBigFramesSkipsLand_data()
+    {
+        QTest::addColumn<bool>("coming");
+        QTest::newRow("all there") << false;
+        QTest::newRow("still being copied") << true;
+    }
+
     void flacOfBigFramesSkipsLand()
     {
+        QFETCH(bool, coming);
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath(QStringLiteral("surround.flac"));
         constexpr int kFrames = 100;
         constexpr double kLength = kFrames * 8192 / 48000.0;   // 17.07 s
-        {
-            QFile file(path);
-            const QByteArray song = flacOfBigFrames(kFrames);
-            QVERIFY(file.open(QIODevice::WriteOnly) && file.write(song) == song.size());
-        }
+        const QByteArray song = flacOfBigFrames(kFrames);
+        qsizetype there = coming ? song.size() * 7 / 10 : song.size();
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write(song.constData(), there) == there && file.flush());
+        if (!coming)
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
         QVERIFY(localstreams::isFlacOfBigFrames(path));
+        // A little more of it every 0.2 s, and all the rest once it plays.
+        QTimer copying;
+        const auto copy = [&](qsizetype most) {
+            const qsizetype n = std::min(most, song.size() - there);
+            there += file.write(song.constData() + there, n);
+            file.flush();
+        };
+        connect(&copying, &QTimer::timeout, this, [&] { copy(song.size() / 200); });
+        if (coming)
+            copying.start(200);
         const QString out = dir.filePath(QStringLiteral("heard.raw"));
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
@@ -16406,15 +16426,21 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && std::abs(player.duration() - kLength) < 0.01, kTimeoutMs);
         // Both leave more to play than ao=pcm holds (65536 samples, 8.2 s
         // here): the Windows build's engine ends a paused file whose whole
-        // rest is in there.
-        constexpr double kBackTo = 5.0;
-        for (const double to : {8.0, kBackTo}) {
+        // rest is in there. And both have that much in the part copied.
+        const double kBackTo = coming ? 1.0 : 5.0;
+        for (const double to : {coming ? 1.5 : 8.0, kBackTo}) {
             player.seek(to);
             QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
             QVERIFY(ended.isEmpty());
             QVERIFY2(std::abs(player.position() - to) < 0.15, qPrintable(QString::number(player.position())));
         }
         player.play();
+        if (coming) {
+            QTest::qWait(500);   // all that was there has been heard by now
+            copying.stop();
+            copy(song.size());
+            QCOMPARE(there, song.size());
+        }
         QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
         QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
         std::vector<qint16> heard;
@@ -16453,7 +16479,12 @@ private slots:
             song[17] = char(bytes & 0xff);
             return song;
         };
-        const localstreams::Route route = localstreams::routeFor(written("big.FLAC", big));
+        const QString path = written("big.FLAC", big);
+        QVERIFY(growingmkv::isLinearStreamUrl(localstreams::routeFor(path).url));   // written to just now
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite)
+                && file.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
+        const localstreams::Route route = localstreams::routeFor(path);
         QVERIFY(realaudio1::isLinearStreamUrl(route.url));
         QVERIFY(route.readWhole && route.holdAll);
         // After an ID3v2 tag, as some programs write one.
@@ -16461,11 +16492,11 @@ private slots:
             written("tagged.flac", QByteArray("ID3\x04\0\0\0\0\x01\x00", 10) + QByteArray(128, '\0') + big)));
         // The most that the flac program's frames can hold: 4096 samples of 8
         // channels, 24 bits each.
-        for (const QString &path : {written("usual.flac", stating(4096 * 8 * 3 + 50)), written("unsaid.flac", stating(0)),
+        for (const QString &other : {written("usual.flac", stating(4096 * 8 * 3 + 50)), written("unsaid.flac", stating(0)),
                                     written("short.flac", big.left(17)), written("other.flac", QByteArray(200, 'x')),
                                     dir.filePath(QStringLiteral("none.flac"))}) {
-            QVERIFY2(localstreams::routeFor(path).url.isEmpty(), qPrintable(path));
-            QVERIFY(!localstreams::routeFor(path).holdAll);
+            QVERIFY2(localstreams::routeFor(other).url.isEmpty(), qPrintable(other));
+            QVERIFY(!localstreams::routeFor(other).holdAll);
         }
     }
 

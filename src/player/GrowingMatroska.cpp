@@ -29,6 +29,7 @@ namespace {
 constexpr char kProtocol[] = "vpgrowmkv";
 constexpr char kRawProtocol[] = "vpgrowraw";   // raw video, all of it as it is
 constexpr char kTsProtocol[] = "vpgrowts";     // MPEG-TS, the same, still coming only once seen to grow
+constexpr char kLinearProtocol[] = "vpgrowline";   // as raw video, and mpv can't seek in it
 
 using Clock = std::chrono::steady_clock;
 
@@ -125,6 +126,7 @@ struct Stream {
     mpv_handle *owner = nullptr;   // the core it was registered on (wake())
     WholeParts parts;
     bool raw = false;       // raw video (kRawProtocol): all of it may be read, no parts
+    bool linear = false;    // a song mpv can't seek in (kLinearProtocol): raw, and no wake ends a wait
     bool ts = false;        // MPEG-TS (kTsProtocol): raw, still coming only once seen to grow
     QString path;           // ... whose time of writing a look that sees it grow reads
     QDateTime writtenAt;    // that time, at the last such look
@@ -333,13 +335,16 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
     const QByteArray rawPrefix = QByteArray(kRawProtocol) + "://";
     const QByteArray tsPrefix = QByteArray(kTsProtocol) + "://";
     const bool ts = url.startsWith(tsPrefix);
-    const bool raw = ts || url.startsWith(rawPrefix);
+    const QByteArray linearPrefix = QByteArray(kLinearProtocol) + "://";
+    const bool linear = url.startsWith(linearPrefix);
+    const bool raw = ts || linear || url.startsWith(rawPrefix);
     if (!raw && !url.startsWith(prefix))
         return MPV_ERROR_LOADING_FAILED;
     auto *s = new Stream;
     s->raw = raw;
+    s->linear = linear;
     const QString path = QUrl::fromPercentEncoding(
-        url.mid(ts ? tsPrefix.size() : raw ? rawPrefix.size() : prefix.size()));
+        url.mid(ts ? tsPrefix.size() : linear ? linearPrefix.size() : raw ? rawPrefix.size() : prefix.size()));
     if (!localstreams::openToRead(s->file, path)) {
         delete s;
         return MPV_ERROR_LOADING_FAILED;
@@ -369,7 +374,8 @@ int streamOpen(void *userData, char *uri, mpv_stream_cb_info *info)
     }
     info->cookie = reinterpret_cast<void *>(id);
     info->read_fn = streamRead;
-    info->seek_fn = streamSeek;
+    if (!linear)
+        info->seek_fn = streamSeek;
     info->size_fn = streamSize;
     info->close_fn = streamClose;
     info->cancel_fn = streamCancel;
@@ -535,7 +541,8 @@ bool registerProtocol(mpv_handle *mpv)
 {
     return mpv_stream_cb_add_ro(mpv, kProtocol, mpv, streamOpen) >= 0
            && mpv_stream_cb_add_ro(mpv, kRawProtocol, mpv, streamOpen) >= 0
-           && mpv_stream_cb_add_ro(mpv, kTsProtocol, mpv, streamOpen) >= 0;
+           && mpv_stream_cb_add_ro(mpv, kTsProtocol, mpv, streamOpen) >= 0
+           && mpv_stream_cb_add_ro(mpv, kLinearProtocol, mpv, streamOpen) >= 0;
 }
 
 QString streamUrl(const QString &path)
@@ -553,6 +560,16 @@ QString tsStreamUrl(const QString &path)
     return QLatin1String(kTsProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
 }
 
+QString linearStreamUrl(const QString &path)
+{
+    return QLatin1String(kLinearProtocol) + QLatin1String("://") + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+bool isLinearStreamUrl(const QString &url)
+{
+    return url.startsWith(QLatin1String(kLinearProtocol) + QLatin1String("://"));
+}
+
 bool isTsStreamUrl(const QString &url)
 {
     return url.startsWith(QLatin1String(kTsProtocol) + QLatin1String("://"));
@@ -561,7 +578,8 @@ bool isTsStreamUrl(const QString &url)
 bool isStreamUrl(const QString &url)
 {
     return url.startsWith(QLatin1String(kProtocol) + QLatin1String("://"))
-           || url.startsWith(QLatin1String(kRawProtocol) + QLatin1String("://")) || isTsStreamUrl(url);
+           || url.startsWith(QLatin1String(kRawProtocol) + QLatin1String("://")) || isTsStreamUrl(url)
+           || isLinearStreamUrl(url);
 }
 
 void wake(mpv_handle *mpv, bool afterADrop)
@@ -571,7 +589,9 @@ void wake(mpv_handle *mpv, bool afterADrop)
     const std::lock_guard<std::mutex> open(g_openMutex);
     for (const auto &entry : g_open) {
         Stream *s = entry.second;
-        if (s->owner != mpv)
+        // An end met by a stream that can't seek stays its end: a seek runs
+        // in what mpv holds, and needs none.
+        if (s->owner != mpv || s->linear)
             continue;
         const std::lock_guard<std::mutex> lock(s->mutex);
         if (s->waiting || afterADrop) {

@@ -123,6 +123,10 @@ struct Route {
     /// Sound that turns with the view, made ordinary stereo as the file's
     /// tracks are chosen (AmbisonicSound.h). Empty for any other file.
     ambisonic::Sound ambisonic;
+    /// Read far ahead, as mpv does of itself for a file on a network drive
+    /// (its cache=auto), but not for one it reads through the app's stream:
+    /// it held 1 s of such a film, and stood still at every short stall.
+    bool readAhead = false;
     /// Show the pictures by their own times, not held to the sound's
     /// (mpv's video-sync=desync): a Vivo film (isVivo()), whose sound has
     /// no times.
@@ -447,6 +451,11 @@ bool isFlacFileName(const QString &path);
 /// gives up on its first one. False where the header doesn't say. Reads the
 /// file's first 18 bytes, and 18 more after an ID3v2 tag.
 bool isFlacOfBigFrames(const QString &path);
+
+/// Whether the file at `path` is on a network drive, as mpv tells
+/// (check_stream_network() in its stream/stream_file.c). Never call it on
+/// the window's thread: a drive that doesn't answer holds it up.
+bool isOnNetworkDrive(const QString &path);
 
 /// Whether `path` is named as Westwood Studios' game sound (.aud: Command
 /// & Conquer, Red Alert, Blade Runner).

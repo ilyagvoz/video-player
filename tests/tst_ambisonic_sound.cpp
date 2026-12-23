@@ -9,8 +9,10 @@
 
 #include <QBuffer>
 #include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QVariantMap>
+#include <QtEndian>
 
 using namespace ambisonic;
 
@@ -250,6 +252,32 @@ private slots:
 
         for (const char *name : {"clip_160x90.mp4", "clip_30s_sound.mkv", "sound_two_tracks.mov"})
             QVERIFY2(soundsOf(name).isEmpty(), name);
+    }
+
+    // The sound track behind the picture's, as nearly every film's MP4 has it.
+    void soundOfAnMp4AfterItsPicture()
+    {
+        QFile film(sample("clip_160x90.mp4"));
+        QVERIFY(film.open(QIODevice::ReadOnly));
+        const QByteArray whole = film.readAll();
+        const qsizetype at = whole.indexOf("moov") - 4;
+        QVERIFY(at >= 0 && whole.indexOf("vide", at) > 0);
+        const qsizetype size = qFromBigEndian<quint32>(whole.constData() + at);
+        const QByteArray opus = entry("Opus", 4, box("dOps", QByteArray::fromHex("0004000000000000000002") + be(4, 1)
+                                                                 + be(0, 1) + counted(4)));
+        const QByteArray sound = box("trak", box("tkhd", QByteArray(12, '\0') + be(9, 4) + QByteArray(68, '\0'))
+            + box("mdia", box("hdlr", QByteArray(8, '\0') + "soun" + QByteArray(13, '\0'))
+                              + box("minf", box("stbl", box("stsd", be(0, 4) + be(1, 4) + opus)))));
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("film.mp4"));
+        QFile made(path);
+        QVERIFY(made.open(QIODevice::WriteOnly));
+        made.write(whole.left(at) + box("moov", whole.mid(at + 8, size - 8) + sound) + whole.mid(at + size));
+        made.close();
+        const QList<Setup> sounds = containercrop::headerOf(path).sounds;
+        QCOMPARE(sounds.size(), 1);
+        QCOMPARE(sounds.first().track, qint64(9));
+        QCOMPARE(filterOf(soundOf(sounds)), QLatin1String(kFirstOrder));
     }
 
     // The filter is only for the track that mpv is to play.

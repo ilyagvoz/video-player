@@ -39,6 +39,11 @@
 #  include <windows.h>
 #  include <fcntl.h>
 #  include <io.h>
+#elif defined(Q_OS_LINUX)
+#  include <sys/vfs.h>
+#else
+#  include <sys/mount.h>
+#  include <sys/param.h>
 #endif
 
 #include <algorithm>
@@ -349,6 +354,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
             route.url = realaudio1::linearStreamUrl(path);
             route.readWhole = true;
             route.holdAll = true;
+            // Still being copied or downloaded, maybe: its end waits for
+            // more, or the song ended where the file did as mpv got there.
+            if (kind.is == isFlacOfBigFrames && growingmkv::isTsStillBeingWritten(path))
+                route.url = growingmkv::linearStreamUrl(path);
             // FFmpeg's TiVo reader looks at the first 3 chunks (384 KB),
             // then goes back to the file's start: mpv's stream that can't
             // seek goes back only within what it keeps of what was read,
@@ -377,8 +386,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
             route.ambisonic = ambisonic::soundOfOgg(ogg);
         else
             route.ambisonic = ambisonic::soundOf(header.sounds);
-        if (!route.ambisonic.isEmpty())
+        if (!route.ambisonic.isEmpty()) {
             route.url = ambisonic::streamUrl(path, route.ambisonic);
+            route.readAhead = isOnNetworkDrive(path);
+        }
     }
     return route;
 }
@@ -734,6 +745,31 @@ bool isFlacOfBigFrames(const QString &path)
         return false;
     const auto byte = [&](int i) { return quint32(quint8(head.at(i))); };
     return (byte(15) << 16 | byte(16) << 8 | byte(17)) > kFindsAStartWithin;
+}
+
+bool isOnNetworkDrive(const QString &path)
+{
+#ifdef Q_OS_WIN
+    QString native = QDir::toNativeSeparators(path);
+    if (native.startsWith(QLatin1String("\\\\?\\UNC\\"), Qt::CaseInsensitive))
+        return true;
+    if (native.startsWith(QLatin1String("\\\\?\\")))
+        native.remove(0, 4);
+    if (native.startsWith(QLatin1String("\\\\")))
+        return true;
+    return native.size() >= 2 && native.at(1) == QLatin1Char(':')
+           && GetDriveTypeW((native.left(2).toStdWString() + L"\\").c_str()) == DRIVE_REMOTE;
+#elif defined(Q_OS_LINUX)
+    // Of mpv's own list: NFS, SMB (three kinds) and FUSE.
+    struct statfs fs;
+    if (statfs(QFile::encodeName(path).constData(), &fs) != 0)
+        return false;
+    constexpr quint32 kNetwork[] = {0x6969, 0x517B, 0xFF534D42, 0xFE534D42, 0x65735546};
+    return std::find(std::begin(kNetwork), std::end(kNetwork), quint32(fs.f_type)) != std::end(kNetwork);
+#else
+    struct statfs fs;
+    return statfs(QFile::encodeName(path).constData(), &fs) == 0 && !(fs.f_flags & MNT_LOCAL);
+#endif
 }
 
 bool isWestwoodAudFileName(const QString &path)
@@ -1324,6 +1360,14 @@ void OnLoad::run()
                         mpv_set_property_string(m_client, "file-local-options/demuxer-readahead-secs",
                                                 kWholeFileReadahead);
                         mpv_set_property_string(m_client, "file-local-options/demuxer-seekable-cache", "yes");
+                    }
+                    if (route.readAhead) {
+                        // In place of "auto" alone: a yes or no given with
+                        // --mpv-option stands, as for any other film.
+                        char *cache = mpv_get_property_string(m_client, "cache");
+                        if (cache && std::strcmp(cache, "auto") == 0)
+                            mpv_set_property_string(m_client, "file-local-options/cache", "yes");
+                        mpv_free(cache);
                     }
                     holdsAll = route.holdAll;
                     if (route.holdAll) {

@@ -1081,7 +1081,8 @@ states, is read straight through and held, as the films above
 |---|---|---|---|
 | 8, 96 kHz | 135 KB | a click ended it | every click lands |
 | 6, 192 kHz | 194 and 210 KB | "Can't play" (one of 184 KB played until a click) | plays, every click lands |
-| 8, 192 kHz | 269 and 354 KB | "Can't play" | the same: the parser gives up on the first frame |
+| 6, 192 kHz | 231 KB and more | "Can't play" | the same: the parser gives up on the first frame |
+| 8, 192 kHz | 269 and 354 KB | "Can't play" | the same |
 
 It costs memory: as much as the song is big, up to 640 MB. A 10-minute song
 of 944 MB took about 0.9 GB in all, and clicks at 92, 10 and 95 % of it, past
@@ -1089,8 +1090,14 @@ what is held and back, landed within 3 s from a local disk
 (`MpvPlayer::startReach()`). Every other FLAC opens as before, once the first
 18 bytes have been read. Giving FFmpeg a seek table made here instead would
 hold nothing, but it needs every frame it names found first, and a song with
-frames over 160 KB still didn't open with one. The 8-channel song at 192 kHz
-needs a change in FFmpeg.
+frames over 160 KB still didn't open with one. The songs with the biggest
+frames need a change in FFmpeg.
+
+Such a song may still be being copied or downloaded as it plays. Read so, it
+ended where the file did as mpv got there, though the rest came later. One
+written to in the last 30 s is read through the growing-file stream instead
+(`vpgrowline://`, `growingmkv::linearStreamUrl()`), which waits at the end
+until the file has not grown for 3 s.
 
 ## Amiga sound
 

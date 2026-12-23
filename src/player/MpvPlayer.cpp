@@ -740,7 +740,8 @@ void sayIfStopped(const QString &path, quint64 live, quint64 generation)
 // it.
 bool readStraightUrl(const QString &url)
 {
-    return realaudio1::isLinearStreamUrl(url) || dssend::isStreamUrl(url) || tivoclock::isStreamUrl(url);
+    return realaudio1::isLinearStreamUrl(url) || growingmkv::isLinearStreamUrl(url) || dssend::isStreamUrl(url)
+           || tivoclock::isStreamUrl(url);
 }
 
 // Raw aptX, aptX HD and SBC (mpv's file-format), counted as raw video is
