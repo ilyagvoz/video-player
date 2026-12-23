@@ -702,6 +702,22 @@ Left, the wheel over the bar) plays on from that place, as a seek in a
 playing file does (`MainWindow::playsOnFromTheEnd()`); one that was paused
 by the person and then taken to its end stays paused, as any paused seek.
 
+A file can change while it is open: an export saved once more over the same
+file, a recording still being written, a file deleted or emptied. mpv holds
+on to the one it opened, and one written over in place stood still at its
+end, whatever was pressed. So when it is played again from its end, the disk
+is asked whether the file is still the one that was opened (its size and the
+time it was last written: `missing::versionLater()`), and if not it is opened
+again and plays from the same place, or says why it can't
+(`MainWindow::playNewVersion()`). The disk is asked on a thread of its own
+while the file plays again as ever, so a slow or sleeping disk holds nothing
+up, and an unchanged file isn't opened again. A seek bar still held is let go
+first, a skip pressed while the new version opens counts from the place it
+is to play from, and one shorter than that place plays from its start. A disk that doesn't answer for
+the file's folder either says nothing of the file, and nothing changes. On
+Windows a file that is open may keep the other program from saving over it.
+`tests/tst_vanished_files` checks this too.
+
 A last file of which nothing could be decoded (an unfinished download whose
 pictures are all zeros) has no last frame to stay on: the player lets go of
 it there, so that mpv says that it failed, and it shows as "Can't play", as

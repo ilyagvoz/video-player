@@ -371,10 +371,23 @@ MainWindow::MainWindow(QWidget *parent)
             return;
         const bool playAgain = playsOnFromTheEnd(seconds);
         m_player->seekTo(seconds, exact);
-        if (playAgain)
+        if (playAgain) {
             m_player->play();
+            playNewVersion(seconds);
+        }
     });
     connect(m_controls, &ControlBar::seekBarHeld, m_player, &MpvPlayer::setSeekBarHeld);
+    connect(m_controls, &ControlBar::seekBarHeld, this, [this](bool held) {
+        m_seekBarHeld = held;
+        if (held || !std::exchange(m_newVersionWaits, false))
+            return;
+        // Let go: from there, once the bar has asked for that place. Not
+        // where it was let go at the end again.
+        QMetaObject::invokeMethod(this, [this] {
+            if (m_player->position() < m_player->duration())
+                playNewVersion(m_player->position());
+        }, Qt::QueuedConnection);
+    });
     // The wheel over the seek bar: Right or Left, a press a notch.
     connect(m_controls, &ControlBar::seekStepsRequested, this, [this](int steps) { seekBy(steps * kShortSeek); });
     connect(m_controls, &ControlBar::volumeRequested, this, &MainWindow::setVolumeLevel);
@@ -499,6 +512,7 @@ MainWindow::MainWindow(QWidget *parent)
         showControls();
     });
     connect(m_player, &MpvPlayer::durationChanged, m_controls, &ControlBar::setDuration);
+    connect(m_player, &MpvPlayer::durationChanged, this, &MainWindow::startOverIfPastTheEnd);
     connect(m_player, &MpvPlayer::videoTrackKnown, this, [this] {
         // Of the file loaded, not of one before the file now asked for.
         if (m_loadPending || m_player->isStarting())
@@ -2391,11 +2405,56 @@ void MainWindow::playFromStart()
     if (m_player->canSeek()) {
         m_player->seek(0);
         m_player->play();
+        playNewVersion(0);
         return;
     }
     // In a file that can't be seeked in, a seek to the start would end it
     // (MpvPlayer::canSeek()): open it again.
     playCurrent();
+}
+
+void MainWindow::playNewVersion(double from)
+{
+    const QString path = m_playlist->current();
+    missing::versionLater(this, path, [this, path, from, load = m_player->loadSerial()](
+                                          const std::optional<missing::Version> &now) {
+        // Another file asked for since, or this one opened again already
+        // (Space pressed twice).
+        if (m_playlist->current() != path || m_player->loadSerial() != load)
+            return;
+        if (!now || !m_openedVersion || *now == *m_openedVersion)
+            return;
+        if (m_seekBarHeld) {
+            // Opening it would take the bar out of the hand that drags it.
+            m_newVersionWaits = true;
+            return;
+        }
+        qInfo("Changed since it was opened, so it is opened again: %s", qPrintable(path));
+        // On a slow disk the old one may have played on from there by now, or
+        // be at its end again, or have failed there.
+        const double at = heldAtEnd() || m_player->isIdle() ? from : m_player->position();
+        const bool paused = m_player->isPauseAsked() && !m_player->playedToEnd();
+        playCurrent();
+        m_resumeAt = std::max(0.0, at);
+        m_resumePath = path;
+        m_resumeInNewVersion = true;
+        if (paused)
+            m_player->pause();
+    });
+}
+
+void MainWindow::startOverIfPastTheEnd(double length)
+{
+    if (length <= 0 || m_player->isStarting())
+        return;   // not said yet
+    if (std::exchange(m_resumedAt, 0.0) < length || m_player->isLengthEstimated())
+        return;
+    // Shorter than the version before, which ended, or was at that place:
+    // there is no such place in it.
+    const bool paused = m_player->isPauseAsked() && !m_player->playedToEnd();
+    m_player->seek(0);
+    if (!paused)
+        m_player->play();
 }
 
 void MainWindow::playRow(int row)
@@ -2408,6 +2467,13 @@ void MainWindow::playRow(int row)
 
 void MainWindow::seekBy(double seconds)
 {
+    if (m_loadPending && m_resumeAt >= 0 && m_resumePath == m_playlist->current()) {
+        // The file is being opened again, to play on from a place of its own
+        // (Left twice at the end of one that changed): from that place.
+        m_resumeAt = std::max(0.0, m_resumeAt + seconds);
+        showControls();
+        return;
+    }
     if (m_player->isIdle())
         return;
     if (!m_player->canSeek()) {
@@ -2432,11 +2498,14 @@ void MainWindow::seekBy(double seconds)
     // went on (docs/seeking.md). On ordinary files a seek is done well
     // before the next press, and every press is just exact.
     const bool overtakes = !repeat && m_player->isSeeking();
-    const bool playAgain = seconds < 0 && playsOnFromTheEnd(m_player->position() + seconds);
+    const double target = m_player->position() + seconds;
+    const bool playAgain = seconds < 0 && playsOnFromTheEnd(target);
     m_seekKeyClock.start();
     m_player->seekRelative(seconds, !repeat && !overtakes);
-    if (playAgain)
+    if (playAgain) {
         m_player->play();
+        playNewVersion(target);
+    }
     if (repeat) {
         m_seekSettleTimer->start();
     } else if (overtakes) {
@@ -2938,6 +3007,8 @@ void MainWindow::playCurrent()
     ++m_goneCheck;
     m_goneCheckPath.clear();
     m_goneCheckWaits = false;
+    ++m_versionLook;
+    m_openedVersion.reset();
     m_waitingForMore = false;
     m_endedPaused = false;
     // Something plays now (a row picked, Play, Next, a new list): files that
@@ -2949,6 +3020,9 @@ void MainWindow::playCurrent()
     // report that it loaded must not seek this one.
     m_resumeAt = -1;
     m_resumePath.clear();
+    m_resumeInNewVersion = false;
+    m_newVersionWaits = false;
+    m_resumedAt = 0.0;
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     // A song follows a song (its card or its cover shows, or one was on
@@ -2968,6 +3042,12 @@ void MainWindow::playCurrent()
         waitForDownload(path);
         return;
     }
+    // (Looked at before mpv opens it: one written over in between is opened
+    // once more than it need be, not taken for the one mpv has.)
+    missing::versionLater(this, path, [this, look = m_versionLook](const std::optional<missing::Version> &version) {
+        if (look == m_versionLook)
+            m_openedVersion = version;
+    });
     m_player->load(path);
     m_player->play();
     // The window fitted to the new video before its first picture shows,
@@ -3241,8 +3321,12 @@ void MainWindow::onFileLoaded(const QString &path)
     // This event can arrive after Next has already asked mpv for the next
     // file; a seek sent then would land in that file, so only seek while
     // this file is still the one asked for.
-    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path)
+    if (m_resumeAt > 0 && path == m_resumePath && m_player->requestedFile() == path) {
         m_player->seek(m_resumeAt);
+        if (m_resumeInNewVersion)
+            m_resumedAt = m_resumeAt;
+        startOverIfPastTheEnd(m_player->duration());
+    }
     m_resumeAt = -1;
     m_resumePath.clear();
     // Whether a picture is to come at all, if mpv has said yet (else

@@ -243,6 +243,15 @@ public slots:
     /// Previous): a seek to 0, or in a file that can't be seeked in, the
     /// file opened again.
     void playFromStart();
+    /// The file played again from its end plays from `from` on. If it was
+    /// written over, has grown or was deleted since it was opened, it is
+    /// opened again: mpv holds on to the one it opened, and a file written
+    /// over in place is stuck at its end. The disk is asked off the window's
+    /// thread, and the old one plays until it answers.
+    void playNewVersion(double from);
+    /// A new version, `length` seconds long, that was to play on from a place
+    /// past that plays from its start.
+    void startOverIfPastTheEnd(double length);
     void seekBy(double seconds);
     /// 0..100; remembered for the next start.
     void setVolumeLevel(double volume);
@@ -783,6 +792,12 @@ private:
         double firstAt = 0.0;   // the first time past 0:00 that `to` said (onPlayedSince())
     };
     MoveBack m_back;
+    // The current file as it was when it was opened (playNewVersion()):
+    // nothing until the disk has said, and the look at it that counts.
+    std::optional<missing::Version> m_openedVersion;
+    quint64 m_versionLook = 0;
+    bool m_seekBarHeld = false;
+    bool m_newVersionWaits = false;   // until the seek bar is let go
     double m_volume = 100.0;      // the level asked for (mpv reports it later)
     double m_comebackVolume = 100.0;   // the last level above 0 that stood (toggleMute())
     bool m_wasMaximized = false;
@@ -806,4 +821,6 @@ private:
     ClearedList m_cleared;
     double m_resumeAt = -1;       // seek here once m_resumePath loads (Undo)
     QString m_resumePath;
+    bool m_resumeInNewVersion = false;   // playNewVersion(): it may be shorter
+    double m_resumedAt = 0.0;            // that place, until the length is known (startOverIfPastTheEnd())
 };

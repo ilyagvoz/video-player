@@ -895,10 +895,11 @@ if(VP_UI_TESTS)
 
     # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
     # tst_window_size's (Fit still looking for bars when the person
-    # resizes) and tst_window's (a film's file slow to close as it ends):
+    # resizes), tst_window's (a film's file slow to close as it ends) and
+    # tst_vanished_files' (a disk slow to say that a file changed):
     # the C library's file calls defined in the test program itself, which
     # Qt's and mpv's calls reach only if the program exports them (Linux).
-    foreach(name tst_big_folder tst_window_size tst_window)
+    foreach(name tst_big_folder tst_window_size tst_window tst_vanished_files)
         target_sources(${name} PRIVATE SlowDrive.cpp)
         if(name STREQUAL "tst_big_folder")
             target_sources(${name} PRIVATE DiskSyncs.cpp)   # the window's syncs to disk (DiskSyncs.h)
@@ -1477,7 +1478,7 @@ endif()
 set(vp_test_seconds
     tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
-    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 50
+    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 70
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34
     mac_finder_open 31 tst_black_bars 36 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
