@@ -38,15 +38,16 @@ fails.
 Usage: pc_open_player_test.py   (exit 0 when every case holds)
 """
 
-import concurrent.futures
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)   # ctest runs this with -I, which leaves it out
+import powershell_cases  # noqa: E402
+
 REPO = os.path.dirname(os.path.dirname(HERE))
 PC = os.path.join(REPO, "scripts", "local", "build-windows.ps1")
 SMOKE = os.path.join(REPO, "packaging", "windows", "smoke-test.ps1")
@@ -295,38 +296,30 @@ def pieces(text):
     return fns, flags, smoke, later, end
 
 
-def run_case(shell, parts, case):
+def prepare_case(work, parts, case):
+    """The case's folder, and what runs it (powershell_cases.run_cases())."""
+    args = case[1]
+    fns, flags, smoke, later, end = parts
+    os.makedirs(os.path.join(work, "packaging", "windows"))
+    with open(os.path.join(work, "packaging", "windows", "smoke-test.ps1"), "w", encoding="ascii") as f:
+        f.write(SMOKE_STUB)
+    os.makedirs(os.path.join(work, "stage"))
+    with open(os.path.join(work, "stage", "VideoPlayer.exe"), "w") as f:
+        f.write("this build")
+    os.makedirs(os.path.join(work, "prev"))
+    with open(os.path.join(work, "prev", "VideoPlayer.exe"), "w") as f:
+        f.write("this build" if "-SameBuild" in args else "an older build")
+    harness = os.path.join(work, "harness.ps1")
+    with open(harness, "w", encoding="ascii", newline="\r\n") as f:
+        f.write(HARNESS_HEAD + "\n".join(fns) + flags + smoke +
+                "\n[void]$global:Events.Add('CHECKS')\n$global:Phase = 1\n" +
+                later + end + HARNESS_TAIL)
+    return harness, ["-Work", work] + args, {}
+
+
+def check_case(case, out):
     name, args, results, events, looks, failed = case[:6]
     extra = case[6] if len(case) > 6 else {}
-    fns, flags, smoke, later, end = parts
-    work = tempfile.mkdtemp(prefix="pc-open-player-")
-    try:
-        os.makedirs(os.path.join(work, "packaging", "windows"))
-        with open(os.path.join(work, "packaging", "windows", "smoke-test.ps1"), "w", encoding="ascii") as f:
-            f.write(SMOKE_STUB)
-        os.makedirs(os.path.join(work, "stage"))
-        with open(os.path.join(work, "stage", "VideoPlayer.exe"), "w") as f:
-            f.write("this build")
-        os.makedirs(os.path.join(work, "prev"))
-        with open(os.path.join(work, "prev", "VideoPlayer.exe"), "w") as f:
-            f.write("this build" if "-SameBuild" in args else "an older build")
-        harness = os.path.join(work, "harness.ps1")
-        with open(harness, "w", encoding="ascii", newline="\r\n") as f:
-            f.write(HARNESS_HEAD + "\n".join(fns) + flags + smoke +
-                    "\n[void]$global:Events.Add('CHECKS')\n$global:Phase = 1\n" +
-                    later + end + HARNESS_TAIL)
-        cmd = [shell, "-NoProfile"]
-        if os.path.basename(shell).lower().startswith("powershell"):
-            cmd += ["-ExecutionPolicy", "Bypass"]   # this process only
-        env = dict(os.environ, POWERSHELL_TELEMETRY_OPTOUT="1")   # it sends nothing home
-        try:
-            r = subprocess.run(cmd + ["-File", harness, "-Work", work] + args, stdin=subprocess.DEVNULL,
-                               capture_output=True, timeout=60, env=env)
-            out = (r.stdout + r.stderr).decode("utf-8", "replace")
-        except subprocess.TimeoutExpired:
-            out = "no answer in 60 s"
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
     got = dict(re.findall(r"^RESULT (.*?) = (.*?)\r?$", out, re.M))
     got_events = [e for e in re.findall(r"^EVENT (.*?)\r?$", out, re.M) if e != "CHECKS"]
     m = re.search(r"^LOOKS (\S+)", out, re.M)
@@ -415,27 +408,20 @@ SMOKE_CASES = [
 ]
 
 
-def run_smoke_case(shell, stopped, case):
+def prepare_smoke_case(work, case):
+    os.makedirs(os.path.join(work, "prev"))
+    for f in ("setup.exe", "clip.mp4"):
+        with open(os.path.join(work, f), "w") as fh:
+            fh.write("x")
+    harness = os.path.join(work, "harness.ps1")
+    with open(harness, "w", encoding="ascii", newline="\r\n") as f:
+        f.write(SMOKE_HARNESS)
+    # Its own temporary folder (smoke-test.ps1 makes vp-smoke-... there).
+    return harness, ["-Script", SMOKE, "-Work", work] + case[1], {"TMPDIR": work, "TEMP": work, "TMP": work}
+
+
+def check_smoke_case(stopped, case, out):
     name, args, want, noclose = case
-    work = tempfile.mkdtemp(prefix="pc-setup-stops-")
-    try:
-        os.makedirs(os.path.join(work, "prev"))
-        for f in ("setup.exe", "clip.mp4"):
-            with open(os.path.join(work, f), "w") as fh:
-                fh.write("x")
-        harness = os.path.join(work, "harness.ps1")
-        with open(harness, "w", encoding="ascii", newline="\r\n") as f:
-            f.write(SMOKE_HARNESS)
-        # Its own temporary folder (smoke-test.ps1 makes vp-smoke-... there).
-        env = dict(os.environ, POWERSHELL_TELEMETRY_OPTOUT="1", TMPDIR=work, TEMP=work, TMP=work)
-        try:
-            r = subprocess.run([shell, "-NoProfile", "-File", harness, "-Script", SMOKE, "-Work", work] + args,
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=env)
-            out = (r.stdout + r.stderr).decode("utf-8", "replace")
-        except subprocess.TimeoutExpired:
-            out = "no answer in 60 s"
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
     problems = []
     m = re.search(r"^THROWN (.*?)\r?$", out, re.M)
     thrown = m.group(1) if m else None
@@ -467,13 +453,20 @@ def main():
     m = re.search(r"-like '(Setup stopped[^'*]*)\*'", text)
     expect("build-windows.ps1 knows the smoke test's words for Setup stopping for an open player", m is not None)
     stopped = m.group(1) if m else None
-    # Side by side: each case is its own PowerShell, which takes about half
-    # a second to start.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        for name, ok, detail in pool.map(lambda c: run_case(shell, parts, c), CASES):
-            expect(name, ok, detail)
-        for name, ok, detail in pool.map(lambda c: run_smoke_case(shell, stopped, c), SMOKE_CASES):
-            expect(name, ok, detail)
+    work = tempfile.mkdtemp(prefix="pc-open-player-")
+    try:
+        def folder(i):
+            os.makedirs(os.path.join(work, str(i)))
+            return os.path.join(work, str(i))
+        runs = [prepare_case(folder(i), parts, c) for i, c in enumerate(CASES)]
+        runs += [prepare_smoke_case(folder(len(CASES) + i), c) for i, c in enumerate(SMOKE_CASES)]
+        outs = powershell_cases.run_cases(shell, runs)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for case, out in zip(CASES, outs):
+        expect(*check_case(case, out))
+    for case, out in zip(SMOKE_CASES, outs[len(CASES):]):
+        expect(*check_smoke_case(stopped, case, out))
     if FAILURES:
         print("\n%d case(s) failed" % len(FAILURES))
         return 1

@@ -3,6 +3,8 @@
 #include "player/MpvPlayer.h"
 #include "playlist/MediaFiles.h"
 
+#include <utility>
+
 namespace {
 
 #ifdef Q_OS_WIN
@@ -46,14 +48,17 @@ PictureTrim::PictureTrim(MpvPlayer *player, QObject *parent)
     connect(&m_probe, &BarProbe::revised, this, &PictureTrim::onRevised);
     connect(m_player, &MpvPlayer::videoSizeChanged, this, &PictureTrim::onVideoSize);
     // Another file: the look at the last one is of no more use. (Its trim
-    // ended in MpvPlayer::load().)
+    // ended with it: MpvPlayer::setPictureTrim().)
     connect(m_player, &MpvPlayer::fileLoaded, this, [this] {
         if (m_player->fileGeneration() == m_generation)
             return;
         if (m_state != State::Idle)
             drop("another file started");
         forget();
+        if (m_player->currentFile() != m_again.path)
+            m_again = {};
     });
+    connect(m_player, &MpvPlayer::videoSizeSettled, this, &PictureTrim::putBack);
     // The flat VR view turned on or off (MpvPlayer::setVrView()): another
     // picture, which mpv shows untrimmed. What was found was of the other
     // one; Fit looks again (with the view on, at nothing: its video-crop is
@@ -148,6 +153,32 @@ QMargins PictureTrim::trim() const
         return QMargins();
     return QMargins(m_applied.left(), m_applied.top(), m_frameSize.width() - 1 - m_applied.right(),
                     m_frameSize.height() - 1 - m_applied.bottom());
+}
+
+void PictureTrim::keepForOpeningAgain()
+{
+    if (!trim().isNull())   // else it hasn't opened since the last time
+        m_again = {m_player->currentFile(), m_shown, m_frameSize};
+}
+
+void PictureTrim::putBack()
+{
+    if (m_again.path.isEmpty() || m_player->isStarting() || m_player->currentFile() != m_again.path)
+        return;
+    const auto again = std::exchange(m_again, {});
+    if (m_player->videoFrameSize() != again.frameSize || m_player->isVrViewOn())
+        return;
+    m_generation = m_player->fileGeneration();
+    m_load = m_player->loadSerial();
+    m_frameSize = again.frameSize;
+    m_decision = again.shown;
+    m_looked = true;
+    m_sizeBefore = m_player->videoSize();
+    if (!apply(again.shown))
+        return;
+    // A Fit pressed now waits for the picture's new size (onVideoSize()).
+    m_state = State::Cropping;
+    m_cropTimer.start();
 }
 
 void PictureTrim::drop(const char *why)

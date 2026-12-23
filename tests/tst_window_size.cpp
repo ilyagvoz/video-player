@@ -50,6 +50,11 @@
 #include <QImage>
 #include <QLabel>
 #include <QMap>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLVertexArrayObject>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -61,6 +66,7 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QVector2D>
 #include <QtMath>
 #include <QTest>
 #include <QTimer>
@@ -1539,17 +1545,25 @@ private slots:
                                         << vrview::Layout{Projection::Equirect, Stereo::TopBottom, 0};
         QTest::newRow("fisheye 200 side by side") << "vrname_lens_MKX200.mp4"
                                                   << vrview::Layout{Projection::Fisheye, Stereo::SideBySide, 200};
-        QTest::newRow("360 one eye") << "vrname_walk_360.mp4"
+        QTest::newRow("360 one eye") << "walk_VR_360.mp4"
                                      << vrview::Layout{Projection::Equirect, Stereo::Mono, 0};
     }
     void flatVrViewIsDrawnStraight()
     {
         QFETCH(QString, file);
         QFETCH(vrview::Layout, layout);
+        // The 360 clip is too small to be VR by the number in its own name.
+        QTemporaryDir dir;
+        QString path = data(file);
+        if (file == QLatin1String("walk_VR_360.mp4")) {
+            path = dir.filePath(file);
+            QVERIFY(QFile::copy(data("vrname_walk_360.mp4"), path));
+        }
         STEP(openWindow(false, true));
         MpvPlayer *player = m_window->player();
-        STEP(play(file, vrshader::viewSize(layout, layout.stereo == vrview::Stereo::TopBottom ? QSize(1024, 1024)
-                                                                                              : QSize(1024, 512))));
+        m_window->openFiles({path});
+        const QSize stored(1024, layout.stereo == vrview::Stereo::TopBottom ? 1024 : 512);
+        STEP(waitForPicture(file, vrshader::viewSize(layout, stored)));
         QTRY_VERIFY(player->isVrViewOn());
         QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
         player->pause();
@@ -1578,6 +1592,141 @@ private slots:
         QVERIFY(player->turnVrView(20, 10));
         QVERIFY2(matches(player->vrLook(), match), qPrintable(off(match)));
         qInfo("turned: %s", qPrintable(off(match)));
+        player->stop();   // so the copy can go
+    }
+
+    // The renderer's shader alone, drawn here by OpenGL with stand-ins for
+    // what mpv gives it (so also where mpv draws the view with the filter,
+    // as on Linux): one eye of a VR180 with fine upright stripes, in views
+    // smaller and larger than the file's own size. It keeps the stripes a
+    // view can show; those too fine for it come out as an even grey as
+    // bright as they are, not as false stripes. And bright bars on a dark
+    // ground get no darker line beside them, and no brighter one inside.
+    // Both ways that VR_REACH gives: the app has one, compare_vr_view.py
+    // tries the other. 0.4 s.
+    void flatVrViewKeepsFineDetailAndMakesNoneUp_data()
+    {
+        QTest::addColumn<QByteArray>("reach");
+        QTest::newRow("spline36") << QByteArray("3");
+        QTest::newRow("spline16, the lighter one") << QByteArray("2");
+    }
+    void flatVrViewKeepsFineDetailAndMakesNoneUp()
+    {
+        QFETCH(QByteArray, reach);
+        QFile file(vrshader::file());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray text = file.readAll();
+        const QByteArray line("#define VR_REACH ");
+        QCOMPARE(text.count(line), 1);
+        text.replace(text.indexOf(line) + line.size(), 1, reach);
+        // At the window's size: mpv has nothing left to scale.
+        QVERIFY(text.contains("\n//!WIDTH OUTPUT.w\n//!HEIGHT OUTPUT.h\n"));
+
+        QSurfaceFormat format;
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        QOpenGLContext context;
+        context.setFormat(format);
+        QOffscreenSurface surface;
+        surface.setFormat(format);
+        surface.create();
+        if (!context.create() || !context.makeCurrent(&surface) || context.format().version() < qMakePair(3, 2))
+            VP_SKIP("No OpenGL 3.2 on this machine");
+        QOpenGLExtraFunctions *gl = context.extraFunctions();
+        QOpenGLVertexArrayObject none;
+        QVERIFY(none.create());
+        none.bind();
+        QOpenGLShaderProgram program;
+        QVERIFY(program.addShaderFromSourceCode(QOpenGLShader::Vertex,
+            "#version 150\nout vec2 at;\nvoid main() { at = vec2(gl_VertexID / 2, gl_VertexID % 2) * 2.0;"
+            " gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0); }"));
+        QVERIFY2(program.addShaderFromSourceCode(QOpenGLShader::Fragment,
+            "#version 150\nin vec2 at;\nout vec4 colour;\nuniform sampler2D frame;\nuniform vec2 target_size;\n"
+            "#define HOOKED_pos at\n#define HOOKED_size vec2(textureSize(frame, 0))\n"
+            "#define HOOKED_tex(p) textureLod(frame, p, 0.0)\n"
+            "vec4 linearize(vec4 c) { return pow(max(c, 0.0), vec4(2.4)); }\n"
+            "vec4 delinearize(vec4 c) { return pow(max(c, 0.0), vec4(1.0 / 2.4)); }\n"
+            "#define vr_projection 1\n#define vr_stereo 0\n#define vr_fov 180.0\n#define vr_yaw 0.0\n"
+            "#define vr_pitch 0.0\n" + text.mid(text.indexOf("#define VR_PI")) + "void main() { colour = hook(); }"),
+            qPrintable(program.log()));
+        QVERIFY2(program.link(), qPrintable(program.log()));
+
+        constexpr int kEye = 512;
+        // The middle row's middle third in a view `width` wide, of stripes
+        // `fine` times as fine as the file can hold, `high` above and below
+        // the middle grey: their mean and their height (of even waves), and
+        // the darkest and brightest place there. With `fine` 0, of bars.
+        constexpr float kDark = 0.15f, kBright = 0.9f;
+        struct Shown {
+            double mean, height, darkest, brightest;
+        };
+        const auto draw = [&](int width, double fine, double high) {
+            const int height = width * vrview::kShapeH / vrview::kShapeW;
+            QList<float> pixels(kEye * kEye * 4, 1.0f);
+            for (int i = 0; i < kEye * kEye; ++i)
+                std::fill_n(pixels.begin() + 4 * i, 3, fine > 0 ? float(0.5 + high * std::sin(M_PI * fine * (i % kEye)))
+                                                       : i % kEye / 20 % 2 ? kBright : kDark);
+            GLuint textures[2], target = 0;
+            gl->glGenTextures(2, textures);
+            for (int i = 0; i < 2; ++i) {
+                gl->glBindTexture(GL_TEXTURE_2D, textures[i]);
+                gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, i ? width : kEye, i ? height : kEye, 0, GL_RGBA, GL_FLOAT,
+                                 i ? nullptr : pixels.constData());
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            }
+            gl->glGenFramebuffers(1, &target);
+            gl->glBindFramebuffer(GL_FRAMEBUFFER, target);
+            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
+            gl->glBindTexture(GL_TEXTURE_2D, textures[0]);
+            gl->glViewport(0, 0, width, height);
+            program.bind();
+            program.setUniformValue("frame", 0);
+            program.setUniformValue("target_size", QVector2D(width, height));
+            gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+            QList<float> row(width * 4);
+            gl->glReadPixels(0, height / 2, width, 1, GL_RGBA, GL_FLOAT, row.data());
+            gl->glDeleteFramebuffers(1, &target);
+            gl->glDeleteTextures(2, textures);
+            double sum = 0, squares = 0, darkest = 1, brightest = 0;
+            const int from = width / 3, count = width - 2 * from;
+            for (int x = from; x < from + count; ++x) {
+                sum += row[4 * x];
+                squares += double(row[4 * x]) * row[4 * x];
+                darkest = std::min(darkest, double(row[4 * x]));
+                brightest = std::max(brightest, double(row[4 * x]));
+            }
+            const double mean = sum / count;
+            return Shown{mean, std::sqrt(2 * std::max(0.0, squares / count - mean * mean)), darkest, brightest};
+        };
+        const auto says = [](const Shown &shown) {
+            return QStringLiteral("mean %1, stripes %2 high, %3 to %4")
+                .arg(shown.mean).arg(shown.height).arg(shown.darkest).arg(shown.brightest);
+        };
+        // The file's own size is a view 388 wide.
+        const auto larger = draw(800, 0.6, 0.2);
+        QVERIFY2(larger.height > 0.17, qPrintable(says(larger)));
+        const auto smaller = draw(320, 0.6, 0.2);
+        QVERIFY2(smaller.height > 0.15, qPrintable(says(smaller)));
+        // A third as large: a view with a pixel for each three of the file's.
+        // (Stripes three of its pixels wide: finer ones as strong as these
+        // beat with the file's own pixels, and as light that is really there.)
+        const auto third = draw(120, 2.0 / 3.0, 0.5);
+        QVERIFY2(third.height < 0.05, qPrintable(says(third)));
+        double light = 0;
+        for (int i = 0; i < 3; ++i)
+            light += std::pow(0.5 + 0.5 * std::sin(2 * M_PI * i / 3), 2.4) / 3;
+        QVERIFY2(std::abs(third.mean - std::pow(light, 1 / 2.4)) < 0.03, qPrintable(says(third)));
+        // Bars, in views smaller than the file, about its own size and larger.
+        for (int width : {120, 240, 320, 400, 800}) {
+            const auto bars = draw(width, 0, 0);
+            QVERIFY2(bars.darkest < 0.2 && bars.brightest > 0.8, qPrintable(says(bars)));
+            QVERIFY2(bars.darkest > kDark - 0.005 && bars.brightest < kBright + 0.005,
+                     qPrintable(QStringLiteral("%1 wide: %2").arg(width).arg(says(bars))));
+        }
+        QCOMPARE(gl->glGetError(), GLenum(GL_NO_ERROR));
+        qInfo("larger: %s; smaller: %s; a third: %s", qPrintable(says(larger)), qPrintable(says(smaller)),
+              qPrintable(says(third)));
     }
 
     // The mouse on the flat view: a drag turns it, the picture going with
@@ -1711,18 +1860,117 @@ private slots:
         QVERIFY(finder);
         finder->setLeastHeight(512);   // the clips are small
         MpvPlayer *player = m_window->player();
+        if (!layout.isVr() && !mesh)   // seen to the end, not cut short
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral(
+                                                "its pictures show no two eyes .* ms, (sure|all looked at)\\)$")));
         m_window->openFiles({plain});
         QTRY_COMPARE_WITH_TIMEOUT(player->videoSize(), QSize(1024, 512), 10000);
         if (!layout.isVr()) {
-            if (!mesh)
-                QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("its pictures show no two eyes")));
-            QTest::qWait(3000);
+            if (mesh) {
+                QTest::qWait(3000);
+            } else {
+                // However long the look takes on this machine.
+                QTRY_VERIFY(player->isVideoSizeSettled());
+                QVERIFY(QTest::qWaitFor([&] { return !finder->isLooking(); }, VrFinder::kLongestMs));
+            }
             QVERIFY(!player->isVrViewOn());
             return;
         }
         QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
         QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
         QTRY_COMPARE(player->videoSize(), vrshader::viewSize(layout, QSize(1024, 512)));
+        player->stop();   // so the copy can go
+    }
+
+    // V on a file that says nothing and wasn't looked at as it opened (a
+    // small one): its pictures are looked at then, and it comes on as they
+    // are stored (VrFinder::flatView()). V again before that: it stays off.
+    // The look has 3 s in the app, and so has Fit's wait for the view's size
+    // after it. A slow machine can need longer for these small pictures: here
+    // both have all the time they need, so what is shown is what the look
+    // saw. In the last row the look has no time, and the file is shown as its
+    // shape alone says: 2:1 as VR180, also one that is a whole sphere.
+    void vLooksAtAFileNotLookedAtYet_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<vrview::Layout>("layout");
+        QTest::addColumn<bool>("inTime");
+        using vrview::Projection, vrview::Stereo;
+        const vrview::Layout vr180{Projection::HalfEquirect, Stereo::SideBySide, 0};
+        QTest::newRow("one whole sphere") << "vrname_walk_360.mp4" << vrview::Layout{Projection::Equirect, Stereo::Mono, 0} << true;
+        QTest::newRow("VR180") << "vrmeta_hemi_sbs.mp4" << vr180 << true;
+        QTest::newRow("one eye's VR180") << "square.y4m" << vrview::Layout{Projection::HalfEquirect, Stereo::Mono, 0} << true;
+        QTest::newRow("one whole sphere, out of time") << "vrname_walk_360.mp4" << vr180 << false;
+    }
+    void vLooksAtAFileNotLookedAtYet()
+    {
+        QFETCH(QString, file);
+        QFETCH(vrview::Layout, layout);
+        QFETCH(bool, inTime);
+        QTemporaryDir dir;
+        const QString path = dir.filePath(file.endsWith(QLatin1String(".y4m")) ? "plain.y4m" : "plain.mp4");
+        QFile copy(path);
+        QVERIFY(copy.open(QIODevice::WriteOnly));
+        if (file.endsWith(QLatin1String(".y4m"))) {
+            // Shades in squares, the lower half's others than the upper's.
+            copy.write("YUV4MPEG2 W512 H512 F1:1 Ip A1:1 C420jpeg\n");
+            QByteArray luma(512 * 512, '\0');
+            for (int y = 0; y < 512; ++y) {
+                for (int x = 0; x < 512; ++x)
+                    luma[y * 512 + x] = char(40 + ((x / 40) * 7 + (y / 40) * 3 + (x / 40) * (y / 40)) % 5 * 40);
+            }
+            for (int frame = 0; frame < 5; ++frame)
+                copy.write("FRAME\n" + luma + QByteArray(2 * 256 * 256, '\x80'));
+        } else {
+            QFile clip(data(file));
+            QVERIFY(clip.open(QIODevice::ReadOnly));
+            copy.write(clip.readAll().replace("sv3d", "free").replace("st3d", "free"));
+        }
+        copy.close();
+
+        STEP(openWindow(false, true));
+        auto *finder = m_window->findChild<VrFinder *>();
+        MpvPlayer *player = m_window->player();
+        QAction *item = nullptr;
+        for (QAction *a : m_window->actions()) {
+            if (a->text() == QLatin1String("Flat VR View"))
+                item = a;
+        }
+        QVERIFY(finder && item);
+        QCOMPARE(finder->longestAsked(), 3000);   // the app's
+        constexpr int kAllItNeedsMs = 60000;
+        finder->setLongestAsked(inTime ? kAllItNeedsMs : 1);
+        auto *sizeWait = m_window->findChild<QTimer *>(QStringLiteral("VrSizeWait"));
+        QVERIFY(sizeWait);
+        sizeWait->setInterval(kAllItNeedsMs);
+        // What decided: the pictures, or the clock. (A VR180 comes on either way.)
+        QTest::ignoreMessage(QtInfoMsg, QRegularExpression(
+            inTime ? QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$").arg(vrview::describe(layout))
+                   : QStringLiteral("\\(V: not said; .* ms, it took too long\\)$")));
+        m_window->openFiles({path});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);
+        QTRY_VERIFY(item->isEnabled());
+        QVERIFY(!finder->isLooking());
+        item->trigger();   // V, and again before it came on
+        QVERIFY(finder->isAsked() && !item->isChecked());
+        item->trigger();
+        QVERIFY(!finder->isAsked() && !finder->isLooking() && !item->isChecked());
+        const QSize stored = player->videoSize();
+        FitSpy fitted(m_window->sizer());
+        item->trigger();
+        m_window->fitWindowToVideo();   // Fit at once waits for the view, and fits that
+        QVERIFY(QTest::qWaitFor([&] { return !finder->isAsked(); }, kAllItNeedsMs + 5000));
+        QVERIFY(player->isVrViewOn());
+        VP_TRY_FITS(fitted, 1, kAllItNeedsMs + 5000);
+        QVERIFY(player->videoSize() != stored);
+        QVERIFY(sizing::mpvFillsFramebuffer(player->videoSize(), m_window->sizer()->lastFit().framebuffer,
+                                            player->videoSourceHeight()));
+        QVERIFY2(player->vrLayout() == layout, qPrintable(vrview::describe(player->vrLayout())));
+        QVERIFY(item->isChecked());
+        item->trigger();   // off at once, and on at once
+        QVERIFY(!player->isVrViewOn() && !item->isChecked());
+        item->trigger();
+        QVERIFY(player->isVrViewOn() && player->vrLayout() == layout);
         player->stop();   // so the copy can go
     }
 
@@ -1799,6 +2047,9 @@ private slots:
         item->trigger();   // V
         QCOMPARE(player->isVrViewOn(), !openedFlat);
         const vrview::Layout chosen = player->vrLayout();
+        if (file == QLatin1String("vrname_walk_360.mp4"))   // one picture, not a VR180's two eyes
+            QVERIFY2(chosen == (vrview::Layout{vrview::Projection::Equirect, vrview::Stereo::Mono, 0}),
+                     qPrintable(vrview::describe(chosen)));
         const QSize shown = openedFlat ? QSize(1024, 512) : vrshader::viewSize(chosen, QSize(1024, 512));
         QTRY_COMPARE(player->videoSize(), shown);
 

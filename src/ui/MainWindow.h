@@ -34,6 +34,7 @@ class QPropertyAnimation;
 class QTimer;
 class VrFinder;
 class WindowSizer;
+enum class SayWhen;   // ControlBar.h
 class KeepAwake;
 class MediaKeys;
 namespace mediakeys { enum class Command; }
@@ -229,7 +230,7 @@ public slots:
     void showAddFolderDialog();
     /// Pauses or resumes. Held at the end of the last file: plays that file
     /// again from the start. With nothing loaded, restarts the playlist (or
-    /// asks for files if there is none).
+    /// asks for files if there is none, and none are on their way).
     void togglePlayPause();
     void playNext();
     /// Back to the start of the file if more than 3 s in, else the previous
@@ -474,7 +475,7 @@ private:
     void updateBusyCursor();
     /// Says nothing could be played from `asked`; `oneFolder`: it is one
     /// folder (told by whoever looked at the disk, so the window doesn't).
-    void reportNothingToPlay(const QStringList &asked, bool oneFolder);
+    void reportNothingToPlay(SayWhen when, const QStringList &asked, bool oneFolder);
     /// Says what the reading of `asked` left out at its bounds (very rare:
     /// media::kMaxFiles files or media::kMaxFolders folders at once), so
     /// nothing is cut off without a word.
@@ -483,7 +484,16 @@ private:
     /// left out as in it already (`skipped`); `name`: the one file added,
     /// or, none added, the one left out (else empty). Each message has a
     /// short form for a narrow bar ("Added Song B.mp4").
-    void sayAdded(int added, int skipped, const QString &name = QString());
+    void sayAdded(SayWhen when, int added, int skipped, const QString &name = QString());
+    /// Says something of the film on screen (that it shows in its flat VR
+    /// view), for `ms` milliseconds: it goes once another file is asked for
+    /// (playCurrent()), whose name then shows. Everything else said in the
+    /// bar outlives that: why a file didn't play or stopped, which names it
+    /// and is said on the way to the next, and what is of no one film (files
+    /// added or left out, the volume, the sound device).
+    void sayOfFilm(SayWhen when, const QString &text, int ms, const QString &name = QString(),
+                   const QString &shortText = QString());
+    void sayVrViewOn(SayWhen when);
     void playCurrent();
     /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
     /// this computer: stops what plays, has the system fetch it, says so on
@@ -550,13 +560,18 @@ private:
     /// the pause are the window's own (m_stopped), and the keys and the bar
     /// change those: nothing is asked of mpv until the file is opened again.
     void onReadStopped(const QString &path, double at, qint64 readTo);
-    void waitForDisk();
+    void waitForDisk(bool tryNow = true);
     /// The film shown is one whose disk stopped: waited for, or no longer.
     bool keepsStoppedPlace() const;
     /// Where the film is: its own place, or mpv's.
     double place() const;
     void showStoppedPlace();
     void showPaused();
+    /// Its disk is waited for, or answered and the film was asked for again,
+    /// but hasn't played on from its place yet.
+    bool isWaitedFor() const;
+    /// The disk answered, and the film is being opened again at its place.
+    bool isOpeningFromStop() const;
     /// A skip there; false if the film's disk hasn't stopped.
     bool goToWhileStopped(double seconds);
     /// Pause or Play there.
@@ -766,6 +781,7 @@ private:
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
     QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
+    QString m_vrMessage;        // sayVrViewOn()'s, until the view changes
     bool m_goneCheckWaits = false;
     // onReadStopped(): the file whose disk stopped giving its data, until
     // another file is asked for.
@@ -793,7 +809,6 @@ private:
     quint64 m_diskTry = 0;              // the newest try: an older one's answer is of no use
     bool m_diskTryRuns = false;
     QElapsedTimer m_diskTrySince;
-    QElapsedTimer m_pausedSince;        // since the player paused
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
     // The card of a file of sound alone (its name, "Audio") is what shows:
     // it stays up while the next file starts, with that file's name, until

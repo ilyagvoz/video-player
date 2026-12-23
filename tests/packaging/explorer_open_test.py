@@ -398,10 +398,16 @@ public sealed class FakeCopy : VideoPlayerCheck.ICopy {
 }
 """
 
+# Compiled by the first run, into a file that the later ones load: the source
+# is the same each time, and compiling it took most of a run (as Mono's
+# reader.exe is compiled once).
 PWSH_RUNNER = r"""
-param([string]$Src, [string]$Harness, [string[]]$Cases)
+param([string]$Src, [string]$Harness, [string]$Reader, [string[]]$Cases)
 $ErrorActionPreference = 'Stop'
-Add-Type -IgnoreWarnings -TypeDefinition ((Get-Content -Raw -LiteralPath $Src) + "`n" + (Get-Content -Raw -LiteralPath $Harness))
+if (-not (Test-Path -LiteralPath $Reader)) {
+    Add-Type -IgnoreWarnings -OutputAssembly $Reader -TypeDefinition ((Get-Content -Raw -LiteralPath $Src) + "`n" + (Get-Content -Raw -LiteralPath $Harness))
+}
+Add-Type -LiteralPath $Reader
 [void][VideoPlayerCheckTest.Harness]::Main([string[]]$Cases)
 """
 
@@ -460,8 +466,8 @@ class Reader:
         else:
             # -Command, so the case files arrive as one array.
             cmd = [self.pwsh, "-NoProfile", "-NonInteractive", "-Command",
-                   "& '%s' -Src '%s' -Harness '%s' -Cases @(%s)" % (
-                       self.mode[1], self.src, self.harness, ",".join("'%s'" % f for f in files))]
+                   "& '%s' -Src '%s' -Harness '%s' -Reader '%s' -Cases @(%s)" % (
+                       self.mode[1], self.src, self.harness, os.path.join(self.work, "reader.dll"), ",".join("'%s'" % f for f in files))]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
             raise SystemExit("FAIL: the reader did not run (%s): %s" % (self.mode[0], (r.stdout + r.stderr)[-800:]))

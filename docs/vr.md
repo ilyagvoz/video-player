@@ -34,7 +34,8 @@ The player looks, in order, at:
    tags such as `_180_LR`, `_360_TB`, `_MKX200`, `vr180`, `fisheye190`.
    Only tags that end the name count for the common ones (`180`, `360`,
    `fisheye`, `eac`): "trip_360.mp4" is VR, "The.360.Show.2160p.mkv" is
-   not. `fisheye` alone names any lens's picture (an action camera's, a
+   not (it may be a film's title; V reads it, below). `mono360` counts
+   anywhere. `fisheye` alone names any lens's picture (an action camera's, a
    dashcam's, a doorbell's), so it counts only with a tag for two eyes
    (`_LR`, `_TB`): "GoPro_fisheye.mp4" plays as stored. A projection tag
    is needed: `_LR` alone is a flat 3D film. And the frame's shape must
@@ -42,14 +43,61 @@ The player looks, in order, at:
    squeezed into 3840 x 2160), within 6 % without one, which then decides
    the eyes' layout from the shape (Canon's dual fisheye frames, 8192 x
    4320, have eyes 0.95:1: side by side; a 16:9 frame fits no layout).
+   A `180` or `360` with nothing else for VR in the name needs more
+   (below, "A number alone").
+   The name counts in every kind of file. In MP4, QuickTime, Matroska and
+   WebM the header read for the first point gives the frame's size; in any
+   other (MPEG-TS, AVI, MPEG, Windows Media, raw frames) mpv has it once
+   it has opened the file, before it shows anything
+   (`showNamedVrFlat()`, `src/player/LocalStreams.cpp`), so nothing more
+   is read, and there too the first picture shown is the flat view's.
 3. **A container that says the picture is flat** (Matroska's rectangular
    projection; Apple's `vexu` with a `rect` projection or none, which
    Apple's specification makes rectilinear, as on iPhone spatial video)
    wins over the name.
 
-A container whose layout can't fit the frame's shape (a 2:1 frame of two
-eyes marked as a 360 for two eyes, say) loses to a name whose tags fit it
-closely.
+### A number alone
+
+A name that ends in `180` or `360`, with no stereo tag (`_LR`, `_TB`,
+`_mono`) and no word for VR (`VR` anywhere, `vr180`, Plex's `Proj-360`), may
+as well be a film's title or its quality: "Skate 360", "video_360". So such a
+name counts only if the frame has the shape within 2 %, and each eye's
+picture is 1500 lines high or more. What that rests on (December 2026, from
+the makers' and players' pages and reviews):
+
+| | Frame | Shape | Opens flat by the number alone |
+|---|---|---|---|
+| Series and films in 2:1 | 1280x640, 1920x960, 2560x1280 | 2.00 | no |
+| The same in 4K | 3840x1920 | 2.00 | **yes, wrongly**: V shows it as stored |
+| IMAX, cinema 4K, drones and cameras in 17:9 | 1920x1012, 4096x2160, 5120x2700, 8192x4320 | 1.90 | no |
+| Phones and their screens in 18:9 | 2160x1080, 2880x1440 (or upright) | 2.00 | no |
+| Square clips for phones | 1080x1080, 2160x2160 | 1.00 | no (a "180" of 1500 lines or more: yes) |
+| 360 cameras, 2016 on | 3000x1504, 3008x1504, 3040x1520, 3840x1920, 4096x2048, 5760x2880, 7680x3840 | 2.00 | yes |
+| VR180 cameras and films | 3840x1920, 5760x2880, 7680x3840, 8192x4096 | 2.00 | yes |
+| Early 360 cameras, and the low modes of later ones | 1280x640, 1920x960, 2560x1280 | 2.00 | no: V shows it flat, by its number, at once |
+
+At 3840x1920, size and shape can't tell a 4K series from a 360 camera's
+film. There the number decides: a 4K series' file rarely ends its name in a
+bare number, a camera's film named by hand often does. A file whose
+container says that it is VR, or that V is pressed on, needs no such proof: its
+number counts as before. And a 2:1 file of 1400 to 1499 lines still has its
+pictures looked at (below), so two eyes at 2880x1440 open flat all the same.
+
+### When the container and the name differ
+
+A container's word loses to the name in two cases:
+
+- Its layout can't fit the frame's shape (a 2:1 frame of two eyes marked as
+  a 360 for two eyes, say), and the name's tags fit it closely.
+- It says one picture of a whole sphere, and the name says two eyes' halves
+  (`_180_LR`) or a lens (`_MKX200`) that fit the frame. Tools that know only
+  whole spheres write that mark into any VR file, and nobody names a 360
+  `_180_LR`. A `180` alone may be a title's ("Turn 180"), so it doesn't count
+  against the mark.
+
+A lens's name on a file marked VR180 leaves the mark standing: such a file
+may as well be a lens's film turned into a VR180 that kept its old name. If it
+is not, it opens bent, and only its name or its mark can mend that.
 
 ### By its pictures
 
@@ -115,10 +163,8 @@ V's choice for a file stands each time it opens again while the player
 runs, over what its container, its name or its pictures say
 (`vrview::noteViewersChoice()`, `src/player/VrFinder.h`). After V showed
 it as stored, it opens as stored, and the window's size read ahead is the
-stored picture's. After V showed it flat, it opens flat as V showed it: at
-once in the files whose boxes the player reads (MP4, QuickTime, Matroska,
-WebM), and in others (raw frames, AVI and the like) once its first picture
-shows, as for a file found by its pictures. A choice is kept with the
+stored picture's. After V showed it flat, it opens flat as V showed it, in
+every kind of file. A choice is kept with the
 size of the file's frames as it stores them: a file put in its place under
 the same name, with frames of another size (an ordinary 16:9 film over a
 VR video), is another file, and opens as it says itself; what the look
@@ -128,11 +174,60 @@ forgets these choices when it quits, as it forgets its playlist; what it keeps a
 settings for every file (the window, the volume, mute, the automatic Fit,
 the playlist panel).
 
-A file that is none of these plays as stored. V shows it flat anyway, by
-its name's tags if it has some, else by its shape: 2:1 as VR180 side by
-side, 1:1 as 360 top and bottom, 1:2 as VR180 top and bottom, 4:1 as 360
-side by side. Taking an ordinary wide film for VR would be worse than
-missing a VR file, which one key fixes.
+### V on a file that doesn't say
+
+A file that is none of these plays as stored. Taking an ordinary wide film
+for VR would be worse than missing a VR file, which one key fixes: V shows
+it flat, as the first of these that says how (`VrFinder::flatView()`):
+
+1. The tags that end its name, if the frame's shape fits them.
+2. Its pictures, for the two shapes that two kinds of VR share. They are
+   the ones the look above has seen, or, where it hasn't looked (a file under
+   1400 pixels high, or 1:1) or hasn't ended, those it sees now. V then comes
+   on once it has: 0.2 to 1.3 s on the test clips, up to 2.8 s with frames of
+   5760 x 2880 decoded in software. After 3 s what was seen by then has to
+   do. V pressed again before that leaves the view off.
+   - 2:1: two eyes, as above; else one whole sphere if the picture goes on
+     across its middle or from its right edge round to its left, and its
+     halves are seen to differ (alike by less than 0.65); else VR180.
+   - 1:1: a 360 top and bottom if the two halves are two eyes'; one eye's
+     VR180 if they are clearly not (alike by less than 0.55).
+3. A `360` or `180` anywhere in its name ("Title 360 VR 4K", "Title_360
+   (1)"), with its stereo tag if it has one. In 16:9 such a 360 is YouTube's
+   equi-angular cube map: no whole sphere has that shape. (One that its tags
+   name, "Title_360", is a sphere squeezed into 16:9.)
+4. Its shape alone: 2:1 as VR180 side by side, 1:1 as 360 top and bottom,
+   1:2 as VR180 top and bottom, 4:1 as 360 side by side.
+
+(Where the pictures haven't been looked at yet, a number in the name that
+says something else than the shape does answers at once, without the look.)
+Such a number doesn't open a file flat by itself, as "The.360.Show" and
+"Making of 360 4K" are ordinary films. A file that has been in its flat view
+goes back to it as it was, at once.
+
+**Whole or cut.** The step in grey from one column of the 256 x 128 picture
+to the next is compared with the two steps beside it: up to 1.5 times their
+mean, the picture goes on there. Columns with no detail, or in the dark where
+a VR180's edges fade out, say nothing; if none says anything, neither does
+the picture. Measured on the eight photographed whole spheres that come with
+Blender (1024 x 512, each turned to 32 directions, at two brightnesses): of
+512 whole spheres all go on, and of 512 VR180 pictures cut from them 508 are
+cut, 2 say nothing and 2 go on. A VR180 whose two sides look alike goes on
+too (the drawn room of the tester's clips does), so halves alike by 0.65 or
+more count as two eyes here; the whole spheres' were alike by 0.08 to 0.65,
+0.33 at the median. The middle alone isn't enough: the test clip has
+an edge of its own exactly there. It hasn't been tried on real 360 films.
+
+**Plain or dim pictures.** At dusk or in an even room one eye's right side is
+like the other's left, so two eyes go on into each other as well, and there may
+be fewer than the 12 blocks with detail that the look above asks for. V takes
+such pictures for a whole sphere only if the 2 blocks or more that they have
+show halves alike by less than 0.65; else they don't say, and the name or the
+shape decides, as if nobody had looked. Measured on 45 drawn rooms and fields,
+each as a VR180 and as a whole sphere, at seven lights from full to 8 %: no
+VR180 is shown as a whole sphere, and of the whole spheres 69 in 90 are seen
+as such at full light, 54 at 30 %, none at 8 %. Photographs dimmed the same
+way: no VR180 in 1536 wrong.
 
 Not shown flat: meshes (`mshp`, Matroska's type 3), Apple's immersive lens
 (`prim`), whose lens needs its own model, and Matroska files whose eyes are
@@ -149,9 +244,33 @@ on the processor.
 
 `src/player/VrShader.cpp` writes a small mpv user shader
 (`glsl-shaders`) that looks up, for each pixel of the window's picture,
-where the file holds that direction, with the same spline16 as below. The
-layout and the direction are its parameters (`glsl-shader-opts`), so a turn
-changes two numbers and nothing is rebuilt. The frames never leave the
+where the file holds that direction, and draws the pixels around it with
+spline36. It draws at the size the window shows it, on a scaled screen too,
+so mpv doesn't scale the view after it, which softened fine detail
+(Measured, below). Resizing the window draws it at the new size; nothing is
+rebuilt.
+
+Where the window is coarser than the file, the file has detail finer than
+the window's pixels can show. The spline as it is would let it through:
+fine lines and texture would turn into false stripes, and small bright
+points would blink as the picture moves. So it is widened there to what the
+window's pixel covers, each way by itself, and what it averages it averages
+as light, as mpv does when it scales a video down, or small bright points
+would go dim. The second comes in gradually, whole from two of the file's
+pixels to one of the window's: nearer the file's own size it would cut dark
+notches in bright lines.
+
+A spline also draws a dark line round a bright thing on a dark ground (a
+sign at night), and a glowing one inside it: a black one, where light is
+averaged. That looks like a film sharpened by its maker, and the view is
+there to judge the film by. So a pixel is never darker or brighter than the
+file's pixels around its place, as far as the window's next pixel, at any
+size of window. On an HLG test card, the
+glowing lines also made mpv take the picture for a brighter one, and dim all
+of it.
+
+The layout and the direction are its parameters (`glsl-shader-opts`), so a
+turn changes two numbers and nothing is rebuilt. The frames never leave the
 graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
 (which the app picks for software OpenGL) runs no shaders, so the filter is
 used there. The frame keeps its stored size for mpv, shown at 16:9
@@ -190,8 +309,9 @@ v360=input=hequirect:output=flat:in_stereo=sbs:out_stereo=2d:h_fov=100.000:
 - **100 degrees across, 16:9:** about what a headset shows at once, on a
   screen's shape. The height's angle keeps the pixels square; the height
   is rounded down, never taller than 16:9 (see Looking around).
-- **The file's own sharpness:** as many pixels per degree in the middle of
-  the view as the file has there (a VR180 eye 4096 pixels across has 22.8
+- **The file's own sharpness** (the filter only; the chip draws at the
+  window's size): as many pixels per degree in the middle of the view as
+  the file has there (a VR180 eye 4096 pixels across has 22.8
   a degree), so mpv scales the view to the window as it scales any video.
   An 8K VR180 file (8192 x 4096) gives 3108 x 1748; at most 3840 across.
 - **Interpolation:** `spline16`, which kept the most fine detail against an
@@ -292,13 +412,64 @@ With the filter a drag follows slowly, a step each time its tables are built.
 ## Measured
 
 On the owner's PC (NVIDIA RTX 4090, mpv after 0.42, decoding on the chip),
-the project's 8K VR180 clip (8192 x 4096, 60 frames a second, HEVC 10-bit):
+the project's 8K VR180 clip (8192 x 4096, 60 frames a second, HEVC 10-bit),
+while the chip still drew the view at the file's own size:
 
 | | On the graphics chip | FFmpeg's filter |
 |---|---|---|
 | Playing | 60.0 of 60 frames a second, none dropped | 6.8 |
 | A turn, paused | 2 ms | 2.0 to 3.2 s |
 | Turning while it plays | 60.0 of 60 | - |
+
+How much of fine stripes' contrast the chip's view keeps, drawn at the
+window's size and, as it was at first, at the file's own size and then
+scaled by mpv; an 8K VR180, stripes in all directions, by how fine they are
+(100 % is the finest the file can hold). False: how much is in the picture that
+isn't in the file's scene. (Software drawing by the Mac build's mpv.)
+
+| View's width | Drawn at | 10-30 % | 30-50 % | 50-70 % | 70-85 % | 85-100 % | False |
+|---|---|---|---|---|---|---|---|
+| 3840 | the file's size, scaled | 100 | 101 | 96 | 80 | 53 | 14 |
+| 3840 | **the window's size** | 99 | 99 | 96 | **85** | **64** | 13 |
+| 2560 | the file's size, scaled | 95 | 84 | 67 | 48 | - | 17 |
+| 2560 | **the window's size** | 100 | **99** | **91** | **69** | - | 13 |
+| 1280 | the file's size, scaled | 84 | 55 | 32 | - | - | 14 |
+| 1280 | **the window's size** | **97** | **78** | 41 | - | - | 13 |
+
+(-: finer than the window's own pixels can show.) FFmpeg's spline16 at the
+window's size, never widened, keeps 79 % at 70-85 % in a 2560 window, but
+with 26 false, and 62 false at 1280.
+
+Dark lines round bright things: letters, discs, dots and lines at 0.92 on a
+ground of 0.15 (0 black, 1 white), and how much of the ground is over 0.02
+too dark, with its darkest place. Near: how near all of it is to a true
+picture of the same card, in dB (more is nearer).
+
+| View's width | At the file's size, scaled | Near | At the window's size, the spline alone | Near | **Never past the file's pixels** | Near |
+|---|---|---|---|---|---|---|
+| 1280 | 0.01 %, 0.126 | 31.8 | 4.14 %, 0 | 29.8 | **none** | **33.2** |
+| 1920 | 0.31 %, 0.091 | 31.0 | 2.19 %, 0 | 32.3 | **none** | **33.1** |
+| 2560 | 0.65 %, 0.052 | 30.1 | 1.57 %, 0 | 31.4 | **none** | **31.7** |
+| 3840 | 1.49 %, 0.004 | 29.9 | 1.55 %, 0 | 29.9 | **none** | **30.1** |
+
+(Dark things on a bright ground come out alike. A texture like leaves was up
+to 0.6 dB nearer at the file's size, scaled, in views up to 3108 wide: a true
+picture averages over each pixel, so it is as soft.)
+
+What that costs is some contrast in strong, even stripes from 50 to 70 % as
+fine as the file can hold, in a window finer than the file: such stripes at
+60 %, alone, keep 88 % at 3840, where the file's size, scaled, kept 98. (The
+first table's are 40 faint ones mixed, as fine detail in a film is.) Letting the spline
+past the file's pixels there, by degrees, won back 1 to 8 of those and
+brought the dark lines back with them (0.6 to 1.6 % of the ground), and the
+card was a little further from the true one. So it is never let past.
+
+It costs more time than before: a whole drawing of that 8K frame took 43 to
+47 % longer in software at 3840, 31 to 35 % at 2560 and 24 % at 1920. No
+graphics chip has been timed with it yet. The lighter way, for one that can't
+keep up, is spline16 (`#define VR_REACH 2` in `VrShader.cpp`): at most 8 %
+more time than before, and 92, 78 and 59 % from 50 % up at 3840, 84 and 62 %
+at 2560.
 
 The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding), an
 8K VR180 frame (8192 x 4096) to its 3108 x 1748 view:
@@ -351,11 +522,16 @@ grey level of 255 on average (tests below).
   view and it matches the scene as an ordinary camera sees it, turned or
   not (a view turned the wrong way is off by over 80 levels); V off shows
   the stored frame and puts a container's crop back; the turned view
-  stays the same size.
+  stays the same size. A name counts in MPEG-TS and AVI as in MP4, and a
+  number in a film's title doesn't (`aTsFileThatIsNotNamedVrShowsAsStored`).
 - `tst_window_size` (`flatVrViewIsDrawnStraight`): the graphics chip's
   view, read back from the window, matches the scene, turned or not, for
-  each layout. (`unlabelledVrIsFoundByItsPictures`): the clips with no name
-  and no boxes to go by open flat, a single wide picture and a mesh don't.
+  each layout. (`flatVrViewKeepsFineDetailAndMakesNoneUp`): the shader
+  alone, so on Linux too: fine stripes stay in a view larger and smaller
+  than the file's own, and in one too small for them become an even grey as
+  bright as they are, and bright bars get no dark or glowing line at their
+  edges. (`unlabelledVrIsFoundByItsPictures`): the clips with
+  no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures
   made it VR, and in a kind of file whose boxes aren't read (raw frames).
@@ -373,3 +549,9 @@ grey level of 255 on average (tests below).
 - By hand, on a computer with a graphics chip (`tests/formats/vr_file_again.py
   --app PATH/TO/VideoPlayer`, 5 to 15 s, not on CI): the view comes back in
   the window once the shader's file has been removed from the temporary folder.
+- By hand, on the same computers (`tests/formats/compare_vr_view.py --app
+  PATH/TO/VideoPlayer`, about 2 min, not on CI): the view is sharper than the
+  one before (`vr_view_before.glsl`), draws no lines round a bright disc and
+  loses no more frames, in a window as large as the screen, from 1280 wide up;
+  if it loses frames, whether the lighter way passes.
+  `compare_vr_view_check` (CI) tests what it counts and says.

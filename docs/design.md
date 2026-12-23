@@ -86,7 +86,7 @@ system title bar, which keeps the Fit rule simple.
 | Playlist | `PlaylistButton` | `playlist` | Playlist (P) | Checkable; shows/hides the panel |
 | Fullscreen | `FullscreenButton` | `fullscreen` / `fullscreen-exit` | Fullscreen (F) | Esc also leaves fullscreen |
 | Now playing | `NowPlayingLabel` | | | "2 of 8 · name" when the list has more than one file, else the name; elided in the middle. It shows with the controls, which come up for 2 s whenever a new file starts, so the name is seen in fullscreen too |
-| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel |
+| Message | `MessageLabel` | | | Short amber notices in place of the name, e.g. "Can't play clip.xyz" for 6 s, "Volume 45 %" or "Muted" for 1 s after a key or the wheel. What is said of the film on screen ("Flat VR view: …", "Looking 30° right", "This file can't be skipped through", "No sound: this player can't decode …") goes as another file is asked for, and that one's name shows (`MainWindow::sayOfFilm()`); the rest stands its time: files added or left out, the sound device, the volume. Why a file didn't play or stopped ("Can't play …") is read first: what the next film says by itself (that it shows in its flat VR view, has no sound, or waits for a download), what a folder added or left out once it is read, and the sound device wait until its 6 s are over (`ControlBar::showFailure()`, `SayWhen`), and only the volume, the answer to a key or a drop, an Undo offer, or another file that fails shows over it. It goes as soon as the file it names plays after all; "… ended early: the file is cut short" stays, being true still |
 | Undo | `UndoButton` | | Undo (Ctrl+Z) | Beside "Playlist cleared" for 8 s after the playlist's Clear; brings the list back at the same file and time |
 
 A click never focuses a button or slider, so for a mouse user Space and the
@@ -607,25 +607,28 @@ dragged while the answer is out don't stop the list: it goes on from
 where the file is then. A gone file plays again once it is back.
 
 A disk or network folder can also stop giving its data for a moment, the
-file still there. mpv takes a read that fails for the file's end, with no
-word of it, so the player looks at how much of the file was read by then
-(`ReadStops`): one that ends more than 2 s short of its length, with a good
-part of its bytes unread, was stopped. The film waits there, its place
-kept, and the disk is tried once a second, off the window's thread: "2.mp4
-stopped at 0:08: its disk or network folder doesn't answer. It plays on
-once that does". When it answers, the file is opened again at that place,
-paused if it was. A skip meanwhile (the keys, the bar, Previous) moves the
-place it goes on from, and Pause has it wait there: the window keeps both
-itself and asks nothing of mpv, which holds the last film of a list open
-where it stopped and goes to its end after a skip that finds nothing to
-show. After 20 s the wait ends: the file is marked, the note says that its
+file still there. mpv takes a read that fails for the file's end, with
+no word of it, so the player looks at how much of the file was read by
+then (`ReadStops`): one that ends more than 2 s short of its length,
+with a good part of its bytes unread, was stopped. The film waits there,
+its place kept, and the disk is tried once a second, off the window's
+thread: "2.mp4 stopped at 0:08: its disk or network folder doesn't
+answer. It plays on once that does". When it answers, the file is opened
+again at that place, paused if it was, trimmed of its black bars if Fit
+had trimmed them, and in the window as it is, also with the automatic
+Fit on. If it can't be opened yet, the same wait goes on. A skip
+meanwhile (the keys, the bar, Previous) moves the place it goes on from,
+and Pause has it wait there: the window keeps both itself and asks
+nothing of mpv, which holds the last film of a list open where it
+stopped and goes to its end after a skip that finds nothing to show.
+After 20 s the wait ends: the file is marked, the note says that its
 disk or network folder stopped answering, and the list goes on; the last
-film of a list stays there, and Play or a skip tries the disk again. If the
-disk answers all along and the film ends at the same place once more, that
-is its end, as at any (a damaged file, or a slide show whose last picture
-stands much longer than the others): the list goes on without a word. A
-film stopped in the last 3% of its bytes (32 MB at most) ends as if played,
-since a whole file can hold its index there.
+film of a list stays there, and Play or a skip tries the disk again. If
+the disk answers all along and the film ends at the same place once
+more, that is its end, as at any (a damaged file, or a slide show whose
+last picture stands much longer than the others): the list goes on
+without a word. A film stopped in the last 3% of its bytes (32 MB at
+most) ends as if played, since a whole file can hold its index there.
 After a skip that finds nothing to play, mpv's time is that of the file's
 end. So the place skipped to counts, and the disk is tried first: if it
 answers, that was the end, as before.
@@ -653,7 +656,7 @@ disabled. The window size does not change.
 
 | Key | Action |
 |---|---|
-| Space | Play / pause |
+| Space | Play / pause. With an empty list, the Open Files window; not while a folder just opened is still being read, whose first film plays by itself |
 | Left / Right | Seek back / forward 5 s |
 | Shift+Left / Shift+Right | Seek back / forward 30 s |
 | Up / Down | Previous / next item |
@@ -725,6 +728,11 @@ then play at once. A seek back into it from there (a click on the bar,
 Left, the wheel over the bar) plays on from that place, as a seek in a
 playing file does (`MainWindow::playsOnFromTheEnd()`); one that was paused
 by the person and then taken to its end stays paused, as any paused seek.
+
+A last file of which nothing could be decoded (an unfinished download whose
+pictures are all zeros) has no last frame to stay on: the player lets go of
+it there, so that mpv says that it failed, and it shows as "Can't play", as
+it would with another file after it (`endIfNothingPlayed()`).
 
 Paused before the end of any other file, a seek to its end (Right, the bar
 dragged there) keeps the pause: a film waits on its last frame, and a song,

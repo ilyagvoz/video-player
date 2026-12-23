@@ -148,7 +148,8 @@ private slots:
     // A name's tags make a file VR only where the frame's shape fits them:
     // a projection tag is needed, a bare number only among the tags that
     // end the name, "fisheye" alone only with a tag for two eyes, and
-    // without a stereo tag the shape must fit closely.
+    // without a stereo tag the shape must fit closely; a bare number alone
+    // counts only in exactly the shape, at a VR film's size.
     void fromFileName_data()
     {
         QTest::addColumn<QString>("name");
@@ -181,7 +182,9 @@ private slots:
         QTest::newRow("EAC") << "yt_360_EAC.mp4" << QSize(3072, 2048) << Layout{};   // two projections named
         QTest::newRow("EAC alone") << "yt_EAC.mp4" << QSize(3072, 2048)
                                    << Layout{Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        QTest::newRow("mono360 anywhere") << "site_mono360_5.7K.mp4" << QSize(5760, 2880) << k360Mono;
         // Not VR.
+        QTest::newRow("360 before other words: V's to say") << "Title_360_4K.mp4" << QSize(3840, 1920) << Layout{};
         QTest::newRow("no tag") << "holiday.mp4" << QSize(3840, 1920) << Layout{};
         QTest::newRow("stereo tag alone: flat 3D") << "film_LR.mp4" << QSize(3840, 1080) << Layout{};
         QTest::newRow("180 on a 16:9 film") << "match_180.mp4" << QSize(1920, 1080) << Layout{};
@@ -200,6 +203,35 @@ private slots:
         QTest::newRow("f180 on a 16:9 film") << "f180.mp4" << QSize(1920, 1080) << Layout{};
         QTest::newRow("MKX200 alone, 16:9") << "lens_MKX200.mp4" << QSize(3840, 2160) << Layout{};
         QTest::newRow("no frame") << "trip_180_LR.mp4" << QSize() << Layout{};
+        // A bare number and nothing else for VR: an ordinary film's title or
+        // quality, in the shapes near a VR film's.
+        QTest::newRow("2:1 series in 1080p") << "Skate 360.mkv" << QSize(1920, 960) << Layout{};
+        QTest::newRow("2:1 series in 720p") << "Turn.180.mp4" << QSize(1280, 640) << Layout{};
+        QTest::newRow("2:1 on YouTube in 1440p") << "Skate 360.webm" << QSize(2560, 1280) << Layout{};
+        QTest::newRow("360 for the quality") << "video_360.ts" << QSize(720, 360) << Layout{};
+        QTest::newRow("Super Video CD") << "One Piece - 360.mpg" << QSize(480, 480) << Layout{};
+        QTest::newRow("2:1 phone") << "Turn 180.mp4" << QSize(2160, 1080) << Layout{};
+        QTest::newRow("2:1 phone, its sharpest screen") << "Turn 180.mp4" << QSize(2880, 1440) << Layout{};
+        QTest::newRow("the same upright") << "Turn 180.mp4" << QSize(1440, 2880) << Layout{};
+        QTest::newRow("IMAX in 1080p") << "Skate 360.mkv" << QSize(1920, 1012) << Layout{};
+        QTest::newRow("IMAX in 4K") << "Skate 360.mkv" << QSize(3840, 2024) << Layout{};
+        QTest::newRow("cinema 4K, drones") << "Turn 180.mov" << QSize(4096, 2160) << Layout{};
+        QTest::newRow("drone in 5.1K") << "Skate 360.mp4" << QSize(5120, 2700) << Layout{};
+        QTest::newRow("cinema camera in 8K") << "Skate 360.mov" << QSize(8192, 4320) << Layout{};
+        QTest::newRow("square, for a phone") << "Skate 360.mp4" << QSize(1080, 1080) << Layout{};
+        QTest::newRow("square 4K") << "Skate 360.mp4" << QSize(2160, 2160) << Layout{};
+        // The same number at the sizes VR cameras write, or with a word for
+        // VR beside it at any size.
+        QTest::newRow("360 camera in 3K") << "trip_360.mp4" << QSize(3008, 1504) << k360Mono;
+        QTest::newRow("360 camera, a few lines more") << "trip_360.mp4" << QSize(3000, 1504) << k360Mono;
+        QTest::newRow("360 camera in 5.7K") << "Trip 360.mp4" << QSize(5760, 2880) << k360Mono;
+        QTest::newRow("180 camera in 4K") << "trip_180.mp4" << QSize(3840, 1920) << kVr180Sbs;
+        QTest::newRow("small, one eye said") << "trip_360_mono.mp4" << QSize(1920, 960) << k360Mono;
+        QTest::newRow("small, two eyes said") << "trip_180_LR.mp4" << QSize(1920, 960) << kVr180Sbs;
+        QTest::newRow("small, VR said") << "VR Trip 360.mp4" << QSize(1920, 960) << k360Mono;
+        QTest::newRow("small, VR said before the number") << "trip_VR_180.mp4" << QSize(2560, 1280) << kVr180Sbs;
+        QTest::newRow("small, as Plex names it") << "Trip - Proj-360.mp4" << QSize(1920, 960) << k360Mono;
+        QTest::newRow("small, VR180 in one word") << "trip_vr180.mp4" << QSize(1920, 960) << kVr180Sbs;
     }
 
     void fromFileName()
@@ -224,8 +256,17 @@ private slots:
         QTest::newRow("1:2: VR180 top-bottom") << "a.mp4" << QSize(2048, 4096) << kVr180Tb;
         QTest::newRow("4:1: 360 side by side") << "a.mp4" << QSize(8192, 2048) << k360Sbs;
         QTest::newRow("named 360, 2:1: mono") << "walk_360.mp4" << QSize(4096, 2048) << k360Mono;
-        QTest::newRow("named 360 with a title number: its shape")
-            << "The.360.Show.mkv" << QSize(4096, 2048) << kVr180Sbs;
+        // A number anywhere in it counts now: the viewer says it is VR.
+        QTest::newRow("360 before other words") << "Title 360 VR 4K.mp4" << QSize(4096, 2048) << k360Mono;
+        QTest::newRow("360 before a copy's number") << "Title_360 (1).mp4" << QSize(4096, 2048) << k360Mono;
+        QTest::newRow("360 before other words, two eyes") << "Title_360_TB_4K.mp4" << QSize(4096, 4096) << k360Tb;
+        QTest::newRow("180 before other words, one eye") << "Title_180_4K.mp4" << QSize(4096, 4096)
+                                                         << Layout{Projection::HalfEquirect, Stereo::Mono, 0};
+        QTest::newRow("360 and 180: its shape") << "Title 360 180 4K.mp4" << QSize(4096, 2048) << kVr180Sbs;
+        const Layout eac{Projection::EquiAngularCubemap, Stereo::Mono, 0};
+        QTest::newRow("360 in 16:9: YouTube's cube map") << "Title 360 [abc123].mp4" << QSize(3840, 2160) << eac;
+        QTest::newRow("tagged 360 in 16:9: squeezed") << "Title_360.mp4" << QSize(1920, 1080) << k360Mono;
+        QTest::newRow("360 in 16:9, two eyes") << "Title_360_TB.mp4" << QSize(3840, 2160) << k360Tb;
         QTest::newRow("no picture") << "a.mp4" << QSize() << Layout{};
     }
 
@@ -347,6 +388,18 @@ private slots:
         meta.flat = true;
         QVERIFY(!vrview::decide(meta, named, QSize(4096, 2048)).isVr());
         QVERIFY(vrview::decide(Metadata(), named, QSize(4096, 2048)) == k360Mono);
+        // A small file under a bare number: not VR by its name alone, but
+        // once its container has said that it is VR, the number says how: for
+        // a mesh, and where the frame can't be what the container says.
+        const QSize little(1920, 960);
+        QVERIFY(!vrview::decide(Metadata(), named, little).isVr());
+        meta = Metadata();
+        meta.marked = true;
+        QVERIFY(vrview::decide(meta, named, little) == k360Mono);
+        meta.layout = k360Sbs;
+        QVERIFY(vrview::decide(meta, QStringLiteral("/v/trip_180.mp4"), little) == kVr180Sbs);
+        // Or once the viewer has (V).
+        QVERIFY(vrview::fromFileName(QStringLiteral("/v/trip_180.mp4"), little, true) == kVr180Sbs);
     }
 
     // An MP4 whose sample entry says the picture is flat stays flat,
@@ -384,8 +437,8 @@ private slots:
                                                        << k360Tb << QSize(388, 218);
         QTest::newRow("named MKX200") << "vrname_lens_MKX200.mp4" << false << QSize(1024, 512)
                                       << Layout{Projection::Fisheye, Stereo::SideBySide, 200} << QSize(350, 196);
-        QTest::newRow("named 360") << "vrname_walk_360.mp4" << false << QSize(1024, 512) << k360Mono
-                                   << QSize(388, 218);
+        QTest::newRow("named 360 and no more, small: not VR") << "vrname_walk_360.mp4" << false << QSize(1024, 512)
+                                                              << Layout{} << QSize();
         QTest::newRow("named 180, 16:9: not VR") << "notvr_match_180.mp4" << false << QSize(640, 360) << Layout{}
                                                  << QSize();
         QTest::newRow("ordinary clip") << "clip_160x90.mp4" << false << QSize(160, 90) << Layout{} << QSize();
@@ -423,6 +476,140 @@ private slots:
         // Nothing better said, or a shape the container's word fits: that.
         QVERIFY(vrview::decide(sphere, QStringLiteral("clip.mp4"), QSize(3840, 1920)) == sphere.layout);
         QVERIFY(vrview::decide(sphere, QStringLiteral("clip_180_LR.mp4"), QSize(7680, 1920)) == sphere.layout);
+    }
+
+    // A VR180 or a lens's film marked as one picture of a whole sphere, as
+    // tools that know no other VR mark it, and named as what it is: its name
+    // wins, only where it says two eyes or a lens; any other mark stands.
+    void nameCorrectsAWholeSphere_data()
+    {
+        QTest::addColumn<Layout>("marked");
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        const Layout lens{Projection::Fisheye, Stereo::SideBySide, 200};
+        const Layout lens190{Projection::Fisheye, Stereo::SideBySide, 190};
+        const QSize wide(5760, 2880);
+        QTest::newRow("180 and LR") << k360Mono << "Title_180_LR.mp4" << wide << kVr180Sbs;
+        QTest::newRow("180 and LR in 16:9") << k360Mono << "Title_180_LR.mp4" << QSize(3840, 2160) << kVr180Sbs;
+        QTest::newRow("a lens") << k360Mono << "Title_MKX200.mp4" << wide << lens;
+        QTest::newRow("180 alone, a title's") << k360Mono << "Turn 180.mp4" << wide << k360Mono;
+        QTest::newRow("LR alone") << k360Mono << "Title_LR.mp4" << wide << k360Mono;
+        QTest::newRow("two eyes the frame can't hold") << k360Mono << "Title_180_TB.mp4" << wide << k360Mono;
+        QTest::newRow("a lens's film made a VR180") << kVr180Sbs << "Title_MKX200.mp4" << wide << kVr180Sbs;
+        QTest::newRow("a lens marked, named 180") << lens190 << "Title_180_LR.mp4" << wide << lens190;
+    }
+    void nameCorrectsAWholeSphere()
+    {
+        QFETCH(Layout, marked);
+        QFETCH(QString, name);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        Metadata meta;
+        meta.marked = true;
+        meta.layout = marked;
+        const Layout found = vrview::decide(meta, name, frame);
+        QVERIFY2(found == layout, qPrintable(describe(found)));
+    }
+
+    // Once the viewer says a file is VR, its pictures say which kind
+    // (askedLayoutSeen()): a whole sphere goes on in its middle and round
+    // its edges, two eyes' halves are cut there, also where they are too
+    // unlike to be found by themselves. An edge of the scene just in the
+    // middle doesn't make a sphere two; pictures that fade out say nothing.
+    void askedForThePicturesSayWhichVr_data()
+    {
+        QTest::addColumn<QString>("picture");
+        QTest::addColumn<QSize>("frame");
+        QTest::addColumn<Layout>("layout");
+        const QSize wide(3840, 1920), square(2880, 2880);
+        const Layout oneEye{Projection::HalfEquirect, Stereo::Mono, 0};
+        QTest::newRow("a whole sphere") << "sphere" << wide << k360Mono;
+        QTest::newRow("a whole sphere, an edge in the middle") << "door" << wide << k360Mono;
+        QTest::newRow("two halves") << "halves" << wide << kVr180Sbs;
+        QTest::newRow("two halves that fade out") << "faded" << wide << Layout{};
+        QTest::newRow("a square of one eye") << "halves" << square << oneEye;
+        QTest::newRow("a square of two spheres") << "twice" << square << k360Tb;
+    }
+    void askedForThePicturesSayWhichVr()
+    {
+        QFETCH(QString, picture);
+        QFETCH(QSize, frame);
+        QFETCH(Layout, layout);
+        constexpr int half = 128;
+        // Soft shapes that go on round the whole width; or a half's own in
+        // each half, or one half's in both.
+        const bool sphere = picture == QLatin1String("sphere") || picture == QLatin1String("door");
+        const int width = sphere ? 2 * half : half;
+        QRandomGenerator random(7);
+        const auto scene = [&] {
+            std::vector<double> s(size_t(width) * half, 128);
+            for (int blob = 0; blob < width * 3 / 2; ++blob) {
+                const int cx = random.bounded(width), cy = random.bounded(half), r = 3 + random.bounded(9);
+                const double shade = random.bounded(120) - 60;
+                for (int y = std::max(0, cy - 2 * r); y < std::min(half, cy + 2 * r); ++y) {
+                    for (int dx = -2 * r; dx <= 2 * r; ++dx) {
+                        const int x = sphere ? (cx + dx + width) % width : cx + dx;
+                        if (x >= 0 && x < width)
+                            s[size_t(y) * width + x] += shade * std::exp(-double(dx * dx + (y - cy) * (y - cy)) / (r * r));
+                    }
+                }
+            }
+            return s;
+        };
+        const std::vector<double> left = scene();
+        const std::vector<double> right = sphere || picture == QLatin1String("twice") ? left : scene();
+        QByteArray bgr0(2 * half * half * 4, '\0');
+        for (int y = 0; y < half; ++y) {
+            for (int x = 0; x < 2 * half; ++x) {
+                double level = (x < half ? left : right)[size_t(y) * width + x % width];
+                if (picture == QLatin1String("door") && x >= half && x < half + 20)
+                    level -= 70;
+                const double fromMiddle = std::abs(x + 0.5 - half);
+                if (picture == QLatin1String("faded"))
+                    level *= std::min({1.0, fromMiddle / 10, (half - fromMiddle) / 10});
+                for (int c = 0; c < 3; ++c)
+                    bgr0[(y * 2 * half + x) * 4 + c] = char(int(std::clamp(level, 0.0, 255.0)));
+            }
+        }
+        const EyesSeen seen = eyesIn(reinterpret_cast<const uchar *>(bgr0.constData()), half, 2 * half * 4);
+        qInfo("alike %.2f, detail %d, joins %d", seen.alike, seen.detail, int(seen.joins));
+        const Layout found = askedLayoutSeen({seen, seen, seen}, frame);
+        QVERIFY2(found == layout, qPrintable(describe(found)));
+        QVERIFY(!askedLayoutSeen({}, frame).isVr());
+        // A sphere's halves are hardly ever as alike as 0.65.
+        EyesSeen alike = seen;
+        alike.alike = 0.66;
+        if (layout == k360Mono)
+            QVERIFY(askedLayoutSeen({alike, alike, alike}, frame) == kVr180Sbs);
+    }
+
+    // V on dim or plain pictures, that seem to go on across their middle as a
+    // whole sphere does: two eyes' do so too when one side is like the other.
+    // Too little detail to tell, and the name or the shape decides.
+    void aDimPictureIsAWholeSphereOnlyIfItsHalvesDiffer_data()
+    {
+        QTest::addColumn<int>("detail");
+        QTest::addColumn<double>("alike");
+        QTest::addColumn<Layout>("layout");
+        QTest::newRow("two eyes at dusk") << 7 << 0.95 << Layout{};
+        QTest::newRow("two eyes, somebody close") << 7 << 0.75 << Layout{};
+        QTest::newRow("a whole sphere at dusk") << 7 << 0.35 << k360Mono;
+        QTest::newRow("next to nothing to compare") << 1 << 0.0 << Layout{};
+        QTest::newRow("nothing") << 0 << 0.0 << Layout{};
+        QTest::newRow("enough, and alike") << 12 << 0.66 << kVr180Sbs;
+    }
+    void aDimPictureIsAWholeSphereOnlyIfItsHalvesDiffer()
+    {
+        QFETCH(int, detail);
+        QFETCH(double, alike);
+        QFETCH(Layout, layout);
+        EyesSeen seen;
+        seen.detail = detail;
+        seen.alike = alike;
+        seen.joins = EyesSeen::Joins::GoOn;
+        const Layout found = askedLayoutSeen({seen, seen, seen, seen}, QSize(3840, 1920));
+        QVERIFY2(found == layout, qPrintable(describe(found)));
     }
 
     // Two eyes' pictures side by side, told by the pictures alone
@@ -482,9 +669,17 @@ private slots:
                 for (int blob = 0; blob < 150; ++blob) {
                     const double cx = random.bounded(half), cy = random.bounded(half), r = 3 + random.bounded(9);
                     const double level = random.bounded(120) - 60;
-                    for (int y = 0; y < half; ++y) {
-                        for (int x = 0; x < half; ++x)
-                            s[size_t(y) * half + x] += level * std::exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r));
+                    // A blob is one curve across times one down, so it takes
+                    // 256 exponentials, not one for each of 16,384 pixels.
+                    std::array<double, half> across, down;
+                    for (int i = 0; i < half; ++i) {
+                        across[size_t(i)] = std::exp(-(i - cx) * (i - cx) / (r * r));
+                        down[size_t(i)] = std::exp(-(i - cy) * (i - cy) / (r * r));
+                    }
+                    double *pixel = s.data();
+                    for (const double rowLevel : down) {
+                        for (const double columnLevel : across)
+                            *pixel++ += level * rowLevel * columnLevel;
                     }
                 }
                 return s;

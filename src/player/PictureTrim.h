@@ -27,7 +27,7 @@ class MpvPlayer;
 /// size, for Fit to size the window to. Later presses for the same file
 /// use what was found. The trim stays while that file plays (the window
 /// resized, full screen and back), and ends when another file starts
-/// (MpvPlayer::load()).
+/// (MpvPlayer::setPictureTrim()).
 ///
 /// A file that asks for a crop of its own (MpvPlayer::videoCrop(), like
 /// an MKV's PixelCrop) is not trimmed: it shows as its crop has it. Nor is
@@ -77,6 +77,9 @@ public:
     /// Fit was pressed for it). Its trim can be smaller than trim() by up
     /// to blackbars::kEdgeMargin a side: such a change is not shown.
     const blackbars::Decision &decision() const { return m_decision; }
+    /// The file playing was asked for once more, to play on from where its
+    /// disk stopped (ReadStops.h): as it opens it is trimmed as it was.
+    void keepForOpeningAgain();
     /// The look's second round still runs (it may make the trim smaller).
     bool isStillLooking() const { return m_probe.isRunning(); }
 
@@ -99,6 +102,7 @@ private:
     /// crop in force.
     bool apply(const blackbars::Decision &decision);
     void onVideoSize(const QSize &size);
+    void putBack();
     void finishPreparing(const char *how);
 
     MpvPlayer *m_player;
@@ -112,6 +116,11 @@ private:
     QSize m_frameSize;            // the frames then
     QRect m_applied;              // the trim's crop in force, null if none
     QSize m_sizeBefore;           // the picture's size before the crop
+    struct {
+        QString path;             // empty: none
+        blackbars::Decision shown;
+        QSize frameSize;
+    } m_again;                    // keepForOpeningAgain(), until it has opened
     QTimer m_lookTimer;
     QTimer m_cropTimer;
 };

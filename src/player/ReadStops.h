@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 
@@ -53,6 +54,21 @@ public:
     void playedAt(double seconds, double skippedTo, double length);
     void forgetSkip() { m_skipOpen = false; }
     bool skipOpen() const { return m_skipOpen; }
+    /// The pause last asked of the player. mpv pauses a file by itself too,
+    /// at the end it holds, and says both alike.
+    void pauseAsked(bool paused) { m_pauseAsked = paused; }
+    bool wasPauseAsked() const { return m_pauseAsked; }
+
+    /// The file at `path`, `length` seconds long, was asked for once more, to
+    /// play on from where its disk stopped. If that stops again as it opens,
+    /// mpv may know no length yet, or guess one from the little it could read
+    /// (a transport stream's is read at its end): it has at least this one.
+    void opensAgain(const QString &path, double length) { m_againPath = path; m_againLength = length; }
+    bool hasOpenedAgain(const QString &path) const { return !path.isEmpty() && path == m_againPath; }
+    double lengthOf(const QString &path, double known) const
+    {
+        return hasOpenedAgain(path) ? std::max(known, m_againLength) : known;
+    }
 
     /// Someone hears stopped(). With no one, a file that isn't known to have
     /// been stopped has ended.
@@ -89,4 +105,7 @@ private:
 
     bool m_takenAsEnd = false;   // while endTaken() is out
     bool m_skipOpen = false;     // skipSent(), and not played on since
+    bool m_pauseAsked = false;
+    QString m_againPath;         // opensAgain()
+    double m_againLength = 0.0;
 };

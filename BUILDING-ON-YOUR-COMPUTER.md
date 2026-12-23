@@ -143,7 +143,7 @@ clips once). Later runs take about 15–25 minutes (an estimate: the checks
 play every clip each time).
 
 **Where the installer ends up:**
-`video-player\dist\VideoPlayer-0.7.0-windows-x64-setup.exe` (the number is
+`video-player\dist\VideoPlayer-0.8.0-windows-x64-setup.exe` (the number is
 the version). Double-click it to install the player for yourself. To have the
 script install it for you at the end, add `-Install` to the last command.
 
@@ -214,7 +214,7 @@ engine, from source for macOS 13 and later
 (5–10 minutes, once), and downloads Qt (about 1 GB). Later runs take about
 5–10 minutes.
 
-**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.7.0-macos.dmg`.
+**Where the disk image ends up:** `video-player/dist/VideoPlayer-0.8.0-macos.dmg`.
 Open it and drag **Video Player** to **Applications**. The script itself only
 installs a test copy in a temporary folder, which it deletes.
 
@@ -236,6 +236,9 @@ installs a test copy in a temporary folder, which it deletes.
   lines of that step's own output that say why it failed (its error line, a
   check's own FAIL line, a crash), so the summary alone is enough to fix it.
   Which lines count is set in `scripts/local/failure-causes.txt`.
+  One that says `NO SCREEN` is not about the player: the computer had no
+  monitor, or it was off or locked, so its colours could not be measured.
+  Switch it on, unlock the computer and run it again.
 - The full log is `dist/local-build-log.txt`, for when someone asks for it.
 - **SKIPPED** means the code doesn't have that test yet (for example, before
   the window-size or format test is merged), or a tool for it is missing; the
