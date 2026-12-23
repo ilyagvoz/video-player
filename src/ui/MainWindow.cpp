@@ -26,6 +26,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -370,6 +371,7 @@ MainWindow::MainWindow(QWidget *parent)
         if (m_player->isIdle())
             return;
         const bool playAgain = playsOnFromTheEnd(seconds);
+        m_resumedAt = 0.0;
         m_player->seekTo(seconds, exact);
         if (playAgain) {
             m_player->play();
@@ -2403,6 +2405,7 @@ void MainWindow::playPreviousItem()
 void MainWindow::playFromStart()
 {
     if (m_player->canSeek()) {
+        m_resumedAt = 0.0;
         m_player->seek(0);
         m_player->play();
         playNewVersion(0);
@@ -2445,9 +2448,9 @@ void MainWindow::playNewVersion(double from)
 
 void MainWindow::startOverIfPastTheEnd(double length)
 {
-    if (length <= 0 || m_player->isStarting())
+    if (length <= 0 || m_player->isStarting() || m_player->isLengthEstimated())
         return;   // not said yet
-    if (std::exchange(m_resumedAt, 0.0) < length || m_player->isLengthEstimated())
+    if (std::exchange(m_resumedAt, 0.0) < length)
         return;
     // Shorter than the version before, which ended, or was at that place:
     // there is no such place in it.
@@ -2501,6 +2504,7 @@ void MainWindow::seekBy(double seconds)
     const double target = m_player->position() + seconds;
     const bool playAgain = seconds < 0 && playsOnFromTheEnd(target);
     m_seekKeyClock.start();
+    m_resumedAt = 0.0;
     m_player->seekRelative(seconds, !repeat && !overtakes);
     if (playAgain) {
         m_player->play();
@@ -3042,11 +3046,15 @@ void MainWindow::playCurrent()
         waitForDownload(path);
         return;
     }
-    // (Looked at before mpv opens it: one written over in between is opened
-    // once more than it need be, not taken for the one mpv has.)
-    missing::versionLater(this, path, [this, look = m_versionLook](const std::optional<missing::Version> &version) {
-        if (look == m_versionLook)
-            m_openedVersion = version;
+    missing::versionLater(this, path, [this, look = m_versionLook, asked = QDateTime::currentMSecsSinceEpoch()](
+                                          std::optional<missing::Version> version) {
+        if (look != m_versionLook)
+            return;
+        // Written since it was asked for: mpv may have opened it before that
+        // or after. Taken for another, it is opened once more at most.
+        if (version && version->modified >= asked && version->modified <= QDateTime::currentMSecsSinceEpoch())
+            version->size = -1;
+        m_openedVersion = version;
     });
     m_player->load(path);
     m_player->play();

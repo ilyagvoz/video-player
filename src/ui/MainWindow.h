@@ -822,5 +822,7 @@ private:
     double m_resumeAt = -1;       // seek here once m_resumePath loads (Undo)
     QString m_resumePath;
     bool m_resumeInNewVersion = false;   // playNewVersion(): it may be shorter
-    double m_resumedAt = 0.0;            // that place, until the length is known (startOverIfPastTheEnd())
+    // That place, until the length is known or the person goes elsewhere
+    // (startOverIfPastTheEnd()).
+    double m_resumedAt = 0.0;
 };
