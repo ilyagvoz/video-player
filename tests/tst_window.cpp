@@ -17,6 +17,7 @@
 #include "SlowDrive.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
+#include "player/ReadStops.h"
 #include "player/VrFinder.h"
 #include "playlist/Playlist.h"
 #include "power/KeepAwake.h"
@@ -4174,6 +4175,71 @@ private slots:
             QVERIFY(lookAnswered());
             QVERIFY2(player->playedToEnd() && ended.isEmpty() && failed.isEmpty(), good);
         }
+    }
+
+    // mpv takes a song's cover for a picture played, so a song with one whose
+    // sound can't be decoded ended as if played to its end: the next in the
+    // list started with no word of why, and alone it was called a song whose
+    // disk doesn't answer.
+    void aSongWithACoverWhoseSoundCantBeDecodedSaysSo()
+    {
+        QTemporaryDir dir;
+        // A copy of a good song, with zeros for its sound.
+        const auto broken = [&dir](const char *song, const auto &soundIn) {
+            QFile good(data(song));
+            if (!good.open(QIODevice::ReadOnly))
+                return QString();
+            QByteArray bytes = good.readAll();
+            const auto [at, size] = soundIn(bytes);   // may change them
+            bytes.replace(at, size, QByteArray(size, '\0'));
+            const QString path = dir.filePath(QLatin1String("broken_") + QLatin1String(song));
+            QFile to(path);
+            return to.open(QIODevice::WriteOnly) && to.write(bytes) == bytes.size() ? path : QString();
+        };
+        const QString inAList = broken("tone_cover.m4a", [](QByteArray &bytes) {
+            const qsizetype box = bytes.indexOf("mdat");
+            return std::pair(box + 4, qsizetype(qFromBigEndian<quint32>(bytes.constData() + box - 4)) - 8);
+        });
+        // One of a minute or more that mpv finds no sound in at all: to the
+        // player that looks like a disk that stopped (ReadStops.h).
+        const QString alone = broken("tone_cover.flac", [](QByteArray &bytes) {
+            bytes[23] = '\x40';   // STREAMINFO's number of samples
+            qsizetype at = 4;
+            for (bool last = false; !last;) {   // past its STREAMINFO, cover and tags
+                const quint32 block = qFromBigEndian<quint32>(bytes.constData() + at);
+                last = block >> 31;
+                at += 4 + (block & 0xffffff);
+            }
+            return std::pair(at, bytes.size() - at);
+        });
+        QVERIFY(!inAList.isEmpty() && !alone.isEmpty());
+
+        MpvPlayer *player = m_window->player();
+        Playlist *list = m_window->playlist();
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        QSignalSpy stopped(ReadStops::of(player), &ReadStops::stopped);
+        // Alone, as a double-clicked file: opened ahead, paused, and at its
+        // end before it is shown; and kept open there, as a list's last.
+        QVERIFY(player->preload(alone));
+        QTRY_VERIFY_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("eof-reached")).toBool(), 5000);
+        m_window->openFiles({alone});
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
+        QVERIFY2(stopped.isEmpty(), "its disk was said to have stopped");
+
+        // In a list, the next one plays. (So fast that mpv may never say
+        // that a good song's time moved.)
+        list->clear();
+        failed.clear();
+        player->setMpvProperty(QStringLiteral("speed"), 100.0);
+        list->insert(0, {inAList, data("tone_cover.m4a"), data("tone_cover.mp3")});
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), data("tone_cover.mp3")) && player->playedToEnd(),
+                                 10000);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(!list->failureOf(inAList).isEmpty());
+        const QString said = m_window->controls()->message();
+        QVERIFY2(said.startsWith(QStringLiteral("Can't play broken_tone_cover.m4a: ")), qPrintable(said));
     }
 
     // The other side of that look: a good film stays, though a skip into its

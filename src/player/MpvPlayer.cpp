@@ -35,6 +35,7 @@
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QPointer>
+#include <QScopedValueRollback>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QThread>
@@ -497,6 +498,10 @@ constexpr double kNoPictureOffset = 2.0;
 // seek that landed at least this long before that end: further back than any
 // last keyframe looked for (above; Private::endIfNothingPlayed()).
 constexpr double kNothingPlayedSeekSeconds = 60.0;
+
+// How long a file that may have played nothing is looked at once more
+// (Private::lookOnceMore()): most say within a few hundredths of a second.
+constexpr int kLookOnceMoreMs = 3000;
 
 // mpv's own seek to the last frame after such a seek landed, which says the
 // seek showed no picture: looked at this often, this long
@@ -1852,7 +1857,15 @@ QString MpvPlayer::Private::describeLoadError(const QString &path, int mpvError,
     }
 }
 
-void MpvPlayer::Private::failLoad(const QString &path, int error)
+MpvPlayer::Private::Failure MpvPlayer::Private::failureOf(const QString &path, int error) const
+{
+    // Is it the file asked for last (started, or failed to start), or one
+    // before it whose end came late? And what has been asked since.
+    const bool ofNewest = !m_starting;
+    return {path, error, ofNewest, m_nextLoadToken, m_stops, ofNewest ? m_lastLoadToken : m_lastLoadToken - 1};
+}
+
+void MpvPlayer::Private::failLoad(const Failure &failure)
 {
     // Why it failed, in words, takes a look at the file (is it still there,
     // can it be read, is it empty). On a network share that has just
@@ -1860,18 +1873,14 @@ void MpvPlayer::Private::failLoad(const QString &path, int error)
     // seconds, so it is taken on a thread of its own, as checkLength()'s
     // is, and the window goes on meanwhile. loadFailed() and endOfFile()
     // follow once it answers, in that order, as before.
-    if (path.contains(QLatin1String("://"))) {
+    if (failure.path.contains(QLatin1String("://"))) {
         // A link: nothing on a disk to look at.
-        emit q->loadFailed(path, describeLoadError(path, error, FileLook{}));
+        const QString path = failure.path;
+        emit q->loadFailed(path, describeLoadError(path, failure.error, FileLook{}));
         emit q->endOfFile(EndReason::Error, path);
         return;
     }
-    // Is it the file asked for last (started, or failed to start), or one
-    // before it whose end came late? And what has been asked since.
-    const bool ofNewest = !m_starting;
-    const Failure failure{path, error, ofNewest, m_nextLoadToken, m_stops,
-                          ofNewest ? m_lastLoadToken : m_lastLoadToken - 1};
-    ++m_failing[path].looks;
+    ++m_failing[failure.path].looks;
     QPointer<MpvPlayer> self(q);
     QObject *box = fileLookPostbox();
     // Counted until it ends: the app's end doesn't wait for it, nor tear
@@ -1910,6 +1919,7 @@ void MpvPlayer::Private::finishFailure(const Failure &failure, const FileLook &l
     const bool forgotten = failure.ofLoad < m_freshFrom;
     const bool replaced = askedSince || m_stops != failure.stops || forgotten;
     const bool askedAgain = (askedSince && m_lastRequested == failure.path) || loadedSince >= failure.loads;
+    m_failedByDisk = look.diskFails || !look.exists;
     if (!askedAgain && !forgotten)
         emit q->loadFailed(failure.path, describeLoadError(failure.path, failure.error, look));
     if (!replaced)
@@ -4263,7 +4273,7 @@ void MpvPlayer::Private::leaveDownloadEdge(bool fileGone)
         return;
     // Held as at any end (setHoldAtEnd()): mpv already says it is at its
     // end, and says so no more; it pauses there now.
-    if (m_holdAtEnd && !m_atEnd && !fileGone) {
+    if (m_holdAtEnd && !m_atEnd && !fileGone && !looksIfAnythingPlayed()) {
         const bool wasAtEnd = q->isAtEnd();
         m_atEnd = true;
         if (!wasAtEnd)
@@ -5768,8 +5778,14 @@ void MpvPlayer::Private::onWakeup()
         if (event->event_id == MPV_EVENT_NONE)
             break;
         noteQueuedEnds(*event);
-        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseAskReply)
+        if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseAskReply) {
             --m_pauseAsksQueued;   // mpv has set it: what it says of pause from now on is after it
+            // Played with its end reached while paused (there is nothing in it
+            // to play): mpv holds that end, paused again at once, and says
+            // neither.
+            if (m_pauseAsksQueued == 0 && m_paused && !m_pauseLastAsked)
+                lookForAnEndNotSaid();
+        }
         if (m_pauseComingBack && event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == PropPause)
             continue;   // as it was while a file was opened ahead (endPreloadHold())
         if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kPauseBackReply) {
@@ -5777,6 +5793,8 @@ void MpvPlayer::Private::onWakeup()
             m_pauseComingBack = false;
             mpv_unobserve_property(m_mpv, PropPause);
             mpv_observe_property(m_mpv, PropPause, "pause", MPV_FORMAT_FLAG);
+            if (!m_pauseLastAsked)
+                lookForAnEndNotSaid();   // reached while it was held paused, as above
             continue;
         }
         if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && event->reply_userdata == kReachPauseBackReply) {
@@ -6192,8 +6210,9 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
                                                     ? std::optional<double>(m_seekTarget)
                                                     : std::nullopt;
         resetSeeking();
-        if (std::exchange(m_endLetGo, false))
-            applyKeepOpen(false);   // the next one's end is held again (endIfNothingPlayed())
+        const bool letGo = std::exchange(m_endLetGo, false);
+        if (letGo)
+            applyKeepOpen(false);   // the next one's end is held again (letGoAsFailed())
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
             path = m_startedFile;
@@ -6275,7 +6294,9 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // still being written, whose end is told as above, nor of one whose
         // length is a guess, or played as sound alone, whose sound may be
         // shorter than its picture.
-        const double stoppedAt = skippedTo.value_or(endedAt);
+        // (With nothing played, mpv's last time may be that of its end.)
+        const bool maybeNothing = reason == EndReason::Eof && (letGo || mayHavePlayedNothing(path, mpvEnd));
+        const double stoppedAt = skippedTo.value_or(maybeNothing ? 0.0 : endedAt);
         const bool mayBeStopped = reason == EndReason::Eof && m_fileWasLoaded && !kept && !foundCut && m_soundCutStated < 0
                                   && !m_tsRecording && !m_pictureOff
                                   && (!m_durationEstimated || ReadStops::of(q)->hasOpenedAgain(path));
@@ -6293,18 +6314,36 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         m_liveLooks = false;
         m_liveLookTimer->stop();
         leaveDownloadEdge(true);
-        if (howEnded != ReadStops::End::Whole)
-            emit ReadStops::of(q)->stopped(path, stoppedAt, howEnded == ReadStops::End::Stopped ? mpvEnd->readTo : -1);
-        if (cutShort && howEnded != ReadStops::End::Stopped)
-            emit q->fileIncomplete(path);
+        const auto ended = [this, path, reason, howEnded, stoppedAt, length, cutShort, entry = ef->playlist_entry_id,
+                            readTo = howEnded == ReadStops::End::Stopped ? mpvEnd->readTo : -1] {
+            if (howEnded != ReadStops::End::Whole) {
+                // (Gone by now, if the file was looked at once more.)
+                const QScopedValueRollback wasLong(m_duration, length);
+                emit ReadStops::of(q)->stopped(path, stoppedAt, readTo);
+            }
+            if (cutShort && howEnded != ReadStops::End::Stopped)
+                emit q->fileIncomplete(path);
+            m_endedAtEof = reason == EndReason::Eof;
+            m_lastStop = reason == EndReason::Stop ? StoppedEnd{entry, path} : StoppedEnd{};
+            emit q->endOfFile(reason, path);   // position(): where it ended (0, once looked at)
+        };
         if (reason == EndReason::Error) {
             failLoad(path, error);   // loadFailed(), endOfFile() once the disk has said why
-            forgetTimeAfterEnd();
-            break;
+        } else if (maybeNothing) {
+            const Failure failure = failureOf(path, MPV_ERROR_NOTHING_TO_PLAY);
+            if (letGo) {
+                failLoad(failure);   // looked at already (looksIfAnythingPlayed())
+            } else {
+                lookOnceMore(path, [this, ended, failure, stopped = howEnded != ReadStops::End::Whole](Found found) {
+                    if (found == Found::Nothing || (found == Found::DiskFails && !stopped))
+                        failLoad(failure);
+                    else if (failure.loads == m_nextLoadToken && failure.stops == m_stops)
+                        ended();
+                });
+            }
+        } else {
+            ended();
         }
-        m_endedAtEof = reason == EndReason::Eof;
-        m_lastStop = reason == EndReason::Stop ? StoppedEnd{ef->playlist_entry_id, path} : StoppedEnd{};
-        emit q->endOfFile(reason, path);   // position(): where it ended
         forgetTimeAfterEnd();
         break;
     }
@@ -6669,7 +6708,7 @@ void MpvPlayer::Private::applyEndReached(bool v)
     // Not its end: its disk stopped giving its data (ReadStops.h; as at
     // MPV_EVENT_END_FILE). mpv holds it there, paused; the place stays where
     // it is.
-    if (v && saysDiskStopped())
+    if (v && (looksIfAnythingPlayed() || saysDiskStopped()))
         return;
     if (v != m_atEnd) {
         // Held there already (m_endBySeek): said once.
@@ -6713,31 +6752,104 @@ void MpvPlayer::Private::endIfNothingPlayed()
         q->readMpvProperty(QStringLiteral("audio-params"), q, [this, stillThere](const QVariant &sound) {
             if (sound.isValid() || !stillThere())
                 return;
-            // Or its disk stopped as it opened (ReadStops.h): mpv gives the
-            // time of its end then too, so saysDiskStopped() took it for a
-            // film played to its end. The disk is asked, once: if it gives
-            // the file's data, there is nothing in it to play.
-            ReadStops *stops = ReadStops::of(q);
-            const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
-            const double at = stops->skipOpen() ? m_seekTarget : 0.0;
-            const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place,
-                                                                  stops->skipOpen());
-            if (std::exchange(m_nothingPlayedAskedOf, m_fileGeneration) != m_fileGeneration && how != ReadStops::End::Whole
-                && stops->isHeard() && !m_currentFile.contains(QLatin1String("://"))) {
-                m_atEnd = false;
-                emit stops->stopped(m_currentFile, at, how == ReadStops::End::Stopped ? place->readTo : -1);
+            // Or its disk stopped as it opened. The disk is asked, once: if
+            // it gives the file's data, there is nothing in it to play.
+            if (std::exchange(m_nothingPlayedAskedOf, m_fileGeneration) != m_fileGeneration && saysDiskStoppedAsItOpened())
                 return;
-            }
-            qInfo("mpv: at the file's end with no picture or sound decoded: let go of, to end as failed");
-            m_endLetGo = true;
-            applyKeepOpen(false);
-            // mpv paused as it held that end. That is no pause of the
-            // person's, for which the list would wait (MainWindow,
-            // onEndOfFile()), unless one was asked for before.
-            if (q->isPauseAsked() && !m_pauseLastAsked)
-                askPause(false);
+            letGoAsFailed();
         });
     });
+}
+
+bool MpvPlayer::Private::saysDiskStoppedAsItOpened()
+{
+    // mpv gives the time of its end then too, so saysDiskStopped() takes it
+    // for a film played to its end (ReadStops.h).
+    ReadStops *stops = ReadStops::of(q);
+    const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
+    const double at = stops->skipOpen() ? m_seekTarget : 0.0;
+    const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place,
+                                                          stops->skipOpen());
+    if (how == ReadStops::End::Whole || !stops->isHeard() || m_currentFile.contains(QLatin1String("://")))
+        return false;
+    m_atEnd = false;
+    emit stops->stopped(m_currentFile, at, how == ReadStops::End::Stopped ? place->readTo : -1);
+    return true;
+}
+
+void MpvPlayer::Private::letGoAsFailed()
+{
+    qInfo("mpv: at the file's end with no picture or sound decoded: let go of, to end as failed");
+    m_endLetGo = true;
+    applyKeepOpen(false);
+    // mpv paused as it held that end. That is no pause of the
+    // person's, for which the list would wait (MainWindow,
+    // onEndOfFile()), unless one was asked for before. (Not isPauseAsked():
+    // paused again at once as it played, mpv said nothing of it.)
+    if (!m_pauseLastAsked)
+        askPause(false);
+}
+
+bool MpvPlayer::Private::mayHavePlayedNothing(const QString &path, const std::optional<endplace::Place> &place) const
+{
+    // (Known to have no video track, it may still have a cover: a picture
+    // beside the song joins it after mpv was asked.)
+    return m_mode == Mode::Render && m_endPlaces && !(place && (place->sound || place->playedOn())) && m_fileWasLoaded
+           && !m_pictureOff && m_videoTrack != VideoTrack::Moving
+           && !path.contains(QLatin1String("://"));
+}
+
+void MpvPlayer::Private::lookOnceMore(const QString &path, std::function<void(Found)> looked)
+{
+    qInfo("mpv: over at once with no sound of it known: looked at once more: %s", qPrintable(QFileInfo(path).fileName()));
+    auto *other = new MpvPlayer(Mode::Headless, q);
+    other->setMpvProperty(QStringLiteral("audio-display"), QStringLiteral("no"));
+    other->setMpvProperty(QStringLiteral("ao-null-untimed"), true);
+    other->setMpvProperty(QStringLiteral("image-display-duration"), 0.0);   // a film of one picture
+    auto *limit = new QTimer(other);
+    limit->setSingleShot(true);
+    const auto say = [other, limit, looked = std::move(looked)](Found found) {
+        other->disconnect();   // said once
+        limit->stop();
+        other->deleteLater();
+        looked(found);
+    };
+    connect(other, &MpvPlayer::loadFailed, q, [say, other] { say(other->d->m_failedByDisk ? Found::DiskFails : Found::Nothing); });
+    connect(other, &MpvPlayer::endOfFile, q, [say](EndReason reason) {
+        if (reason != EndReason::Redirect)   // what it names plays next
+            say(Found::MayPlay);
+    });
+    connect(limit, &QTimer::timeout, q, [say] { say(Found::MayPlay); });
+    limit->start(kLookOnceMoreMs);
+    other->load(path);
+}
+
+bool MpvPlayer::Private::looksIfAnythingPlayed()
+{
+    if (m_lookedOnceMoreAt == m_fileGeneration)
+        return m_looksOnceMore || m_endLetGo;
+    if (m_atEnd || m_starting || m_endLookKept || !m_endPlaces
+        || !mayHavePlayedNothing(m_currentFile, m_endPlaces->last(m_playingEntry)))
+        return false;
+    m_lookedOnceMoreAt = m_fileGeneration;
+    m_looksOnceMore = true;
+    lookOnceMore(m_currentFile, [this, generation = m_fileGeneration, loads = m_nextLoadToken, stops = m_stops,
+                                 seeks = m_seekSerial](Found found) {
+        if (generation != m_fileGeneration)
+            return;
+        m_looksOnceMore = false;
+        if (loads != m_nextLoadToken || stops != m_stops || !m_fileWasLoaded)
+            return;
+        if (found == Found::DiskFails && saysDiskStoppedAsItOpened())
+            return;
+        if (found != Found::MayPlay)
+            letGoAsFailed();
+        else if (seeks == m_seekSerial)
+            applyEndReached(true);
+        else
+            lookForAnEndNotSaid();   // sought meanwhile: is it at its end again?
+    });
+    return true;
 }
 
 void MpvPlayer::Private::lookForAnEndNotSaid()

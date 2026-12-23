@@ -9,9 +9,11 @@ namespace endplace {
 
 namespace {
 
-// The replies mpv gives this client's watch of its time and its speed.
+// The replies mpv gives this client's watch of its time, its speed and its
+// sound (there from the first piece decoded on, until the file goes).
 constexpr uint64_t kTime = 1;
 constexpr uint64_t kSpeed = 2;
+constexpr uint64_t kSound = 3;
 // Its replies to a question of how far it has read, and of the file's size:
 // the file's playlist entry in the bits above these.
 constexpr uint64_t kReadTo = 1;
@@ -50,6 +52,7 @@ Watch::Watch(mpv_handle *mpv)
     }
     m_ok = mpv_observe_property(m_client, kTime, "time-pos", MPV_FORMAT_DOUBLE) >= 0;
     mpv_observe_property(m_client, kSpeed, "speed", MPV_FORMAT_DOUBLE);
+    mpv_observe_property(m_client, kSound, "audio-params/samplerate", MPV_FORMAT_INT64);
     if (m_ok)
         m_thread = std::thread([this] { run(); });
 }
@@ -158,6 +161,11 @@ void Watch::run()
                     mpv_get_property_async(m_client, file | kReadTo, "stream-pos", MPV_FORMAT_INT64);
                     mpv_get_property_async(m_client, file | kSize, "file-size", MPV_FORMAT_INT64);
                 }
+            }
+        } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == kSound) {
+            if (static_cast<const mpv_event_property *>(event->data)->format != MPV_FORMAT_NONE && entry >= 0) {
+                const std::lock_guard<std::mutex> lock(m_mutex);
+                m_places[entry].sound = true;
             }
         } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == kSpeed) {
             const auto *prop = static_cast<const mpv_event_property *>(event->data);
