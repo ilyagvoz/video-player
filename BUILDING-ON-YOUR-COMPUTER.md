@@ -236,6 +236,9 @@ installs a test copy in a temporary folder, which it deletes.
   lines of that step's own output that say why it failed (its error line, a
   check's own FAIL line, a crash), so the summary alone is enough to fix it.
   Which lines count is set in `scripts/local/failure-causes.txt`.
+  One that says `NO SCREEN` is not about the player: the computer had no
+  monitor, or it was off or locked, so its colours could not be measured.
+  Switch it on, unlock the computer and run it again.
 - The full log is `dist/local-build-log.txt`, for when someone asks for it.
 - **SKIPPED** means the code doesn't have that test yet (for example, before
   the window-size or format test is merged), or a tool for it is missing; the

@@ -596,13 +596,34 @@ QT_QPA_PLATFORM=offscreen python3 tests/formats/skip_sound.py --app build/bin/Vi
 #   in longer copies of the clips
 ```
 
+## A key held down, and a disk pulled out
+
+`hold_and_unplug.py` is a tool for the PC and the Mac, not run on CI. It holds
+Right and Left in a 4K film and measures how long the window stands still (PC
+only), takes a disk away while a film on it plays, is paused, and for good, and
+looks for a black picture after V:
+
+```sh
+python3 tests/formats/hold_and_unplug.py --app PATH/TO/VideoPlayer
+#   --libmpv PATH/TO/libmpv-2.dll: where there is no FFmpeg (the PC)
+#   --only keys|disk|black: one part; --clean-up: only clean up after a killed run
+```
+
+The disk is an image that it makes itself, an ISO file on Windows and a `.dmg`
+on the Mac, and takes out by that file's path only. It never touches another
+disk, another player or another window, asks for no administrator, and cleans
+up after itself. Killed outright, it can leave its disk in (and on the Mac its
+player open): the next run, or `--clean-up`, finds both by the folders it made.
+The start of the script says how.
+
 ## The app's test hook
 
 `--test-hooks` (hidden from `--help`) makes the app answer mpv
 `script-message`s: `vp-test-grab <file.png>` saves
 `QOpenGLWidget::grabFramebuffer()` of the video widget to that file, then the
 app replies `vp-test-grab-done <file> ok|failed`; `vp-test-skip <seconds>`
-skips by that much, as Right or Left does (`skip_sound.py`). For the flat VR
+skips by that much, as Right or Left does (`skip_sound.py`,
+`hold_and_unplug.py`). For the flat VR
 view's speed (`measure_vr.py`): `vp-test-frames` answers
 `vp-test-frames-done <n>`, the frames of mpv's the window has drawn so far;
 `vp-test-vr-turn <right> <up>` turns the view as J, L, I and K do and
