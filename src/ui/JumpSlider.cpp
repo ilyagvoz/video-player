@@ -6,6 +6,7 @@
 #include <QPaintEvent>
 #include <QRegion>
 #include <QResizeEvent>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QTimer>
@@ -167,7 +168,14 @@ void JumpSlider::mousePressEvent(QMouseEvent *event)
         if (!handle.contains(event->position().toPoint())) {
             // Jump to the click first; the handle is then under the pointer,
             // so QSlider grabs it and a drag from here goes on.
-            setSliderPosition(valueAt(along));   // a SliderMove action
+            const int clicked = valueAt(along);
+            setSliderPosition(clicked);   // a SliderMove action
+            // What that did may have moved the handle on: paused, a short
+            // clip's last 0.25 s count as its end, and the seek bar then
+            // stands at its right end. A click there found no handle, and
+            // QSlider took it for a page back, to the clip's start.
+            const QSignalBlocker block(this);
+            setValue(clicked);
         }
         if (style()->styleHint(QStyle::SH_Slider_AbsoluteSetButtons, &opt, this) & Qt::LeftButton) {
             // A style that jumps to a click itself (macOS's) would jump

@@ -6905,6 +6905,39 @@ private slots:
                                   5000);
     }
 
+    // Paused, the last 0.25 s of the list's last file count as its end, and
+    // the seek bar then stands at its right end: in a short clip, further from
+    // a click there than its handle reaches. The click stays where it was
+    // made. (It counted as one beside the handle, a page back: the clip went
+    // to its start.)
+    void aClickNearTheEndOfAShortClipStaysThere()
+    {
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("bars_letterbox.mp4")});   // 6 s
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 5.9, 10000);
+        player->pause();
+        QTRY_VERIFY(player->isPaused());
+        m_window->showControls();
+        auto *bar = m_window->findChild<JumpSlider *>(QStringLiteral("SeekSlider"));
+        QVERIFY(bar && bar->isEnabled());
+        const auto at = [&](double seconds) {
+            int x = 0;
+            while (x < bar->width() && bar->valueAt(x) < seconds * 1000)
+                ++x;
+            return QPoint(x, bar->height() / 2);
+        };
+        QTest::mouseClick(bar, Qt::LeftButton, {}, at(3));
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && std::abs(player->position() - 3) < 0.2, 5000);
+        const QPoint nearTheEnd = at(5.8);
+        const int clicked = bar->valueAt(nearTheEnd.x());   // held, the handle is drawn larger
+        QTest::mousePress(bar, Qt::LeftButton, {}, nearTheEnd);
+        QVERIFY(bar->isSliderDown());
+        QCOMPARE(bar->sliderPosition(), clicked);
+        QTest::mouseRelease(bar, Qt::LeftButton, {}, nearTheEnd);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking(), 5000);
+        QVERIFY2(std::abs(player->position() - 5.8) < 0.1, qPrintable(QString::number(player->position())));
+    }
+
     // Playing, the seek bar gets a new level with every frame of the video
     // (up to 120 a second), and each drawing of it is a pass over the whole
     // window, and a new copy of the controls laid over a picture that mpv
