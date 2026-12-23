@@ -29,6 +29,13 @@ struct EyesSeen {
     /// left, as one picture of a whole sphere does; or is cut at both, as two
     /// pictures side by side are.
     enum class Joins { Unsaid, GoOn, Cut } joins = Joins::Unsaid;
+    /// How much more it steps than beside: across its middle, round from its
+    /// right edge to its left, and from its upper half to its lower. About 1
+    /// where it goes on; below 0 where it doesn't say.
+    double middleStep = -1, roundStep = -1, halfwayStep = -1;
+    /// `alike` and `detail` of its upper half and its lower one.
+    double alikeBelow = 0;
+    int detailBelow = 0;
     bool informative() const { return detail >= kEnoughDetail; }
     static constexpr int kBlocks = 64, kEnoughDetail = 12;
 };
@@ -41,9 +48,11 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine);
 Layout layoutSeen(const QVector<EyesSeen> &seen, const QSize &frame, bool *sure = nullptr);
 
 /// The layout `seen` shows (in frames of `frame`) once the viewer has said
-/// that they are VR: 2:1 frames two eyes' halves side by side or one whole
-/// sphere; 1:1 frames, whose upper half was seen as the left one, two whole
-/// spheres one above the other or one eye's half. None if they don't say.
+/// that they are VR: 2:1 frames two eyes' halves side by side, one whole sphere
+/// or two squeezed one above the other; 16:9 frames these, squeezed, or
+/// YouTube's cube map; 4:3 frames YouTube's VR180; 1:1 frames, whose upper half
+/// was seen as the left one, two whole spheres one above the other or one eye's
+/// half. None if they don't say.
 Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame);
 
 /// What the container of `path` says of its picture has been read (as the

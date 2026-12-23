@@ -1,5 +1,7 @@
 #include "VrView.h"
 
+#include "player/VrMesh.h"
+
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStringList>
@@ -97,8 +99,18 @@ QString projectionWords(Projection p)
     case Projection::Fisheye: return QStringLiteral("fisheye");
     case Projection::Cubemap: return QStringLiteral("cubemap");
     case Projection::EquiAngularCubemap: return QStringLiteral("equi-angular cubemap");
+    case Projection::TurnedEquiAngularCubemap: return QStringLiteral("turned equi-angular cubemap");
     }
     return {};
+}
+
+// What a mesh turned out to be, for the log.
+QString meshWords(const Layout &layout)
+{
+    if (!layout.isVr())
+        return QStringLiteral("not shown flat");
+    return layout.fov > 0 ? QStringLiteral("%1, %2 degrees across").arg(projectionWords(layout.projection)).arg(layout.fov)
+                          : projectionWords(layout.projection);
 }
 
 // The shape of one eye's view, wide over high, in each projection.
@@ -108,6 +120,7 @@ double eyeShape(const Layout &layout)
     case Projection::Equirect: return 2.0;
     case Projection::Cubemap:
     case Projection::EquiAngularCubemap: return 1.5;
+    case Projection::TurnedEquiAngularCubemap: return 1 / 1.5;
     default: return 1.0;
     }
 }
@@ -120,6 +133,12 @@ QSize eyeOf(const QSize &frame, Stereo stereo)
     case Stereo::Mono: break;
     }
     return frame;
+}
+
+// Degrees across a half sphere's picture.
+double halfAcross(const Layout &layout)
+{
+    return layout.fov > 0 ? layout.fov : 180.0;
 }
 
 // How far `frame`'s eye in `layout` is from the shape its projection has:
@@ -145,6 +164,19 @@ constexpr double kCloseFit = 0.058;   // ln 1.06
 // up to 1440 lines high, but for 4K ones (docs/vr.md has the sizes).
 constexpr double kExactFit = 0.0199;   // ln 1.02
 constexpr int kLeastLines = 1500;
+
+// `layout`, a half sphere, as YouTube stores it if each eye in `frame` is 2:3,
+// as in its films; nothing if they have another shape. No other half sphere is
+// known to come so.
+std::optional<Layout> asYouTubes(Layout layout, const QSize &frame)
+{
+    const QSize eye = eyeOf(frame, layout.stereo);
+    if (layout.projection != Projection::HalfEquirect || layout.stereo == Stereo::TopBottom || eye.isEmpty()
+        || std::abs(std::log(eye.width() * 1.5 / eye.height())) > kExactFit)
+        return std::nullopt;
+    layout.fov = kYouTubesAcross;
+    return layout;
+}
 
 struct NameTags {
     std::optional<Layout> projection;   // projection (and fisheye fov) only
@@ -301,6 +333,7 @@ Metadata fromSampleEntryBoxes(const QByteArray &boxes)
     if (const std::optional<Box> sv3d = child(boxes, "sv3d")) {
         meta.marked = true;
         Projection projection = Projection::None;
+        double fov = 0;
         QString what = QStringLiteral("sv3d");
         if (const std::optional<Box> proj = child(sv3d->body, "proj")) {
             if (const std::optional<Box> equi = child(proj->body, "equi")) {
@@ -311,11 +344,21 @@ Metadata fromSampleEntryBoxes(const QByteArray &boxes)
                 if (cbmp->body.size() >= 8 && bigEndian(cbmp->body, 4, 4) == 0)
                     projection = Projection::Cubemap;
                 what += QStringLiteral(" cbmp");
-            } else if (child(proj->body, "mshp")) {
-                what += QStringLiteral(" mshp (a mesh: not shown flat)");
+            } else {
+                // A mesh, under Google's name or YouTube's.
+                for (const char *name : {"mshp", "ytmp"}) {
+                    const std::optional<Box> mesh = child(proj->body, name);
+                    if (!mesh)
+                        continue;
+                    const Layout is = layoutOfMesh(mesh->body);
+                    projection = is.projection;
+                    fov = is.fov;
+                    what += QStringLiteral(" %1 (a mesh: %2)").arg(QLatin1String(name), meshWords(is));
+                    break;
+                }
             }
         }
-        meta.layout = {projection, stereo.value_or(Stereo::Mono), 0};
+        meta.layout = {projection, stereo.value_or(Stereo::Mono), fov};
         if (!stereoWhat.isEmpty())
             what += QStringLiteral(", ") + stereoWhat;
         meta.what = what;
@@ -438,6 +481,7 @@ Metadata fromMatroska(std::optional<quint64> projectionType, const QByteArray &p
     else if (stereoMode && (*stereoMode == 2 || *stereoMode == 3))
         stereo = Stereo::TopBottom;
     Projection projection = Projection::None;
+    double fov = 0;
     QString what;
     switch (*projectionType) {
     case 1:
@@ -451,10 +495,17 @@ Metadata fromMatroska(std::optional<quint64> projectionType, const QByteArray &p
             projection = Projection::Cubemap;
         what = QStringLiteral("cubemap");
         break;
-    case 3: what = QStringLiteral("mesh (not shown flat)"); break;
+    case 3: {
+        // The "mshp" box's body.
+        const Layout is = layoutOfMesh(projectionPrivate);
+        projection = is.projection;
+        fov = is.fov;
+        what = QStringLiteral("mesh (%1)").arg(meshWords(is));
+        break;
+    }
     default: what = QStringLiteral("projection %1 (not shown flat)").arg(*projectionType); break;
     }
-    meta.layout = projection == Projection::None ? Layout() : Layout{projection, stereo, 0};
+    meta.layout = projection == Projection::None ? Layout() : Layout{projection, stereo, fov};
     meta.what = QStringLiteral("Matroska %1%2").arg(what, stereoMode ? QStringLiteral(", StereoMode %1").arg(*stereoMode) : QString());
     return meta;
 }
@@ -472,6 +523,8 @@ Layout fromFileName(const QString &path, const QSize &frame, bool knownVr)
         return {};
     if (stereoTag) {
         layout.stereo = *tags.stereo;
+        if (const std::optional<Layout> youTubes = asYouTubes(layout, frame))
+            return *youTubes;
         return shapeMiss(layout, frame) <= kLooseFit ? layout : Layout();
     }
     // The stereo the shape fits, closely: a lens's tag alone on a frame of
@@ -529,7 +582,12 @@ Layout forFlatView(const QString &path, const QSize &frame)
         Layout layout = *named;
         if (tags.stereo && !tags.stereoConflict) {
             layout.stereo = *tags.stereo;
-            return layout;
+            return asYouTubes(layout, frame).value_or(layout);
+        }
+        for (const Stereo stereo : {Stereo::SideBySide, Stereo::Mono}) {
+            layout.stereo = stereo;
+            if (const std::optional<Layout> youTubes = asYouTubes(layout, frame))
+                return *youTubes;
         }
         // A 360 in 16:9: YouTube's cube map, as no whole sphere has that
         // shape. But one tagged so ("Title_360", not "Title 360 [abc123]")
@@ -540,8 +598,10 @@ Layout forFlatView(const QString &path, const QSize &frame)
         layout.stereo = bestStereo(layout, frame, nullptr);
         return layout;
     }
-    // By its shape alone: the layout of these four whose frame it is
-    // nearest to.
+    // By its shape alone: one eye cut from YouTube's VR180, or the layout of
+    // these four whose frame it is nearest to.
+    if (const std::optional<Layout> youTubes = asYouTubes({Projection::HalfEquirect, Stereo::Mono, 0}, frame))
+        return *youTubes;
     static const Layout kGuesses[] = {
         {Projection::HalfEquirect, Stereo::SideBySide, 0},   // 2:1
         {Projection::Equirect, Stereo::TopBottom, 0},        // 1:1
@@ -572,13 +632,14 @@ QSize flatSize(const Layout &layout, const QSize &frame)
     double density = 0;
     switch (layout.projection) {
     case Projection::Equirect: density = std::max(w / (2 * M_PI), h / M_PI); break;
-    case Projection::HalfEquirect: density = std::max(w, h) / M_PI; break;
+    case Projection::HalfEquirect: density = std::max(w / (halfAcross(layout) * M_PI / 180.0), h / M_PI); break;
     case Projection::Fisheye: density = std::max(w, h) / (layout.fov * M_PI / 180.0); break;
     // A face, a third of the eye across, spans 90 degrees: on a cube face
     // half its width is one radian's tangent in the middle; even in angle,
     // 90 degrees are its width.
     case Projection::Cubemap: density = w / 3 / 2; break;
     case Projection::EquiAngularCubemap: density = w / 3 / (M_PI / 2); break;
+    case Projection::TurnedEquiAngularCubemap: density = h / 3 / (M_PI / 2); break;
     case Projection::None: break;
     }
     // A view kAcrossDegrees wide is 2 tan(half of it) radians' tangents
@@ -669,6 +730,24 @@ double reach(const Look &look)
     return 180.0 - nearest / kRadian;
 }
 
+// How far to the side of straight ahead, level, the view looking `look`
+// reaches, in degrees, where it stays in the half in front: a corner of it is
+// furthest there. (A half sphere's picture that is less than 180 degrees
+// across ends at those many to each side, high up as well.)
+double toTheSide(const Look &look)
+{
+    const double across = std::tan(kAcrossDegrees / 2 * kRadian);
+    const double down = across * kShapeH / kShapeW;
+    double furthest = 0;
+    for (const double x : {-across, across}) {
+        for (const double y : {-down, down}) {
+            const Direction corner = inPicture(look, x, y);
+            furthest = std::max(furthest, std::abs(std::atan2(corner.x, corner.z)) / kRadian);
+        }
+    }
+    return furthest;
+}
+
 // `v` to a thousandth, as number() writes it in the filter.
 double thousandths(double v)
 {
@@ -704,7 +783,8 @@ Look turned(const Layout &layout, const Look &look, double right, double up)
     switch (layout.projection) {
     case Projection::Equirect:
     case Projection::Cubemap:
-    case Projection::EquiAngularCubemap: round = true; break;
+    case Projection::EquiAngularCubemap:
+    case Projection::TurnedEquiAngularCubemap: round = true; break;
     case Projection::HalfEquirect: edge = 90; break;
     case Projection::Fisheye: edge = layout.fov / 2; break;
     case Projection::None: break;
@@ -722,7 +802,10 @@ Look turned(const Layout &layout, const Look &look, double right, double up)
         // picture (within a millionth of a degree, for a view that just
         // touches its edge), in thousandths of a degree: the furthest that
         // does, sought by halves.
-        const auto fits = [&](const Look &l) { return reach(l) <= edge + 1e-6; };
+        const auto fits = [&](const Look &l) {
+            return reach(l) <= edge + 1e-6
+                   && (layout.projection != Projection::HalfEquirect || toTheSide(l) <= halfAcross(layout) / 2 + 1e-6);
+        };
         const qint64 steps = qint64(std::ceil(std::max(std::abs(right), std::abs(up)) * 1000.0));
         if (steps == 0)
             return look;
@@ -788,12 +871,16 @@ QString graphFor(const Layout &layout, const QSize &frame, const Look &look)
     QString input;
     switch (layout.projection) {
     case Projection::Equirect: input = QStringLiteral("equirect"); break;
-    case Projection::HalfEquirect: input = QStringLiteral("hequirect"); break;
+    case Projection::HalfEquirect:
+        input = layout.fov > 0 ? QStringLiteral("equirect:ih_fov=%1:iv_fov=180").arg(number(layout.fov))
+                               : QStringLiteral("hequirect");
+        break;
     case Projection::Fisheye:
         input = QStringLiteral("fisheye:ih_fov=%1:iv_fov=%1").arg(number(layout.fov));
         break;
     case Projection::Cubemap: input = QStringLiteral("c3x2"); break;
     case Projection::EquiAngularCubemap: input = QStringLiteral("eac"); break;
+    case Projection::TurnedEquiAngularCubemap: input = QStringLiteral("eac:in_trans=1:iv_flip=1"); break;
     case Projection::None: return {};
     }
     const QString stereo = layout.stereo == Stereo::SideBySide  ? QStringLiteral("sbs")
@@ -866,7 +953,7 @@ Layout layoutOfFilters(const QVariantList &filters)
         const QString input = kInput.match(graph).captured(1);
         Layout layout;
         if (input == QLatin1String("equirect"))
-            layout.projection = Projection::Equirect;
+            layout.projection = option("ih_fov").isEmpty() ? Projection::Equirect : Projection::HalfEquirect;
         else if (input == QLatin1String("hequirect"))
             layout.projection = Projection::HalfEquirect;
         else if (input == QLatin1String("fisheye"))
@@ -874,15 +961,15 @@ Layout layoutOfFilters(const QVariantList &filters)
         else if (input == QLatin1String("c3x2"))
             layout.projection = Projection::Cubemap;
         else if (input == QLatin1String("eac"))
-            layout.projection = Projection::EquiAngularCubemap;
+            layout.projection =
+                option("in_trans").isEmpty() ? Projection::EquiAngularCubemap : Projection::TurnedEquiAngularCubemap;
         else
             return {};
         const QString stereo = option("in_stereo");
         layout.stereo = stereo == QLatin1String("sbs")  ? Stereo::SideBySide
                         : stereo == QLatin1String("tb") ? Stereo::TopBottom
                                                         : Stereo::Mono;
-        if (layout.projection == Projection::Fisheye)
-            layout.fov = option("ih_fov").toDouble();
+        layout.fov = option("ih_fov").toDouble();   // 0 for those that have none
         return layout;
     }
     return {};

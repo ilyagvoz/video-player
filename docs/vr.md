@@ -20,16 +20,16 @@ The player looks, in order, at:
 
 1. **What the container says** (read with the crop, `ContainerCrop.cpp`,
    before mpv opens the file):
-   - MP4 and QuickTime: Google's spherical video boxes (`sv3d` with `equi`
-     or `cbmp`, `st3d` for the eyes) in the video's sample description,
+   - MP4 and QuickTime: Google's spherical video boxes (`sv3d` with `equi`,
+     `cbmp` or a mesh, `st3d` for the eyes) in the video's sample description,
      the older form (an XML `uuid` box in the track), and Apple's (`vexu`
      with an `equi`, `hequ` or `fish` projection, `pkin` for the eyes,
      `hfov` for a lens's angle).
    - Matroska and WebM: `ProjectionType`, `ProjectionPrivate` (the same
      bodies as the MP4 boxes) and `StereoMode`.
 
-   Bounds that cut a sphere to its front half (as YouTube's VR180 files
-   have) make it VR180.
+   Bounds that cut a sphere to its front half make it VR180. A mesh counts
+   if it is one of the layouts below in other words (A mesh).
 2. **The file's name**, as VR players read it (DeoVR, HereSphere, SKYBOX):
    tags such as `_180_LR`, `_360_TB`, `_MKX200`, `vr180`, `fisheye190`.
    Only tags that end the name count for the common ones (`180`, `360`,
@@ -55,6 +55,42 @@ The player looks, in order, at:
    projection; Apple's `vexu` with a `rect` projection or none, which
    Apple's specification makes rectilinear, as on iPhone spatial video)
    wins over the name.
+
+### A mesh
+
+A file can say how its picture lies round the viewer with a mesh: points on
+a surface, each with its place in the picture (Google's Spherical Video V2,
+`mshp`; Matroska's projection type 3 holds the same bytes). YouTube says it so
+for its VR180 films and its cube maps, in MP4 under a box name of its own,
+`ytmp`. The flat view draws no meshes. But these are plain layouts put into
+words as a mesh, so `src/player/VrMesh.cpp` reads the points and asks whether
+all of them lie where such a layout has them:
+
+| Each point lies as in | Within | Shown as |
+|---|---|---|
+| a picture even in angle, 180 degrees high and 120 to 240 across | 0.5 degrees | VR180, of so many degrees across |
+| the same, 360 across | 0.5 degrees | a whole sphere |
+| YouTube's equi-angular cube map | 2 degrees | that |
+| the same turned a quarter to the right | 2 degrees | that, turned back |
+
+YouTube's VR180 has 207.48 degrees across each eye, in frames of 4:3
+(1920 x 1440, each eye 2:3): the black round the picture is most of the
+rest. Its cube map for one eye is upright in a 16:9 frame; for two eyes each
+eye's is turned, and the two stand side by side. (2 degrees: it leaves out a
+pixel or two along each face's edges, half a degree in 1080p and more in
+smaller files. A plain cube is 4 degrees off, and isn't taken for one.)
+
+Any other mesh is left alone, and the file plays as stored: a lens's own (as
+YouTube sends some headsets), or one of part of the picture. So is one that is
+damaged. The mesh comes from the file, so every count in it is checked
+against the bytes that are there; it is unpacked to 1 MB at most (YouTube's
+have 60 KB), by a small unpacker of our own (`inflated()`), as Qt's wants a
+header and a checksum that a mesh hasn't. Only the first mesh is read, the
+left eye's or both eyes', and not how its points join up.
+
+One film cut out of such a VR180 (one eye, 960 x 1440) says nothing in its
+container: tools that cut or repack a video often drop the boxes. V shows such
+a one right, by its shape (below).
 
 ### A number alone
 
@@ -181,27 +217,35 @@ for VR would be worse than missing a VR file, which one key fixes: V shows
 it flat, as the first of these that says how (`VrFinder::flatView()`):
 
 1. The tags that end its name, if the frame's shape fits them.
-2. Its pictures, for the two shapes that two kinds of VR share. They are
+2. Its pictures, for the shapes that more than one kind of VR has. They are
    the ones the look above has seen, or, where it hasn't looked (a file under
-   1400 pixels high, or 1:1) or hasn't ended, those it sees now. V then comes
-   on once it has: 0.2 to 1.3 s on the test clips, up to 2.8 s with frames of
-   5760 x 2880 decoded in software. After 3 s what was seen by then has to
-   do. V pressed again before that leaves the view off.
+   1400 pixels high, or of another shape than 2:1) or hasn't ended, those it
+   sees now. V then comes on once it has: 0.2 to 1.3 s on the test clips, up
+   to 2.8 s with frames of 5760 x 2880 decoded in software. After 3 s what was
+   seen by then has to do. V pressed again before that leaves the view off.
    - 2:1: two eyes, as above; else one whole sphere if the picture goes on
      across its middle or from its right edge round to its left, and its
-     halves are seen to differ (alike by less than 0.65); else VR180.
+     halves are seen to differ (alike by less than 0.65); two of them, one
+     above the other and squeezed, if its upper and lower half are alike by
+     0.70; else VR180.
+   - 16:9: the same, but by its edges alone, or YouTube's cube map
+     (Widescreen frames, below).
+   - 4:3: YouTube's VR180 if the halves are two eyes'.
    - 1:1: a 360 top and bottom if the two halves are two eyes'; one eye's
      VR180 if they are clearly not (alike by less than 0.55).
 3. A `360` or `180` anywhere in its name ("Title 360 VR 4K", "Title_360
    (1)"), with its stereo tag if it has one. In 16:9 such a 360 is YouTube's
    equi-angular cube map: no whole sphere has that shape. (One that its tags
-   name, "Title_360", is a sphere squeezed into 16:9.)
+   name, "Title_360", is a sphere squeezed into 16:9.) That is what counts if
+   its pictures (2) don't say; if they show two eyes, it is YouTube's cube map
+   for two. A 180 in 4:3 or 2:3 is YouTube's VR180, both eyes or one.
    A `360` joined to letters ("Insta360 beach", "Kyoto360 [abc]") is read as
    if it stood by itself, unless it is a picture's lines or a rate ("360p",
    "720x360", "360fps") or the name also says two eyes. It is a hint only: such
    a camera films VR180 too, so what the pictures show (2) goes before it.
 4. Its shape alone: 2:1 as VR180 side by side, 1:1 as 360 top and bottom,
-   1:2 as VR180 top and bottom, 4:1 as 360 side by side.
+   1:2 as VR180 top and bottom, 4:1 as 360 side by side, 2:3 as one eye of
+   YouTube's VR180.
 
 (Where the pictures haven't been looked at yet, a number in the name that
 says something else than the shape does answers at once, without the look.)
@@ -220,7 +264,29 @@ cut, 2 say nothing and 2 go on. A VR180 whose two sides look alike goes on
 too (the drawn room of the tester's clips does), so halves alike by 0.65 or
 more count as two eyes here; the whole spheres' were alike by 0.08 to 0.65,
 0.33 at the median. The middle alone isn't enough: the test clip has
-an edge of its own exactly there. It hasn't been tried on real 360 films.
+an edge of its own exactly there. On the
+real 360 films below it holds too.
+
+**Widescreen frames.** Many a 360 is squeezed into 16:9, the shape of nearly
+every ordinary film, whose picture goes on across its middle as well. So here
+only the edges count: from the right one round to the left one, a whole sphere
+goes on. The step there, over the mean of the two beside it, at the middle one
+of the pictures that say anything:
+
+| Films (seven pictures each) | Step round the edges |
+|---|---|
+| 23 files of 360 films, 6 of them in 16:9 | 0.2 to 1.9 |
+| 93 ordinary films, clips and screen recordings whose edges say something | 2.7 and more (in 16:9: 3.1), but 0 to 0.5 for 5 drawn ones, none in 16:9 |
+| 103 others | nothing: plain or dark edges |
+| YouTube's cube map (one film) | 8.8 |
+
+Up to 2 it is a whole sphere, if the halves differ too. If not, but the
+picture goes on across its middle (up to 2) and not from its upper half to
+its lower (3 or more; the film has 5.8), it is YouTube's cube map, whose two
+rows of faces are two pictures. None of the ordinary films looked so. If the
+pictures say neither, the name or the shape decides. Any three of the seven
+pictures gave the same answer for every one of the 360 films. In 16:9 V alone
+asks for this look: such a file is never taken for VR as it opens.
 
 **Plain or dim pictures.** At dusk or in an even room one eye's right side is
 like the other's left, so two eyes go on into each other as well, and there may
@@ -233,7 +299,7 @@ VR180 is shown as a whole sphere, and of the whole spheres 69 in 90 are seen
 as such at full light, 54 at 30 %, none at 8 %. Photographs dimmed the same
 way: no VR180 in 1536 wrong.
 
-Not shown flat: meshes (`mshp`, Matroska's type 3), Apple's immersive lens
+Not shown flat: meshes that are no plain layout (A mesh), Apple's immersive lens
 (`prim`), whose lens needs its own model, and Matroska files whose eyes are
 in alternate frames or colours. They play as stored.
 
@@ -353,7 +419,8 @@ picture turn as far as all of the view stays in the picture, its corners
 included: past the edge, v360 stretches the edge's pixels into streaks (a
 VR180) or shows the lens's corner (a fisheye), which would look like a
 flaw in the video. For VR180 that is 40 degrees to each side looking
-level, 56 up and down looking straight ahead, and less together: turned
+level (YouTube's wider one too: what is past the half in front is mostly
+black), 56 up and down looking straight ahead, and less together: turned
 30 degrees right, 21 up; tilted 30 up, 24 right; at 40 right, not up or
 down at all. A press that would pass the edge turns as far as it goes,
 to a thousandth of a degree (`vrview::turned()`, which checks each edge
@@ -515,7 +582,9 @@ grey level of 255 on average (tests below).
   top and bottom said by Matroska's Projection, a 200-degree fisheye pair
   and a 360 named by their tags, and a 16:9 clip named "180" that isn't VR.
 - `tst_vr_view` (lite): reading each kind of metadata, from made-up boxes
-  and the clips; the name rules, with films that only look like VR; the
+  and the clips; meshes made here, plain ones and others, packed each way,
+  cut short and damaged (`layoutOfMesh`, `aDamagedMeshIsSafe`); the name
+  rules, with films that only look like VR; the
   view's size; its filter, read back from mpv's list; how far each kind
   turns, and that every view the keys reach in eight presses (some
   hundreds, many at an edge) keeps all of its edge in the picture, while
@@ -534,7 +603,7 @@ grey level of 255 on average (tests below).
   alone, so on Linux too: fine stripes stay in a view larger and smaller
   than the file's own, and in one too small for them become an even grey as
   bright as they are, and bright bars get no dark or glowing line at their
-  edges. (`unlabelledVrIsFoundByItsPictures`): the clips with
+  edges; a half sphere's picture lies as many degrees across as the file says. (`unlabelledVrIsFoundByItsPictures`): the clips with
   no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures

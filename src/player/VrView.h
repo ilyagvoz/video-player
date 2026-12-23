@@ -36,6 +36,7 @@ enum class Projection {
     Fisheye,              ///< a round lens picture, Layout::fov across
     Cubemap,              ///< six cube faces, 3 x 2 (Google's layout)
     EquiAngularCubemap,   ///< six cube faces, 3 x 2, even in angle (YouTube's)
+    TurnedEquiAngularCubemap,   ///< the same a quarter turn to the right, 2 x 3 (YouTube's, for two eyes)
 };
 
 /// Where the two eyes' views are in the frame. The flat view shows the
@@ -45,7 +46,10 @@ enum class Stereo { Mono, SideBySide, TopBottom };
 struct Layout {
     Projection projection = Projection::None;
     Stereo stereo = Stereo::Mono;
-    double fov = 0;   ///< Fisheye: degrees across the lens's circle
+    /// Fisheye: degrees across the lens's circle. HalfEquirect: degrees
+    /// across the picture where they aren't 180, which is 0 here (YouTube's
+    /// VR180: kYouTubesAcross); from kLeastHalfAcross to kMostHalfAcross.
+    double fov = 0;
     bool isVr() const { return projection != Projection::None; }
     bool operator==(const Layout &o) const
     {
@@ -54,11 +58,16 @@ struct Layout {
     bool operator!=(const Layout &o) const { return !(*this == o); }
 };
 
+constexpr double kLeastHalfAcross = 120, kMostHalfAcross = 240;
+/// The one real VR180 film from YouTube measured so far has this many
+/// degrees in each eye's picture, which is 2:3 (docs/vr.md, "A mesh").
+constexpr double kYouTubesAcross = 207.479;
+
 /// What a file's container says of a VR picture.
 struct Metadata {
     /// The container says the picture is VR (spherical, or a lens's), in
-    /// a form the flat view can show (layout) or not (a mesh, Apple's
-    /// immersive lens: layout is None).
+    /// a form the flat view can show (layout) or not (a mesh of a shape of
+    /// its own, Apple's immersive lens: layout is None).
     bool marked = false;
     /// The container says the picture is flat (Matroska's rectangular
     /// projection, Apple's rectilinear one): no name makes it VR.
@@ -109,7 +118,8 @@ Layout decide(const Metadata &metadata, const QString &path, const QSize &frame)
 /// The layout to show a file flat in when asked to (the V key), whatever
 /// it says: its name's projection (a "360" anywhere in it too) and stereo,
 /// or the stereo its shape fits best; else a guess from its shape (2:1 VR180
-/// side by side, 1:1 360 top-bottom, 1:2 VR180 top-bottom, 4:1 360 side by side).
+/// side by side, 1:1 360 top-bottom, 1:2 VR180 top-bottom, 4:1 360 side by side,
+/// 2:3 one eye of YouTube's VR180).
 Layout forFlatView(const QString &path, const QSize &frame);
 
 // --------------------------------------------------------- showing it --
