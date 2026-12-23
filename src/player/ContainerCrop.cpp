@@ -489,12 +489,14 @@ bool entrySaysEncrypted(const QByteArray &entry, bool *records)
         return false;
     // Common encryption (ISO/IEC 23001-7 8.2), as streaming services use:
     // after the "tenc" box's version, flags and two more bytes, 1 if the
-    // samples are encrypted, 0 if they aren't, then the size of the start
-    // value that each has of its own, 0 if they share one.
+    // samples are encrypted, 0 if they aren't. (Records are asked for also
+    // where the samples share one start value, and sound may do without:
+    // nothing else tells such a file from one that was unlocked and kept
+    // its header. Better no message on a locked one than a false one.)
     const qsizetype tenc = entry.indexOf("tenc");
-    if (tenc < 0 || tenc + 11 >= entry.size() || entry[tenc + 10] != 1)
+    if (tenc < 0 || tenc + 10 >= entry.size() || entry[tenc + 10] != 1)
         return false;
-    *records = *records || entry[tenc + 11] != 0;
+    *records = true;
     return true;
 }
 

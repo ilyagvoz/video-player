@@ -605,7 +605,9 @@ checked against what else it holds:
 - a "pssh" box, a key's place, says nothing: it stays in unlocked files;
 - streaming services' "encv" and "enca" count only where their "tenc" box says
   that the samples are encrypted, and the records of how ("senc", "saiz") are
-  there, unless it says that none are needed;
+  there. Where the samples share one start value, sound may do without them: a
+  locked song of that kind, or a film not in fragments, can then get no
+  message, since nothing else tells it from an unlocked one;
 - where the sound can be read as AAC, as an encoder writes it, the file has
   been unlocked and kept its old description: it plays. (A locked clip of a
   few tenths of a second can pass for that by chance: no message.)

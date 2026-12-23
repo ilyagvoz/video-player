@@ -481,11 +481,12 @@ private slots:
         QTest::newRow("streaming film in fragments")
             << lockedclip::make(film, {cenc, {}, {}, box("moof", box("traf", {})) + box("mdat", {})
                                                          + box("moof", box("traf", box("senc", be32(0) + be32(0))))});
-        // One start value for all samples: they need no records.
+        // One start value for all samples: its pictures' records are there.
         QTest::newRow("streaming film, one start value")
             << lockedclip::make(film, {[](const QByteArray &kind, const QByteArray &entry) {
-                   return lockedclip::streaming(kind, entry, 1, 0);
-               }});
+                                           return lockedclip::streaming(kind, entry, 1, 0);
+                                       },
+                                       {}, {}, box("moof", box("traf", box("senc", be32(0) + be32(0))))});
         // Its chapters' pictures aren't locked.
         const QByteArray stsd = box("stsd", be32(0) + be32(1) + box("jpeg", QByteArray(78, '\0')));
         const QByteArray chapters = box("trak", box("tkhd", QByteArray(12, '\0') + be32(9) + QByteArray(68, '\0'))
@@ -545,13 +546,26 @@ private slots:
                                        lockedclip::records()});
         // Unlocked, the old description kept: what is there plays.
         QTest::newRow("unlocked streaming film, no records") << lockedclip::make(noSound, {cenc, {}, {}, {}, false});
+        // The same where all samples share one start value: records or none,
+        // nothing else tells it from a locked one.
+        const auto oneStart = [](const QByteArray &kind, const QByteArray &entry) {
+            return lockedclip::streaming(kind, entry, 1, 0);
+        };
+        const QByteArray fragments = box("moof", box("traf", {})) + box("mdat", {}) + box("moof", box("traf", {}));
+        QTest::newRow("unlocked streaming film, one start value, no records")
+            << lockedclip::make(noSound, {oneStart, {}, {}, {}, false});
+        QTest::newRow("unlocked streaming film in fragments, one start value, no records")
+            << lockedclip::make(noSound, {oneStart, {}, {}, fragments, false});
+        // Its movie box lists no pieces of sound.
+        const qsizetype listed = song.indexOf("stsz") + 12;   // how many
+        QTest::newRow("unlocked streaming song in fragments, one start value, no records")
+            << lockedclip::make(QByteArray(song).replace(listed, 4, be32(0)), {oneStart, {}, {}, fragments, false});
         QTest::newRow("unlocked streaming film, records kept")
             << lockedclip::make(film, {cenc, lockedclip::records(), {}, {}, false});
         QTest::newRow("unlocked iTunes song") << lockedclip::make(song, {lockedclip::iTunes, {}, {}, {}, false});
         // 20 pieces of sound: a second's part.
-        const qsizetype pieces = song.indexOf("stsz") + 12;
         QTest::newRow("unlocked iTunes song, a short one")
-            << lockedclip::make(QByteArray(song).replace(pieces, 4, be32(20)), {lockedclip::iTunes, {}, {}, {}, false});
+            << lockedclip::make(QByteArray(song).replace(listed, 4, be32(20)), {lockedclip::iTunes, {}, {}, {}, false});
         // Motion JPEG with its sound locked. The chapters are another track's.
         QTest::newRow("only its sound locked, its pictures JPEG")
             << lockedclip::make(film, {[](const QByteArray &kind, const QByteArray &entry) {
