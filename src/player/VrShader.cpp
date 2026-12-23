@@ -7,9 +7,11 @@
 #include <QStringList>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 
@@ -25,6 +27,19 @@ constexpr char kStereo[] = "vr_stereo";
 constexpr char kFov[] = "vr_fov";
 constexpr char kYaw[] = "vr_yaw";
 constexpr char kPitch[] = "vr_pitch";
+
+// The projections it knows, by their number in vr_projection.
+constexpr vrview::Projection kProjections[] = {
+    vrview::Projection::Equirect,           vrview::Projection::HalfEquirect,
+    vrview::Projection::Fisheye,            vrview::Projection::Cubemap,
+    vrview::Projection::EquiAngularCubemap, vrview::Projection::TurnedEquiAngularCubemap,
+};
+
+int numberOf(vrview::Projection projection)   // -1: not known
+{
+    const auto *at = std::find(std::begin(kProjections), std::end(kProjections), projection);
+    return at == std::end(kProjections) ? -1 : int(at - std::begin(kProjections));
+}
 
 // For each point of the view: the direction it looks in (as VrView.cpp's
 // inPicture(): tilted, then turned about the up axis), where the picture of
@@ -46,11 +61,17 @@ constexpr char kPitch[] = "vr_pitch";
 // inside it. The file has no such lines, and they pass for a sharpened film,
 // so a pixel is never darker or brighter than the file's pixels around its
 // place, as far as the window's next pixel.
+//
+// A cube map's six faces lie side by side in the picture, but few of them are
+// neighbours there as they are on the cube. So the pixels around a place near
+// a face's edge are looked up on the cube: past the edge, each is the one that
+// the next face has in that direction. (Read as they lie in the picture, they
+// would draw the cube's edges as lines through the view.)
 constexpr char kShader[] = R"(//!PARAM vr_projection
-//!DESC 0: whole sphere, 1: half sphere, 2: fisheye
+//!DESC 0: whole sphere, 1: half sphere, 2: fisheye, 3: cube, 4: cube even in angle, 5: the same, turned
 //!TYPE DYNAMIC int
 //!MINIMUM 0
-//!MAXIMUM 2
+//!MAXIMUM 5
 1
 
 //!PARAM vr_stereo
@@ -117,9 +138,9 @@ float vr_weight(float t)
 #endif
 }
 
-// Where the picture of one eye, `eye` pixels in size, has what the view
-// shows at `at` (0 to 1 from its top left corner), in pixels.
-vec2 vr_place(vec2 at, vec2 eye)
+// The direction that the view looks in at `at` (0 to 1 from its top left
+// corner): right, up, ahead.
+vec3 vr_direction(vec2 at)
 {
     float across = tan(radians(VR_ACROSS / 2.0));
     vec2 plane = vec2((at.x * 2.0 - 1.0) * across, (1.0 - at.y * 2.0) * across * VR_SHAPE);
@@ -127,8 +148,13 @@ vec2 vr_place(vec2 at, vec2 eye)
     float yaw = radians(vr_yaw), pitch = radians(vr_pitch);
     float up = d.y * cos(pitch) + d.z * sin(pitch);
     float ahead = -d.y * sin(pitch) + d.z * cos(pitch);
-    d = vec3(d.x * cos(yaw) + ahead * sin(yaw), up, -d.x * sin(yaw) + ahead * cos(yaw));
+    return vec3(d.x * cos(yaw) + ahead * sin(yaw), up, -d.x * sin(yaw) + ahead * cos(yaw));
+}
 
+// Where a sphere's or a lens's picture, `eye` pixels in size, has the
+// direction `d`, in pixels.
+vec2 vr_place(vec3 d, vec2 eye)
+{
     vec2 uv;
     if (vr_projection == 2) {
         float off = length(d.xy);
@@ -141,6 +167,74 @@ vec2 vr_place(vec2 at, vec2 eye)
     return uv * eye - 0.5;
 }
 
+// The cube's face that the direction `d` goes through: which directions are
+// right and down in its picture, and the one through its middle. `cell`: its
+// column and row in the picture of one eye, a turned one upright. The plain
+// cube has right, left, above; below, ahead, behind. YouTube's, even in
+// angle, has left, ahead, right; below, behind, above, the lower row on its
+// side, so that each row goes on from face to face.
+mat3 vr_face(vec3 d, out vec2 cell)
+{
+    bool plain = vr_projection == 3;
+    vec3 size = abs(d), across = vec3(1.0, 0.0, 0.0), down = vec3(0.0, -1.0, 0.0), middle;
+    if (size.z >= size.x && size.z >= size.y) {
+        middle = vec3(0.0, 0.0, d.z < 0.0 ? -1.0 : 1.0);
+        cell = d.z < 0.0 ? (plain ? vec2(2.0, 1.0) : vec2(1.0, 1.0)) : (plain ? vec2(1.0, 1.0) : vec2(1.0, 0.0));
+        across = vec3(middle.z, 0.0, 0.0);
+    } else if (size.x >= size.y) {
+        middle = vec3(d.x < 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+        cell = d.x < 0.0 ? (plain ? vec2(1.0, 0.0) : vec2(0.0, 0.0)) : (plain ? vec2(0.0, 0.0) : vec2(2.0, 0.0));
+        across = vec3(0.0, 0.0, -middle.x);
+    } else {
+        middle = vec3(0.0, d.y < 0.0 ? -1.0 : 1.0, 0.0);
+        cell = d.y < 0.0 ? vec2(0.0, 1.0) : (plain ? vec2(2.0, 0.0) : vec2(2.0, 1.0));
+        down = vec3(0.0, 0.0, middle.y);
+    }
+    if (!plain && cell.y > 0.5) {
+        across = size.z >= size.x && size.z >= size.y ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, middle.y);
+        down = vec3(-1.0, 0.0, 0.0);
+    }
+    return mat3(across, down, middle);
+}
+
+// Where that face lies in the cube's picture, `eye` pixels in size: its left
+// and top edge, its width and height. YouTube repeats two pixels round each
+// row, which aren't of the cube.
+vec4 vr_box(vec2 cell, vec2 eye)
+{
+    vec2 cells = vec2(3.0, 2.0);
+    if (vr_projection == 3) {
+        vec2 first = ceil(eye * cell / cells);
+        return vec4(first, ceil(eye * (cell + 1.0) / cells) - first);
+    }
+    vec2 size = vec2((eye.x - 4.0) / 3.0, eye.y / 2.0 - 4.0);
+    return vec4(2.0 + cell * vec2(size.x, eye.y / 2.0), size);
+}
+
+// Where the face has the direction `d`, in pixels; past its edge the place
+// goes on evenly.
+vec2 vr_on_face(vec3 d, mat3 face, vec4 box)
+{
+    vec3 seen = d * face;
+    vec2 at = seen.xy / max(seen.z, 1e-3);
+    at = vr_projection == 3 ? at / 2.0 : atan(at) * 2.0 / VR_PI;
+    return box.xy + (at + 0.5) * box.zw - 0.5;
+}
+
+// The pixel that the cube has where `pixel` would be if the face went on.
+vec2 vr_on_cube(vec2 pixel, mat3 face, vec4 box, vec2 eye)
+{
+    vec2 at = (pixel + 0.5 - box.xy) / box.zw - 0.5;
+    if (max(abs(at.x), abs(at.y)) <= 0.5)
+        return pixel;
+    at = clamp(at, -0.95, 0.95);
+    vec3 d = face * vec3(vr_projection == 3 ? at * 2.0 : tan(at * VR_PI / 2.0), 1.0);
+    vec2 cell;
+    face = vr_face(d, cell);
+    box = vr_box(cell, eye);
+    return clamp(floor(vr_on_face(d, face, box) + 0.5), ceil(box.xy - 0.5), floor(box.xy + box.zw - 0.5));
+}
+
 vec4 hook()
 {
     vec2 eye = HOOKED_size;
@@ -148,12 +242,31 @@ vec4 hook()
         eye.x = floor(eye.x / 2.0);
     else if (vr_stereo == 2)
         eye.y = floor(eye.y / 2.0);
+    bool turned = vr_projection == 5;   // a quarter to the right: read as if it were upright
+    if (turned)
+        eye = eye.yx;
 
     // How many of the file's pixels one of the window's covers, each way:
     // from here to the next one's place. Less than one counts as one.
-    vec2 place = vr_place(HOOKED_pos, eye);
-    vec2 right = vr_place(HOOKED_pos + vec2(1.0 / target_size.x, 0.0), eye) - place;
-    vec2 below = vr_place(HOOKED_pos + vec2(0.0, 1.0 / target_size.y), eye) - place;
+    vec3 here = vr_direction(HOOKED_pos);
+    vec3 beside = vr_direction(HOOKED_pos + vec2(1.0 / target_size.x, 0.0));
+    vec3 under = vr_direction(HOOKED_pos + vec2(0.0, 1.0 / target_size.y));
+    bool cube = vr_projection > 2;
+    mat3 face = mat3(1.0);
+    vec4 box = vec4(0.0);
+    vec2 place, right, below;
+    if (cube) {
+        vec2 cell;
+        face = vr_face(here, cell);
+        box = vr_box(cell, eye);
+        place = vr_on_face(here, face, box);
+        right = vr_on_face(beside, face, box) - place;
+        below = vr_on_face(under, face, box) - place;
+    } else {
+        place = vr_place(here, eye);
+        right = vr_place(beside, eye) - place;
+        below = vr_place(under, eye) - place;
+    }
     if (vr_projection == 0) {
         // Across the seam of a whole sphere, the short way.
         right.x -= eye.x * floor(right.x / eye.x + 0.5);
@@ -171,9 +284,14 @@ vec4 hook()
         float wy = vr_weight(abs(float(j) - place.y) / wide.y);
         for (int i = first.x; i <= last.x; i++) {
             // A whole sphere goes on at its other side.
-            float x = vr_projection == 0 ? mod(float(i) + eye.x, eye.x) : clamp(float(i), 0.0, eye.x - 1.0);
+            vec2 at = vec2(vr_projection == 0 ? mod(float(i) + eye.x, eye.x) : clamp(float(i), 0.0, eye.x - 1.0), y);
+            if (cube) {
+                at = vr_on_cube(vec2(i, j), face, box, eye);
+                if (turned)
+                    at = vec2(at.y, eye.x - 1.0 - at.x);
+            }
             float w = wy * vr_weight(abs(float(i) - place.x) / wide.x);
-            vec4 pixel = HOOKED_tex((vec2(x, y) + 0.5) / HOOKED_size);
+            vec4 pixel = HOOKED_tex((at + 0.5) / HOOKED_size);
             sum += w * pixel;
             if (light > 0.0)
                 lit += w * linearize(pixel);
@@ -225,8 +343,7 @@ bool usedBy(mpv_handle *client)
 
 bool knows(vrview::Projection projection)
 {
-    return projection == vrview::Projection::Equirect || projection == vrview::Projection::HalfEquirect
-           || projection == vrview::Projection::Fisheye;
+    return numberOf(projection) >= 0;
 }
 
 QString file()
@@ -265,9 +382,6 @@ QString options(const vrview::Layout &layout, const QSize &frame, const vrview::
 {
     if (frame.isEmpty() || !knows(layout.projection))
         return {};
-    const int projection = layout.projection == vrview::Projection::Equirect       ? 0
-                           : layout.projection == vrview::Projection::HalfEquirect ? 1
-                                                                                   : 2;
     const int stereo = layout.stereo == vrview::Stereo::SideBySide  ? 1
                        : layout.stereo == vrview::Stereo::TopBottom ? 2
                                                                     : 0;
@@ -275,7 +389,7 @@ QString options(const vrview::Layout &layout, const QSize &frame, const vrview::
     const auto one = [](const char *name, const QString &value) {
         return QLatin1String(name) + QLatin1Char('=') + value;
     };
-    return QStringList{one(kProjection, QString::number(projection)),
+    return QStringList{one(kProjection, QString::number(numberOf(layout.projection))),
                        one(kStereo, QString::number(stereo)),
                        one(kFov, number(layout.fov > 0 ? layout.fov : 180.0)),
                        one(kYaw, number(look.yaw)),
@@ -292,12 +406,10 @@ vrview::Layout layoutOf(const QVariantMap &options)
 {
     bool ok = false;
     const int projection = options.value(QLatin1String(kProjection)).toInt(&ok);
-    if (!ok)
+    if (!ok || projection < 0 || projection >= int(std::size(kProjections)))
         return {};
     vrview::Layout layout;
-    layout.projection = projection == 0   ? vrview::Projection::Equirect
-                        : projection == 1 ? vrview::Projection::HalfEquirect
-                                          : vrview::Projection::Fisheye;
+    layout.projection = kProjections[projection];
     const int stereo = options.value(QLatin1String(kStereo)).toInt();
     layout.stereo = stereo == 1 ? vrview::Stereo::SideBySide : stereo == 2 ? vrview::Stereo::TopBottom : vrview::Stereo::Mono;
     // In thousandths, as options() wrote it.

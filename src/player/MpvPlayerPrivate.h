@@ -84,6 +84,29 @@ public:
     /// and no sound of the file, lets go of it, so that mpv ends it, and
     /// says that it failed.
     void endIfNothingPlayed();
+    /// The file is held at its end with nothing of it played. True if its
+    /// disk may have stopped before that: then ReadStops is told.
+    bool saysDiskStoppedAsItOpened();
+    void letGoAsFailed();
+    /// mpv takes a song's cover for a picture played: a song whose sound it
+    /// can't decode (a kind of TAK that FFmpeg doesn't know) ends as if
+    /// played to its end, at once. Whether a file that has ended may be one:
+    /// neither did its time run nor did mpv say that it had sound of it
+    /// (`place`). A song of a moment can look so too, so this asks for a
+    /// look (lookOnceMore()), and says nothing yet.
+    bool mayHavePlayedNothing(const QString &path, const std::optional<endplace::Place> &place) const;
+    /// Opens `path` in a player of its own, unheard and without its cover,
+    /// for which mpv says itself whether there is anything in it to play.
+    enum class Found {
+        MayPlay,     ///< or no answer within kLookOnceMoreMs
+        Nothing,
+        DiskFails,   ///< it couldn't be read, or is gone
+    };
+    void lookOnceMore(const QString &path, std::function<void(Found)> looked);
+    /// The list's last file is at its end, held there, and may have played
+    /// nothing: true while that is looked at. Then its end is said
+    /// (applyEndReached()), or it is let go of, to end as failed.
+    bool looksIfAnythingPlayed();
     void updateVideoSize(const QSize &size);
     void applyVideoParams(const mpv_node *params);
     void checkUntaggedHdr(const QVariantMap &decoderParams);
@@ -140,10 +163,13 @@ public:
         quint64 stops = 0;       // m_stops then
         quint64 ofLoad = 0;      // the load() it came of, or one before it (any earlier one)
     };
+    /// As things stand now.
+    Failure failureOf(const QString &path, int error) const;
     /// `path` failed with mpv's `error`: reports it with loadFailed() and
     /// endOfFile(), once a look at the file, on a thread of its own, has
     /// said why (finishFailure()).
-    void failLoad(const QString &path, int error);
+    void failLoad(const Failure &failure);
+    void failLoad(const QString &path, int error) { failLoad(failureOf(path, error)); }
     void finishFailure(const Failure &failure, const FileLook &look);
     void onHwdecCurrent(const QString &hwdec);
     void startSeek(double target, bool exact);
@@ -556,7 +582,10 @@ public:
     bool m_endBySeek = false;
     bool m_endedAtEof = false;   // the last file ended at its end; none started since (~Private)
     bool m_holdAtEnd = false;
-    bool m_endLetGo = false;   // though m_holdAtEnd, until this file ends (endIfNothingPlayed())
+    bool m_endLetGo = false;   // though m_holdAtEnd, until this file ends (letGoAsFailed())
+    quint64 m_lookedOnceMoreAt = 0;     // the file (m_fileGeneration) looksIfAnythingPlayed() asked about
+    bool m_looksOnceMore = false;       // it is still being looked at
+    bool m_failedByDisk = false;        // the last failure was for the disk's errors, or the file gone (finishFailure())
     quint64 m_nothingPlayedAskedOf = 0;   // the file (m_fileGeneration) whose disk was asked there
     int m_dropHolds = 0;   // holdOpenForADrop()
     // An exact seek in MPEG-TS (or a file whose format mpv hasn't said yet)
