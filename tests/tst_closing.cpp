@@ -80,6 +80,8 @@ constexpr QSize kUserSize(820, 380);
 constexpr int kSilentAfterBytes = 12000;
 // About 2 s into it, the least with which it shows its first second.
 constexpr int kSoonSilentAfterBytes = 10000;
+// Within its header: mpv never gets it open.
+constexpr int kSilentAtOnceAfterBytes = 300;
 
 // A close slower than this fails. A close with nothing stuck takes 10-60 ms
 // here; with the reader stuck, the player's wait for its engine
@@ -130,7 +132,8 @@ private slots:
         // What a close left behind ends now that the reads go on.
         QVERIFY2(engineclose::waitForAll(30000), "an engine left to close never finished");
         QVERIFY2(disklooks::waitForAll(30000), "a look at a file never ended");
-        for (const char *name : {"VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_MARKER", "VP_SILENT_RELEASE"})
+        for (const char *name :
+             {"VP_SILENT_FILE", "VP_SILENT_AFTER", "VP_SILENT_MARKER", "VP_SILENT_RELEASE", "VP_SILENT_THREAD"})
             qunsetenv(name);
         m_marker.clear();
         m_release.clear();
@@ -304,14 +307,17 @@ private slots:
         auto *video = m_window->findChild<MpvVideoWidget *>();
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         QSignalSpy hangs(DiskHangs::of(player), &DiskHangs::hangs);
-        DiskHangs::setTimesForTests(300, 300);
+        DiskHangs::setTimesForTests(-1, 0);
         player->setMpvProperty(QStringLiteral("speed"), 8.0);   // to the silent byte soon
         player->setVolume(40);
         player->setMuted(true);
         m_window->openFiles({film, next});
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 15000);
+        waitUntilItStands(player);
+        if (QTest::currentTestFailed())
+            return;
+        DiskHangs::setTimesForTests(300, 300);
         QTRY_COMPARE_WITH_TIMEOUT(hangs.count(), 1, 15000);
-        QVERIFY(QFileInfo::exists(m_marker));
         const QString said = controls->message();
         QVERIFY2(said.startsWith(QLatin1String("1 film.mp4 stopped at 0:01: its disk or network folder doesn't answer")),
                  qPrintable(said));
@@ -339,9 +345,9 @@ private slots:
         QCOMPARE(engineclose::stillClosing(), 0);   // a file let go of as ever: the same engine
     }
 
-    // A disk that is only slow isn't said to hang; and one that hangs, and
-    // answers after all, has the film play on from its place, in the same
-    // engine, and the message go.
+    // A disk that hangs, and answers after all, has the film play on from its
+    // place, in the same engine, and the message go: not before, as at a
+    // pause meanwhile, nor is it said twice, or the disk asked twice.
     void aFilmPlaysOnAsItsDiskAnswers()
     {
         const QString film = shareWithFilm(kSoonSilentAfterBytes);
@@ -353,15 +359,24 @@ private slots:
         QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
         QSignalSpy hangs(DiskHangs::of(player), &DiskHangs::hangs);
         QSignalSpy over(DiskHangs::of(player), &DiskHangs::hangOver);
-        DiskHangs::setTimesForTests(100, 60000);
+        DiskHangs::setTimesForTests(-1, 0);
         player->setMpvProperty(QStringLiteral("speed"), 8.0);
         m_window->openFiles({film});
-        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_marker), 15000);
-        QTest::qWait(800);   // it stands still, and its disk is asked
-        QCOMPARE(hangs.count(), 0);
+        waitUntilItStands(player);
+        if (QTest::currentTestFailed())
+            return;
         const double stoodAt = player->position();
         DiskHangs::setTimesForTests(100, 100);
         QTRY_COMPARE_WITH_TIMEOUT(hangs.count(), 1, 5000);
+        const int looks = disklooks::stillRunning();
+        player->pause();
+        QTest::qWait(600);   // two of its looks at the film, one every 250 ms
+        QCOMPARE(over.count(), 0);
+        player->play();
+        QTest::qWait(600);
+        QCOMPARE(over.count(), 0);
+        QCOMPARE(hangs.count(), 1);
+        QCOMPARE(disklooks::stillRunning(), looks);
         QCOMPARE(player->position(), stoodAt);
         serverBack();
         QTRY_COMPARE_WITH_TIMEOUT(over.count(), 1, 5000);
@@ -390,6 +405,28 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->isIdle(), 5000);
         QCOMPARE(ended.count(), 1);
         QCOMPARE(ended.at(0).at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Stop);
+        QCOMPARE(engineclose::stillClosing(), 1);
+    }
+
+    // It hangs before it shows a picture, just after a file that was opened
+    // ahead and thrown away.
+    void nextLeavesAFilmThatHangsAsItOpens()
+    {
+        const QString film = shareWithFilm(kSilentAtOnceAfterBytes);
+        QVERIFY(!film.isEmpty());
+        const QString next = QFileInfo(film).absolutePath() + QStringLiteral("/2 next.mp4");
+        qputenv("VP_SILENT_THREAD", "opener");   // mpv's, not the looks the app has at the film before
+        openWindow();
+        if (QTest::currentTestFailed())
+            return;
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QVERIFY(player->preload(next));
+        m_window->openFiles({film, next});
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_marker), 15000);
+        m_window->playNext();
+        QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == next && player->position() > 0, 5000);
+        QCOMPARE(loaded.last().at(0).toString(), next);
         QCOMPARE(engineclose::stillClosing(), 1);
     }
 
@@ -422,6 +459,18 @@ private slots:
     }
 
 private:
+    /// Until the film stands at the byte that the drive gives no more from.
+    void waitUntilItStands(MpvPlayer *player)
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(m_marker), 15000);
+        double at = -1;
+        const auto stands = [&] {
+            const double was = std::exchange(at, player->position());
+            return at == was && at > 0;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT((QTest::qWait(400), stands()), "the film doesn't stand still", 15000);
+    }
+
     /// A temporary "share" with the film whose reads will wait, and a
     /// second file after it; the silent drive set to that film. Its path.
     QString shareWithFilm(int silentAfter = kSilentAfterBytes)

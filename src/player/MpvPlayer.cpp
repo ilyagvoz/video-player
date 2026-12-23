@@ -148,6 +148,10 @@ constexpr int kLetGoMs = 1000;
 constexpr int kLetGoOfHangingMs = 100;
 constexpr int kLetGoAgainMs = 500;
 constexpr int kMostEnginesLeft = 4;
+// It answers at once then, waiting for the disk's thread with an ear for
+// questions. One that takes longer is busy with something else.
+constexpr int kLetGoAnswerMs = 200;
+constexpr quint64 kLetGoReplyTag = quint64(1) << 43;
 // The reply to a new hr-seek-demuxer-offset (tellDemuxerOffset()): not looked at.
 constexpr quint64 kOffsetReply = quint64(1) << 44;
 
@@ -1366,7 +1370,13 @@ void MpvPlayer::setMpvProperty(const QString &name, const QVariant &value)
         return;
     }
     if (name != QLatin1String("pause") && !name.startsWith(QLatin1String("file-local-options/")))
-        d->m_setForAll[name] = value;
+    {
+        // Each set again adds to it ("vf-add"), or takes the last one's place.
+        if (!name.endsWith(QLatin1String("-add")) && !name.endsWith(QLatin1String("-append"))
+            && !name.endsWith(QLatin1String("-pre")))
+            d->m_setForAll.removeIf([&name](const auto &set) { return set.first == name; });
+        d->m_setForAll.append({name, value});
+    }
     NodeBuilder node(value);
     mpv_set_property_async(d->m_mpv, kOtherReply, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
 }
@@ -1682,7 +1692,7 @@ void MpvPlayer::Private::load(const QString &path)
     m_seeksBeforeFile = m_seekSerial;
     if (std::exchange(m_endLetGo, false))
         applyKeepOpen(false);   // for this file, before it can end (endIfNothingPlayed())
-    m_letGoTimer->start(DiskHangs::of(q)->isHanging() ? kLetGoOfHangingMs : kLetGoMs);
+    lookWhetherLetGo(DiskHangs::of(q)->isHanging() ? kLetGoOfHangingMs : kLetGoMs);
     DiskHangs::of(q)->asked(path);
     if (m_preload.state == PreloadState::Held) {
         if (QDir::cleanPath(path) == QDir::cleanPath(m_preload.path)) {
@@ -1743,42 +1753,72 @@ void MpvPlayer::Private::sendLoad(quint64 token, const QString &path)
         // Report from the event loop, like every other result, so callers
         // that load the next file on failure do not recurse.
         QMetaObject::invokeMethod(q, [this, path, err, token] {
-            if (token == m_lastLoadToken)
+            if (token == m_lastLoadToken) {
                 m_starting = false;
+                stopLetGo();   // the film before it plays on
+                DiskHangs::of(q)->over();
+            }
             failLoad(path, err);
         }, Qt::QueuedConnection);
     }
+}
+
+void MpvPlayer::Private::lookWhetherLetGo(int afterMs)
+{
+    stopLetGo();
+    m_letGoTimer->start(afterMs);
+}
+
+void MpvPlayer::Private::stopLetGo()
+{
+    ++m_letGoAsk;   // an answer still to come isn't to this
+    m_coreAnswers = false;
+    m_letGoTimer->stop();
 }
 
 void MpvPlayer::Private::leaveStuckEngine()
 {
     if (m_entryInMpv < 0 && !m_starting)
         return;   // stopped, and gone
-    const bool answers = !m_pendingLoads.contains(m_lastLoadToken) && m_stopsQueued == 0 && !m_eventsHeld
-                         && m_readAhead == 0;
-    // (A file opened ahead, or again from its start, has mpv's events read
-    // in ways of their own: those wait, as ever.)
-    if (m_entryInMpv < 0 || !answers || m_preload.state != PreloadState::None || m_reopen.token != 0
-        || engineclose::stillClosing() >= kMostEnginesLeft) {
-        m_letGoTimer->start(kLetGoAgainMs);
+    // A file opened ahead and thrown away is let go of like any other, but
+    // the window never knew of it. (One still held, or a file opened again
+    // from its start, has mpv's events read in ways of its own: those wait,
+    // as ever.)
+    const bool unseen = m_preload.state == PreloadState::Dropped && m_preload.inside;
+    const bool ordinary = m_preload.state == PreloadState::None || unseen || m_preload.after;
+    if (m_entryInMpv < 0 || m_pendingLoads.contains(m_lastLoadToken) || m_stopsQueued > 0 || m_eventsHeld
+        || m_readAhead != 0 || !ordinary || m_reopen.token != 0 || engineclose::stillClosing() >= kMostEnginesLeft) {
+        lookWhetherLetGo(kLetGoAgainMs);
         return;
     }
+    // It has to answer right now: its picture's end (mpv_render_context_free())
+    // waits for it, and the window would with it. If it doesn't, it is stuck
+    // where nothing can be done, or only busy: looked at again.
+    if (!m_coreAnswers) {
+        lookWhetherLetGo(kLetGoAgainMs);
+        m_letGoAskedAt.start();
+        mpv_get_property_async(m_mpv, kLetGoReplyTag | m_letGoAsk, "pid", MPV_FORMAT_INT64);
+        return;
+    }
+    stopLetGo();
     const qint64 entry = std::exchange(m_entryInMpv, -1);
     qWarning("mpv can't let go of %s, whose disk doesn't answer: a new engine plays on",
              qPrintable(QFileInfo(m_entryPaths.value(entry, m_startedFile)).fileName()));
 
     // The old one goes, as in the destructor.
     mpv_set_wakeup_callback(m_mpv, nullptr, nullptr);
-    if (m_endPlaces)
+    if (m_endPlaces) {
+        m_leftAt = m_endPlaces->take(entry);
         m_endPlaces->stopAsking();
+    }
     emit DiskHangs::of(q)->engineGoes();
     engineclose::close(std::exchange(m_mpv, nullptr), std::move(m_localStreams), std::move(m_endPlaces), 0);
 
     // The new one is set as it was.
     makeEngine();
-    for (auto it = m_setForAll.cbegin(); it != m_setForAll.cend(); ++it) {
-        NodeBuilder node(it.value());
-        mpv_set_property(m_mpv, it.key().toUtf8().constData(), MPV_FORMAT_NODE, node.node());
+    for (const auto &[name, value] : std::as_const(m_setForAll)) {
+        NodeBuilder node(value);
+        mpv_set_property(m_mpv, name.toUtf8().constData(), MPV_FORMAT_NODE, node.node());
     }
     setOption(m_mpv, "pause", q->isPauseAsked() ? "yes" : "no");
     startEngine();
@@ -1803,6 +1843,7 @@ void MpvPlayer::Private::leaveStuckEngine()
     }
     emit DiskHangs::of(q)->engineCame();
 
+    m_preload = Preload{};
     // As mpv says when it lets go of a file.
     mpv_event_end_file ended{};
     ended.reason = MPV_END_FILE_REASON_STOP;
@@ -1810,7 +1851,9 @@ void MpvPlayer::Private::leaveStuckEngine()
     mpv_event event{};
     event.event_id = MPV_EVENT_END_FILE;
     event.data = &ended;
-    handleEvent(event);
+    if (!unseen)
+        handleEvent(event);
+    m_leftAt.reset();
     m_entryPaths.clear();
     m_lastStop = StoppedEnd{};
     m_playingEntry = -1;
@@ -2026,7 +2069,7 @@ void MpvPlayer::stop()
     d->resetSeeking();       // nothing waiting is sent once the file is gone (load())
     d->m_starting = false;   // nothing asked for starts now
     ++d->m_stops;            // a failure still being looked at doesn't end what was stopped (failLoad())
-    d->m_letGoTimer->start(DiskHangs::of(this)->isHanging() ? kLetGoOfHangingMs : kLetGoMs);
+    d->lookWhetherLetGo(DiskHangs::of(this)->isHanging() ? kLetGoOfHangingMs : kLetGoMs);
     DiskHangs::of(this)->over();
     d->sendStop();
 }
@@ -5869,6 +5912,11 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             }
 #endif
             read.done(value);
+        } else if (event.reply_userdata & kLetGoReplyTag) {
+            if ((event.reply_userdata & ~kLetGoReplyTag) == m_letGoAsk && m_letGoAskedAt.elapsed() < kLetGoAnswerMs) {
+                m_coreAnswers = true;
+                m_letGoTimer->start(0);   // not from here, where that engine's events are read
+            }
         } else if ((event.reply_userdata & kEndLookReplyTag)
                    && (event.reply_userdata & ~kEndLookReplyTag) == m_fileGeneration) {
             // forgetLastFilesTime(): answered before mpv says the file ended.
@@ -6024,8 +6072,11 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             const bool last = token == m_lastLoadToken;
             const QString path = m_pendingLoads.take(token);
             if (event.error < 0) {
-                if (last)
+                if (last) {
                     m_starting = false;
+                    stopLetGo();
+                    DiskHangs::of(q)->over();
+                }
                 failLoad(path.isEmpty() ? m_lastRequested : path, event.error);
                 break;
             }
@@ -6055,7 +6106,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         if (m_lastLoadEntry == 0 || m_lastLoadEntry == sf->playlist_entry_id)
             m_starting = false;
         if (!m_starting)
-            m_letGoTimer->stop();
+            stopLetGo();
         m_startedFile = m_entryPaths.value(sf->playlist_entry_id, m_lastRequested);
         m_playingEntry = sf->playlist_entry_id;
         m_loopEntry = -1;   // the last file's (MPV_EVENT_LOG_MESSAGE)
@@ -6226,8 +6277,6 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         QString path = m_entryPaths.take(ef->playlist_entry_id);
         if (path.isEmpty())
             path = m_startedFile;
-        if (!m_starting)
-            DiskHangs::of(q)->over();
         EndReason reason = toEndReason(mpv_end_file_reason(ef->reason));
         int error = ef->error;
         // A file that mpv reads as a list of other files (a playlist, or an
@@ -6242,6 +6291,9 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             reason = EndReason::Error;
             error = MPV_ERROR_UNKNOWN_FORMAT;
         }
+        // (What mpv found in it plays in its place: watched as the same.)
+        if (!m_starting && reason != EndReason::Redirect)
+            DiskHangs::of(q)->over();
         // A playlist that names itself (a text list under a media name, or
         // two that name each other): mpv plays the file named in its place,
         // finds the same list again, and stops it as an endless loop. It
@@ -6289,7 +6341,9 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // read it, and a whole film was called cut short.
         const bool kept = std::exchange(m_endLookKept, false);
         const bool endedBeforeNext = std::exchange(m_endLookEnded, false) && kept && reason == EndReason::Stop;
-        const std::optional<endplace::Place> mpvEnd = m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id) : std::nullopt;
+        const std::optional<endplace::Place> mpvEnd = m_leftAt      ? std::exchange(m_leftAt, std::nullopt)
+                                                      : m_endPlaces ? m_endPlaces->take(ef->playlist_entry_id)
+                                                                    : std::nullopt;
         const double endedAt = std::max(kept ? std::max(m_endLookPlace, m_position) : m_position,
                                         mpvEnd ? mpvEnd->time : 0.0);
         // A file found cut short (countCutShortLength()) has the length of

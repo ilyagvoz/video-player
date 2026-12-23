@@ -64,7 +64,8 @@ void DiskHangs::asked(const QString &path)
     m_path = path.contains(QLatin1String("://")) ? QString() : path;
     m_opened = false;
     m_place = -1;
-    m_still.start();
+    m_out.removeIf([](const auto &out) { return out.value()->done.load(); });
+    m_look = m_out.value(m_path);
     wake();
 }
 
@@ -76,8 +77,9 @@ void DiskHangs::opened()
 void DiskHangs::over()
 {
     m_path.clear();
+    m_look.reset();   // a read still waiting ends unheard
     m_timer->stop();
-    movesOn();
+    endSaid();
 }
 
 void DiskHangs::wake()
@@ -90,48 +92,57 @@ void DiskHangs::wake()
 
 void DiskHangs::movesOn()
 {
-    m_look.reset();   // a read still waiting ends unheard
+    if (m_look && m_look->done)
+        m_look.reset();
     m_still.start();
+    endSaid();
+}
+
+void DiskHangs::endSaid()
+{
     if (std::exchange(m_said, false))
         emit hangOver();
 }
 
 void DiskHangs::look()
 {
-    const bool seeking = m_player->isSeeking();
-    if (m_opened && !seeking
-        && (m_player->isPauseAsked() || m_player->isAtEnd() || m_player->isWaitingForDownload())) {
-        m_timer->stop();
-        movesOn();
-        return;
-    }
     // While a skip runs, the place is where it goes, and says nothing.
-    if (const double place = m_player->shownPosition(); m_opened && !seeking && place != m_place) {
+    const bool standing = m_opened && !m_player->isSeeking();
+    if (const double place = m_player->shownPosition(); standing && place != m_place) {
         m_place = place;
         movesOn();
+    }
+    if (m_look) {
+        if (const int steps = m_look->steps; steps != m_look->seen) {
+            m_look->seen = steps;
+            m_look->silent.start();
+            endSaid();
+        }
+        if (m_look->done && m_look->silent.elapsed() >= kAgainMs)
+            m_look.reset();
+    }
+    // Paused, or at its end, it owes nothing: no new question. The answer to
+    // the last one is still waited for, and what was said stands until then.
+    const bool owes = !standing || !(m_player->isPauseAsked() || m_player->isAtEnd());
+    if (!owes) {
+        if (!m_look || m_look->done) {
+            m_timer->stop();
+            movesOn();
+        } else if (!m_said) {
+            m_still.start();   // it stands still from when it plays again
+        }
         return;
     }
+    if (g_stillMs < 0 || m_still.elapsed() < g_stillMs)
+        return;
     if (!m_look) {
-        if (g_stillMs < 0 || m_still.elapsed() < g_stillMs)
-            return;
         const double length = m_player->duration();
         m_look = startLook(m_path, m_opened && length > 0 ? std::clamp(m_player->position() / length, 0.0, 1.0) : 0.0);
-        m_steps = 0;
-        m_silent.start();
+        m_look->silent.start();
+        m_out.insert(m_path, m_look);
         return;
     }
-    if (const int steps = m_look->steps; steps != m_steps) {
-        m_steps = steps;
-        m_silent.start();
-        if (std::exchange(m_said, false))
-            emit hangOver();
-    }
-    if (m_look->done) {
-        if (m_silent.elapsed() >= kAgainMs)
-            m_look.reset();
-        return;
-    }
-    if (!m_said && m_silent.elapsed() >= g_silentMs) {
+    if (!m_said && !m_look->done && m_look->silent.elapsed() >= g_silentMs) {
         m_said = true;
         qWarning("The disk of %s doesn't answer", qPrintable(QFileInfo(m_path).fileName()));
         emit hangs(m_path, m_player->position(), m_opened);

@@ -8,12 +8,15 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QList>
 #include <QMap>
 #include <QPointer>
 #include <QSet>
+#include <QVariant>
 
 #include <atomic>
 #include <map>
+#include <utility>
 
 class QTimer;
 struct mpv_event;
@@ -52,6 +55,8 @@ public:
     /// let go of the file now. Only an engine that answers is left (mpv does,
     /// as it waits), as its picture can't be let go of otherwise.
     void leaveStuckEngine();
+    void lookWhetherLetGo(int afterMs);
+    void stopLetGo();
     /// The loadfile of `path`, the load() with this number.
     void sendLoad(quint64 token, const QString &path);
 
@@ -478,11 +483,17 @@ public:
 
     // leaveStuckEngine(): the file mpv has started and not yet ended (its
     // playlist entry; -1: none), when to look whether it has let go of it,
-    // and what was set of mpv for all files (setMpvProperty()), for the next
-    // engine.
+    // the question whether its core answers at that moment (its number, and
+    // when it was asked, or that it was answered), where that file was, for
+    // its end, and what was set of mpv for all files (setMpvProperty()), in
+    // that order, for the next engine.
     qint64 m_entryInMpv = -1;
     QTimer *m_letGoTimer = nullptr;
-    QMap<QString, QVariant> m_setForAll;
+    quint64 m_letGoAsk = 0;
+    QElapsedTimer m_letGoAskedAt;
+    bool m_coreAnswers = false;
+    std::optional<endplace::Place> m_leftAt;
+    QList<std::pair<QString, QVariant>> m_setForAll;
 
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.

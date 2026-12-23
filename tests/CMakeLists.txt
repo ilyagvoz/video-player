@@ -1481,7 +1481,8 @@ endif()
 # every COST here and the window tests' shares (tests/shard-seconds.txt)
 # taken again from that week's times, the tests took 196-205 s on 3 cores
 # here, against main's 195-202 s (3 runs each).
-# 23 December: tst_vanished_files 99, not 70, and in three shares.
+# 23 December: tst_vanished_files 99, not 70, and in three shares;
+# tst_closing 22, not 14.
 set(vp_test_seconds
     tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
@@ -1492,7 +1493,7 @@ set(vp_test_seconds
     tst_window_size_at_1.25x 25 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_window_size_openbox_monitors 18
     tst_access_keys_without_system 17
-    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
+    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 22
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
     tst_mixed_folder 21 sound_follows_output 10 measure_vr_check 9 tst_keep_awake 8
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6

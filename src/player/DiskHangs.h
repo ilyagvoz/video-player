@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QString>
 
@@ -74,10 +75,13 @@ private:
     {
         std::atomic<int> steps = 0;    // each a thing the disk has answered
         std::atomic<bool> done = false;
+        int seen = 0;                  // the window's: its steps at the last look, and
+        QElapsedTimer silent;          // ... since when there are no more
     };
     void wake();
     void look();
     void movesOn();
+    void endSaid();
     static std::shared_ptr<Look> startLook(const QString &path, double from);
 
     MpvPlayer *const m_player;
@@ -88,6 +92,7 @@ private:
     double m_place = -1;         // where it was at the last look
     QElapsedTimer m_still;       // since it last moved
     std::shared_ptr<Look> m_look;
-    int m_steps = 0;             // ... its steps as last seen, and since when
-    QElapsedTimer m_silent;
+    // Every file's look that hasn't ended: one is enough, however often the
+    // file is asked for while its disk is silent.
+    QHash<QString, std::shared_ptr<Look>> m_out;
 };

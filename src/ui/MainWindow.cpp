@@ -645,7 +645,12 @@ void MainWindow::Private::setUp()
     connect(DiskHangs::of(m_player), &DiskHangs::hangs, q, [this](const QString &path, double at, bool opened) {
         onDiskHangs(path, at, opened);
     });
-    connect(DiskHangs::of(m_player), &DiskHangs::hangOver, q, [this] { endHangMessage(); });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangOver, q, [this] {
+        endHangMessage();
+        // Shown in place of this note, which holds again.
+        if (m_player->isWaitingForDownload() && m_player->currentFile() == m_playlist->current())
+            onWaitingForDownload(true, m_player->isWaitingForDownloadEnd());
+    });
     connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
         onReadStopped(path, at, readTo);
     });
