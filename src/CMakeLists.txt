@@ -38,6 +38,7 @@ add_library(vp_core_parts OBJECT
     player/EndPlace.h
     player/EngineClose.cpp
     player/EngineClose.h
+    player/FileBytes.h
     player/GrowingMatroska.cpp
     player/GrowingMatroska.h
     player/IamfMix.cpp
@@ -64,6 +65,8 @@ add_library(vp_core_parts OBJECT
     player/RealMediaIndex.h
     player/SoundChoice.cpp
     player/SoundChoice.h
+    player/SoundLength.cpp
+    player/SoundLength.h
     player/StartupTrace.cpp
     player/StartupTrace.h
     player/TiVoClock.cpp

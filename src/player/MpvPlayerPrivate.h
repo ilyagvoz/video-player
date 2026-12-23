@@ -233,6 +233,10 @@ public:
     /// own is wrong (countFramesIfNeeded()).
     void applyFileFormat(const QString &format);
     void countFramesIfNeeded(const QString &format);
+    /// Counts a song that states no length (soundlength::count()) once
+    /// nothing has been written to it for a while: it was `writtenMsAgo`
+    /// ago, and `bytes` big then.
+    void countSongOnceSettled(const QString &format, qint64 bytes, qint64 writtenMsAgo);
     /// Raw video's pictures counted (medialength::countRawVideo()), on a
     /// counting thread: as it opens (countFramesIfNeeded()), and again once
     /// the file has grown (rawVideoGrew()). The length is then that count.
@@ -517,13 +521,18 @@ public:
     bool m_fileWasLoaded = false;             // FILE_LOADED seen for it
     bool m_fileHadVideo = false;              // a video size seen for it
     bool m_fileCutShort = false;              // mpv's demuxer said "partial/incomplete file"
-    // MPEG audio or AVI whose header states more than it holds
+    // MPEG audio, an AVI or a song whose header states more than it holds
     // (countFramesIfNeeded()): the length the header states, which its end
     // is told against (fileIncomplete()); < 0: none. And the size it has
     // once whole (-1: not stated), and whether it is an AVI.
     double m_soundCutStated = -1;
     qint64 m_soundWholeBytes = -1;
     bool m_soundCutIsAvi = false;
+    // It is a song whose header doesn't say that size: counted again at each
+    // look that finds it bigger (its end alone is read: SoundLength.h).
+    bool m_soundRecounted = false;
+    bool m_songCounted = false;      // m_durationOverride is the count of a song that states no length
+    qint64 m_songLookBytes = -1;     // its size at the last look, where it wasn't counted yet
     /// A file that ends this much or more before the length it states ended
     /// early: it is cut short.
     static constexpr double kCutShortSeconds = 0.5;

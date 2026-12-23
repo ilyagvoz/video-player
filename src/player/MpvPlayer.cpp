@@ -18,6 +18,7 @@
 #include "player/ReadStops.h"
 #include "player/RealAudio1.h"
 #include "player/SoundChoice.h"
+#include "player/SoundLength.h"
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/VrShader.h"
@@ -338,11 +339,32 @@ int downloadStallMs()
     return kDownloadStallMs;
 }
 
+// A song that states no length, and that nothing has been written to for
+// this long, is taken for finished, and counted (countFramesIfNeeded()).
+constexpr int kSongSettledMs = 10000;
+
 // How long ago the file was last written to, as its drive says. One
 // written to within downloadStallMs() may still be being written.
 qint64 msSinceWritten(const QFileInfo &info)
 {
     return info.lastModified().msecsTo(QDateTime::currentDateTimeUtc());
+}
+
+// What a file whose header states its length holds of it: the count that
+// fits mpv's file-format for it, MPEG audio, AVI or a song (SoundLength.h).
+std::optional<soundlength::Count> countHeadersWord(const QString &format, const QString &path,
+                                                   const std::function<bool()> &goOn)
+{
+    if (soundlength::counts(format))
+        return soundlength::count(format, path, goOn);
+    if (format.contains(QLatin1String("avi"))) {
+        const std::optional<medialength::AviCount> count = medialength::countAvi(path, goOn);
+        return count ? std::optional<soundlength::Count>({count->seconds, count->claimedSeconds, count->wholeBytes, false})
+                     : std::nullopt;
+    }
+    const std::optional<medialength::MpegAudioCount> count = medialength::countMpegAudio(path, goOn);
+    return count ? std::optional<soundlength::Count>({count->seconds, count->claimedSeconds, count->wholeBytes, false})
+                 : std::nullopt;
 }
 
 // A seek in a raw Motion JPEG file waits for the file's first picture
@@ -3330,7 +3352,10 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
         startLengthEstimate(-1);
         return;
     }
-    if (!mpegAudio && !avi && !ra144 && !motionJpeg && !rawVideo)
+    // Songs whose header states a length that a cut file doesn't hold, or
+    // that state none (soundlength::count()).
+    const bool song = soundlength::counts(format);
+    if (!mpegAudio && !avi && !ra144 && !motionJpeg && !rawVideo && !song)
         return;
     if (motionJpeg) {
         setDurationOverride(0);
@@ -3348,11 +3373,11 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
           : rawVideo && isRawBluetoothSound(format)                                            ? "blocks or frames"
           : motionJpeg || rawVideo                                                             ? "pictures"
           : ra144                                                                              ? "packets"
-          : mpegAudio                                                                          ? "frames"
+          : mpegAudio || song                                                                  ? "frames"
                                                                                                : "chunks");
-    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg, rawVideo, format,
+    QThreadPool::globalInstance()->start([self, path, generation, mpegAudio, ra144, motionJpeg, rawVideo, song, format,
                                           live = m_liveGeneration, quick = m_motionJpegQuickCountBytes,
-                                          countBig = m_motionJpegCounted] {
+                                          countBig = m_motionJpegCounted, songBytes = m_songLookBytes] {
         // A pipe or a device named like a film: nothing to count, and
         // opening a pipe that nobody writes would wait for ever (and quit
         // waits for this pool).
@@ -3396,6 +3421,9 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
                 sayIfStopped(path, live->load(), generation);
             return;
         }
+        // (Any read of a file only in the cloud waits for all of it.)
+        if (song && cloudfiles::isCloudOnly(path))
+            return;
         // The same for the others: on a slow drive each reads about the
         // whole file, and stops at its next frame, chunk or packet once
         // the player is closed or the next file starts.
@@ -3406,25 +3434,39 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
         const QFileInfo counted(path);
         const qint64 bytes = counted.size();   // as counted: one that grows since is counted again
         const qint64 writtenMsAgo = msSinceWritten(counted);
+        // A song that states no length may still be being recorded or
+        // downloaded, and nothing in it says so. One written to a moment
+        // ago (or whose size has changed since the look before this one)
+        // keeps mpv's length, and is looked at again once it has been left
+        // alone for a while. Raw AAC never states one: not read until then.
+        const bool settled = writtenMsAgo >= kSongSettledMs || bytes == songBytes;
+        bool unstated = song && format == QLatin1String("aac");
         if (ra144) {
             seconds = ra144fix::soundSecondsFile(path, goOn);
-        } else if (mpegAudio) {
-            if (const std::optional<medialength::MpegAudioCount> count = medialength::countMpegAudio(path, goOn)) {
-                seconds = count->seconds;
-                claimed = count->claimedSeconds;
-                wholeBytes = count->wholeBytes;
-            }
-        } else if (const std::optional<medialength::AviCount> count = medialength::countAvi(path, goOn)) {
+        } else if (const std::optional<soundlength::Count> count
+                   = unstated && !settled ? std::nullopt : countHeadersWord(format, path, goOn)) {
             seconds = count->seconds;
             claimed = count->claimedSeconds;
             wholeBytes = count->wholeBytes;
+            unstated = count->unstated;
+        }
+        if (unstated && !settled) {
+            QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, bytes, writtenMsAgo] {
+                if (self && self->d->m_fileGeneration == generation)
+                    self->d->countSongOnceSettled(format, bytes, writtenMsAgo);
+            }, Qt::QueuedConnection);
+            return;
         }
         if (!seconds) {
             sayIfStopped(path, live->load(), generation);
             return;
         }
+        // A song that states its length and holds it all: mpv has it right.
+        if (song && !unstated && claimed < 0)
+            return;
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, claimed, wholeBytes,
-                                                                 avi = !mpegAudio && !ra144, bytes, writtenMsAgo] {
+                                                                 avi = !mpegAudio && !ra144 && !song, song, unstated,
+                                                                 bytes, writtenMsAgo] {
             if (!self || self->d->m_fileGeneration != generation)
                 return;
             // Its header states more frames than it holds: a download or
@@ -3439,6 +3481,9 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
                 self->d->m_soundCutStated = claimed;
                 self->d->m_soundWholeBytes = wholeBytes;
                 self->d->m_soundCutIsAvi = avi;
+                self->d->m_soundRecounted = song && wholeBytes < 0;
+                if (self->d->m_soundRecounted)
+                    self->d->m_soundWholeBytes = bytes + 1;
             }
             // Another file is asked for (forgetLastFilesTime()): the bar is
             // that file's, and this length no one's.
@@ -3446,7 +3491,9 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
                 return;
             // Only where the header's length is off (or only estimated): a
             // file with a Xing header or an index already says it.
-            if (self->d->m_durationEstimated
+            // (A song's count is made only where it is.)
+            self->d->m_songCounted = unstated;
+            if (self->d->m_durationEstimated || song
                 || std::abs(s - self->d->m_duration) > std::max(0.5, self->d->m_duration * 0.01)) {
                 qInfo("mpv: the file says it lasts %.1f s; its frames last %.1f s", self->d->m_duration, s);
                 self->d->m_bitrateTimer->stop();
@@ -3455,7 +3502,7 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
             }
             // Looked at again as it grows, where its header states how big
             // it is once whole.
-            if (self->d->m_soundCutStated >= 0 && wholeBytes > 0) {
+            if (self->d->m_soundCutStated >= 0 && self->d->m_soundWholeBytes > 0) {
                 self->d->m_cutLookBytes = bytes;
                 self->d->m_readOnBytes = bytes;
                 self->d->m_grownTo = bytes;
@@ -3463,6 +3510,16 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
                 self->d->holdAtDownloadEdgeIfWritten(writtenMsAgo);
             }
         }, Qt::QueuedConnection);
+    });
+}
+
+void MpvPlayer::Private::countSongOnceSettled(const QString &format, qint64 bytes, qint64 writtenMsAgo)
+{
+    m_songLookBytes = bytes;
+    const qint64 wait = writtenMsAgo < 0 ? kSongSettledMs : std::max<qint64>(kSongSettledMs - writtenMsAgo, 0) + 100;
+    QTimer::singleShot(int(wait), q, [this, format, generation = m_fileGeneration] {
+        if (m_fileGeneration == generation && m_fileWasLoaded && !m_endLookKept)
+            countFramesIfNeeded(format);
     });
 }
 
@@ -3930,7 +3987,7 @@ void MpvPlayer::Private::lookForSoundGrowth()
     QObject *box = fileLookPostbox();
     disklooks::start(disklooks::kCutGrowthName, [self, box, path = m_currentFile, generation = m_fileGeneration,
                                                  before = m_cutLookBytes, whole = m_soundWholeBytes,
-                                                 avi = m_soundCutIsAvi, live = m_liveGeneration] {
+                                                 format = m_fileFormat, live = m_liveGeneration] {
 #ifdef VP_TEST_HOOKS
         if (const int ms = g_fileLookDelayMs.load())
             QThread::msleep(ms);
@@ -3944,13 +4001,7 @@ void MpvPlayer::Private::lookForSoundGrowth()
         double seconds = -1, claimed = -1;
         qint64 wholeBytes = whole;
         if (bytes > before && bytes >= whole) {
-            if (avi) {
-                if (const std::optional<medialength::AviCount> count = medialength::countAvi(path, goOn)) {
-                    seconds = count->seconds;
-                    claimed = count->claimedSeconds;
-                    wholeBytes = count->wholeBytes;
-                }
-            } else if (const std::optional<medialength::MpegAudioCount> count = medialength::countMpegAudio(path, goOn)) {
+            if (const std::optional<soundlength::Count> count = countHeadersWord(format, path, goOn)) {
                 seconds = count->seconds;
                 claimed = count->claimedSeconds;
                 wholeBytes = count->wholeBytes;
@@ -3997,7 +4048,9 @@ void MpvPlayer::Private::applySoundGrowth(qint64 bytes, double seconds, double c
         limitReadAhead(false);
         m_cameWhole = true;
         readToTheEnd();
-        setDurationOverride(std::max(seconds, m_position));
+        // (A song looked at just before its last bytes came: not looked at
+        // again, and as long as it states.)
+        setDurationOverride(std::max({seconds, m_soundRecounted ? stated : 0, m_position}));
         return;
     }
     // Still short of what it states (an OpenDML AVI's next part says how
@@ -4107,7 +4160,8 @@ bool MpvPlayer::Private::enoughCameAtEdge(qint64 bytes) const
 {
     // Matroska and MP4: the length of what is there, as its looks count it
     // (applyCutGrowth()).
-    if (m_cutShortStated >= 0)
+    // So too a song whose header doesn't say its size (m_soundRecounted).
+    if (m_cutShortStated >= 0 || (m_soundCutStated >= 0 && m_soundRecounted))
         return m_duration - m_position >= kDownloadResumeSeconds;
     // MP3 and AVI: by the bytes a second its header states for all of it.
     // (Not those of what played: an MP4's index, at its start, is as big as
@@ -4708,6 +4762,11 @@ void MpvPlayer::Private::applyDuration(double seconds)
     // to the end once it landed, paused on the last file (endSeek()).
     if (seconds > 0 && seconds < m_lengthReadNow)
         seconds = m_lengthReadNow;
+    // A song that states no length (countFramesIfNeeded()), written to again
+    // since it was counted: mpv has read past that. (Not raw AAC: mpv's
+    // length of it is a guess.)
+    if (m_songCounted && m_fileFormat != QLatin1String("aac") && seconds > m_durationOverride)
+        setDurationOverride(seconds);
     if (m_cutShortStated >= 0)
         m_cutShortStated = std::max(m_cutShortStated, seconds);   // what it says, if it said it after the look
     if (m_durationOverride >= 0) {
@@ -5425,6 +5484,10 @@ void MpvPlayer::Private::applyTimePos(double v)
     // it plays again, or a seek has taken it elsewhere.
     if (m_saidWaiting && !m_waitingAtEdge && std::abs(q->position() - m_waitingSaidAt) > kPlaysOnFromEdgeSeconds)
         sayWaitingForDownload(false);
+    // Played past the count of a song that states no length: it has been
+    // written to since.
+    if (m_songCounted && v > m_duration)
+        setDurationOverride(v);
     // An estimated length that playback passes was too short; so was the
     // length of a file found cut short, which has grown since (a download
     // still being written; lookForCutGrowth() says how far). And a
@@ -6111,6 +6174,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         m_loggedHwdec.clear();
         m_fileCutShort = false;
         m_soundCutStated = -1;
+        m_songCounted = false;
+        m_songLookBytes = -1;
         m_cutShortStated = -1;
         // mpv sets a limit of the last file's back as that file ends
         // (limitReadAhead()). But one sent after load() and before mpv
