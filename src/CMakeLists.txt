@@ -207,6 +207,7 @@ add_library(vp_ui OBJECT
     player/MpvVideoWidget.h
     ui/MainWindow.cpp
     ui/MainWindow.h
+    ui/MainWindowPrivate.h
     ui/ControlBar.cpp
     ui/ControlBar.h
     ui/ComeForward.h

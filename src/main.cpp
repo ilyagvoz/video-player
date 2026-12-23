@@ -3,6 +3,7 @@
 #include "player/EngineClose.h"
 #include "playlist/FolderScan.h"
 #include "player/MediaLength.h"
+#include "player/MpvPlayer.h"
 #include "player/StartupTrace.h"
 #include "ui/ExternalOpen.h"
 #include "ui/MainWindow.h"
