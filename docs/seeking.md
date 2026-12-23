@@ -569,8 +569,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   nothing of the cut (a Matroska file with its index first). An MP4 whose
   index comes last
   (FFmpeg's default) and was cut doesn't open at all; a Matroska file of
-  unknown size (written live) says nothing of its end and is left to mpv.
-  So is an MP4 whose cut leaves every frame (padding after them cut off),
+  unknown size (written live) says nothing of its end: see the next point.
+  Left to mpv is an MP4 whose cut leaves every frame (padding after them cut off),
   a file only in the cloud (any read of it waits for the whole download),
   and a Matroska file whose clusters tried hold more elements than a real
   file's (a crafted one: the look gives up rather than take hours).
@@ -588,6 +588,37 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   drive that doubled the traffic of the download). Playback that passes
   the length grows it at once. A length found only after Next (mpv still
   taking the file down) isn't shown beside the next file's name.
+- **Matroska and WebM written live**, front to back with nothing filled in
+  after: a browser's recording of a screen or a webcam (MediaRecorder), or
+  that of a recorder that stopped half-way. The Segment states no size,
+  and there is no length and no index. mpv's length is then how far it has
+  read: a 29.8 s recording from Chrome showed 0:02, and a click at 95 % of
+  the bar went 2 s ahead, cut to that. mpv itself can seek anywhere in such
+  a file: it reads on to the place, noting the keyframes on its way (mpv
+  0.37, 0.41 and the Windows and Mac builds' commit, built on Linux). So
+  only the length was missing. The player takes the last frame's time
+  (`medialength::scanLiveLength()`), looked for from the file's end as in a
+  file cut short, once the file has loaded: a few MB read at most in an
+  ordinary recording. A file of up to 16 MB is walked through whole, for
+  the latest time in it: some pages save a recording joined to the ones
+  made before it. Such a file plays on through them all, but its clock
+  starts again with each, so the bar reaches only as far as the longest.
+  (Of a bigger one it knows the last recording's end only, until mpv reads
+  a later frame.)
+  Nothing in the file tells one that has stopped from one still being
+  recorded. So only a file that nothing was written to for 10 s
+  (`kLiveSettledMs`) gets this length; a newer one keeps mpv's until then.
+  It is looked at each second (its size only) until it hasn't grown for
+  30 s. If it grows meanwhile, its length is mpv's again, until those 30 s
+  have passed (`MpvPlayer::lookForLiveLength()`; tst_player
+  `liveRecordingShowsItsLengthOnceItHasStopped`). One written to again
+  later still, as after a long pause in the recording, isn't noticed: its
+  length then grows as mpv reads past it.
+  The first skip far ahead reads all of the file up to there: in an hour of
+  720p (1.2 GB), to 90 %, 0.3 s from the disk cache and 10 s from a drive
+  of 100 MB/s that had 30 % read already. The picture stands still
+  meanwhile; Next works. Skips back, and to places passed before, take no
+  such time.
 - **An MP3 or AVI cut short, or still being written as it opens**: its
   length is the frames counted (`countMpegAudio`, `countAvi`), and the
   bar's end grows as playback passes it. Once the file reaches the size

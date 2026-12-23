@@ -268,6 +268,14 @@ public:
     /// (and held there, as at an end). Looked at again as it grows, its
     /// length is the file's (tsjoin::lengthOfFile()).
     void lookForTsGrowth();
+    /// A Matroska or WebM file written live, as a browser saves a recording
+    /// (medialength::isWrittenLive()): it states no length, and mpv's is
+    /// how far it has read, 1 to 4 s as it opens, which a seek was cut to.
+    /// Once nothing has been written to it for kLiveSettledMs, its length is
+    /// its last frame's time (medialength::scanLiveLength()). Until then it
+    /// may still be being recorded, and its length is mpv's, as it is again
+    /// if a look sees it grow after all.
+    void lookForLiveLength();
     /// An MPEG-TS file with HEVC video (applyFileFormat()): FFmpeg finds no keyframe in it to start a seek from, and
     /// Ubuntu's HEVC decoder (FFmpeg 6.1) shows the pictures before the
     /// next one as grey blocks (tsjoin::keyframeGap()). Its keyframes are
@@ -768,6 +776,13 @@ public:
     qint64 m_tsStart = -1;                // its earliest time, once found (tsjoin::lengthOfFile())
     quint64 m_tsLookRunningFor = 0;       // the file generation whose look runs; 0: none
     QElapsedTimer m_tsGrewClock;          // since a look found it bigger (or it opened)
+    QTimer *m_liveLookTimer = nullptr;    // lookForLiveLength()
+    bool m_liveLooks = false;             // it is looked at, for the file playing
+    qint64 m_liveLookBytes = -1;          // its size at the last look; -1: none yet
+    qint64 m_liveCountedBytes = -1;       // ... and when its last frame was looked for
+    bool m_liveGrew = false;              // a look found it bigger
+    bool m_liveLength = false;            // m_durationOverride is that frame's time
+    QElapsedTimer m_liveQuietClock;       // since the first look, or one that found it bigger
     qint64 m_readOnBytes = 0;             // its size when mpv last read on (readOnIfMpvHeldAnOldEnd())
     bool m_readAheadLimited = false;      // limitReadAhead(), for the file playing
     bool m_edgeHeld = false;              // holdAtDownloadEdge(), for the file playing
