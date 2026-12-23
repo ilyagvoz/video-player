@@ -528,7 +528,7 @@ private:
     /// the list then goes on forward, as at any file's end.
     bool moveOnBack(const QString &failed);
     /// The current file's time is at `seconds`: once that of a file a move
-    /// back asked for has moved, the move is done (m_back).
+    /// back asked for moves on, the move is done (m_back).
     void onPlayedSince(double seconds);
     /// A scripted run (--exit-on-end) at the end of its list: says so in the
     /// log (packaging/macos/finder-open-test.sh, which can't see the exit
@@ -770,7 +770,7 @@ private:
     MoveAfterEnd m_afterEnd;
     // playCurrentBack(): the file a move back asked for, and where the move
     // started (moveBackFrom()). A file the list moved past, or that has
-    // played (its time moved: onPlayedSince()), ends it: an end after that
+    // played (its time moves on: onPlayedSince()), ends it: an end after that
     // moves forward as ever.
     struct MoveBack
     {
@@ -780,6 +780,7 @@ private:
         bool playing = false;   // that file played, or was asked for
         double fromAt = 0.0;    // where it stood
         bool paused = false;
+        double firstAt = 0.0;   // the first time past 0:00 that `to` said (onPlayedSince())
     };
     MoveBack m_back;
     double m_volume = 100.0;      // the level asked for (mpv reports it later)

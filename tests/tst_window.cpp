@@ -5336,18 +5336,29 @@ private slots:
         player->pause();
         player->seek(12);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && qAbs(player->position() - 12) < 0.5, 5000);
+        // As mpv says it of such a file held at its end in case more of it
+        // comes (made up here: it takes a computer so busy that mpv meets
+        // that end only after the player's look at the file): its time is
+        // the film's whole length, though nothing of it played.
+        const auto held = connect(player, &MpvPlayer::fileLoaded, this, [player, cut](const QString &path) {
+            if (path == cut)
+                emit player->positionChanged(30);
+        });
         QTest::keyClick(m_window.get(), Qt::Key_Up);
         QTRY_VERIFY2_WITH_TIMEOUT(list->currentIndex() == 0 && playing() == shortClip && !player->isStarting()
                                       && !list->failureOf(cut).isEmpty(),
                                   qPrintable(QStringLiteral("on row %1, %2, not back past the cut file")
                                                  .arg(list->currentIndex()).arg(playing())),
                                   10000);
+        disconnect(held);
 
         // Once the file it went back to has played, the move is done: a
         // failure part way into it (made up here: mpv's word that it ended
         // with an error) moves the list forward, as at any file's end, not
         // back to where the move started, at 12 s.
-        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0, 5000);
+        const double first = player->position();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > first + 0.1, 5000);
         player->pause();
         emit player->endOfFile(MpvPlayer::EndReason::Error, data("clip_160x90.mp4"));
         QTRY_VERIFY2_WITH_TIMEOUT(list->currentIndex() == 2 && playing() == longClip && !player->isStarting()

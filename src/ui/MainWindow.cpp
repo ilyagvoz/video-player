@@ -3137,6 +3137,7 @@ void MainWindow::playCurrentBack(MoveBack from)
     if (!m_loadPending)
         return;   // nothing was asked for (waiting for a download is asked)
     from.to = m_playlist->current();
+    from.firstAt = 0.0;   // that of a file before it, passed already
     m_back = std::move(from);
 }
 
@@ -3181,14 +3182,23 @@ bool MainWindow::moveOnBack(const QString &failed)
 
 void MainWindow::onPlayedSince(double seconds)
 {
-    // The file a move back asked for plays: its time has moved. Any end of
+    // The file a move back asked for plays: its time moves on. Any end of
     // it from now on, even a failure part way in, moves forward, as at any
     // file's end. (Only its own time: until it has loaded, the time said
     // may still be the last file's.)
     if (m_back.to.isEmpty() || seconds <= 0 || m_loadPending || m_player->isStarting()
         || m_player->currentFile() != m_back.to)
         return;
-    m_back = {};
+    // One time alone may be no playing. A download cut off a moment ago is
+    // held at its end, in case more of it comes; with nothing in it to play,
+    // mpv looks for a last picture there, and its time says the film's whole
+    // length, and stays. That was taken for playing, and when the file then
+    // failed, the list went forward again (where mpv met the end only after
+    // that hold: a busy computer).
+    if (m_back.firstAt <= 0)
+        m_back.firstAt = seconds;
+    else if (seconds != m_back.firstAt)
+        m_back = {};
 }
 
 void MainWindow::advanceOrFinish()
