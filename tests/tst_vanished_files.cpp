@@ -1045,7 +1045,14 @@ private slots:
         QTest::qWait(100);   // what mpv makes of its end
         QCOMPARE(time->text(), QStringLiteral("0:15 / 0:30"));
         QCOMPARE(loaded.count(), 1);
-        const AsItOpensAgain skip([this] {
+        const AsItOpensAgain skip([this, player] {
+            // One more skip met the end where the disk had stopped, and the
+            // window hears of that once it has asked for the film again: it
+            // isn't the film's end (reachedEnd() below).
+            slowdrive::failReads(m_dir->path(), 0);
+            player->seekTo(15, true);
+            QThread::msleep(100);
+            slowdrive::letGo();
             QTimer::singleShot(0, m_window.get(), [this] { emit m_window->controls()->seekRequested(12, true); });
         });
         slowdrive::letGo();
@@ -1060,6 +1067,42 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 film.mkv stopped at 0:09")),
                                   qPrintable(watch.allNotes() + time->text()), 5000);
         QCOMPARE(atEnd.count(), 0);
+        STEP(checkCalm(watch));
+    }
+
+    // The bar dragged in a paused film goes from keyframe to keyframe, and is
+    // let go as the film's disk stops: the film stays there. The way from the
+    // hand to the keyframe it showed, 9 s here, was taken for the time that
+    // the film's pictures stand for, and any place within two and a half of
+    // those before its end for the end: the bar went to 0:25 / 0:25, with no
+    // word. (Seldom, a plain skip did the same, wherever it went:
+    // aPausedSkipAsTheDiskStopsKeepsItsPlace().)
+    void theBarLetGoAsTheDiskStopsKeepsItsPlace()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/film.ts");
+        QVERIFY(makeRecording(film));   // a keyframe every 10 s, and a skip shows the next one
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        Watch watch(m_window.get());
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.1 && player->videoSize().isValid(), 10000);
+        player->pause();
+        emit m_window->controls()->seekRequested(11, false);   // as the bar says while it moves
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > 19, 5000);
+        slowdrive::failReads(m_dir->path(), 0);
+        emit m_window->controls()->seekRequested(11, true);
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("film.ts stopped at 0:11")),
+                                  qPrintable(watch.allNotes() + QString::number(player->position())), 5000);
+        const auto *time = m_window->controls()->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        QCOMPARE(time->text(), QStringLiteral("0:11 / 0:25"));
         STEP(checkCalm(watch));
     }
 

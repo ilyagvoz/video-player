@@ -200,6 +200,9 @@ private slots:
         QCOMPARE(ended(7150.0, 7200.0, 3800000000LL, 4000000000LL), End::Unsure);
         // Further back there is a keyframe to come.
         QCOMPARE(ended(6000.0, 7200.0, 3300000000LL, 4000000000LL), End::Stopped);
+        // The way from where a skip was to go to where it landed is no
+        // picture's time: seen where the disk had stopped, 9 s to 30 s.
+        QCOMPARE(ReadStops::howItEnded(9.0, 30.046, endplace::Place{30.046, -1, 133230, 1.0, 21.046}, true), End::Unsure);
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the

@@ -59,7 +59,7 @@ struct Place
     int64_t readTo = -1;
     int64_t size = -1;
     double speed = 1.0;   // its time runs this much faster than the clock
-    double step = 0.0;    // its last time was this long after the one before (a picture's, without sound)
+    double step = 0.0;    // its last time was this long after the one before (a picture's, without sound; after a skip, maybe the way to where it landed)
 };
 
 class Watch
