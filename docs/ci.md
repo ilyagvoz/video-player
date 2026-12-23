@@ -316,7 +316,7 @@ How the time is kept down, all inside the one job:
   places so that `tst_window.cpp` started later. That last build kept the
   4 cores 93 % busy: only fewer or cheaper files to compile shorten it.
 - **`MpvPlayer.h` has only what the rest of the app can use.** 32 of the
-  build's files include it, the longest tests among them, and it changed in
+  build's files included it, the longest tests among them, and it changed in
   58 of the 422 commits of 12-22 December 2026: each time, those 32 were
   compiled again (35-63 s of the job on GitHub, the cores busy throughout),
   and that took the first runs of #660 and #661 to the tests' stop. 34 of
@@ -326,9 +326,20 @@ How the time is kept down, all inside the one job:
   and once with the test hooks). Held to 2 cores here, each build in a new
   folder as on CI, 22 December 2026: 37 s, not 113 s (31 s with nothing to
   compile); on 4 cores 20 s, not 55 s. A change to `MpvPlayer.h` itself
-  still compiles all 32. A header that `MpvPlayer.h`, `MainWindow.h` or a
-  test's shared header includes costs the same: keep what changes often out
-  of them.
+  still compiles every file that includes it (30 since `MainWindow.h`
+  doesn't, below). A header that `MpvPlayer.h`, `MainWindow.h` or a test's
+  shared header includes costs the same: keep what changes often out of
+  them.
+- **So has `MainWindow.h`.** 19 of the build's files include it, the
+  longest window tests among them, and it changed in 33 commits on `main` of
+  12-23 December 2026, 20 of which touched only its private part. That part
+  is in `MainWindowPrivate.h` now (`MainWindow::Private`), which only
+  `MainWindow.cpp` includes: a change there compiles that one file again.
+  Here, each build in a new folder as on CI, 23 December 2026: 8 s, not
+  26-29 s, on 4 cores (5 s with nothing to compile), and 12 s, not 49 s, on 2
+  (9 s). A change to `MainWindow.h` itself still compiles all 19. (On a pull
+  request, `formats.yml` starts for `src/ui/MainWindow.*`, which isn't
+  `MainWindowPrivate.h`: a change to that header alone starts CI only.)
 - **The shares get even seconds.** A function `tests/shard-seconds.txt`
   times at 0 s counts as 0 when the shares are made, not as the program's
   average: as the average, `tst_seek`'s `measure` gave one share 4 s more
