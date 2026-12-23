@@ -351,6 +351,16 @@ window's pixel is measured on the one face too. Read as the frame has them,
 the cube's edges would show as lines. YouTube's cube maps repeat two pixels
 round each row of faces, which the view leaves out, as v360 does.
 
+A video has its colour at half its size, and mpv enlarges it before the view
+is drawn, in the frame as it lies. So near a face's edge some colour of the
+face beside it in the frame runs over, and drew a thin line along the edges
+of the plain cube, which has no pixels to spare between its faces. The view
+takes a face's outermost pixels (three in the plain cube, one in YouTube's)
+with their own brightness and the colour of the nearest pixel further in.
+Measured on a scene known in every direction, stored so, in views across the
+edges of the plain cube: 27 to 36 dB beside them before, the worst pixel
+off by 0.14 to 0.40 of white; now 42 to 49 dB and at most 0.04, as v360's.
+
 The layout and the direction are its parameters (`glsl-shader-opts`), so a
 turn changes two numbers and nothing is rebuilt. The frames never leave the
 graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
@@ -375,6 +385,16 @@ window for up to 200 ms, since the core may itself be waiting for the
 window to draw the first frame (mpv's `vo_libmpv.c`, "not being called or
 stuck"), and the frame is dropped. Measured on Linux in a window: 89 of
 215 loads held for over 50 ms, most of them near 200 ms.
+
+A driver may not take the shader's code, or give no texture to draw it into.
+mpv then shows the frame as the file stores it, squashed into 16:9, and has
+no property that says so: only its renderer's own words in mpv's log, once
+(`vrshader::saysItWontDraw()`). The renderer tries that shader no more for as
+long as it lives. So from those words on the filter makes the view, for the
+file that is playing, looking the same way, and for every later one until the
+player is closed. It may be too slow for an 8K film, but it is the right
+picture. What the driver takes and then draws wrong, nothing says, and
+nothing here notices.
 
 ### On the processor
 
@@ -618,12 +638,19 @@ grey level of 255 on average (tests below).
   edges; a half sphere's picture lies as many degrees across as the file says.
   (`flatVrViewOfACubeHasNoSeams`): the shader alone again, on each kind of
   cube map: the view is the scene that was stored, over the cube's edges and
-  corners too, in a fine view and a coarse one.
+  corners too, in a fine view and a coarse one, with none of the colour that
+  runs over between faces beside each other in the frame.
   (`unlabelledVrIsFoundByItsPictures`): the clips with
   no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures
   made it VR, and in a kind of file whose boxes aren't read (raw frames).
+- When the chip refuses the shader: `tst_vr_view`
+  (`theRenderersRefusalIsKnown`), the renderer's words; `tst_player`
+  (`aRefusedFlatVrViewGoesToTheFilter`), what the player does at them, on
+  Linux too; `tst_window_size` (`aShaderTheChipRefusesGivesWayToTheFilter`,
+  only where the renderer draws the view), a mistake put in the shader's
+  file, so that a new mpv with other words is noticed.
 - `tst_vr_view` (`twoEyesAreSeenInThePictures`,
   `aSkyOverSoftGroundIsNoTwoEyes`): the look at the pictures on made-up
   ones: two eyes and two lenses are found, a film's two halves aren't, nor

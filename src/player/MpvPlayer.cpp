@@ -249,6 +249,9 @@ struct TestHolds
     // file-format read (checkLength()) waits, and that answer, while it does.
     bool holdFormat = false;
     std::function<void()> formatAnswer;
+    // mpvtesthooks::readRendererLine(): the player's own reading of one,
+    // which only the player can call (set as it is made).
+    std::function<void(const char *, const char *)> readRendererLine;
 };
 std::map<const MpvPlayer *, TestHolds> g_testHolds;
 #endif
@@ -763,6 +766,11 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     m_mpv = mpv_create();
     if (!m_mpv)
         qFatal("mpv_create() failed");
+#ifdef VP_TEST_HOOKS
+    g_testHolds[q].readRendererLine = [this](const char *prefix, const char *text) {
+        readRendererLine(prefix, text);
+    };
+#endif
 
     if (mode == Mode::Render) {
         setOption(m_mpv, "vo", "libmpv");
@@ -1226,6 +1234,11 @@ bool mpvtesthooks::pauseBackHeld(const MpvPlayer &player)
 {
     const auto it = g_testHolds.find(&player);
     return it != g_testHolds.end() && it->second.pauseBack;
+}
+
+void mpvtesthooks::readRendererLine(MpvPlayer &player, const char *prefix, const char *text)
+{
+    g_testHolds[&player].readRendererLine(prefix, text);
 }
 
 void mpvtesthooks::holdFormatAnswer(MpvPlayer &player, bool hold)
@@ -5960,6 +5973,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             m_videoSizeSettled = true;
             m_storedFrameReads = 0;
             readStoredFrame();
+            leaveVrShader();
             emit q->videoSizeSettled();
         } else if ((event.reply_userdata & kOpenedAsReplyTag)
                    && (event.reply_userdata & ~kOpenedAsReplyTag) == m_fileGeneration) {
@@ -6228,6 +6242,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // loads (readVrView()).
         m_vrEntry.clear();
         m_vrShaderLayout = {};
+        m_vrShaderLeft = false;
         m_vrLook = {};
         setVrLayout({});
         break;
@@ -6461,6 +6476,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // the next decoder (in the end FFmpeg's own).
         if (std::strstr(msg->text, "Attempting next decoding method"))
             onLeftHardwareDecoding();
+        readRendererLine(msg->prefix, msg->text);
         // mpv stopped the file it plays as a playlist that names itself
         // (MPV_EVENT_END_FILE). mpv hands out its log after its other
         // events: the file's end may have come already, said as a stop and
@@ -6645,6 +6661,7 @@ void MpvPlayer::Private::handlePropertyChange(const mpv_event &event)
             m_videoSizeSettled = true;
             m_storedFrameReads = 0;
             readStoredFrame();
+            leaveVrShader();
             emit q->videoSizeSettled();
         }
         break;
@@ -7060,7 +7077,9 @@ void MpvPlayer::Private::readVrView()
     // only where it is (LocalStreams.cpp, applyPicture()). Not asked of
     // vrshader::usedBy(): its reads would wait here, on the window's
     // thread, for mpv's core, busy starting the file.
-    if (vrshader::rendererHasIt()) {
+    // Where the renderer has refused the shader, this file may still have
+    // opened with it, a moment before that was known.
+    if (vrshader::rendererHasIt() || vrshader::refused()) {
         q->readMpvProperty(QStringLiteral("glsl-shader-opts"), q, [this, generation, asks](const QVariant &value) {
             const vrview::Layout layout = vrshader::layoutOf(value.toMap());
             if (generation != m_fileGeneration || asks != m_vrAsks || !layout.isVr())
@@ -7071,6 +7090,7 @@ void MpvPlayer::Private::readVrView()
             emit q->logMessage(QStringLiteral("info"),
                                QStringLiteral("[player] VR: the file opened in its flat view (%1), drawn by the renderer")
                                    .arg(vrview::describe(m_vrLayout)));
+            leaveVrShader();
         });
     }
     q->readMpvProperty(QStringLiteral("vf"), q, [this, generation, asks](const QVariant &value) {
@@ -7143,6 +7163,12 @@ bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
         writeVrShader(on);
         return true;
     }
+    writeVrFilterView(on);
+    return true;
+}
+
+void MpvPlayer::Private::writeVrFilterView(bool on)
+{
     setVrLayout(on ? vrview::layoutOfFilters({m_vrEntry}) : vrview::Layout());
     // Written to the filters as mpv has them then (an HDR10 file's colours
     // may have joined them), for this file alone: mpv puts them back as it
@@ -7179,6 +7205,9 @@ bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
                               : QStringLiteral("[player] VR: flat view off, shown as stored"));
         writeVrFilters(filters);
         q->setMpvProperty(QStringLiteral("file-local-options/video-crop"), videoCrop);
+        // After the filter, so the picture keeps its shape between the two.
+        if (std::exchange(m_vrShaderLeft, false))
+            writeVrShader(false);
     };
     q->readMpvProperty(QStringLiteral("vf"), q, [answers, write](const QVariant &v) {
         answers->filters = v;
@@ -7188,7 +7217,34 @@ bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
         answers->hwdec = v;
         write();
     });
-    return true;
+}
+
+void MpvPlayer::Private::readRendererLine(const char *prefix, const char *text)
+{
+    if (vrshader::refused() || !vrshader::saysItWontDraw(prefix, text))
+        return;
+    vrshader::setRefused();
+    emit q->logMessage(QStringLiteral("warn"),
+                       QStringLiteral("[player] VR: the graphics chip refused to draw the flat view; "
+                                      "the processor makes it from now on"));
+    leaveVrShader();
+}
+
+void MpvPlayer::Private::leaveVrShader()
+{
+    // A file that is just opening says its frames' size a little later,
+    // and comes here again then.
+    if (!vrshader::refused() || !m_vrShaderLayout.isVr() || m_starting || !m_videoSizeSettled
+        || !m_videoFrameSize.isValid())
+        return;
+    m_vrEntry = vrview::filterEntryFor(std::exchange(m_vrShaderLayout, {}), m_videoFrameSize, m_vrLook);
+    if (!q->isVrViewOn())
+        return;   // V makes it with the filter
+    m_vrShaderLeft = true;
+    ++m_vrAsks;
+    forgetPictureTrim();   // as in setVrView()
+    m_pictureTrimValue.clear();
+    writeVrFilterView(true);
 }
 
 bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)

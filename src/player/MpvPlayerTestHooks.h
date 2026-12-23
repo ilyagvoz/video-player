@@ -28,6 +28,10 @@ bool pauseBackHeld(const MpvPlayer &player);
 void holdFormatAnswer(MpvPlayer &player, bool hold);
 bool formatAnswerHeld(const MpvPlayer &player);
 
+/// mpv's log has this line, from its module `prefix`, of its renderer: one
+/// that no libmpv says without a window and gpu-next.
+void readRendererLine(MpvPlayer &player, const char *prefix, const char *text);
+
 /// The longest a seek waits for mpv's reading (MpvPlayer::seekTo(),
 /// kReadingWaitMaxMs), for all players; 0: as the app has it.
 void setReadingWaitLimit(int ms);

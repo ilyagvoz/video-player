@@ -26,11 +26,23 @@ struct mpv_handle;
 namespace vrshader {
 
 /// Whether this libmpv's render API draws with gpu-next, and in full: its
-/// simple mode (gpu-dumb-mode, setRendererSimple()) runs no shaders.
+/// simple mode (gpu-dumb-mode, setRendererSimple()) runs no shaders. False
+/// too once it has refused this one (setRefused()).
 bool rendererHasIt();
 /// The window draws with mpv's gpu-dumb-mode, as it does where OpenGL is
 /// made in software (MpvVideoWidget): the filter makes the view.
 void setRendererSimple(bool simple);
+/// Whether a line of mpv's log (its module and its text) says that the
+/// renderer draws no shader of ours from here on: the graphics chip's driver
+/// didn't take the shader's code, or gave no texture to draw it into. mpv
+/// has no other word for it: the frame then shows as the file stores it, in
+/// the view's shape, with the shader still among mpv's options.
+bool saysItWontDraw(const char *prefix, const char *text);
+/// The renderer said so. It tries no shader again that it has turned off,
+/// for any file, so the filter makes every flat view from then on, until the
+/// player is closed.
+void setRefused(bool refused = true);
+bool refused();
 /// Whether `client`'s core draws the flat view this way: its video output
 /// is the render API's, not in its simple mode, and rendererHasIt().
 bool usedBy(mpv_handle *client);
@@ -58,5 +70,10 @@ QSize shownSize(const QSize &frame);
 /// `layout`, from frames of `frame`: shownSize() where the renderer draws
 /// it, else the filter's (vrview::flatSize()). Invalid if `layout` isn't VR.
 QSize viewSize(const vrview::Layout &layout, const QSize &frame);
+
+/// Tests only: every player is taken to draw the view this way, also with an
+/// older libmpv and with no window (the frame then shows as it is stored, as
+/// where a graphics chip refuses the shader).
+void setForTest(bool draws);
 
 } // namespace vrshader
