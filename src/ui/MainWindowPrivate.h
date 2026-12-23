@@ -403,6 +403,8 @@ public:
     /// The file shown is the last, ended or paused at its very end: Play
     /// starts it again.
     bool heldAtEnd() const;
+    /// At its end, and paused there by that end, not by the person.
+    bool pausedByItsEnd() const;
     /// A seek to `target` (s) now plays on from there: the list's last file
     /// played to its end and waits there, and `target` is before its end.
     bool playsOnFromTheEnd(double target) const;

@@ -154,6 +154,24 @@ bool copy(const QString &from, const QString &to)
     return QFile::copy(data(from), to);
 }
 
+/// A recording of 25 s, its last keyframe at 20 s, last written a day ago (one
+/// still being recorded has its end told apart). Its last quarter is packets
+/// with nothing in them (a transport stream's PID 0x1fff). Without those, mpv,
+/// which reads on past that keyframe to the file's end, can say on a busy
+/// computer that it has read nearly all of it: the film is then known to have
+/// ended, and its disk isn't asked, which these tests are about.
+bool makeRecording(const QString &to)
+{
+    if (!copy(QStringLiteral("seek_gop10s.ts"), to))
+        return false;
+    QFile file(to);
+    QByteArray empty(188, '\xff');
+    empty.replace(0, 4, QByteArray::fromHex("471fff10"));
+    if (!file.open(QIODevice::Append) || file.write(empty.repeated(300)) != 300 * empty.size() || !file.flush())
+        return false;
+    return file.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime);
+}
+
 /// `count` short clips in `folder`, named "001.mp4" and on.
 QStringList makeClips(const QString &folder, int count)
 {
@@ -1212,12 +1230,7 @@ private slots:
             QSKIP("a drive that answers slowly can't be had here (SlowDrive.h)");
         STEP(newDir());
         const QString film = m_dir->path() + QStringLiteral("/1 film.ts");
-        QVERIFY(copy(QStringLiteral("seek_gop10s.ts"), film));   // 25 s, its last keyframe at 20 s
-        {   // Not one still being recorded, whose end is told apart.
-            QFile old(film);
-            QVERIFY(old.open(QIODevice::ReadWrite)
-                    && old.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
-        }
+        QVERIFY(makeRecording(film));
         STEP(openWindow());
         MpvPlayer *player = m_window->player();
         player->setMpvProperty(QStringLiteral("speed"), 1.0);   // four times as fast, 22.5 s is near its end
@@ -1274,13 +1287,8 @@ private slots:
         STEP(newDir());
         const QString film = m_dir->path() + QStringLiteral("/1 film.ts");
         const QString next = m_dir->path() + QStringLiteral("/2 next.mkv");
-        QVERIFY(copy(QStringLiteral("seek_gop10s.ts"), film));   // 25 s, its last keyframe at 20 s
+        QVERIFY(makeRecording(film));
         QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), next));
-        {   // Not one still being recorded, whose end is told apart.
-            QFile old(film);
-            QVERIFY(old.open(QIODevice::ReadWrite)
-                    && old.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
-        }
         STEP(openWindow());
         MpvPlayer *player = m_window->player();
         player->setMpvProperty(QStringLiteral("speed"), 1.0);   // four times as fast, 22.5 s is near its end

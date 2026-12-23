@@ -359,6 +359,7 @@ tst_window volumeInReachAtEveryWidth 1.91
 tst_window addedMessageKeepsItsWordsInANarrowBar 1.81
 tst_window previousAtTheEndOfTheListPlaysTheFileBefore 1.81
 tst_window ctrlZStillUndoesLateInTheOffer 1.80
+tst_window leftFromTheEndOfARecordingPlaysOn 1.70
 tst_window mediaPlayAtTheEndOfTheListStartsTheLastFileAgain 1.59
 tst_window controlsComeOverAPausedPicture 1.56
 tst_window briefMessageDoesNotCutALongOneShort 1.55

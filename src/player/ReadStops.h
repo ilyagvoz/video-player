@@ -43,8 +43,9 @@ public:
         Unsure,   // short of its length, and how far it was read isn't known
     };
     /// How a file of `length` seconds ended at `endedAt` (`place`: as mpv
-    /// last had it).
-    static End howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place);
+    /// last had it). `skipped`: a skip went there, and the file hasn't played
+    /// on from it (skipOpen()).
+    static End howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place, bool skipped);
 
     /// For the player. A skip that finds nothing to read lands for mpv as any
     /// does, and on the file's end: its time is then that of the end, as if

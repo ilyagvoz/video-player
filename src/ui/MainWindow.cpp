@@ -2365,7 +2365,15 @@ bool MainWindow::Private::playsOnFromTheEnd(double target) const
     // paused until Space: the walk of 17 December.) A file paused by the
     // person and then taken to its end stays paused, as any paused seek
     // does, also while the hand drags the handle past the end and back.
-    return heldAtEnd() && m_player->playedToEnd() && target < m_player->duration();
+    return heldAtEnd() && pausedByItsEnd() && target < m_player->duration();
+}
+
+bool MainWindow::Private::pausedByItsEnd() const
+{
+    // Played on to its end; or a skip there landed once mpv had paused at
+    // that end, as it often does in a .ts or .mpg film (its last picture is
+    // sought again), and the person's own last word was Play.
+    return m_player->playedToEnd() || (heldAtEnd() && !ReadStops::of(m_player)->wasPauseAsked());
 }
 
 bool MainWindow::Private::heldAtEnd() const
@@ -2559,7 +2567,7 @@ void MainWindow::Private::playNewVersion(double from)
         // On a slow disk the old one may have played on from there by now, or
         // be at its end again, or have failed there.
         const double at = heldAtEnd() || m_player->isIdle() ? from : m_player->position();
-        const bool paused = m_player->isPauseAsked() && !m_player->playedToEnd();
+        const bool paused = m_player->isPauseAsked() && !pausedByItsEnd();
         playCurrent();
         m_resumeAt = std::max(0.0, at);
         m_resumePath = path;
@@ -2585,7 +2593,7 @@ void MainWindow::Private::startOverIfPastTheEnd(double length)
         return;
     // Shorter than the version before, which ended, or was at that place:
     // there is no such place in it.
-    const bool paused = m_player->isPauseAsked() && !m_player->playedToEnd();
+    const bool paused = m_player->isPauseAsked() && !pausedByItsEnd();
     m_player->seek(0);
     if (!paused)
         m_player->play();

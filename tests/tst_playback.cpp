@@ -181,7 +181,25 @@ private slots:
         QFETCH(qlonglong, readTo);
         QFETCH(qlonglong, size);
         QFETCH(double, step);
-        QTEST(ReadStops::howItEnded(endedAt, length, endplace::Place{endedAt, readTo, size, 1.0, step}), "end");
+        QTEST(ReadStops::howItEnded(endedAt, length, endplace::Place{endedAt, readTo, size, 1.0, step}, false), "end");
+    }
+
+    // After a skip past a film's last keyframe mpv reads on to its end, and
+    // may last have said how far on the way there: that is no word of its
+    // disk. It was taken for one on a busy computer, and the film opened
+    // again in place of the next one.
+    void aSkipNearTheEndDoesNotSayThatTheDiskStopped()
+    {
+        using End = ReadStops::End;
+        const auto ended = [](double at, double length, qlonglong readTo, qlonglong size) {
+            return ReadStops::howItEnded(at, length, endplace::Place{at, readTo, size, 1.0, 0.04}, true);
+        };
+        QCOMPARE(ended(22.7, 25.0, 148520, 161116), End::Unsure);   // seen: tst_vanished_files' film
+        QCOMPARE(ended(22.7, 25.0, 160364, 161116), End::Whole);    // read to its end
+        QCOMPARE(ended(22.7, 25.0, -1, 161116), End::Unsure);
+        QCOMPARE(ended(7150.0, 7200.0, 3800000000LL, 4000000000LL), End::Unsure);
+        // Further back there is a keyframe to come.
+        QCOMPARE(ended(6000.0, 7200.0, 3300000000LL, 4000000000LL), End::Stopped);
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the
