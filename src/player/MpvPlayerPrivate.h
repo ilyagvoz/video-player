@@ -76,6 +76,11 @@ public:
     /// At an end mpv says: true, and said (ReadStops::stopped()), if the
     /// file's disk stopped giving its data there, or may have.
     bool saysDiskStopped();
+    /// The file, whose length is `length`, is cut short, and ended for that
+    /// at `endedAt`.
+    bool endedEarly(double endedAt, double length) const;
+    /// fileIncomplete(), at an end that is held (setHoldAtEnd()), if so.
+    void sayIfCutShort();
     /// Playing again, or a hold on the file's end let go: whether mpv
     /// reached that end meanwhile, which it doesn't say on its own, or not
     /// again (applyEndReached()).
@@ -547,6 +552,7 @@ public:
     bool m_pauseLastAsked = false;   // by the window: never mpv's own pause at a held end
     bool m_idle = true;
     bool m_atEnd = false;
+    bool m_saidCutShort = false;   // there (sayIfCutShort()), and not left since
     // Paused, with the end held (setHoldAtEnd()), an exact seek to the
     // file's end landed: mpv stops on the last frame without calling it the
     // end (eof-reached stays off until it plays again), but there is nothing

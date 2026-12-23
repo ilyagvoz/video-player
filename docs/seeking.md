@@ -635,7 +635,11 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   for in the last 64 KB and up to 4 MB back; APE and TTA keep a table of
   their frames; the others' bytes last alike. Then it is as an MP3 cut short:
   told at its end, held at the edge of a download, and longer as more comes.
-  WAV and AIFF whose sizes were never filled in claim nothing. FLAC and
+  WAV and AIFF whose sizes were never filled in claim nothing, nor does a
+  FLAC or WavPack made in a pipe from such a WAV, which states 2 or 4 GB of
+  sound. Songs joined end to end in one file number their frames afresh:
+  16 places are looked at, and where the numbers don't rise there is no count
+  (mpv's length, the first song's, stays; all of it plays). FLAC and
   WavPack don't say how big the whole file is, so one that grows is counted
   again at each look (its end alone is read).
   A FLAC or WavPack file may state no length (one recorded, or made through

@@ -187,7 +187,7 @@ tst_player rawTrueHdSkipsPastWhatIsRead 0.54
 tst_player aPipeNamedLikeASongIsNotCounted 0.52
 tst_player cutShortFileLengthIsWhatIsThere 0.50
 tst_player seekAsAFileOpensLandsThere 0.48
-tst_player aFlacCutShortSkipsInWhatIsThereAndSaysSo 0.45
+tst_player aFlacCutShortSkipsInWhatIsThereAndSaysSo 1.45
 tst_player aKeyHeldBackWhileASeekWaitsForTheFirstPictureGoesBack 0.42
 tst_player aLongTiVoRecordingIsMovedOnlyIfItsClockRollsOver 0.41
 tst_player aStalledFileDoesNotHoldTheNext 0.41
