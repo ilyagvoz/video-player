@@ -31,6 +31,7 @@
 // under xvfb-run, or with VP_TEST_OWN_DISPLAY under openbox). Sound goes
 // nowhere (ao=null).
 
+#include "KeysActive.h"
 #include "OwnSettings.h"
 #include "SlowDrive.h"
 #include "player/DiskLooks.h"
@@ -1559,6 +1560,21 @@ private slots:
 #endif
             QFAIL("the file couldn't be changed");
         }
+#ifdef Q_OS_WIN
+        if (now.isNull() && QFileInfo::exists(file)) {
+            // Windows may keep a deleted file under its name for as long as a
+            // program has it open, and then nobody can tell that it is gone.
+            // Here that must be the player alone, with the film that it plays:
+            // the name goes as the player lets go of it.
+            QTest::keyClick(m_window.get(), Qt::Key_Space);
+            QVERIFY(looksAnswered());
+            QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd() || failed.count() == 1, 10000);
+            m_window->clearPlaylist();
+            QTRY_VERIFY2_WITH_TIMEOUT(!QFileInfo::exists(file), "the player still holds the deleted file", 10000);
+            STEP(checkCalm(watch));
+            QSKIP("Windows kept the deleted file's name until the player closed it: nothing told the player");
+        }
+#endif
 
         QTest::keyClick(m_window.get(), Qt::Key_Space);
         QVERIFY(looksAnswered());
@@ -1863,6 +1879,7 @@ private:
         player->setMpvProperty(QStringLiteral("gpu-dumb-mode"), QStringLiteral("yes"));
         // Four times as fast: the same ends and starts, sooner.
         player->setMpvProperty(QStringLiteral("speed"), 4.0);
+        keysactive::prepare(m_window.get());
         m_window->showRestored();
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         auto *video = m_window->findChild<MpvVideoWidget *>();
@@ -1877,8 +1894,8 @@ private:
 
     void takeTheKeys()
     {
-        m_window->activateWindow();
-        QVERIFY(QTest::qWaitForWindowActive(m_window.get()));
+        QVERIFY2(keysactive::activate(m_window.get()) != keysactive::How::None,
+                 "the system does not let the window have the keyboard");
     }
 
     /// No dialog stood in the way, and the window kept its size and place.

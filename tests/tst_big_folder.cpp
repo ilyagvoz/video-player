@@ -84,10 +84,70 @@
 #include <time.h>
 #include <unistd.h>
 #endif
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <sddl.h>
+#endif
 
 namespace {
 
 const QString kData = QStringLiteral(VP_TEST_DATA_DIR);
+
+/// While it lives, nobody may list what is in `folder`.
+class LockedFolder
+{
+public:
+    explicit LockedFolder(const QString &folder)
+        : m_folder(folder)
+#ifdef Q_OS_WIN
+        // Kept open, so that the rights can be given back through it.
+        , m_open(CreateFileW(QDir::toNativeSeparators(folder).toStdWString().c_str(), WRITE_DAC,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS, nullptr))
+#endif
+        , m_isSet(letList(false))
+    {
+    }
+    ~LockedFolder()
+    {
+        letList(true);
+#ifdef Q_OS_WIN
+        if (m_open != INVALID_HANDLE_VALUE)
+            CloseHandle(m_open);
+#endif
+    }
+    Q_DISABLE_COPY(LockedFolder)
+
+    /// The system took the change. (An administrator may still get in.)
+    bool isSet() const { return m_isSet; }
+
+private:
+    bool letList(bool let)
+    {
+#ifdef Q_OS_WIN
+        // By the folder's own list of rights: QFile::setPermissions() knows
+        // only the read-only mark there, and answers no when asked to take
+        // all rights away (qtbase's qfilesystemengine_win.cpp). In the list,
+        // WD is everyone, FA every right, and 0x1 the right to list.
+        const wchar_t *rights = let ? L"D:(A;OICI;FA;;;WD)" : L"D:(D;;0x1;;;WD)(A;OICI;FA;;;WD)";
+        PSECURITY_DESCRIPTOR made = nullptr;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &made, nullptr))
+            return false;
+        const bool set = SetKernelObjectSecurity(m_open, DACL_SECURITY_INFORMATION, made);
+        LocalFree(made);
+        return set;
+#else
+        return QFile::setPermissions(m_folder, let ? QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                                   : QFile::Permissions());
+#endif
+    }
+
+    const QString m_folder;
+#ifdef Q_OS_WIN
+    const HANDLE m_open;
+#endif
+    const bool m_isSet;
+};
 
 /// Lets the window run until it has read mpv's report that `path` loaded.
 /// Before a Clear that Undo will take back: then no late report of this
@@ -3761,12 +3821,10 @@ private slots:
         const QString locked = dir.path() + QStringLiteral("/Locked Shelf");
         QVERIFY(QDir().mkpath(locked));
         QVERIFY(makeFile(locked + QStringLiteral("/Film.mp4"), kData + QStringLiteral("/h264_640x360.mp4")));
-        QVERIFY(QFile::setPermissions(locked, {}));
-        const auto unlock = qScopeGuard([&] {
-            QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
-        });
+        const LockedFolder lock(locked);
+        QVERIFY(lock.isSet());
         if (!QDir(locked).isEmpty())
-            VP_SKIP("Permissions don't lock a folder here (Windows, or the system's administrator)");
+            VP_SKIP("Permissions don't lock a folder for this user (the system's administrator)");
         m_window->addFiles({locked});
         QTRY_COMPARE_WITH_TIMEOUT(shownMessage(),
                                   QStringLiteral("Can't open Locked Shelf: there is no permission to read the folder"),

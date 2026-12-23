@@ -5,7 +5,7 @@ after its disk was pulled out?
 A tool for the PC and the Mac, not run on CI. It needs nobody at the
 computer. It makes its own clips and its own small disk, plays them in the
 app with --test-hooks, a settings folder of its own and no sound, and takes
-the disk away while the film plays. Three parts:
+the disk away while the film plays. Four parts:
 
 - keys: a 4K HEVC .ts of 40 s. Right held to the film's end and Left held
   back to its start, 30 presses a second, three rounds, playing and paused:
@@ -20,15 +20,19 @@ the disk away while the film plays. Three parts:
   same while it is paused; and it is taken away for good. The film must play
   on from the same place, and in the last case the next film must start
   after about 20 s. The app must answer all along.
+- saved: a film is saved again while the app has it open, as an editing
+  program does it: written over, or put in its place under its name. Does this
+  computer let the other program save? The part says so. Where it does, Left at
+  the film's end must play the new version; where not, the old one.
 - black: a note only, unless the app breaks. The flat VR view is taken off and
   put back as V does it on these computers: is the window black for a moment?
 
 The last line is the verdict: "PASS", "FAIL: <why>" or "NOT CHECKED: <why>",
 and each part has such a line of its own. Exit code 0 for PASS only. On the Mac
-run "disk" and "black" by themselves: "keys" is not checked there.
+run "disk", "saved" and "black" by themselves: "keys" is not checked there.
 
     python3 tests/formats/hold_and_unplug.py --app PATH/TO/VideoPlayer
-        [--libmpv PATH/TO/libmpv-2.dll] [--only keys|disk|black]
+        [--libmpv PATH/TO/libmpv-2.dll] [--only keys|disk|saved|black]
     python3 tests/formats/hold_and_unplug.py --clean-up
 
 Needs FFmpeg, or --libmpv, for the clips (kept in --work and --vr-work, about
@@ -66,7 +70,8 @@ import measure_vr  # noqa: E402
 from play_clips import IS_WINDOWS, IpcError, connect_ipc, wait_for_grab  # noqa: E402
 
 IS_MAC = sys.platform == "darwin"
-NEXT_FILM = os.path.join(os.path.dirname(HERE), "data", "clip_30s.mp4")
+DATA = os.path.join(os.path.dirname(HERE), "data")
+NEXT_FILM = os.path.join(DATA, "clip_30s.mp4")
 
 # The film for the keys. A transport stream has no index: the hardest to skip in.
 KEYS_W, KEYS_H, KEYS_FPS, KEYS_SECONDS, KEYS_RATE = 3840, 2160, 30, 40, "60M"
@@ -908,6 +913,92 @@ def disk(args):
     return "the film came back twice, and the list went on once"
 
 
+# --- saved -------------------------------------------------------------------
+
+OLD_FILM, OLD_WIDTH = NEXT_FILM, 160
+NEW_FILM, NEW_WIDTH = os.path.join(DATA, "h264_640x360.mp4"), 640
+SAVES = (("written over at its end", False, True), ("put in its place at its end", False, False),
+         ("put in its place as it plays", True, False))
+
+
+def save_again(film, over):
+    """Saves the new version as the film, as another program would. What it still holds open, for close()."""
+    if over:
+        # Not closed yet, as a recording that goes on: Windows can then be late to tell a file's new size.
+        f = open(film, "wb")
+        try:
+            with open(NEW_FILM, "rb") as new:
+                shutil.copyfileobj(new, f)
+            f.flush()
+        except BaseException:
+            f.close()
+            raise
+        return f
+    part = film + ".part"
+    shutil.copyfile(NEW_FILM, part)
+    os.replace(part, film)
+    return contextlib.nullcontext()
+
+
+def saved_case(args, as_it_plays, over):
+    """One run of the app; whether the computer let the film be saved."""
+    # Alone in its folder: the last film of a list stands at its end.
+    folder = tempfile.mkdtemp(prefix="saved-", dir=args.run.folder)
+    film = os.path.join(folder, "saved.mp4")
+    shutil.copyfile(OLD_FILM, film)
+    with contextlib.ExitStack() as held, App(args, [film]) as app:
+        let = None
+
+        def save():
+            nonlocal let
+            try:
+                held.enter_context(save_again(film, over))
+                let = True
+            except PermissionError:   # Windows: "being used by another process"
+                let = False
+
+        app.plays("saved.mp4", 1.0, 60)
+        if as_it_plays:
+            save()
+        app.send("vp-test-skip", str(int(app.get("duration") or 30) - 3))
+        app.until("the film did not come to its end", lambda: app.get("eof-reached") is True, 15)
+        if app.get("width") != OLD_WIDTH:
+            raise Fail("the film changed before it was asked for again")
+        if not as_it_plays:
+            save()
+        app.send("vp-test-skip", "-5")   # as Left
+        # (The new version is 1 s long, so it may stand at its end again when this looks.)
+        app.until(f"Left at its end did not play the {'new' if let else 'old'} version",
+                  lambda: app.get("width") == NEW_WIDTH if let else app.get("eof-reached") is False, 15)
+        # And the window goes on: the answer to this comes from there.
+        app.seen = len(app.ipc.events)
+        app.send("vp-test-frames")
+        app.until("the app did not answer afterwards", app.answered, 5)
+    return let
+
+
+def saved(args):
+    faults, unchecked, refused = [], [], []
+    for name, as_it_plays, over in SAVES:
+        try:
+            let = saved_case(args, as_it_plays, over)
+            say(f"  {name}: " + ("saved, and its new version plays" if let
+                                 else "this computer does not let it be saved; the old version plays on"))
+            if not let:
+                refused.append(name)
+        except (Fail, IpcError) as e:
+            faults.append(f"{name}: {e}")
+            say(f"  {name}: FAIL: {e}")
+        except OSError as e:   # the clip could not be copied, or the app not started
+            unchecked.append(f"{name}: {e}")
+            say(f"  {name}: NOT CHECKED: {e}")
+    if faults:
+        raise Fail("; ".join(faults + unchecked))
+    if unchecked:
+        raise NotChecked("; ".join(unchecked))
+    return "refused by this computer: " + ", ".join(refused) if refused else "each new version plays"
+
+
 # --- black -------------------------------------------------------------------
 
 def black(args):
@@ -964,7 +1055,7 @@ def clean_up(run, unchecked):
 
 def check(args, faults, unchecked):
     """Runs the parts, and adds what the player did wrong and what could not be checked: a stop loses neither."""
-    parts = [(name, part) for name, part in (("keys", keys), ("disk", disk), ("black", black))
+    parts = [(name, part) for name, part in (("keys", keys), ("disk", disk), ("saved", saved), ("black", black))
              if args.only in (None, name)]
     args.run = None
     try:
@@ -998,7 +1089,7 @@ def main():
     p.add_argument("--libmpv")
     p.add_argument("--work", default=os.path.join(ROOT, "build", "hold-clips"), help="where the 4K clip is kept")
     p.add_argument("--vr-work", default=os.path.join(ROOT, "build", "vr-clips"), help="where the 8K clip is kept")
-    p.add_argument("--only", choices=("keys", "disk", "black"))
+    p.add_argument("--only", choices=("keys", "disk", "saved", "black"))
     args = p.parse_args()
     args.work = os.path.abspath(args.work)
     sys.stdout.reconfigure(errors="replace")
