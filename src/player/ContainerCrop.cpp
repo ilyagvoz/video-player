@@ -1,6 +1,7 @@
 #include "ContainerCrop.h"
 
 #include "player/LocalStreams.h"
+#include "player/VrMesh.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -266,7 +267,7 @@ constexpr quint32 kProjection = 0x7670;
 constexpr quint32 kProjectionType = 0x7671;
 constexpr quint32 kProjectionPrivate = 0x7672;
 constexpr quint32 kProjectionPoseRoll = 0x7675;
-constexpr quint64 kMaxProjectionPrivate = 256 * 1024;   // a mesh; YouTube's have 10 KB
+constexpr quint64 kMaxProjectionPrivate = vrview::kMostPackedMeshBytes;   // a mesh
 constexpr quint32 kCluster = 0x1F43B675;
 constexpr quint64 kUnknownSize = ~quint64(0);
 

@@ -401,6 +401,12 @@ private slots:
         };
         QTest::newRow("a small one, its edges left out") << meshBody(trimmed) << cubeMap;
         QTest::newRow("turned, as for two eyes") << meshBody(turned) << turnedCube;
+        // Blocks with nothing in them before the mesh's own: they unpack to
+        // nothing, however many, but each takes time to read.
+        const QByteArray whole = meshBody(sphere(207.479)), none("\x00\x00\x00\xff\xff", 5);
+        const auto padded = [&](qsizetype size) { return whole.left(12) + none.repeated((size - whole.size()) / 5) + whole.mid(12); };
+        QTest::newRow("as large as it may be packed") << padded(vrview::kMostPackedMeshBytes) << half(207.479);
+        QTest::newRow("larger, packed") << padded(vrview::kMostPackedMeshBytes + 5) << Layout{};
         // Surfaces that it would show wrong.
         QTest::newRow("too narrow for the view") << meshBody(sphere(100)) << Layout{};
         QTest::newRow("not all the way up") << meshBody(sphere(207.479, 160)) << Layout{};
