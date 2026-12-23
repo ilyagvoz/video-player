@@ -41,6 +41,11 @@ constexpr int kHeldVolumeMinWidth = 48;
 constexpr int kPopupHeight = 132;
 constexpr int kPopupMinHeight = 56;
 constexpr int kPopupCloseMs = 400;
+// A message above the bar: its widest, the distance to the window's sides and
+// to the seek bar, and the room round its text.
+constexpr int kWholeMessageWidth = 640;
+constexpr int kWholeMessageGap = 6;
+constexpr QMargins kWholeMessagePadding(10, 6, 10, 6);
 
 QString shortcutText(const QString &key)
 {
@@ -55,6 +60,7 @@ ControlBar::ControlBar(QWidget *parent)
     , m_volume(new JumpSlider(this))
     , m_time(new QLabel(this))
     , m_message(new QLabel(this))
+    , m_wholeMessage(new QLabel(parent ? parent : this))
     , m_nowPlaying(new QLabel(this))
     , m_messageTimer(new QTimer(this))
     , m_undoTimer(new QTimer(this))
@@ -167,7 +173,7 @@ ControlBar::ControlBar(QWidget *parent)
     // (fitControlsToWidth); let go, the row makes room as it would have.
     connect(m_volume, &QSlider::sliderReleased, this, [this] {
         fitControlsToWidth();
-        m_buttons->activate();
+        updateInfo();
     });
 
     // The volume pop-up, for a window too narrow for the slider: the same
@@ -240,6 +246,13 @@ ControlBar::ControlBar(QWidget *parent)
     m_messageTimer->setSingleShot(true);
     connect(m_messageTimer, &QTimer::timeout, this, &ControlBar::clearMessage);
     m_message->installEventFilter(this);   // fits the message on resize
+    m_wholeMessage->setObjectName(QStringLiteral("WholeMessageLabel"));
+    m_wholeMessage->setTextFormat(Qt::PlainText);
+    m_wholeMessage->setWordWrap(true);
+    m_wholeMessage->setContentsMargins(kWholeMessagePadding);
+    m_wholeMessage->setIndent(0);   // its border would bring one
+    m_wholeMessage->setAttribute(Qt::WA_TransparentForMouseEvents);   // a click there is one on the video
+    m_wholeMessage->hide();
     m_undoTimer->setSingleShot(true);
     connect(m_undoTimer, &QTimer::timeout, this, [this] {
         hideUndo();
@@ -641,41 +654,24 @@ void ControlBar::updateInfo()
     const QString name = shortMessage ? m_shown.name : QString();
     const bool message = !text.isEmpty();
     m_undo->setVisible(!m_undoText.isEmpty());
-    m_message->setVisible(message);
-    m_nowPlaying->setVisible(!message);
     m_message->setToolTip(text);
     const QString shortText = shortMessage ? m_shown.shortText : QString();
-    // Room for the message: what it needs, up to kMessageRoom; and the least
-    // in which it reads (its short form, or its start: readableRoom()),
-    // which the volume slider leaves it, as it leaves what plays its own.
-    // A message with a short form asks only for that (the volume's: the
-    // time stays as long as "75 %" fits beside it).
+    // Room for the message: what it needs, up to kMessageRoom. A message with
+    // a short form asks only for that (the volume's: the time stays as long
+    // as "75 %" fits beside it).
     const QString asked = shortText.isEmpty() ? text : shortText;
     const int room = message ? std::min(kMessageRoom, m_message->fontMetrics().horizontalAdvance(asked) + 4) : 0;
-    // Measured once per text and font (resizing calls this often, and a
-    // brief message over a longer one switches between the two).
-    const QFont font = m_message->font();
-    if (m_messageNeedFont != font) {
-        m_messageNeedFont = font;
-        m_messageNeeds.clear();
-    }
-    const QString key = text + QChar(0x1f) + name + QChar(0x1f) + shortText;
-    auto known = m_messageNeeds.constFind(key);
-    if (known == m_messageNeeds.constEnd()) {
-        if (m_messageNeeds.size() > 64)
-            m_messageNeeds.clear();
-        const QFontMetrics fm = m_message->fontMetrics();
-        int need = readableRoom(fm, text, name);
-        if (!shortText.isEmpty())
-            need = std::min(need, fm.horizontalAdvance(shortText));
-        known = m_messageNeeds.insert(key, need);
-    }
-    m_messageNeedRoom = *known;
-    if (room != m_messageRoom || m_messageNeedRoom != m_messageNeedFitted) {
+    const QString fitted = text + QChar(0x1f) + name + QChar(0x1f) + shortText;
+    if (room != m_messageRoom || fitted != m_messageFitted) {
         m_messageRoom = room;
-        fitControlsToWidth();
-        m_buttons->activate();   // the label gets its new width now
+        m_messageFitted = fitted;
+        fitControlsToWidth();   // it also says where the message shows (m_messageAbove)
     }
+    // Above the bar, the message leaves the bar as it is, with what plays.
+    m_message->setVisible(message && !m_messageAbove);
+    m_nowPlaying->setVisible(!message || m_messageAbove);
+    m_buttons->activate();   // the label gets its new width now
+    placeWholeMessage();
     // A message with a short form ("75 %" for "Volume 75 %") shows that
     // where the whole doesn't fit: a cut one ("Volume 7…") would say a
     // wrong level. The tooltip has the whole of it.
@@ -700,7 +696,77 @@ qsizetype lettersIn(const QString &s)
     return s.size() - s.count(QChar(0x2026));
 }
 
+// Where the file name `name` stands in a message, -1 for nowhere. One at the
+// end is that one ("5 of 6 · 6" has a "6" before it too).
+qsizetype placeOfName(const QString &text, const QString &name)
+{
+    return name.isEmpty()         ? -1
+           : text.endsWith(name) ? text.size() - name.size()
+                                 : text.indexOf(name);
+}
+
 } // namespace
+
+bool ControlBar::messageFits(int room) const
+{
+    const QFontMetrics fm = m_message->fontMetrics();
+    if (!m_shown.shortText.isEmpty() && fm.horizontalAdvance(m_shown.shortText) <= room)
+        return true;
+    const QString &text = m_shown.text.isEmpty() ? m_undoText : m_shown.text;
+    if (fm.horizontalAdvance(text) <= room)
+        return true;
+    const qsizetype at = placeOfName(text, m_shown.name);
+    if (at < 0 || room <= 0)
+        return false;
+    // Shortened, with nothing but the name cut, and a few letters of that left?
+    const QString before = text.left(at);
+    const QString after = text.mid(at + m_shown.name.size());
+    const QString shown = fitText(fm, text, m_shown.name, room);
+    return shown.startsWith(before) && shown.endsWith(after)
+           && lettersIn(shown) - lettersIn(before) - lettersIn(after) >= std::min<qsizetype>(kNameLetters, lettersIn(m_shown.name));
+}
+
+void ControlBar::placeWholeMessage()
+{
+    if (!m_messageAbove) {
+        m_wholeMessage->hide();
+        return;
+    }
+    const QString &text = m_shown.text.isEmpty() ? m_undoText : m_shown.text;
+    const QString &name = m_shown.name;
+    const qsizetype at = placeOfName(text, name);
+    m_wholeMessage->ensurePolished();   // its own font
+    const QFontMetrics fm = m_wholeMessage->fontMetrics();
+    const int around = kWholeMessagePadding.left() + kWholeMessagePadding.right() + 2;   // and its border
+    const int widest = std::min(kWholeMessageWidth, width() - 2 * kWholeMessageGap);
+    // Over the top of the bar, which is empty.
+    const int bottom = y() + layout()->contentsMargins().top() - kWholeMessageGap;
+    int wide = widest;
+    int high = 0;
+    // The words always show whole; a file name takes a line at most (one with
+    // no spaces can't be broken), or less in a window too low for that.
+    for (const int part : {1, 2, 4}) {
+        QString shown = text;
+        if (at >= 0) {
+            const int room = (widest - around - fm.horizontalAdvance(QStringLiteral("M:"))) / part;
+            shown.replace(at, name.size(), fm.elidedText(name, Qt::ElideMiddle, room));
+        }
+        m_wholeMessage->setText(shown);
+        high = m_wholeMessage->heightForWidth(widest);
+        // No wider than its lines (2: rounding).
+        wide = fm.boundingRect(QRect(0, 0, widest - around, QWIDGETSIZE_MAX), Qt::TextWordWrap, shown).width() + around + 2;
+        if (wide > widest || m_wholeMessage->heightForWidth(wide) != high)
+            wide = widest;
+        if (at < 0 || high <= bottom)
+            break;
+    }
+    // In the lowest windows the longest one reaches down over the bar.
+    m_wholeMessage->setGeometry(x() + (width() - wide) / 2, std::max(0, bottom - high), wide, high);
+    m_wholeMessage->setVisible(isVisible());
+    m_wholeMessage->raise();
+    if (m_volumePopup->isVisible())
+        m_volumePopup->raise();   // in use
+}
 
 QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const QString &name, int room)
 {
@@ -722,10 +788,7 @@ QString ControlBar::fitText(const QFontMetrics &fm, const QString &text, const Q
     // keeps its words whole and shortens the name in the middle, so it
     // still reads as a sentence and the extension shows; the tooltip has it
     // all.
-    // A name at the end is that one ("5 of 6 · 6" has a "6" before it too).
-    const qsizetype at = name.isEmpty()         ? -1
-                         : text.endsWith(name) ? text.size() - name.size()
-                                               : text.indexOf(name);
+    const qsizetype at = placeOfName(text, name);
     if (at >= 0) {
         const QString before = text.left(at);
         const QString after = text.mid(at + name.size());
@@ -850,6 +913,8 @@ QString ControlBar::message() const
 
 QString ControlBar::shownMessage() const
 {
+    if (m_messageAbove)
+        return m_wholeMessage->text();
     return m_message->isVisibleTo(this) ? m_message->text() : QString();
 }
 
@@ -884,6 +949,8 @@ void ControlBar::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     fitControlsToWidth();
+    if (!message().isEmpty())
+        updateInfo();   // it may have, or lack, the room now
 }
 
 void ControlBar::moveEvent(QMoveEvent *event)
@@ -891,10 +958,18 @@ void ControlBar::moveEvent(QMoveEvent *event)
     QWidget::moveEvent(event);
     if (m_volumePopup->isVisible())
         placeVolumePopup();
+    placeWholeMessage();
+}
+
+void ControlBar::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    placeWholeMessage();
 }
 
 void ControlBar::hideEvent(QHideEvent *event)
 {
+    m_wholeMessage->hide();
     hideVolumePopup();   // the controls faded out, or went with fullscreen
     QWidget::hideEvent(event);
 }
@@ -929,12 +1004,12 @@ void ControlBar::fitControlsToWidth()
 {
     // Most needed first; the first one that doesn't fit is hidden with all
     // after it, so the order of what goes is always the same. A message
-    // showing takes the place of what plays: the volume slider shows only
-    // with room left beside it for the message to read (its start, or its
-    // short form), as for what plays. Where the slider shows, nothing else
-    // moves for the message, which takes the room left, shortened if need
-    // be (updateInfo). Where it doesn't, the message counts as wanting
-    // m_messageRoom more, and the next controls make way for its moment.
+    // showing takes the place of what plays. Where the volume slider shows,
+    // nothing else moves for the message, which takes the room left, its
+    // file name shortened if need be (updateInfo). Where it doesn't, the
+    // message counts as wanting m_messageRoom more, and the next controls
+    // make way for its moment. A message whose words don't fit even so shows
+    // above the bar instead (m_messageAbove), and nothing moves for it.
     // The slider always leaves room for a volume message
     // (volumeMessageNeed()), so changing the volume never hides it or moves
     // the time. (A message used to want m_messageRoom at every width:
@@ -989,14 +1064,11 @@ void ControlBar::fitControlsToWidth()
     QList<QWidget *> order = optional;
     if (held)
         order.move(order.indexOf(m_volume), 0);
-    // The room asked beside the controls: for the slider, what the label or
-    // the message needs to read, and a volume message; then, without the
-    // slider, a message's whole (below).
-    m_messageNeedFitted = m_messageNeedRoom;
-    // (With a message, what plays still counts: a message never brings a
-    // control that wasn't there without it.)
-    const int readNeed = m_messageRoom > 0 ? std::max(m_messageNeedRoom, m_labelNeed) : m_labelNeed;
-    const int sliderNeed = std::max(readNeed, volumeMessageNeed());
+    // The room asked beside the controls: for the slider, what the label
+    // needs to read, and a volume message; then, without the slider, a
+    // message's whole (below). (With a message, what plays still counts: a
+    // message never brings a control that wasn't there without it.)
+    const int sliderNeed = std::max(m_labelNeed, volumeMessageNeed());
     int messageRoom = 0;
     const auto fits = [&](QWidget *w) {
         const int extra = messageRoom > 0 ? messageRoom : (w == m_volume ? sliderNeed : 0);
@@ -1026,17 +1098,31 @@ void ControlBar::fitControlsToWidth()
         }
         ++shown;
     }
-    // A message other than the volume's reads whole, or in its short form,
-    // where the slider's room makes that possible: the slider makes way for
-    // it (the volume button stays, and opens the volume pop-up), and comes
-    // back when it ends. Nothing else moves for it: the time and the
-    // buttons stay (the walk of 15 December). Cut to its first few letters
-    // beside the slider, "Added So…" said nothing (the walk of 17
-    // December, a 960 px window with the playlist open). Not while the
-    // slider is dragged, nor for a volume message, which the slider shows.
+    // What a message other than the volume's can have at the most: the room
+    // left; where that is less than it asks, the slider's too, and, without a
+    // slider, what the next controls can make. With less than its words need
+    // it shows above the bar. (A stopped disk's broke off at "…doesn't
+    // answ…" in half a 1920 px screen.) While the slider is dragged, only the
+    // room left.
+    const bool volumeSaid = m_shown.kind == Message::Volume;   // (none and an Undo offer aren't)
+    const int roomLeft = width() - layout()->minimumSize().width();
+    const bool sliderShows = m_volume->isVisibleTo(this);
+    const bool sliderCanGo = kept == 0 && sliderShows && roomLeft < m_messageRoom;
+    m_messageAbove = false;
+    if (m_messageRoom > 0 && !volumeSaid) {
+        const int most = sliderCanGo   ? roomLeft + kVolumeWidth
+                         : sliderShows ? roomLeft
+                                       : std::max(roomLeft, std::min(m_messageRoom, width() - essentialWidth()));
+        m_messageAbove = !messageFits(most);
+    }
+    // In the bar it reads whole, or in its short form, where the slider's
+    // room makes that possible: the slider makes way for it (the volume
+    // button stays, and opens the volume pop-up), and comes back when it
+    // ends. Nothing else moves for it: the time and the buttons stay (the
+    // walk of 15 December). Not while the slider is dragged, nor for a
+    // volume message, which the slider shows.
     bool sliderMadeWay = false;
-    if (m_messageRoom > 0 && m_shown.kind != Message::Volume && kept == 0 && m_volume->isVisibleTo(this)
-        && layout()->minimumSize().width() + m_messageRoom > width()) {
+    if (sliderCanGo && !volumeSaid && !m_messageAbove) {
         m_volume->setVisible(false);
         updateGaps();
         --shown;
@@ -1046,7 +1132,7 @@ void ControlBar::fitControlsToWidth()
     // hiding the next controls in the same order (the time first), never
     // showing one that wasn't. While the slider is dragged it stays, and
     // the others make room around it.
-    if (m_messageRoom > 0 && !sliderMadeWay && (!m_volume->isVisibleTo(this) || kept > 0)) {
+    if (m_messageRoom > 0 && !m_messageAbove && !sliderMadeWay && (!m_volume->isVisibleTo(this) || kept > 0)) {
         messageRoom = m_messageRoom;
         while (shown > kept && !fits(order.at(shown - 1))) {
             order.at(--shown)->setVisible(false);

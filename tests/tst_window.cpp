@@ -5126,31 +5126,22 @@ private slots:
         unmoved("unmuting");
         QVERIFY(!QTest::currentTestFailed());
 
-        // A long message: the volume slider makes way for it, so more of it
-        // reads (the walk of 17 December: "Added So…" beside the slider said
-        // nothing); the time and the buttons stay, and the slider comes
-        // back once it has gone. Shortened in the room left (how much of it
-        // reads depends on the system's font).
+        // A message whose words don't fit in the bar, even in the slider's
+        // room too, shows whole above it, and nothing moves (the walk of 23
+        // December: "…its disk or network folder doesn't answ…").
         const QString cantPlay = QStringLiteral("Can't play i_broken.mp4: it is not a video or audio file");
         bar->showMessage(cantPlay, ControlBar::kMessageMs, QStringLiteral("i_broken.mp4"));
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
-        QVERIFY(!slider->isVisible());
-        for (const QString &name : names) {
-            auto *w = bar->findChild<QWidget *>(name);
-            if (w == slider)
-                continue;
-            QVERIFY2(w->isVisible(), qPrintable(name + QStringLiteral(" hidden for a long message")));
-            if (w != time)   // the time takes the slider's place
-                QVERIFY2(w->geometry() == where.value(name), qPrintable(name + QStringLiteral(" moved")));
-        }
-        auto *label = bar->findChild<QLabel *>(QStringLiteral("MessageLabel"));
-        const QString cut = bar->shownMessage();
-        qInfo("A long message: \"%s\"", qPrintable(cut));
-        QVERIFY2(label->fontMetrics().horizontalAdvance(cut) <= label->contentsRect().width(), qPrintable(cut));
-        QVERIFY2(cut.startsWith(QStringLiteral("Can't play i_")), qPrintable(cut));
-        QCOMPARE(label->toolTip(), cantPlay);
+        unmoved("a long message");
+        QVERIFY(!QTest::currentTestFailed());
+        auto *whole = m_window->findChild<QLabel *>(QStringLiteral("WholeMessageLabel"));
+        QVERIFY(whole && whole->isVisible());
+        QCOMPARE(whole->text(), cantPlay);
+        QCOMPARE(bar->shownMessage(), cantPlay);
+        QVERIFY(!bar->findChild<QLabel *>(QStringLiteral("MessageLabel"))->isVisible());
+        QVERIFY(bar->findChild<QLabel *>(QStringLiteral("NowPlayingLabel"))->isVisible());
         bar->showMessage(QString(), 0);
         unmoved("the long message's end");
+        QVERIFY(!whole->isVisible());
         QVERIFY(!QTest::currentTestFailed());
 
         // Wide, as before: the whole of "Volume 65 %", and nothing moves.
@@ -8780,8 +8771,9 @@ private slots:
     void messagesReadAtEveryWidth()
     {
         // At every width a bar can have, in 2 px steps, with a list, a lone
-        // file or nothing playing: every message reads (its start at least,
-        // or its short form), never a blank beside the controls; and a
+        // file or nothing playing: every message reads, all its words (or
+        // its short form), only a file name in it shortened: in the bar, or,
+        // where its words don't fit there, above it; and a
         // volume message ("Volume 75 %", "Muted") never hides or moves a
         // control where the slider shows (the walk of 15 December: changing
         // the volume on a 660 px bar hid the very slider in use, and the
@@ -8791,16 +8783,18 @@ private slots:
         // found the message blank at 592-640 px and "Playlist cleared" at
         // 656-694 px (this machine's font; others move the bands).
         QWidget host;
-        host.resize(1000, 200);
+        host.resize(1000, 300);
         auto *bar = new ControlBar(&host);
         host.show();
         QVERIFY(QTest::qWaitForWindowExposed(&host));
         bar->setDuration(600);
         auto *label = bar->findChild<QLabel *>(QStringLiteral("MessageLabel"));
-        QVERIFY(label);
+        auto *whole = host.findChild<QLabel *>(QStringLiteral("WholeMessageLabel"));
+        QVERIFY(label && whole);
         const QStringList order = {"FullscreenButton", "PlaylistButton", "FitButton", "TimeLabel", "VolumeSlider"};
         enum Kind { Volume, Muted, Plain, Undo };
         struct Message { Kind kind; QString text, name; };
+        const QString longName = QStringLiteral("A.Very.Long.Film.Name.2019.Directors.Cut.2160p.BluRay.x265.10bit-GROUP.mkv");
         const QList<Message> messages = {
             {Volume, QStringLiteral("Volume 75 %"), {}},
             {Muted, QStringLiteral("Muted"), {}},
@@ -8809,6 +8803,25 @@ private slots:
             {Plain, QStringLiteral("Waiting for more of Movie.mkv to download"), QStringLiteral("Movie.mkv")},
             {Plain, QStringLiteral("Added Day 4.mp4 to the playlist"), QStringLiteral("Day 4.mp4")},
             {Undo, QStringLiteral("Playlist cleared"), {}},
+            {Plain, longName + QStringLiteral(" stopped at 12:41: its disk or network folder doesn't answer. It plays on once that does"), longName},
+        };
+        // All of `m` but a part of its file name, and all of it on the label.
+        const auto readsWhole = [&](const Message &m, const QString &shown) {
+            const qsizetype at = m.name.isEmpty() ? m.text.size() : m.text.indexOf(m.name);
+            const QString before = m.text.left(at);
+            const QString after = m.text.mid(at + m.name.size());
+            if (!shown.startsWith(before) || !shown.endsWith(after)
+                || (!m.name.isEmpty() && shown.size() < before.size() + after.size() + 3))
+                return false;
+            if (!whole->isVisible())
+                return label->isVisible() && label->text() == shown;
+            // (One word wider than the label would be cut at its side.)
+            int widestWord = 0;
+            for (const QString &word : shown.split(QLatin1Char(' ')))
+                widestWord = std::max(widestWord, whole->fontMetrics().horizontalAdvance(word));
+            return whole->text() == shown && host.rect().contains(whole->geometry())
+                   && whole->heightForWidth(whole->width()) <= whole->height()
+                   && widestWord <= whole->contentsRect().width();
         };
         const QList<std::pair<QString, QString>> playing = {
             {QStringLiteral("2 of 7 · Day 2 - Phone.mp4"), QStringLiteral("Day 2 - Phone.mp4")},
@@ -8821,7 +8834,8 @@ private slots:
             bar->setNowPlaying(now, nowName);
             // From 800 px down: wider, every control and message fits.
             for (int width = 800; width >= bar->essentialWidth(); width -= 2) {
-                bar->setGeometry(0, 0, width, bar->sizeHint().height());
+                const int height = bar->sizeHint().height();
+                bar->setGeometry(0, host.height() - height, width, height);
                 // All that is waiting, not the layouts alone: left to pile
                 // up over 5,000 messages, the other events were half of this
                 // test's work, as Qt looks through them for each new one.
@@ -8849,10 +8863,12 @@ private slots:
                     while (kept < order.size() && bar->findChild<QWidget *>(order.at(kept))->isVisible())
                         ++kept;
                     QCOMPARE(bar->message(), m.text);
-                    // Where nothing is left to make way (the narrowest bars,
-                    // with the Undo button) the message may have no room, as
-                    // before; elsewhere it reads.
-                    if (kept > 0) {
+                    if (m.kind == Plain || m.kind == Undo)
+                        QVERIFY2(readsWhole(m, shown), ("not whole at " + at).constData());
+                    // Where nothing is left to make way (the narrowest bars)
+                    // a volume message may have no room, as before; elsewhere
+                    // it reads.
+                    if (kept > 0 && !whole->isVisible()) {
                         QVERIFY2(!shown.isEmpty(), ("blank at " + at).constData());
                         QVERIFY2(label->fontMetrics().horizontalAdvance(shown) <= label->contentsRect().width(),
                                  ("cut by the label at " + at).constData());
@@ -8862,7 +8878,9 @@ private slots:
                     for (int i = 0; i < order.size(); ++i) {
                         auto *w = bar->findChild<QWidget *>(order.at(i));
                         const QByteArray what = order.at(i).toUtf8() + " at " + at;
-                        if ((m.kind == Volume || m.kind == Muted) && before.contains(QStringLiteral("VolumeSlider"))) {
+                        // (The Undo button takes room of its own.)
+                        if ((whole->isVisible() && m.kind != Undo)
+                            || ((m.kind == Volume || m.kind == Muted) && before.contains(QStringLiteral("VolumeSlider")))) {
                             QVERIFY2(w->isVisible() == before.contains(order.at(i)), (what + ": shown or hidden").constData());
                             QVERIFY2(!w->isVisible() || w->geometry() == before.value(order.at(i)), (what + ": moved").constData());
                         } else {
@@ -8887,6 +8905,23 @@ private slots:
         }
         qInfo("A message made room from %d px down", madeRoomAt);
         QVERIFY2(madeRoomAt > 0, "a message never made room");
+
+        // The lowest window too, at its narrowest.
+        host.resize(200, 150);
+        QTRY_COMPARE(host.size(), QSize(200, 150));
+        const int height = bar->sizeHint().height();
+        bar->setGeometry(0, host.height() - height, host.width(), height);
+        const Message &stopped = messages.last();
+        bar->showMessage(stopped.text, 60000, stopped.name);
+        settle();
+        QVERIFY2(whole->isVisible() && readsWhole(stopped, bar->shownMessage()), qPrintable(bar->shownMessage()));
+        // It comes and goes with the bar.
+        bar->hide();
+        QVERIFY(!whole->isVisible());
+        bar->show();
+        QVERIFY(whole->isVisible());
+        bar->endMessage(stopped.text);
+        QVERIFY(!whole->isVisible());
     }
 
     void volumeInReachAtEveryWidth()
@@ -9295,17 +9330,19 @@ private slots:
         QVERIFY2(std::abs(seekAsked.last().first().toDouble() - seek->value() / 1000.0) < 0.01,
                  qPrintable(QString::number(seekAsked.last().first().toDouble())));
 
-        // Narrower, where a long message leaves the slider no room: while it
+        // Narrower, where a message leaves the slider no room: while it
         // is held, it stays; let go, the bar makes room as without a drag,
         // and the volume button's pop-up stands in for it.
         bar->showMessage(QString(), 0);
         bar->setNowPlaying(first, QStringLiteral("Day 2 - Phone.mp4"));
+        // (A longer one shows above the bar, and the slider stays.)
+        const QString added = QStringLiteral("Added Day 4.mp4 to the playlist");
         int narrow = 0;
         for (int width = 1000; width >= bar->essentialWidth(); width -= 4) {
             place(width);
             if (!volume->isVisible())
                 break;
-            bar->showMessage(longMessage);
+            bar->showMessage(added);
             QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
             const bool hidden = !volume->isVisible();
             bar->showMessage(QString(), 0);
@@ -9319,7 +9356,7 @@ private slots:
         QVERIFY(volume->isVisible());
         const auto onVolume = [&](int x) { return volume->mapTo(&host, QPoint(x, volume->height() / 2)); };
         QTest::mousePress(window, Qt::LeftButton, {}, onVolume(volume->width() / 2));
-        bar->showMessage(longMessage);
+        bar->showMessage(added);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         QVERIFY2(volume->isVisible() && volume->isSliderDown(), QByteArray::number(narrow).constData());
         QVERIFY(bar->rect().contains(volume->geometry()));

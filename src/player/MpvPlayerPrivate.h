@@ -124,6 +124,7 @@ public:
         qint64 size = -1;
         medialength::Mp4Index mp4Index = medialength::Mp4Index::NotMp4;
         bool copyProtected = false;   // containercrop::Header::copyProtected
+        bool diskFails = false;       // the disk gives an error where it is read
     };
     /// Looks at `path` on the disk (any thread): one question, which on a
     /// network share that has dropped can wait for the network timeout.
