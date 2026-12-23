@@ -784,6 +784,11 @@ then play at once. A seek back into it from there (a click on the bar,
 Left, the wheel over the bar) plays on from that place, as a seek in a
 playing file does (`MainWindow::playsOnFromTheEnd()`); one that was paused
 by the person and then taken to its end stays paused, as any paused seek.
+Who paused it is the person's own last word, Play or Pause, and not mpv's: a
+skip to the end of an MPEG-TS or MPEG-PS film often lands once mpv has
+paused there (its last picture is sought again), which looks like a paused
+film taken to its end (`MainWindow::pausedByItsEnd()`, `tst_window`
+`leftFromTheEndOfARecordingPlaysOn`).
 
 A file can change while it is open: an export saved once more over the same
 file, a recording still being written, a file deleted or emptied. mpv holds

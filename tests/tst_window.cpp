@@ -6317,6 +6317,46 @@ private slots:
         QVERIFY(player->isPaused());
     }
 
+    // Right pressed twice to the end of the list's last film, in MPEG-TS and
+    // MPEG-PS: mpv, at the end by the first, has paused there as the second
+    // lands. That is no pause of the person's: Left plays on from there, as
+    // in an .mp4. It stayed paused until Space. (With the person's own pause,
+    // it still does.)
+    void leftFromTheEndOfARecordingPlaysOn_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("pausedByHand");
+        QTest::newRow("MPEG-TS") << QStringLiteral("ts_sound_past_picture.ts") << false;
+        QTest::newRow("MPEG-PS") << QStringLiteral("ps_gop10s.mpg") << false;
+        QTest::newRow("MPEG-TS, paused by hand") << QStringLiteral("ts_sound_past_picture.ts") << true;
+    }
+    void leftFromTheEndOfARecordingPlaysOn()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, pausedByHand);
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data(qPrintable(file))});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 9 && player->position() > 0, 10000);
+        if (pausedByHand)
+            QTest::keyClick(m_window.get(), Qt::Key_Space);
+        player->seek(player->duration() - 7);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > player->duration() - 8, 5000);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        // mpv pauses at the end, and then the last picture is sought (the
+        // .mpg film's counted length is a few pictures short of its end).
+        QTRY_VERIFY_WITH_TIMEOUT(player->isPaused() && !player->isSeeking() && !player->playedToEnd()
+                                 && (player->isAtEnd() || player->position() > player->duration() - 0.25), 5000);
+        const double end = player->position();
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() < end - 3, 5000);
+        if (pausedByHand)
+            QTest::qWait(200);
+        else
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 3000);
+        QCOMPARE(player->isPaused(), pausedByHand);
+    }
+
     // The time under the pointer, over the seek bar or dragging its handle,
     // shows above the bar, over the picture: as a tooltip it sat below the
     // pointer, right over the bar's own time and the name of what plays
