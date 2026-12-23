@@ -22,6 +22,7 @@
 #include <QTextStream>
 #include <QThreadPool>
 #include <QSurfaceFormat>
+#include <QUrl>
 
 #include <algorithm>
 #include <cstdio>
