@@ -1575,6 +1575,45 @@ private slots:
         STEP(checkCalm(watch));
     }
 
+    // Written just as it is opened: the look at the file may find the new
+    // version where mpv opened the old one. It counts as changed, so it is
+    // opened again as it is played from its end: once, not each time.
+    void fileWrittenAsItOpensIsOpenedAgainOnce()
+    {
+        STEP(newDir());
+        const QString file = m_dir->path() + QStringLiteral("/export.mp4");
+        QVERIFY(writeOver(file, bytesOf(QStringLiteral("color_160x90.mp4"))));
+        STEP(openWindow());
+        STEP(takeTheKeys());
+        MpvPlayer *player = m_window->player();
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        m_window->openFiles({file});
+        QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 15000);
+        QVERIFY(looksAnswered());
+        QCOMPARE(loaded.count(), 1);
+
+        // Its date falls between the opening and the look's answer.
+        {
+            QFile touched(file);
+            QVERIFY(touched.open(QIODevice::ReadWrite));
+            if (!touched.setFileTime(QDateTime::currentDateTime().addMSecs(1000), QFileDevice::FileModificationTime))
+                QSKIP("a file's date can't be set here");
+        }
+        m_window->playRow(0);
+        QThread::msleep(1500);   // the window's thread: the answer comes after it
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 15000);
+        QVERIFY(looksAnswered());
+        for (int press = 1; press <= 2; ++press) {
+            QTest::keyClick(m_window.get(), Qt::Key_Space);
+            QVERIFY(looksAnswered());
+            QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd(), 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 10000);
+        }
+        QCOMPARE(loaded.count(), 3);
+    }
+
     // Played again from a place in it (Left, the seek bar), the new version
     // plays from there: also where Left is pressed again while it opens. A
     // seek bar still held isn't taken out of the hand. A place that the new
