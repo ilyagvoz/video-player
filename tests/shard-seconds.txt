@@ -169,6 +169,7 @@ tst_player tiVoSkipsLand 0.97
 tst_player saysWhenAFileIsCutShort 0.97
 tst_player rawMotionJpegShowsItsLengthAndSeeks 0.94
 tst_player cutShortLengthFoundAfterNextIsNotShown 0.87
+tst_player liveRecordingShowsItsLengthOnceItHasStopped 0.85
 tst_player motionJpegCutShorterAsItIsCountedPlayerGoesOn 0.81
 tst_player keyframeSeekAsAFilmOpensAfterASeekEndsOnItsPicture 0.79
 tst_player stillPictureJumpsGoNowhere 0.78
@@ -219,6 +220,7 @@ tst_player positionIsTheTargetWhileSeeking 0.11
 tst_player pauseAndSeek 0.11
 tst_player videoSizeFollowsNewFile 0.11
 tst_player mpegAudioScanAsksAcrossDamage 0.10
+tst_player liveRecordingLengthIsItsLastFrame 0.10
 tst_player reportsVideoSizeAndDuration 0.09
 tst_player motionJpegCountAsksAcrossAStretchWithNoPictures 0.09
 tst_player midiSynthesizerMakesSound 0.07

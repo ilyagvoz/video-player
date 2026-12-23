@@ -144,6 +144,29 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
 /// nothing alone can also be a read that failed (MpvPlayer).
 std::optional<bool> statesMoreThanIsThere(const QString &path);
 
+/// Whether the Matroska / WebM file at `path` was written live, front to
+/// back with nothing filled in after: its Segment states no size. Browsers
+/// save their recordings of a screen or a webcam so (MediaRecorder), with
+/// no length and no index; so does a recorder that stopped half-way, or
+/// still records. Reads its first headers. Call it off the GUI thread.
+bool isWrittenLive(const QString &path);
+
+/// The length of such a file, in seconds, from the start that mpv counts
+/// from (its first cluster's time): the time of the last whole frame there
+/// is, found from the file's end as in scanCutShort(). A file of up to
+/// kLiveWalkBytes is walked through too, for the latest frame in all of it:
+/// some pages save a recording joined to the ones made before it, each
+/// from 0:00 again. (In a bigger one the length grows as mpv reads past
+/// it.) Nothing for any other file, or if no whole frame is found. It
+/// can't say whether more is still to come: the caller looks at when the
+/// file was last written. Asks `goOn`, and stops, as scanCutShort() does.
+/// Call it off the GUI thread.
+std::optional<double> scanLiveLength(const QString &path, const std::function<bool()> &goOn = {});
+
+/// About a minute of a browser's recording at its usual 2.5 Mbit/s; under
+/// 2 s to read from a slow drive (10 MB/s).
+constexpr qint64 kLiveWalkBytes = 16LL * 1024 * 1024;
+
 /// scanCutShort() looks back from the end of a Matroska file this far for
 /// its last cluster: well past the biggest cluster a muxer writes (FFmpeg:
 /// 5 MB or 5 s; mkvmerge: 5 s, about 60 MB at 100 Mbit/s).
@@ -333,7 +356,7 @@ bool soundFromStart(const QString &format, const QString &audioOnlyCodec = {});
 bool lengthIsHowFarRead(const QString &format);
 
 /// For tests: each count of a file's length (countMotionJpeg(), countRawVideo(),
-/// scanMpegAudio(), scanAvi(), scanCutShort(), ra144fix::soundSeconds()) waits this long
+/// scanMpegAudio(), scanAvi(), scanCutShort(), scanLiveLength(), ra144fix::soundSeconds()) waits this long
 /// at each step (a picture, a frame, a chunk, a packet, a start code, an OBU), so a small file
 /// counts as slowly as a big one on a slow drive. 0, the default, waits
 /// not at all.
@@ -344,7 +367,7 @@ void pauseForTests();
 
 /// For tests: called with the file's path, on the thread that counts, right
 /// after countMotionJpeg(), estimateMotionJpeg(), scanMpegAudio(), scanAvi()
-/// or scanCutShort() has opened the file and taken its size, before it reads any of
+/// or scanCutShort() or scanLiveLength() has opened the file and taken its size, before it reads any of
 /// it, so a test can write more to it then, as a camera that still records
 /// it does, or cut it shorter, as one that starts again under the same name
 /// does. Not for countRawPictureStarts()'s look at part of a file. Null, the

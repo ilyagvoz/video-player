@@ -10659,6 +10659,148 @@ private slots:
         QVERIFY2(took.elapsed() < 2000, qPrintable(QString::number(took.elapsed())));
     }
 
+    // clip_30s_sound.mkv as Chrome saves a recording (MediaRecorder): its
+    // Segment and clusters of no stated size, no length, no index. Its
+    // clusters' times moved on by `later` ms.
+    static QByteArray writtenLive(quint64 later = 0)
+    {
+        QFile in(media("clip_30s_sound.mkv"));
+        if (!in.open(QIODevice::ReadOnly))
+            return {};
+        const QByteArray mkv = in.readAll();
+        const QByteArray noSize = QByteArray::fromHex("01FFFFFFFFFFFFFF");
+        // An element's ID, and where its body starts and ends.
+        struct Element { quint32 id; qsizetype at, body, end; };
+        const auto element = [&mkv](qsizetype at) {
+            const auto length = [&](qsizetype i) { return qsizetype(qCountLeadingZeroBits(quint8(mkv[i]))) + 1; };
+            Element e{0, at, at + length(at), 0};
+            for (qsizetype i = at; i < e.body; ++i)
+                e.id = (e.id << 8) | quint8(mkv[i]);
+            const qsizetype n = length(e.body);
+            quint64 size = quint8(mkv[e.body]) & (0xFF >> n);
+            for (qsizetype i = 1; i < n; ++i)
+                size = (size << 8) | quint8(mkv[e.body + i]);
+            e.body += n;
+            e.end = e.body + qsizetype(size);
+            return e;
+        };
+        const Element head = element(0);
+        QByteArray live = mkv.left(head.end) + QByteArray::fromHex("18538067") + noSize;
+        for (qsizetype at = element(head.end).body; at < mkv.size();) {
+            const Element e = element(at);
+            at = e.end;
+            if (e.id == 0x1654AE6B)   // Tracks
+                live += mkv.mid(e.at, e.end - e.at);
+            if (e.id != 0x1F43B675)   // Cluster
+                continue;
+            live += QByteArray::fromHex("1F43B675") + noSize;
+            for (qsizetype in = e.body; in < e.end;) {
+                const Element child = element(in);
+                in = child.end;
+                if (child.id == 0xE7) {   // its time
+                    quint64 ticks = 0;
+                    for (qsizetype i = child.body; i < child.end; ++i)
+                        ticks = (ticks << 8) | quint8(mkv[i]);
+                    ticks = qToBigEndian(ticks + later);
+                    live += QByteArray::fromHex("E788") + QByteArray(reinterpret_cast<const char *>(&ticks), 8);
+                } else if (child.id != 0xBF) {   // not its checksum
+                    live += mkv.mid(child.at, child.end - child.at);
+                }
+            }
+        }
+        return live;
+    }
+
+    // Writes `bytes` to `path`, last written `secondsAgo`.
+    static bool writeAsOf(const QString &path, const QByteArray &bytes, int secondsAgo)
+    {
+        QFile out(path);
+        return out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size() && out.flush()
+               && out.setFileTime(QDateTime::currentDateTime().addSecs(-secondsAgo), QFileDevice::FileModificationTime);
+    }
+
+    // A recording as a browser saves it says no length: its last frame's
+    // time is found.
+    void liveRecordingLengthIsItsLastFrame()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("recording.webm"));
+        const QByteArray live = writtenLive();
+        QVERIFY(live.size() > 100000);
+        const auto lengthOf = [&](const QByteArray &bytes) {
+            return writeAsOf(path, bytes, 60) ? medialength::scanLiveLength(path).value_or(-1) : -2;
+        };
+        const auto isAbout = [](double found, double seconds) { return std::abs(found - seconds) < 0.05; };
+        QVERIFY2(isAbout(lengthOf(live), 30.0), qPrintable(QString::number(lengthOf(live))));
+        QVERIFY(medialength::isWrittenLive(path));
+        QVERIFY(!medialength::scanCutShort(path));
+        // Other files aren't looked at so.
+        for (const char *other : {"clip_30s_sound.mkv", "clip_30s_sound.mp4", "not_media.txt"}) {
+            QVERIFY2(!medialength::isWrittenLive(media(other)), other);
+            QVERIFY2(!medialength::scanLiveLength(media(other)), other);
+        }
+        // From a stream that had run for two hours: mpv counts from its start.
+        const double joinedLate = lengthOf(writtenLive(2 * 3600 * 1000));
+        QVERIFY2(isAbout(joinedLate, 30.0), qPrintable(QString::number(joinedLate)));
+        // A shorter recording joined to it, from 0:00 again: the longer one's.
+        const double joined = lengthOf(live + live.left(live.size() / 3));
+        QVERIFY2(isAbout(joined, 30.0), qPrintable(QString::number(joined)));
+        // Stopped anywhere, from inside its header on: what is there.
+        double before = -1;
+        for (qsizetype bytes = 1; bytes < live.size(); bytes += 2503) {
+            const double s = lengthOf(live.left(bytes));
+            QVERIFY2(s >= before && s <= 30.05, qPrintable(QStringLiteral("%1 bytes: %2 s").arg(bytes).arg(s)));
+            before = s;
+        }
+        QVERIFY(before > 28.0);
+    }
+
+    // Such a recording has its length as it opens, and a skip lands far
+    // ahead of what mpv has read. One written to a moment ago may still be
+    // being recorded: its length is how far mpv has read, as it is again
+    // for one that grows after all.
+    void liveRecordingShowsItsLengthOnceItHasStopped()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray live = writtenLive();
+        const QString stopped = dir.filePath(QStringLiteral("stopped.webm"));
+        const QString running = dir.filePath(QStringLiteral("running.webm"));
+        const qsizetype most = live.size() * 9 / 10;
+        QVERIFY(writeAsOf(stopped, live.left(most), 60));
+        QVERIFY(writeAsOf(running, live, 0));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        MpvPlayer other(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (MpvPlayer *p : {&player, &other}) {
+            p->setMpvProperty(QStringLiteral("cache"), QStringLiteral("no"));   // reads a second ahead, as in the app
+            p->pause();
+        }
+        QSignalSpy otherLoaded(&other, &MpvPlayer::fileLoaded);
+        other.load(running);
+        player.load(stopped);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 27.0) < 0.5,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        const double length = player.duration();
+        QTRY_VERIFY_WITH_TIMEOUT(!otherLoaded.isEmpty() && other.duration() > 0, kTimeoutMs);
+        QVERIFY2(other.duration() < 10, qPrintable(QString::number(other.duration())));
+        player.seek(24.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 24.0) < 0.15, qPrintable(QString::number(player.position())));
+        player.seek(3.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 3.0) < 0.15, qPrintable(QString::number(player.position())));
+        QCOMPARE(player.duration(), length);
+        // It grows: mpv's length, which is short of it.
+        QFile more(stopped);
+        QVERIFY(more.open(QIODevice::WriteOnly | QIODevice::Append));
+        QCOMPARE(more.write(live.mid(most)), live.size() - most);
+        more.close();
+        QTRY_VERIFY2_WITH_TIMEOUT(player.duration() < length - 0.05,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
     // The same file with an index: FFmpeg then believes the header's 2^30
     // frames, years. The size that tells it can't be true comes from a
     // look at the disk, which on a network drive is slow; until it comes,

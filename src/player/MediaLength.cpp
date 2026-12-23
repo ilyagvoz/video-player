@@ -631,12 +631,13 @@ std::optional<qint64> blockTicks(FileBytes &bytes, qint64 at, quint64 clusterTic
 // through the rest of the file, would take hours; it gives up instead
 // (left to mpv), and asks to go on every kWalkAsk elements.
 constexpr int kWalkBudget = 1 << 18;
-constexpr int kWalkAsk = 4096;
+constexpr int kWalkAsk = 256;
 
 struct Walk {
     const std::function<bool()> &goOn;
     int elements = 0;
     bool stop = false;   // over budget, or told to stop
+    qint64 ended = -1;   // where the last cluster walked through ended (lastWholeBlock()); -1: it was none
 };
 
 // The time of the latest whole block in the cluster at `at` (in ticks):
@@ -645,6 +646,7 @@ struct Walk {
 // inside a frame), or no whole block in it, or the walk has to stop.
 std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size, Walk &walk)
 {
+    walk.ended = -1;
     const auto cluster = ebmlAt(bytes, at);
     if (!cluster || cluster->id != kCluster)
         return std::nullopt;
@@ -700,6 +702,7 @@ std::optional<qint64> lastWholeBlock(FileBytes &bytes, qint64 at, qint64 size, W
         p = *end;
         pauseForTests();
     }
+    walk.ended = p;
     return last;
 }
 
@@ -773,24 +776,64 @@ std::optional<Hop> hopForward(FileBytes &bytes, qint64 &at, qint64 size, Walk &w
     return hop;
 }
 
-std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn, qint64 *clusterHint)
+// A Matroska file's Segment, the element that holds all the rest, right
+// after the EBML header (padding may come between the two).
+std::optional<Ebml> segmentOf(FileBytes &bytes)
 {
     const qint64 size = bytes.size();
     const auto head = ebmlAt(bytes, 0);
     if (!head || head->id != kEbmlHeader || !head->end(size))
         return std::nullopt;
-    qint64 segmentAt = *head->end(size);
-    // Padding may come between the two.
-    auto segment = ebmlAt(bytes, segmentAt);
-    while (segment && segment->id == kVoid && segment->end(size)) {
-        segmentAt = *segment->end(size);
-        segment = ebmlAt(bytes, segmentAt);
-    }
+    auto segment = ebmlAt(bytes, *head->end(size));
+    while (segment && segment->id == kVoid && segment->end(size))
+        segment = ebmlAt(bytes, *segment->end(size));
     if (!segment || segment->id != kSegment)
+        return std::nullopt;
+    return segment;
+}
+
+// The latest whole block's time in all the clusters from `at` to the file's
+// end, each walked through block by block: also those of a recording that
+// another was joined to (scanLiveLength()), whose headers are stepped over.
+// Nothing if it has no whole block, or the walk has to stop.
+std::optional<qint64> lastBlockFrom(FileBytes &bytes, qint64 at, qint64 size, Walk &walk)
+{
+    std::optional<qint64> latest;
+    for (qint64 pos = at; pos < size;) {
+        const auto e = ebmlAt(bytes, pos);
+        if (!e)
+            break;
+        if (e->id == kCluster) {
+            if (const auto ticks = lastWholeBlock(bytes, pos, size, walk))
+                latest = std::max(latest.value_or(*ticks), *ticks);
+            if (walk.stop)
+                return std::nullopt;
+            if (walk.ended <= pos)
+                break;
+            pos = walk.ended;
+            continue;
+        }
+        if (++walk.elements > kWalkBudget)
+            return std::nullopt;
+        const std::optional<qint64> end = e->id == kSegment ? e->body : e->end(size);
+        if (!end)
+            break;
+        pos = *end;
+    }
+    return latest;
+}
+
+// `live`: of a file written live (scanLiveLength()), not of one cut short.
+std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn, qint64 *clusterHint,
+                                  bool live = false)
+{
+    const qint64 size = bytes.size();
+    const auto segment = segmentOf(bytes);
+    if (!segment || live != (segment->size == kEbmlUnknown))
         return std::nullopt;
     // Whole: the Segment ends within the file. Of unknown size (written
     // live, as a stream recorder does), it says nothing of where it ends.
-    if (segment->size == kEbmlUnknown || segment->end(size))
+    if (!live && segment->end(size))
         return std::nullopt;
 
     // The ticks' length (Info's TimestampScale), and where the clusters
@@ -878,11 +921,29 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
             break;
         end = from + 3;   // an ID across the edge is found in the next part
     }
+    if (live && latest && size <= kLiveWalkBytes) {
+        walk.elements = 0;   // a budget of its own
+        if (const auto ticks = lastBlockFrom(bytes, firstCluster, size, walk))
+            latest = std::max(*latest, *ticks);
+        else if (goOn && !goOn())
+            return std::nullopt;
+    }
     if (!latest || bytes.cutNow())
         return std::nullopt;
     if (clusterHint)
         *clusterHint = earliest;
-    return seconds(*latest);
+    // mpv counts from the first cluster's time, the file's start: a
+    // recorder that joined a stream under way may write that stream's own.
+    qint64 start = 0;
+    if (live) {
+        const auto cluster = ebmlAt(bytes, firstCluster);
+        auto first = cluster ? ebmlAt(bytes, cluster->body) : std::nullopt;
+        while (first && (first->id == kCrc32 || first->id == kVoid) && first->end(size))
+            first = ebmlAt(bytes, *first->end(size));
+        if (first && first->id == kClusterTimestamp)
+            start = qint64(ebmlUnsigned(bytes, *first).value_or(0));
+    }
+    return seconds(*latest - start);
 }
 
 // ---- MP4 / MOV ----
@@ -1265,6 +1326,23 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
     return cutMp4(bytes, goOn);
 }
 
+bool isWrittenLive(const QString &path)
+{
+    FileBytes bytes(path, 16);
+    if (!bytes.open(false))
+        return false;
+    const auto segment = segmentOf(bytes);
+    return segment && segment->size == kEbmlUnknown;
+}
+
+std::optional<double> scanLiveLength(const QString &path, const std::function<bool()> &goOn)
+{
+    FileBytes bytes(path);
+    if (!bytes.open())
+        return std::nullopt;
+    return cutMatroska(bytes, goOn, nullptr, true);
+}
+
 std::optional<bool> statesMoreThanIsThere(const QString &path)
 {
     FileBytes bytes(path, 16);
@@ -1275,13 +1353,8 @@ std::optional<bool> statesMoreThanIsThere(const QString &path)
     if (!head)
         return std::nullopt;
     if (be32(head) == kEbmlHeader) {
-        const auto ebml = ebmlAt(bytes, 0);
-        if (!ebml || !ebml->end(size))
-            return std::nullopt;
-        auto segment = ebmlAt(bytes, *ebml->end(size));
-        while (segment && segment->id == kVoid && segment->end(size))
-            segment = ebmlAt(bytes, *segment->end(size));
-        if (!segment || segment->id != kSegment || bytes.cut())
+        const auto segment = segmentOf(bytes);
+        if (!segment || bytes.cut())
             return std::nullopt;
         return segment->size != kEbmlUnknown && !segment->end(size);
     }
