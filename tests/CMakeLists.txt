@@ -67,6 +67,11 @@ set(VP_TEST_SHARDS 1 CACHE STRING "Processes per long window test (ctest -j)")
 # tst_window_size since 22 December 2026: in three, with less for the other
 # tests to do, its shares were the last to end again (146-199 s of a 217 s
 # run on 3 cores here).
+#
+# tst_vanished_files runs in VP_TEST_SHARDS (three) since 23 December 2026:
+# with the tests of a film that waits for its disk it took 99 s in one
+# process on CI (run 51244782421), started behind the longer tests, and was
+# the last busy test to end, 7 s after the next one.
 if(VP_TEST_SHARDS GREATER 1)
     set(vp_seek_shards 5)
     if(VP_TEST_SHARDS GREATER 5)
@@ -859,7 +864,7 @@ if(VP_UI_TESTS)
         if(VP_TEST_OWN_DISPLAY AND name STREQUAL "tst_window_size")
             string(APPEND env ";VP_XVFB_SCREEN=1280x800x24")
         endif()
-        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder)$")
+        if(VP_TEST_SHARDS GREATER 1 AND name MATCHES "^(tst_window|tst_window_size|tst_seek|tst_big_folder|tst_vanished_files)$")
             set(shards ${VP_TEST_SHARDS})
             if(name STREQUAL "tst_seek")
                 set(shards ${vp_seek_shards})
@@ -1476,10 +1481,11 @@ endif()
 # every COST here and the window tests' shares (tests/shard-seconds.txt)
 # taken again from that week's times, the tests took 196-205 s on 3 cores
 # here, against main's 195-202 s (3 runs each).
+# 23 December: tst_vanished_files 99, not 70, and in three shares.
 set(vp_test_seconds
     tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
-    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 70
+    play_clips_slow_answer 82 tst_open_files 54 tst_vanished_files 99
     tst_window_size_at_2x 49 tst_window_size_at_1.5x 46 tst_shipped 34
     mac_finder_open 31 tst_black_bars 36 tst_screens 39
     wine_checks_sync_give_up 24 tst_window_size_at_1.75x 23
