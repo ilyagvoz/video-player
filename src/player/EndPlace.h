@@ -59,11 +59,16 @@ struct Place
     int64_t readTo = -1;
     int64_t size = -1;
     double speed = 1.0;   // its time runs this much faster than the clock
-    double step = 0.0;    // its last time was this long after the one before (a picture's, without sound)
+    double step = 0.0;    // its last time was this long after the one before (a picture's, without sound), never across a skip: that way is no picture's
+    double stated = 0.0;  // how long a picture stands by the file's own word (its pictures a second)
     bool sound = false;   // mpv said that it had decoded sound of it (its audio-params)
 
     /// Its time ran, from one moment in it to a later one.
     bool playedOn() const { return step > 0 && step < time; }
+
+    /// How long one of its pictures stands: as seen, or, with no two of them
+    /// seen yet, as stated. (With sound, its time goes on by that.)
+    double picture() const { return step > 0 || sound ? step : stated; }
 };
 
 class Watch
