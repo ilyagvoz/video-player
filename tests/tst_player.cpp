@@ -2501,6 +2501,7 @@ private slots:
         QTest::newRow("as it shows") << "shown";
         QTest::newRow("as it opens") << "opening";
         QTest::newRow("as it opens, its view read late") << "opening late";
+        QTest::newRow("as it shows, and put right at once") << "put right";
         QTest::newRow("while V has it off") << "off";
     }
     void aRefusedFlatVrViewGoesToTheFilter()
@@ -2526,6 +2527,12 @@ private slots:
         const auto refuse = [&] {
             mpvtesthooks::readRendererLine(player, "libmpv_render/libplacebo", "Failed executing hook, disabling\n");
         };
+        // Taken for another kind, then for what it is.
+        const auto putRight = [](MpvPlayer &player) {
+            const vrview::Layout is = player.vrLayout();
+            return player.setVrView(true, {vrview::Projection::Equirect, vrview::Stereo::Mono, 0})
+                   && player.setVrView(true, is);
+        };
         const bool opening = when.startsWith(QLatin1String("opening"));
         if (opening)
             connect(&player, &MpvPlayer::fileLoaded, &player, refuse, Qt::SingleShotConnection);
@@ -2544,8 +2551,10 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn() && player.isVideoSizeSettled(), kTimeoutMs);
             QCOMPARE(videoFilters(player), QString());
             QCOMPARE(shaders(player), 1);
-            QVERIFY(player.turnVrView(-20, 0));
-            look = {-20, 0};
+            if (when != QLatin1String("put right")) {
+                QVERIFY(player.turnVrView(-20, 0));
+                look = {-20, 0};
+            }
             QCOMPARE(shownPicture(player.handle()).width, 1024);   // as stored
             if (when == QLatin1String("off")) {
                 QVERIFY(player.setVrView(false));
@@ -2556,6 +2565,10 @@ private slots:
                 QVERIFY(!player.isVrViewOn());
                 QVERIFY(player.setVrView(true));
             }
+            // Its pictures say meanwhile how it is stored (VrFinder), before
+            // the filter's first view.
+            if (when == QLatin1String("put right"))
+                QVERIFY(putRight(player));
         }
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
         QVERIFY(player.isVrViewOn());
@@ -2572,6 +2585,11 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1024, 512), kTimeoutMs);
         QVERIFY(player.setVrView(true));
         QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        // Put right, the view is of the file's frames again.
+        QVERIFY(putRight(player));
+        QVERIFY(shows(player, {}));
+        QCOMPARE(player.videoSize(), QSize(388, 218));
+        QCOMPARE(shaders(player), 0);
         player.load(media("vrmeta_sphere_tb.mkv"));
         QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.isVrViewOn(), kTimeoutMs);
         QCOMPARE(shaders(player), 0);
