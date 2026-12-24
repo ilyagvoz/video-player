@@ -85,14 +85,17 @@ public:
                          std::function<void(bool)> done);
 
     /// Where the sound begins in a song whose cover comes before it: after an
-    /// ID3 tag, FLAC's own blocks, an MP4's index or Ogg's first pages; else 0. A cover can be
-    /// megabytes, more than a try of the disk reads. If the disk fails on the
-    /// way there: that place.
+    /// ID3 tag, FLAC's own blocks, an MP4's index or Ogg's first pages; else
+    /// 0. A cover can be megabytes, more than a try of the disk reads. If the
+    /// disk fails on the way there: that place.
     static qint64 soundBegins(QFile &file);
     /// The disk gives an error in the `bytes` from `from` on (not where the
     /// file is just over), or in what comes before the sound.
     static bool failsToRead(QFile &file, qint64 from, qint64 bytes);
     static bool failsBeforeSound(QFile &file, qint64 sound);
+    /// Or in an MP4's index, where that comes after the sound and picture
+    /// (a song's cover is in it, and a long film's is megabytes).
+    static bool failsInIndexAfter(QFile &file, qint64 sound);
 
     /// The disk gives the data of a file that mpv holds where it ended, told
     /// by stopped() with no place: that is its end, and the player says so

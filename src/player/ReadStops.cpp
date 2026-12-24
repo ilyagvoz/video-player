@@ -60,8 +60,9 @@ constexpr double kLastKeyframeSeconds = 60.0;
 // holds between what it played last and where its read failed.
 constexpr qint64 kTryBytes = 1024 * 1024;
 
-// And at a time, where a read that fails is looked for.
-constexpr qint64 kReadBytes = 64 * 1024;
+// And at a time, where a read that fails is looked for. (In small reads a
+// cover takes seconds from a network folder that takes its time over each.)
+constexpr qint64 kReadBytes = 1024 * 1024;
 
 // A song's cover is a few megabytes at most. More than this before the sound
 // (a long film's index) isn't all read.
@@ -214,6 +215,28 @@ bool ReadStops::failsToRead(QFile &file, qint64 from, qint64 bytes)
         if (got == 0)
             break;   // the file's end
         bytes -= got;
+    }
+    return false;
+}
+
+bool ReadStops::failsInIndexAfter(QFile &file, qint64 sound)
+{
+    qint64 at = sound;
+    for (int boxes = 0; boxes < kMostHeads && at < file.size(); ++boxes) {
+        char head[16] = {};
+        const qint64 got = file.seek(at) ? file.read(head, sizeof head) : 0;
+        if (got < 8)
+            return at + std::max<qint64>(got, 0) < file.size();
+        if (boxes == 0 && memcmp(head + 4, "mdat", 4) != 0)
+            return false;
+        qint64 size = qFromBigEndian<quint32>(head);
+        if (memcmp(head + 4, "moov", 4) == 0)
+            return failsToRead(file, at, std::min(size, kMostBeforeSound));
+        if (size == 1 && got == sizeof head)
+            size = qFromBigEndian<qint64>(head + 8);
+        if (size < 8 || size > file.size() - at)
+            return false;
+        at += size;
     }
     return false;
 }

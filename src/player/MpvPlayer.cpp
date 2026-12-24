@@ -1768,9 +1768,9 @@ namespace {
 
 /// The disk gives an error (a drive with a fault or being pulled out, a
 /// network folder that drops) where the file is read as it opens: at its
-/// start, or at its end, where an MP4's index can be; and up to where a song's
-/// sound begins, after its cover. A file that is only short, or that can't be
-/// opened, isn't that.
+/// start, or at its end, where an MP4's index can be (all of that index); and
+/// up to where a song's sound begins, after its cover. A file that is only
+/// short, or that can't be opened, isn't that.
 bool diskFailsToRead(const QString &path)
 {
     if (cloudfiles::isCloudOnly(path))
@@ -1781,7 +1781,7 @@ bool diskFailsToRead(const QString &path)
     constexpr qint64 kLook = 64 * 1024;
     const qint64 sound = ReadStops::soundBegins(file);
     return ReadStops::failsToRead(file, 0, kLook) || ReadStops::failsBeforeSound(file, sound)
-           || ReadStops::failsToRead(file, sound, kLook)
+           || ReadStops::failsToRead(file, sound, kLook) || ReadStops::failsInIndexAfter(file, sound)
            || ReadStops::failsToRead(file, std::max<qint64>(0, file.size() - kLook), kLook);
 }
 
@@ -6922,7 +6922,14 @@ void MpvPlayer::Private::lookOnceMore(const QString &path, std::function<void(Fo
         if (reason != EndReason::Redirect)   // what it names plays next
             say(Found::MayPlay);
     });
-    connect(limit, &QTimer::timeout, q, [say] { say(Found::MayPlay); });
+    connect(limit, &QTimer::timeout, q, [say, other, limit, longer = true]() mutable {
+        // It played nothing, and its disk is still asked why: from a slow
+        // network folder a song's cover takes its time once more.
+        if (!other->d->m_failing.isEmpty() && std::exchange(longer, false))
+            limit->start(kLookOnceMoreMs);
+        else
+            say(Found::MayPlay);
+    });
     limit->start(kLookOnceMoreMs);
     other->load(path);
 }

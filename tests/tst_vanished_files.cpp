@@ -1210,8 +1210,17 @@ private slots:
             slowdrive::failReads(m_dir->path(), 90000, 100000);
             QVERIFY2(why(covered) == disk, qPrintable(name));
         }
+        // An MP4's index after its sound, longer than a look at the file's end
+        // (a song's cover, a long film): where it begins alone.
+        const QString late = m_dir->path() + QStringLiteral("/late.m4a");
+        QFile lateFile(late);
+        QVERIFY(lateFile.open(QIODevice::WriteOnly));
+        lateFile.write(QByteArray::fromHex("0000000866747970" "00030d48") + "mdat" + cover + QByteArray::fromHex("00030d48") + "moov" + cover);
+        lateFile.close();
+        slowdrive::failReads(m_dir->path(), 200016, 210000);
+        QCOMPARE(why(late), disk);
         slowdrive::letGo();
-        for (const QString &path : {film, mp4, noise, song, m_dir->path() + songs.at(0).first})
+        for (const QString &path : {film, mp4, noise, song, late, m_dir->path() + songs.at(0).first})
             QCOMPARE(why(path), damaged);
         QCOMPARE(why(empty), QStringLiteral("the file is empty (0 bytes)"));
         // The disk answers again: the film plays.
