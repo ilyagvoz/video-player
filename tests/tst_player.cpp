@@ -16579,9 +16579,9 @@ private slots:
         }
     }
 
-    // Such a song's playback catches up with a copy that has paused: it waits
-    // there, and says so, however long ago the copy last came on. The read of
-    // the file waits, where other songs wait at the end mpv has met
+    // Such a song, opened while its copy pauses: playback catches up with what
+    // is there, waits, and says so, though no look has seen the file grow. The
+    // read of the file waits, where other songs wait at the end mpv has met
     // (MpvPlayer::onDownloadEdge()), and it stood still without a word.
     void flacOfBigFramesSaysItWaitsForACopyThatPauses()
     {
@@ -16593,40 +16593,41 @@ private slots:
         const QByteArray song = flacOfBigFrames(60);   // 10.24 s
         QFile file(path);
         qsizetype there = 0;
-        const auto copyTo = [&](double part) {
-            const qsizetype to = qsizetype(double(song.size()) * part);
+        const auto copyTo = [&](double seconds) {
+            const qsizetype to = std::min(song.size(), qsizetype(double(song.size()) * seconds / 10.24));
             const bool ok = file.write(song.constData() + there, to - there) == to - there && file.flush();
             there = to;
             return ok;
         };
-        QVERIFY(file.open(QIODevice::WriteOnly) && copyTo(0.4));
+        QVERIFY(file.open(QIODevice::WriteOnly) && copyTo(2));
         MpvPlayer player(MpvPlayer::Mode::Headless);
         showLog(player);
         QVERIFY(mpv_set_option_string(player.handle(), "ao", "null") >= 0);
-        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
         QSignalSpy waits(&player, &MpvPlayer::waitingForDownloadChanged);
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
-        player.pause();
         player.load(path);
-        QVERIFY(loaded.wait(kTimeoutMs));
-        // Its length is what is there of it: seen to grow, and then for more
-        // than growingmkv::kStillComingMs no more.
-        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 4.5, kTimeoutMs);
-        QVERIFY(copyTo(0.5));
-        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 4.5, kTimeoutMs);
-        QTest::qWait(growingmkv::kStillComingMs + 1200);   // and a look after it, each second
-        QVERIFY(waits.isEmpty());
-        player.seek(3.5);
-        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
-        player.play();
         QTRY_COMPARE_WITH_TIMEOUT(waits.size(), 1, kTimeoutMs);
         QVERIFY(waits.first().at(0).toBool());
-        QVERIFY(player.position() > 3.4 && player.position() < 5.2);
-        // It plays on from there as the rest comes, and says it waits no more.
-        QVERIFY(copyTo(1));
-        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 5.5, kTimeoutMs);
+        const double stood = player.position();
+        QVERIFY(stood < 2.1);
+        // It plays on from there as more comes, and says it waits no more.
+        // That is played by when the copy has paused for more than
+        // growingmkv::kStillComingMs, and a look after it, each second: seen
+        // to grow, but not lately, it says again that it waits.
+        const double more = 2 + (growingmkv::kStillComingMs + 1300) / 1000.0;
+        QVERIFY(copyTo(more));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > stood + 0.6, kTimeoutMs);
         QVERIFY(!waits.last().at(0).toBool());
-        QVERIFY(player.position() < 7);
+        QVERIFY(player.position() < stood + 2);
+        waits.clear();
+        QTRY_COMPARE_WITH_TIMEOUT(waits.size(), 1, kTimeoutMs);
+        QVERIFY(waits.first().at(0).toBool());
+        QVERIFY(player.position() > more - 2 && player.position() < more + 0.1);
+        // And on again as the rest comes.
+        QVERIFY(copyTo(11));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > more + 0.6, kTimeoutMs);
+        QVERIFY(!waits.last().at(0).toBool());
+        QVERIFY(player.position() < more + 2);
         QVERIFY(ended.isEmpty());
     }
 

@@ -4362,6 +4362,10 @@ void MpvPlayer::Private::afterGrowthLook(qint64 bytes)
         leaveDownloadEdge();
         return;
     }
+    // Standing still in its stream (onPausedForCache()) since before it was
+    // found cut short: said now.
+    if (m_waitsInStream && m_pausedForCache && !m_saidWaiting)
+        onPausedForCache(true);
     readOnIfMpvHeldAnOldEnd(bytes);
 }
 
@@ -4487,9 +4491,9 @@ void MpvPlayer::Private::onPausedForCache(bool paused)
     }
     // A song read straight through is waited for as long as a download may
     // pause, in its stream (growingmkv::linearStreamUrl()), never at the edge
-    // (onDownloadEdge()): said here, though its copy pauses.
-    const bool waitsInStream = m_readStraight > 0 && downloadStillComing();
-    if (m_cacheWaitReadAhead >= 0 || whole || (m_grewLooks < kStillComingLooks && !waitsInStream))
+    // (onDownloadEdge()): said here, though its copy pauses, and also if no
+    // look has seen it grow (opened during the pause).
+    if (m_cacheWaitReadAhead >= 0 || whole || (m_grewLooks < kStillComingLooks && !m_waitsInStream))
         return;
     qInfo("mpv: playback has caught up with what mpv read of a file still being written (%.1f s): it waits until "
           "%.0f s more are in",
@@ -6188,6 +6192,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
             m_soundTimesFixed = ra144fix::isStreamUrl(openedAs);
             m_noSeekStream = realaudio1::isStreamUrl(openedAs);
             m_readStraight = readStraightUrl(openedAs) ? 1 : 0;
+            m_waitsInStream = growingmkv::isLinearStreamUrl(openedAs);
             updateSeeking();
             if (growingmkv::isTsStreamUrl(openedAs)) {
                 m_tsRecording = true;
@@ -6380,6 +6385,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         m_soundTimesFixed = false;
         m_noSeekStream = false;
         m_readStraight = -1;
+        m_waitsInStream = false;
         updateSeeking();
         m_offsetBeforeEarly = -1;
         m_keyframeLookFor = 0;
@@ -6859,6 +6865,7 @@ void MpvPlayer::Private::handlePropertyChange(const mpv_event &event)
                 m_soundTimesFixed = false;
                 m_noSeekStream = false;
                 m_readStraight = -1;
+                m_waitsInStream = false;
                 updateSeeking();
             }
             emit q->idleChanged(v);

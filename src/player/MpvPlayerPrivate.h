@@ -928,6 +928,7 @@ public:
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
     bool m_pictureOff = false;       // setVideoOn(false): files play as sound alone
     int m_readStraight = -1;         // readsStraightThrough(): 1 yes, 0 no, -1 not known yet
+    bool m_waitsInStream = false;    // read through the stream that waits at its end itself (growingmkv::linearStreamUrl())
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;
