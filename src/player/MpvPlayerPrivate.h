@@ -143,6 +143,16 @@ public:
     /// The flat view set to `m_vrLayout`, or off, in mpv's renderer
     /// (VrShader.h), for the file playing now.
     void writeVrShader(bool on);
+    /// The flat view on or off by its filter, m_vrEntry (setVrView(),
+    /// leaveVrShader()).
+    void writeVrFilterView(bool on);
+    /// A line of mpv's log: if it says that the renderer won't draw the
+    /// flat view (vrshader::saysItWontDraw()), the filter does from here on.
+    void readRendererLine(const char *prefix, const char *text);
+    /// The renderer won't draw the flat view, and this file has it from
+    /// there: its filter takes over, looking the same way. Not before the
+    /// file's frame size is known, which the filter is made from.
+    void leaveVrShader();
     /// The flat view looks `look` from now on.
     bool lookVrView(const vrview::Look &look);
     /// m_vrLook, to the renderer's shader.
@@ -921,6 +931,7 @@ public:
     vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
     vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off
     QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
+    bool m_vrShaderLeft = false;       // leaveVrShader(): the shader is still among mpv's options for this file
     vrview::Look m_vrLook;             // vrLook()
     bool m_vrTurnAsked = false;        // lookVrView()'s write is on its way to mpv
     quint64 m_vrAsks = 0;              // setVrView() calls, ever
