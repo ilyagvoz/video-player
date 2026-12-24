@@ -8164,6 +8164,14 @@ private slots:
         const QString camera = dir.filePath(QStringLiteral("camera.insv"));
         QVERIFY(writeAsOf(camera, bytes.left(bytes.size() / 2), 60));
         QVERIFY(localstreams::routeFor(camera).findStart);
+        // (Played, too: which names are looked at is asked before that.)
+        const QString whole = dir.filePath(QStringLiteral("whole.insv"));
+        QVERIFY(writeAsOf(whole, bytes, 60));
+        loaded.clear();
+        player.load(whole);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player.duration() > 0, kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.05, qPrintable(QString::number(player.duration())));
+        QVERIFY2(player.position() < 0.05, qPrintable(QString::number(player.position())));
         QCOMPARE(medialength::scanCutShort(camera).value_or(-1), medialength::scanCutShort(half).value_or(-2));
         const double there = medialength::scanCutShort(half).value_or(-1);
         QVERIFY2(std::abs(there - 11.1) < 0.02, qPrintable(QString::number(there)));   // 16.1 with the wait
