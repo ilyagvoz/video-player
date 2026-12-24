@@ -1936,7 +1936,8 @@ namespace {
 
 /// The disk gives an error (a drive with a fault or being pulled out, a
 /// network folder that drops) where the file is read as it opens: at its
-/// start, or at its end, where an MP4's index can be. A file that is only
+/// start, or at its end, where an MP4's index can be (all of that index); and
+/// up to where a song's sound begins, after its cover. A file that is only
 /// short, or that can't be opened, isn't that.
 bool diskFailsToRead(const QString &path)
 {
@@ -1945,22 +1946,11 @@ bool diskFailsToRead(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
         return false;
-    QByteArray bytes(64 * 1024, Qt::Uninitialized);
-    for (const qint64 from : {qint64(0), std::max<qint64>(0, file.size() - bytes.size())}) {
-        if (!file.seek(from))
-            return false;
-        // A read that got some of it gives that; the next one fails.
-        qint64 left = bytes.size();
-        while (left > 0) {
-            const qint64 got = file.read(bytes.data(), left);
-            if (got < 0)
-                return true;
-            if (got == 0)
-                break;   // the file's end
-            left -= got;
-        }
-    }
-    return false;
+    constexpr qint64 kLook = 64 * 1024;
+    const qint64 sound = ReadStops::soundBegins(file);
+    return ReadStops::failsToRead(file, 0, kLook) || ReadStops::failsBeforeSound(file, sound)
+           || ReadStops::failsToRead(file, sound, kLook) || ReadStops::failsInIndexAfter(file, sound)
+           || ReadStops::failsToRead(file, std::max<qint64>(0, file.size() - kLook), kLook);
 }
 
 } // namespace
@@ -2173,6 +2163,7 @@ void MpvPlayer::togglePause()
 void MpvPlayer::Private::askPause(bool paused)
 {
     m_pauseLastAsked = paused;
+    m_playFromSeek = !paused && m_seeking;
     ReadStops::of(q)->pauseAsked(paused);
     if (m_reach.active) {
         // mpv is held paused for a reach, out of sight: this is the pause
@@ -2206,6 +2197,7 @@ void MpvPlayer::seekRelative(double seconds, bool exact)
     // Forward from a place past the length that mpv is still being asked
     // about, it counts from there (askLengthForSeek()).
     const double base = d->seekBase();
+    d->m_askingSkip = true;
     d->seekTo((seconds > 0 ? std::max(base, d->m_askedPastLength) : base) + seconds, exact);
 }
 
@@ -2233,6 +2225,7 @@ void MpvPlayer::Private::seekTo(double seconds, bool exact)
     // with it (m_dropWithNextSeek): mpv's reader reads on from where it
     // lands.
     m_readOnIsNext = std::exchange(m_askingReadOn, false);
+    const bool skip = std::exchange(m_askingSkip, false);
     if (!std::isfinite(seconds))
         return;
     const quint64 ask = ++m_lengthAsk;   // the one before is over (askLengthForSeek())
@@ -2368,9 +2361,13 @@ void MpvPlayer::Private::seekTo(double seconds, bool exact)
     // seek doesn't use that offset, and a film's way back after Undo goes
     // as it did (tst_player seekAsAFileOpensLandsThere). Such sound under
     // another name keeps the race.
+    //
+    // And so does any skip (seekRelative()): the format says whether the
+    // file can be seeked in at all (medialength::seekingFor()), and until
+    // then a Right pressed as a raw H.264 film opened ended it.
     const bool waitsForFormat
         = !waitsForReading && m_formatAsked && m_fileFormat.isEmpty()
-          && ((exact && hasOggName(m_currentFile))
+          && (skip || (exact && hasOggName(m_currentFile))
               || (m_duration > 0 && !m_durationEstimated && seconds > m_duration));
     // An exact seek asked before the look at an MPEG-TS file's HEVC
     // keyframes has answered, or, in a file named as MPEG-TS, before mpv
@@ -2493,7 +2490,7 @@ void MpvPlayer::Private::seekTo(double seconds, bool exact)
             m_seekWaitsForFormat = true;
             qCDebug(lcSeek, "[%05lld] %s: waits for the file's format", seekLogClock(),
                     seconds > m_duration ? qPrintable(QStringLiteral("past the %1 s mpv has said").arg(m_duration, 0, 'f', 3))
-                                         : "exact, in a file named as Ogg");
+                                         : skip ? "a skip" : "exact, in a file named as Ogg");
             emit q->positionChanged(q->position());
             return;
         }
@@ -3162,6 +3159,13 @@ void MpvPlayer::Private::endSeek(bool landed)
     // A reach's seek has landed (startReach()): pause goes back.
     if (!m_seeking && !m_seekPending)
         endReach();
+    // Asked to play from where this seek goes (askPause()): mpv may have met
+    // the end of the last of a list after that, and paused there by itself
+    // (a keyframe seek back from the end of an MPEG-TS film can land on the
+    // end again). Asked once more: playing already, mpv changes nothing.
+    if (!m_seeking && (m_seekExact || !landed) && std::exchange(m_playFromSeek, false) && landed && m_holdAtEnd
+        && m_seekTarget < m_duration - 1.0)
+        askPause(false);
     if (endLanded && !m_atEnd && !m_endBySeek) {
         qCDebug(lcSeek, "[%05lld] paused at the end: held there", seekLogClock());
         m_endBySeek = true;
@@ -5631,6 +5635,7 @@ void MpvPlayer::Private::resetSeeking()
     m_readingWait->stop();
     m_seeking = false;
     m_seekPending = false;
+    m_playFromSeek = false;
     m_seekAfterReadOn = -1;
     m_seekReadOnMade = false;
     m_dropWithNextSeek = false;
@@ -7113,7 +7118,14 @@ void MpvPlayer::Private::lookOnceMore(const QString &path, std::function<void(Fo
         if (reason != EndReason::Redirect)   // what it names plays next
             say(Found::MayPlay);
     });
-    connect(limit, &QTimer::timeout, q, [say] { say(Found::MayPlay); });
+    connect(limit, &QTimer::timeout, q, [say, other, limit, longer = true]() mutable {
+        // It played nothing, and its disk is still asked why: from a slow
+        // network folder a song's cover takes its time once more.
+        if (!other->d->m_failing.isEmpty() && std::exchange(longer, false))
+            limit->start(kLookOnceMoreMs);
+        else
+            say(Found::MayPlay);
+    });
     limit->start(kLookOnceMoreMs);
     other->load(path);
 }

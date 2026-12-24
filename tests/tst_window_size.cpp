@@ -4004,6 +4004,10 @@ private slots:
 
         m_window->undoLast();
         QVERIFY(!player->isPictureTrimmed());
+        // (Seen here, since pressFit() opens the file again where the look
+        // gave no trim.)
+        m_window->fitWindowToVideo();
+        QVERIFY2(sizer->trim()->isPreparing(), "Fit didn't look for bars again");
         STEP(pressFit(fitted, QStringLiteral("bars_letterbox.mp4"), true));
         QTRY_VERIFY_WITH_TIMEOUT(sizer->canUndoFit(), 5000);
         QCOMPARE(sizer->trim()->trim(), bars);

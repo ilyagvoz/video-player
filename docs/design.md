@@ -813,7 +813,11 @@ Who paused it is the person's own last word, Play or Pause, and not mpv's: a
 skip to the end of an MPEG-TS or MPEG-PS film often lands once mpv has
 paused there (its last picture is sought again), which looks like a paused
 film taken to its end (`MainWindow::pausedByItsEnd()`, `tst_window`
-`leftFromTheEndOfARecordingPlaysOn`).
+`leftFromTheEndOfARecordingPlaysOn`). And mpv can pause there while the seek
+back is on its way (Left right after a Right to the end), so that it lands
+paused: Play goes with such a seek, and again once it has landed
+(`MainWindow::mayMeetTheEnd()`, `MpvPlayer::Private::endSeek()`,
+`tst_window` `leftRightAfterRightToTheEndPlaysOn`).
 
 A file can change while it is open: an export saved once more over the same
 file, a recording still being written, a file deleted or emptied. mpv holds

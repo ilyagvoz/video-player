@@ -319,6 +319,7 @@ tst_vanished_files aLinkThatStopsEndsAsCutShort 1.20
 tst_vanished_files aTimeHeardLateDoesNotEndTheWait 1.18
 tst_vanished_files aFilmThatFitTrimmedIsTrimmedAfterItsDiskStopped 1.13
 tst_vanished_files aFilmHeldNearItsEndIsNotOpenedAgainAsItsDiskIsAsked 1.11
+tst_vanished_files aDiskThatFailsWhereASongsSoundBeginsIsWaitedFor 0.70
 tst_vanished_files aDiskThatStopsBeforeTheFirstPictureIsWaitedFor 0.59
 tst_vanished_files theBarLetGoAsTheDiskStopsKeepsItsPlace 0.45
 tst_vanished_files aDiskThatFailsAsAFilmOpensIsSaid 0.40
@@ -463,6 +464,8 @@ tst_window volumeIsRemembered 0.15
 tst_window muteIsRemembered 0.50
 tst_window timeAtTheEndReadsTheWholeLength 0.95
 tst_window seekBackFromTheListsEndPlays 2.12
+tst_window skipsAsAFilmOpensCount 0.80
+tst_window leftRightAfterRightToTheEndPlaysOn 0.90
 tst_window aSongWithACoverWhoseSoundCantBeDecodedSaysSo 0.40
 tst_window seekBarTimeTipLeavesTheTimeAndNameClear 0.20
 tst_window wheelOverTheSeekBarSteps 0.25

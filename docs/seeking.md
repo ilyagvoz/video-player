@@ -14,6 +14,15 @@ the project's seeking report; `tests/tst_seek.cpp` reproduces them.
 | A click on the seek bar | One exact seek to the clicked time (it used to seek twice, on press and on release). |
 | Dragging the handle | Keyframe seeks while it moves, so the picture follows; letting go lands exactly where the handle is. |
 
+A press **while a film is still opening** (a moment, or seconds on a slow
+drive) goes once it has opened, that far from its start: mpv takes no seek
+before. Such a press was lost. A key held down counts once there, as nothing
+shows how far its repeats have gone, and a press in the first moment after
+the list moved on by itself was meant in the film that ended, so it doesn't
+count. Left takes a Right back however soon it comes, and Previous in the
+list's first film starts it at 0 (`MainWindow::Private::seekBy`,
+`playPrevious`, `tst_window` `skipsAsAFilmOpensCount`).
+
 Two things make bursts (a held key, a drag) show pictures as they go:
 
 - **Pacing** (`MpvPlayer::seekTo`). While a keyframe seek runs, the next
@@ -910,7 +919,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   skip within the length waits too, the way back after Undo included (it
   is made as the window hears of the file, after the answers are asked
   for), since the answer says whether it is FLAC or Speex in Ogg (above).
-  Other skips within the length go at once.
+  So does every skip by a key (`MpvPlayer::seekRelative`): in a film no seek
+  works in (below), one sent before the answer ended it. Other seeks within
+  the length (the seek bar's, the way back after Undo) go at once.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 - **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator

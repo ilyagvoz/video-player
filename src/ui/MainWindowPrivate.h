@@ -428,6 +428,7 @@ public:
     /// A seek to `target` (s) now plays on from there: the list's last file
     /// played to its end and waits there, and `target` is before its end.
     bool playsOnFromTheEnd(double target) const;
+    bool mayMeetTheEnd(double target) const;
     /// Files opened are still to come: a folder (or many files) being read,
     /// or files kept until the video surface is ready.
     bool filesStillComing() const { return isReadingFolders() || !m_pending.empty(); }
@@ -477,6 +478,7 @@ public:
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
     QTimer *m_seekSettleTimer = nullptr;   // a burst of seek keys ended: land exactly
     QElapsedTimer m_seekKeyClock;          // since the last seek key
+    bool m_seekKeyBack = false;            // that one went back
     QGraphicsOpacityEffect *m_fadeEffect;
     QPropertyAnimation *m_fadeAnimation;
     bool m_controlsShown = true;
@@ -617,6 +619,7 @@ public:
     bool m_diskTryRuns = false;
     QElapsedTimer m_diskTrySince;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
+    double m_skippedAsItOpens = 0.0;   // how far skips asked meanwhile go from its start (seekBy())
     // The card of a file of sound alone (its name, "Audio") is what shows:
     // it stays up while the next file starts, with that file's name, until
     // that one turns out to have a picture (showSoundCard()).

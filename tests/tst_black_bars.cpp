@@ -768,6 +768,7 @@ private slots:
         // is made from. One of them fills the frame in the second clip, whose
         // file says that it has 25 a second.
         QTest::newRow("letterbox, one frame a second") << "bars_short_slow.mp4" << bars << bars;
+        QTest::newRow("one frame of 1 s fills the frame, rate right") << "bars_short_change_slow.mp4" << none << none;
         QTest::newRow("one frame of 1 s fills the frame") << "bars_short_change_says_25.mkv" << none << none;
         // Time jumps back in the middle; the 0.3 s come after that.
         QTest::newRow("0.3 s fill the top, joined end to end") << "bars_short_change_joined.ts" << none << none;

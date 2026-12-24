@@ -9,6 +9,7 @@
 #include "DragPoint.h"
 #include "FakeMediaControls.h"
 #include "HoldMpv.h"
+#include "KeysActive.h"
 #include "LoadsSince.h"
 #include "OwnSettings.h"
 #include "Skip.h"
@@ -5642,8 +5643,13 @@ private slots:
         if (QTest::currentTestFailed())
             return;
         LoadsSince loads(*player);
+        // (Right, meant in the file that ended, doesn't skip in this one.)
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        QVERIFY(player->isStarting());
         hold->release();
         QTRY_VERIFY_WITH_TIMEOUT(loads.count(files.at(1)) == 1 && !player->isStarting(), 10000);
+        QVERIFY2(!player->isSeeking() && player->position() < 3, qPrintable(QString::number(player->position())));
         m_window->playNext();
         QTRY_COMPARE_WITH_TIMEOUT(m_window->playlist()->currentIndex(), 2, 5000);
         QTRY_VERIFY_WITH_TIMEOUT(holdmpv::sameFile(player->currentFile(), files.at(2)), 10000);
@@ -6324,6 +6330,12 @@ private slots:
         QVERIFY(seek);
         m_window->openFiles({data("clip_30s.mp4")});
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 25, 10000);
+        // Left is pressed below, after some seconds: another window can have
+        // taken the keyboard by then (it did under Wine).
+        const auto left = [&] {
+            QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+            QTest::keyClick(m_window.get(), Qt::Key_Left);
+        };
         const auto toTheEnd = [&] {
             player->seek(29.3);
             QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && player->isPaused(), 5000);
@@ -6340,7 +6352,7 @@ private slots:
         QVERIFY(player->position() > 12 && player->position() < 20);
 
         toTheEnd();
-        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        left();
         QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && player->position() > 24 && player->position() < 27,
                                   qPrintable(QStringLiteral("Left at the end: %1 at %2 s")
                                                  .arg(player->isPaused() ? "paused" : "playing")
@@ -6368,7 +6380,7 @@ private slots:
         QVERIFY2(mpvLandedPaused(), "mpv never paused at the end");
         QTRY_VERIFY_WITH_TIMEOUT(player->isAtEnd() && !player->isSeeking(), 5000);
         QVERIFY(!player->playedToEnd());
-        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        left();
         QTRY_VERIFY_WITH_TIMEOUT(!player->isAtEnd() && !player->isSeeking(), 5000);
         QTest::qWait(200);
         QVERIFY(player->isPaused());
@@ -6412,6 +6424,90 @@ private slots:
         else
             QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 3000);
         QCOMPARE(player->isPaused(), pausedByHand);
+    }
+
+    // Right to the end of the list's last film, and Left at once: mpv, at the
+    // end by the first, pauses there by itself as the second is on its way.
+    // The film goes back and plays on. It stayed paused where Left took it.
+    // In MPEG-TS, where the first seek back can also land on the end again.
+    void leftRightAfterRightToTheEndPlaysOn()
+    {
+        MpvPlayer *player = m_window->player();
+        auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
+        QVERIFY(time);
+        m_window->openFiles({data("seek_gop10s.ts")});
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 20 && player->position() > 0, 10000);
+        const double length = player->duration();
+        player->seek(length - 3.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > length - 4, 5000);
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        QTest::keyClick(m_window.get(), Qt::Key_Right);
+        // Until mpv has paused, which the window hasn't read yet.
+        QElapsedTimer waited;
+        waited.start();
+        while (!player->getMpvProperty(QStringLiteral("pause")).toBool() && waited.elapsed() < 5000)
+            QThread::msleep(2);
+        QTest::keyClick(m_window.get(), Qt::Key_Left);
+        QTRY_VERIFY2_WITH_TIMEOUT(!player->isPaused() && !player->isSeeking() && player->position() > length - 4.8
+                                      && player->position() < length - 3,
+                                  qPrintable(QStringLiteral("%1 at %2 s of %3").arg(player->isPaused() ? "paused" : "playing")
+                                                 .arg(player->position()).arg(length)),
+                                  3000);
+        QCOMPARE(time->text().section(QLatin1Char(' '), 0, 0), QStringLiteral("0:%1").arg(int(player->position())));
+    }
+
+    // Right and Left pressed as a film opens, before mpv can take a skip in
+    // it: they count once it has opened. They were lost. A film that can't be
+    // skipped through plays on from its start: such a skip, sent to mpv
+    // before it has said what the file is, ends it.
+    void skipsAsAFilmOpensCount()
+    {
+        MpvPlayer *player = m_window->player();
+        const auto press = [&](int key, int after = 0) {
+            QThread::msleep(after);
+            QTest::keyClick(m_window.get(), Qt::Key(key));
+        };
+        const auto at = [&] { return qPrintable(QStringLiteral("%1 s").arg(player->position())); };
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        m_window->openFiles({data("clip_30s_sound.mp4"), data("clip_30s.mp4"), data("raw_160x90.h264")});
+        QVERIFY(player->isIdle());
+        press(Qt::Key_Left);   // back from the start: still the start
+        press(Qt::Key_Right, 130);
+        press(Qt::Key_Right, 130);
+        for (int i = 0; i < 5; ++i)
+            press(Qt::Key_Right);   // held down: its repeats don't count
+        QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && !player->isIdle() && player->position() > 0
+                                 && !player->isSeeking(), 10000);
+        QVERIFY2(player->position() >= 9.9 && player->position() < 12, at());
+
+        // Taken back: by Left right after it, or by Previous (the first film
+        // starts over). It began 5 s in.
+        for (const bool byPrevious : {false, true}) {
+            m_window->playRow(0);
+            press(Qt::Key_Right);
+            if (byPrevious)
+                m_window->playPrevious();
+            else
+                press(Qt::Key_Left);
+            QVERIFY(player->isStarting());
+            QTRY_VERIFY_WITH_TIMEOUT(!player->isStarting() && player->position() > 0 && !player->isSeeking(), 10000);
+            QVERIFY2(player->position() < 2, at());
+        }
+
+        // One pressed in a film that never opened isn't the next one's.
+        m_window->playRow(0);
+        press(Qt::Key_Right);
+        m_window->playNext();
+        press(Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == data("clip_30s.mp4") && !player->isStarting()
+                                 && player->position() > 0 && !player->isSeeking(), 10000);
+        QVERIFY2(player->position() >= 4.9 && player->position() < 7, at());
+
+        m_window->playNext();
+        press(Qt::Key_Right);
+        QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == data("raw_160x90.h264") && !player->isStarting()
+                                 && !player->isSeeking() && player->position() > 0.2, 10000);
+        QVERIFY2(!player->isAtEnd() && !player->isPaused() && player->position() < 2, at());
     }
 
     // The time under the pointer, over the seek bar or dragging its handle,
