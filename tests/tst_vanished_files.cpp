@@ -1693,6 +1693,7 @@ private slots:
             // program has it open, and then nobody can tell that it is gone.
             // Here that must be the player alone, with the film that it plays:
             // the name goes as the player lets go of it.
+            STEP(keepTheKeys());
             QTest::keyClick(m_window.get(), Qt::Key_Space);
             QVERIFY(looksAnswered());
             QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd() || failed.count() == 1, 10000);
@@ -1703,6 +1704,7 @@ private slots:
         }
 #endif
 
+        STEP(keepTheKeys());
         QTest::keyClick(m_window.get(), Qt::Key_Space);
         QVERIFY(looksAnswered());
         if (height == 0) {
@@ -1717,6 +1719,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 10000);
             QVERIFY2(qAbs(player->duration() - length) < 0.3, qPrintable(QString::number(player->duration())));
             // From its end again: it is as it was opened now.
+            STEP(keepTheKeys());
             QTest::keyClick(m_window.get(), Qt::Key_Space);
             QVERIFY(looksAnswered());
             QTRY_VERIFY_WITH_TIMEOUT(!player->playedToEnd(), 5000);
@@ -1756,6 +1759,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->playedToEnd(), 15000);
         QVERIFY(looksAnswered());
         for (int press = 1; press <= 2; ++press) {
+            STEP(keepTheKeys());
             QTest::keyClick(m_window.get(), Qt::Key_Space);
             QVERIFY(looksAnswered());
             QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 3, 10000);
@@ -1804,6 +1808,7 @@ private slots:
         }
 
         for (int i = 0; i < lefts; ++i) {
+            STEP(keepTheKeys());
             QTest::keyClick(m_window.get(), Qt::Key_Left);
             QVERIFY(looksAnswered());
         }
@@ -2023,6 +2028,16 @@ private:
     {
         QVERIFY2(keysactive::activate(m_window.get()) != keysactive::How::None,
                  "the system does not let the window have the keyboard");
+    }
+
+    /// Right before a key that is pressed much later: another program's window
+    /// can have taken the keyboard meanwhile. Asks only then: where macOS
+    /// leaves Terminal in front, each ask takes 5 s (KeysActive.h), and a film
+    /// that is playing plays on.
+    void keepTheKeys()
+    {
+        if (QApplication::activeWindow() != m_window.get())
+            takeTheKeys();
     }
 
     /// No dialog stood in the way, and the window kept its size and place.
