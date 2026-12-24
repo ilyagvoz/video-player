@@ -82,7 +82,9 @@ run an hour each.
      again (it has Qt already): `git fetch origin main`, then
      `git checkout --detach 09d4f18b5f1dc021bbc47de631ee5f431a77d5f5`. Else make a new temporary worktree
      of that commit, `work\check-0.8.0` in the owner's clone (with `-2` after it, if that
-     name is taken). `git rev-parse HEAD` must print the commit above.
+     name is taken). `git rev-parse HEAD` must print the commit above. That worktree
+     has an older copy of this page, which names another commit: read this page only
+     in step 1's worktree.
    - **Tools and disk space:**
      `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckTools`
      must end in `Result: READY`, and its line about free disk space must show at
