@@ -5,20 +5,21 @@ A tool for the PC and the Mac, not run on CI: the tests' hanging disk
 (tests/SlowDrive.h) needs Linux. It needs nobody at the computer. The
 network folder is this script's own: a small WebDAV server that only this
 computer can reach (127.0.0.1), put in as any network folder is (Windows: a
-drive letter that is free; the Mac: a folder in --work), and it holds its
-answers back when told to. Neither needs an administrator. Three parts, about
-a minute and a half in all, in windows of their own, without sound:
+drive letter that is free; the Mac: a folder in the temporary one), and it
+holds its answers back when told to. Neither needs an administrator. Three
+parts, about a minute and a half in all, in windows of their own, without sound:
 
 - start: the app is opened with a film from the folder, which is silent
-  already. The window must be there all the same, and the film must play once
-  the folder answers.
+  already. The window must be there and answer all the same, and the film must
+  play once the folder answers.
 - next: Next to a film in the silent folder. The app must say that its disk
   or network folder doesn't answer, and Next must then play the film after
   it, which is on this computer.
 - midway: the folder falls silent as its film plays. The app must say so, and
   play on to the end once the folder answers. Windows fetches a WebDAV file
   whole before it opens it: there the film must only play once the folder
-  answers, and this part says "not possible here".
+  answers, and this part says "not possible here". A Mac should hand it on as
+  it comes, so there a film that shows only then is NOT CHECKED.
 
 The last line is the verdict: "PASS", "FAIL: <why>" or "NOT CHECKED: <why>".
 
@@ -35,7 +36,8 @@ that is neither in use nor kept for a network drive of the person's that is
 away just now; Windows is told not to remember it, and it is taken out only
 while it still stands for this script's own address. What Windows does by itself
 stays: its WebClient service, started if it was off (it is said), runs until the
-next restart, and Explorer may keep a note of an address that is gone.
+next restart; that service's own cache may keep copies of the grey films (up to
+35 MB); and Explorer may keep a note of an address that is gone.
 
 For a trial on Linux: --port-file FILE writes the server's port there, and
 --folder FOLDER is where you then mount it within 6 s (`rclone mount :webdav:
@@ -254,14 +256,16 @@ class Mount:
     """The folder, as this computer shows one of the network."""
     NOTE = "network-folder.txt"   # in the run's folder: where the folder is, and its address
 
-    def __init__(self, port, box, given):
+    def __init__(self, port, box, temporary, given):
         self.url, self.box, self.at, self.at_hand = f"http://127.0.0.1:{port}/", box, given, bool(given)
         if given:
             return
         if h.IS_WINDOWS:
             self.at = free_letter() + ":"
         elif h.IS_MAC:
-            self.at = os.path.join(os.path.realpath(box), "folder")
+            # Not in the home folder: there the app asks the disk itself whether a file is only
+            # in iCloud (CloudFiles.cpp), and never in /Volumes, where people's folders come in.
+            self.at = os.path.join(os.path.realpath(temporary), "folder")
         else:
             raise h.NotChecked("this script can't put a network folder in here: see --folder")
 
@@ -276,9 +280,11 @@ class Mount:
             try:
                 if h.IS_WINDOWS:
                     ran = web_client_runs()
-                    h.run_tool(sys.executable, "-I", "-c", WINDOWS, "put-in", self.at, self.url, limit=60)
-                    if ran is False and web_client_runs():
-                        h.say("  note: Windows started its WebClient service for this. It stays on until the next restart")
+                    try:
+                        h.run_tool(sys.executable, "-I", "-c", WINDOWS, "put-in", self.at, self.url, limit=60)
+                    finally:   # also where the folder did not come in
+                        if ran is False and web_client_runs():
+                            h.say("  note: Windows started its WebClient service for this. It stays on until the next restart")
                 else:
                     self.mount_webdav()
                     if not self.is_in(self.at):   # it couldn't be found again
@@ -377,6 +383,16 @@ HANGS = r"The disk of {} doesn't answer"
 SHOWS = r"VO: \[libmpv\] {}x90"
 
 
+def still_answers(app):
+    """The window goes on while the folder is silent. Timed here: one question can wait longer than until() does."""
+    asked = time.monotonic()
+    app.seen = len(app.ipc.events)
+    app.send("vp-test-frames")
+    app.until("the window stood still while the folder was silent", app.answered, 5)
+    if time.monotonic() - asked > 5:
+        raise h.Fail(f"the window stood still for {time.monotonic() - asked:.1f} s while the folder was silent")
+
+
 def start(args, share, mount):
     """Opened from a folder that is silent already."""
     share.silent()
@@ -386,7 +402,9 @@ def start(args, share, mount):
         app.send("vp-test-frames")
         app.until("the window did not answer", app.answered, 10)
         up = time.monotonic() - watch.began
-        time.sleep(4)
+        for _ in range(4):   # it can also stand still only once it asks for the film
+            time.sleep(1)
+            still_answers(app)
         if not share.held:
             raise h.NotChecked("the folder was asked nothing: this computer knew the answer")
         if watch.said(SHOWS.format(160)):
@@ -444,6 +462,8 @@ def midway(args, share, mount):
                 if share.held:
                     share.free.set()
                     watch.until("the film did not play once its folder answered", SHOWS.format(160), 40)
+                    if h.IS_MAC:   # it should hand a film on as it comes: this may be the app or macOS
+                        raise h.NotChecked("the film did not show before its folder answered again")
                     raise NotHere("this system fetches a whole film before it opens it; "
                                   "it played once its folder answered")
                 raise h.NotChecked("the film did not play from the network folder")
@@ -454,6 +474,7 @@ def midway(args, share, mount):
                 raise h.NotChecked("the film came whole before its folder fell silent")
             time.sleep(.05)
         watch.until("nothing was said of the folder that doesn't answer", HANGS.format("MIDWAY.y4m"), 40)
+        still_answers(app)
         share.free.set()
         app.plays("MIDWAY.y4m", STOPS + 3, 40)
         watch.ends()
@@ -510,7 +531,7 @@ def check(args, faults, unchecked):
             with open(args.port_file, "w") as f:
                 f.write(str(share.server_port))
             time.sleep(6)
-        mount = Mount(share.server_port, args.run.folder, args.folder)
+        mount = Mount(share.server_port, args.run.folder, args.run.app_folder, args.folder)
         mount.put_in()
         if first_look(mount.path("look/LOOK.y4m")) != same[:200000]:
             raise h.NotChecked("the test's network folder gives other bytes than it has")
