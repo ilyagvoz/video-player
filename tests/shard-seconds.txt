@@ -224,6 +224,7 @@ tst_player pauseAndSeek 0.11
 tst_player videoSizeFollowsNewFile 0.11
 tst_player mpegAudioScanAsksAcrossDamage 0.10
 tst_player liveRecordingLengthIsItsLastFrame 0.10
+tst_player clipWithNothingAtItsStartPlaysFromZero 0.10
 tst_player reportsVideoSizeAndDuration 0.09
 tst_player motionJpegCountAsksAcrossAStretchWithNoPictures 0.09
 tst_player midiSynthesizerMakesSound 0.07

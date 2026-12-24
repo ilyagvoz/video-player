@@ -570,7 +570,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   whole before its sound (not beside it) keeps the video's length though
   part of the sound is gone. Frames are timed as shown (B-frames' offsets)
   and moved by the track's edit list; an edit list of more than one edit
-  (a track that starts late, after an empty edit) is left to mpv. That time is the file's
+  (a track that starts late, after an empty edit) is left to mpv, but for
+  the wait that all tracks start with (the next point). That time is the file's
   length, so the bar spans what can be played and a click lands in the
   film. Milliseconds, in the background; a whole file reads a few headers.
   The end of such a file is still told as early ("ended early: the file is
@@ -597,6 +598,21 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   drive that doubled the traffic of the download). Playback that passes
   the length grows it at once. A length found only after Next (mpv still
   taking the file down) isn't shown beside the next file's name.
+- **An MP4 or MOV with nothing at its start** (a clip cut out of a longer
+  film or a camera's recording, its times kept: every sound and picture
+  track begins with an empty edit): mpv doesn't move an MP4's times to 0, as
+  it takes FFmpeg not to look for their start ("skipinfo" in its
+  demux_lavf.c), so a clip of 10 s with a wait of 10 s started at 0:10,
+  "0:10 / 0:10", and its length grew to 0:19 as it played; a click at 60 %
+  went back to the start. As such a file opens (its header is read for its
+  crop anyway: `containercrop::Header::startsAt`), the player has mpv look for
+  the start (`demuxer-lavf-probe-info`), for that file alone: it plays from
+  0:00, and lasts as long as it lasts. Only where every track waits, for
+  1 s or more (`kLateStart`): a track that starts later than another keeps
+  its wait, and the shifts of a frame or two that most MP4s have stay as
+  they were. Nor where the edits leave out frames of a track (a clip trimmed
+  by its edit list alone): FFmpeg's length of it is that of the frames, which
+  only the wait hides.
 - **Matroska and WebM written live**, front to back with nothing filled in
   after: a browser's recording of a screen or a webcam (MediaRecorder), or
   that of a recorder that stopped half-way. The Segment states no size,

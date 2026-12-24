@@ -8035,6 +8035,51 @@ private slots:
         QVERIFY(!medialength::scanCutShort(media(qPrintable(file))));
     }
 
+    // A clip cut out of a longer film with its times kept, or a camera's:
+    // nothing in it is shown before its fifth second (an empty edit at the
+    // start of every track). It plays from 0:00, for as long as it lasts,
+    // and a skip lands where it was asked to; it started at 0:05, at its own
+    // end, and its length grew as it played. Cut short, it is as much
+    // shorter. (clip_30s_sound_late.mp4 without its sound, which starts at
+    // once and keeps the wait.)
+    void clipWithNothingAtItsStartPlaysFromZero()
+    {
+        const QString late = media("clip_30s_sound_late.mp4");
+        QVERIFY(!localstreams::routeFor(late).findStart);
+        QFile in(late);
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QByteArray bytes = in.readAll();
+        const qsizetype sound = bytes.lastIndexOf("trak");
+        QVERIFY(sound > bytes.indexOf("trak"));
+        bytes.replace(sound, 4, "free");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("cut out.mp4"));
+        QVERIFY(writeAsOf(path, bytes, 60));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player.duration() > 0, kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.05, qPrintable(QString::number(player.duration())));
+        QVERIFY2(player.position() < 0.05, qPrintable(QString::number(player.position())));
+        player.seek(20.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 20.0) < 0.15, qPrintable(QString::number(player.position())));
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.05, qPrintable(QString::number(player.duration())));
+
+        const QString half = dir.filePath(QStringLiteral("half.mp4"));
+        QVERIFY(localstreams::routeFor(path).findStart);
+        QVERIFY(writeAsOf(half, bytes.left(bytes.size() / 2), 60));
+        // Under a camera's name for an MP4, too.
+        const QString camera = dir.filePath(QStringLiteral("camera.insv"));
+        QVERIFY(writeAsOf(camera, bytes.left(bytes.size() / 2), 60));
+        QVERIFY(localstreams::routeFor(camera).findStart);
+        QCOMPARE(medialength::scanCutShort(camera).value_or(-1), medialength::scanCutShort(half).value_or(-2));
+        const double there = medialength::scanCutShort(half).value_or(-1);
+        QVERIFY2(std::abs(there - 11.1) < 0.02, qPrintable(QString::number(there)));   // 16.1 with the wait
+    }
+
     // Any other edit list shows frames at times that can't be told from
     // where they lie in the file, or that mpv doesn't show as the list
     // says: such a file is left to mpv, cut short or not, rather than given

@@ -297,8 +297,12 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.picturesOwnClock = true;             // and its sound has no times
     }
     containercrop::Header header;
-    if (containercrop::mayHaveCrop(path) || containercrop::mayBeCopyProtected(path) || mkvstart::isMatroskaFileName(path))
+    if (containercrop::mayStartLate(path))
         header = containercrop::headerOf(path);
+    route.findStart = header.startsAt > 0;
+    // (The rest of it is for these names alone.)
+    if (!containercrop::mayHaveCrop(path) && !containercrop::mayBeCopyProtected(path) && !mkvstart::isMatroskaFileName(path))
+        header = {};
     route.copyProtected = header.copyProtected;
     if (route.copyProtected)
         return route;
@@ -1403,6 +1407,8 @@ void OnLoad::run()
                         applyPicture(m_client, route.crop, route.vr, route.vrFrame);
                     if (route.mkvStartAtZero)
                         mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
+                    if (route.findStart)
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-probe-info", "yes");
                     if (route.picturesOwnClock)
                         mpv_set_property_string(m_client, "file-local-options/video-sync", "desync");
                     if (route.rawPictures.isValid()) {

@@ -91,6 +91,13 @@ struct Route {
     /// (mpv's demuxer-mkv-probe-start-time off): a Matroska file whose first
     /// frames are shown before that (MatroskaStart.h).
     bool mkvStartAtZero = false;
+    /// Have FFmpeg's reader read on to where its first picture or sound is
+    /// as it opens (mpv's demuxer-lavf-probe-info), for mpv to start there,
+    /// at 0:00: an MP4 or QuickTime clip with nothing at its start
+    /// (containercrop::Header::startsAt). Without that, mpv showed the wait
+    /// before it ("0:02" at its start), its length grew as it played, and a
+    /// click on the bar landed that much early.
+    bool findStart = false;
     /// Play its frames one after another at `frameRate` a second, the
     /// times stamped on them ignored (mpv's correct-pts off): raw Dirac
     /// (isRawDirac()), whose times FFmpeg gets wrong.

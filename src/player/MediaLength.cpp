@@ -1,6 +1,7 @@
 #include "MediaLength.h"
 
 #include "player/CloudFiles.h"
+#include "player/ContainerCrop.h"
 #include "player/FileBytes.h"
 #include "playlist/MediaSniff.h"
 
@@ -1233,7 +1234,12 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
         return std::nullopt;
     if (be32(head) == kEbmlHeader)
         return cutMatroska(bytes, goOn, clusterHint);
-    return cutMp4(bytes, goOn);
+    std::optional<double> seconds = cutMp4(bytes, goOn);
+    // One with nothing at its start plays without that wait, and is as much
+    // shorter.
+    if (seconds && containercrop::mayStartLate(path))
+        seconds = std::max(0.0, *seconds - containercrop::headerOf(path).startsAt);
+    return seconds;
 }
 
 bool isWrittenLive(const QString &path)

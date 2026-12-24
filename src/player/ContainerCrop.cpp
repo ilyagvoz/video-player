@@ -1,6 +1,7 @@
 #include "ContainerCrop.h"
 
 #include "player/LocalStreams.h"
+#include "player/MatroskaStart.h"
 #include "player/VrMesh.h"
 
 #include <QFile>
@@ -734,6 +735,75 @@ void readSoundsFrom(Reader &file, qint64 at, const Box &moov, QList<ambisonic::S
     }
 }
 
+// Header::startsAt of the file with this movie box, whose first track is at
+// `tracks`. A file with a track that starts at once is told at that track,
+// its first one mostly.
+double mp4StartsAt(Reader &file, const Box &moov, qint64 tracks)
+{
+    int budget = kMaxBoxes;
+    std::optional<double> shortest;
+    quint64 movieScale = 0;
+    for (qint64 at = tracks; budget > 0;) {
+        const std::optional<Box> trak = findChild(file, at, moov.end, "trak", budget);
+        if (!trak)
+            return budget > 0 ? shortest.value_or(0) : 0;
+        at = trak->end;
+        const std::optional<Box> mdia = findChild(file, trak->body, trak->end, "mdia", budget);
+        const std::optional<Box> hdlr = mdia ? findChild(file, mdia->body, mdia->end, "hdlr", budget) : std::nullopt;
+        const QByteArray kind = hdlr ? file.read(hdlr->body + 8, 4, hdlr->end) : QByteArray();
+        if (kind != "vide" && kind != "soun")
+            continue;
+        // The first edit: empty if its media time is -1.
+        const std::optional<Box> edts = findChild(file, trak->body, trak->end, "edts", budget);
+        const std::optional<Box> elst = edts ? findChild(file, edts->body, edts->end, "elst", budget) : std::nullopt;
+        constexpr int kMaxEdits = 64;   // more: left as it is
+        const QByteArray list = elst ? file.read(elst->body, std::min<qint64>(8 + kMaxEdits * 20, elst->end - elst->body),
+                                                 elst->end)
+                                     : QByteArray();
+        const int wide = !list.isEmpty() && list[0] == 1 ? 8 : 4;   // bytes of a time
+        const int editBytes = 2 * wide + 4;
+        const quint64 edits = list.size() >= 8 ? bigEndian(list, 4, 4) : 0;
+        if (edits == 0 || edits > quint64((list.size() - 8) / editBytes)
+            || bigEndian(list, 8 + wide, wide) != (wide == 8 ? ~quint64(0) : 0xFFFFFFFFu))
+            return 0;
+        // Edits last in the movie's time scale.
+        if (movieScale == 0) {
+            const std::optional<Box> mvhd = findChild(file, moov.body, moov.end, "mvhd", budget);
+            const QByteArray fields = mvhd ? file.read(mvhd->body, 24, mvhd->end) : QByteArray();
+            const int scaleAt = !fields.isEmpty() && fields[0] == 1 ? 20 : 12;
+            if (fields.size() >= scaleAt + 4)
+                movieScale = bigEndian(fields, scaleAt, 4);
+            if (movieScale == 0)
+                return 0;
+        }
+        const double lasts = double(bigEndian(list, 8, wide)) / double(movieScale);
+        if (lasts < kLateStart)
+            return 0;
+        // Frames that the edits after it leave out: FFmpeg's length of such a
+        // track is that of all its frames, up to the wait and the edits
+        // together, so with the wait gone the bar would be that much too
+        // long, with nothing at its end. Such a clip is left as it is.
+        double shown = 0;
+        for (quint64 i = 1; i < edits; ++i)
+            shown += double(bigEndian(list, 8 + int(i) * editBytes, wide)) / double(movieScale);
+        const std::optional<Box> mdhd = findChild(file, mdia->body, mdia->end, "mdhd", budget);
+        const QByteArray fields = mdhd ? file.read(mdhd->body, 32, mdhd->end) : QByteArray();
+        const int timeWide = !fields.isEmpty() && fields[0] == 1 ? 8 : 4;
+        const int scaleAt = 4 + 2 * timeWide;
+        if (fields.size() < scaleAt + 4 + timeWide || bigEndian(fields, scaleAt, 4) == 0)
+            return 0;
+        const quint64 ticks = bigEndian(fields, scaleAt + 4, timeWide);
+        const double frames = ticks == (timeWide == 8 ? ~quint64(0) : 0xFFFFFFFFu)   // not known
+                                  ? lasts + shown
+                                  : double(ticks) / double(bigEndian(fields, scaleAt, 4));
+        constexpr double kLeftOut = 0.25;
+        if (shown > 0 && std::min(frames, lasts + shown) - shown > kLeftOut)
+            return 0;
+        shortest = std::min(shortest.value_or(lasts), lasts);
+    }
+    return 0;
+}
+
 Crop mp4(Reader &file, Header *header = nullptr)
 {
     int budget = kMaxBoxes;
@@ -749,6 +819,8 @@ Crop mp4(Reader &file, Header *header = nullptr)
         return {};
     if (header) {
         header->copyProtected = mp4CopyProtected(file, *moov, first->start);
+        readInMovieBox(file, *moov);
+        header->startsAt = mp4StartsAt(file, *moov, first->start);
         readInMovieBox(file, *moov);
     }
     for (qint64 at = first->start; budget-- > 0;) {
@@ -905,6 +977,19 @@ bool mayBeCopyProtected(const QString &path)
     const QString suffix = QFileInfo(path).suffix().toLower();
     return std::any_of(std::begin(kSuffixes), std::end(kSuffixes),
                        [&](const char *s) { return suffix == QLatin1String(s); });
+}
+
+bool mayStartLate(const QString &path)
+{
+    // MP4's other names: phones', cameras' (Insta360, GoPro, Sony), Flash's,
+    // ringtones and Motion JPEG 2000.
+    static const char *const kSuffixes[] = {"mp4v", "lmp4", "3gpp", "3gp2", "3gpp2", "k3g", "skm", "sdv", "insv",
+                                            "360",  "lrv",  "moov", "mqv",  "f4v",   "f4a", "f4b", "m4r", "mj2",
+                                            "mjp2"};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return mayHaveCrop(path) || mayBeCopyProtected(path) || mkvstart::isMatroskaFileName(path)
+           || std::any_of(std::begin(kSuffixes), std::end(kSuffixes),
+                          [&](const char *s) { return suffix == QLatin1String(s); });
 }
 
 Crop readMp4(QIODevice &file)
