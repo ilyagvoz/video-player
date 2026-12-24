@@ -110,7 +110,7 @@ QSize readHeader(const QString &path)
 
 bool mayRead(const QString &path)
 {
-    return !path.isEmpty() && !path.contains(QLatin1String("://")) && !cloudfiles::isCloudOnly(path);
+    return !path.isEmpty() && !path.contains(QLatin1String("://"));
 }
 
 } // namespace
@@ -129,7 +129,7 @@ QSize displaySize(const QString &path, int timeoutMs)
     };
     const auto answer = std::make_shared<Answer>();
     disklooks::start(disklooks::kPictureSizeName, [answer, path] {
-        const QSize size = readHeader(path);
+        const QSize size = cloudfiles::isCloudOnly(path) ? QSize() : readHeader(path);
         {
             const std::lock_guard<std::mutex> lock(answer->mutex);
             answer->ready = true;
@@ -152,7 +152,7 @@ void displaySizeLater(const QString &path, QObject *context, std::function<void(
     }
     QPointer<QObject> guard(context);
     disklooks::start(disklooks::kPictureSizeName, [guard, path, done] {
-        const QSize size = readHeader(path);
+        const QSize size = cloudfiles::isCloudOnly(path) ? QSize() : readHeader(path);
         // Through the application object, which outlives any window:
         // `context` may be gone by now.
         QMetaObject::invokeMethod(

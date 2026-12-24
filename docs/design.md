@@ -269,7 +269,13 @@ millisecond, so there they join the list at once, as above. On a slower
 drive the window goes on, and they wait their turn as a folder being read
 does: they join when the drive answers, in the order opened, "Play now"
 plays them right after the playing file then, opening in place of the
-list replaces it then, and Clear and Undo bring them back. Only the names
+list replaces it then, and Clear and Undo bring them back. If the
+disk gives nothing of them, or of a folder, for a second, that is said
+("Waiting for the disk or network folder of Show.mkv. It opens once that
+answers"), as a disk that hangs would leave the window with no word of why
+nothing plays. The app's start looks at nothing it was given either: with
+a file in a folder that didn't answer it had no window until that did.
+Only the names
 decide which files may go this way (videos, songs, CUE sheets, streams,
 and a film's subtitles, poster or notes picked with it); the look asks
 the disk only whether one of them is a folder after all ("Show.mkv"),
@@ -675,6 +681,25 @@ most) ends as if played, since a whole file can hold its index there.
 After a skip that finds nothing to play, mpv's time is that of the file's
 end. So the place skipped to counts, and the disk is tried first: if it
 answers, that was the end, as before.
+
+A disk or network folder can hang instead: a read of it neither gives data
+nor fails, for minutes or for good. mpv waits for it, the picture standing
+still, and plays on by itself from there once it answers. So while a film
+stands still for a second where it should play, skip or open, its disk is
+asked for a few bytes of it, off the window's thread (`DiskHangs`). A slow
+disk gives them, and nothing is said. If none come for 3 s, the note above
+says so, or "2.mp4 can't open yet: its disk or network folder doesn't
+answer. It opens once that does", until the disk answers or another file is
+asked for. Next, Previous or a stop doesn't wait for that disk: mpv can't
+let go of the film before its read ends, so after a second (at once if the
+note shows) the player leaves that engine to close by itself, once the disk
+answers, and plays on with a new one, set as the old one was. At most four
+are left so at a time; then a film waits for one of them, as it would have.
+mpv also lists the film's folder as it opens it, for subtitles, and answers
+nothing until it has. So that folder is asked for its first entry before
+mpv gets the film (`localstreams::OnLoad`): if it doesn't come, the player
+can still say so, and go on to another film.
+`tests/tst_closing` checks this.
 
 A film saved over while it plays, as by a program that exports it once
 more, mostly ends the same way: what was opened is empty, or no longer a

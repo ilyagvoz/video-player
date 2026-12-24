@@ -699,7 +699,8 @@ if(VP_APP_QUIT_TEST)
     # fourth: only one of the app's looks at a file on the share is stuck
     # (src/player/DiskLooks.h), each kind in turn, one app run each: why a
     # file failed to open, a film's size, whether a file is gone, how the
-    # app's streams read it. The quit must end by the quick exit, not run
+    # app's streams read it, and what it was started with, before which it
+    # must have its window. The quit must end by the quick exit, not run
     # the rest of its teardown beside that look: a kind the app's end
     # doesn't count fails its row. About 3 s each, the fourth about 6 s.
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -720,7 +721,7 @@ if(VP_APP_QUIT_TEST)
         # Its proof is the quick exit's own line (without it the app ends at
         # once anyway, beside the stuck look); 3 s, as its last wait takes
         # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
-        # starved computer). Its five kinds in two tests, each kind in turn,
+        # starved computer). Its six kinds in two tests, each kind in turn,
         # one display each: in one test they took 6.5 s on CI, the last of
         # the run, while the other three quit checks beside it ended after
         # 1-3 s. Two tests end the run about 3 s sooner, and still no more
@@ -733,7 +734,8 @@ if(VP_APP_QUIT_TEST)
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
         add_test(NAME app_quit_with_read_look_stuck
                  COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
-                         --looks route,grown
+                         --looks route,grown,start
+                         --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
                          --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
                          --grown-file "${VP_TEST_DATA_DIR}/clip_30s_sound.mkv"
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-read-look-stuck")
@@ -1489,7 +1491,8 @@ endif()
 # every COST here and the window tests' shares (tests/shard-seconds.txt)
 # taken again from that week's times, the tests took 196-205 s on 3 cores
 # here, against main's 195-202 s (3 runs each).
-# 23 December: tst_vanished_files 99, not 70, and in three shares.
+# 23 December: tst_vanished_files 99, not 70, and in three shares;
+# tst_closing 22, not 14.
 set(vp_test_seconds
     tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
@@ -1500,7 +1503,7 @@ set(vp_test_seconds
     tst_window_size_at_1.25x 25 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_window_size_openbox_monitors 18
     tst_access_keys_without_system 17
-    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
+    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 22
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
     tst_mixed_folder 21 sound_follows_output 10 measure_vr_check 9 tst_keep_awake 8
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6

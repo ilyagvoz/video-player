@@ -347,9 +347,9 @@ How the time is kept down, all inside the one job:
   average: as the average, `tst_seek`'s `measure` gave one share 4 s more
   than another (9, 12 and 14 s; now 11-12 s each), and the quiet part of the
   run waits for its longest share.
-- **The quit checks end together.** `app_quit_with_look_stuck`'s five kinds
+- **The quit checks end together.** `app_quit_with_look_stuck`'s six kinds
   of stuck look run as two tests (`app_quit_with_read_look_stuck` has the
-  two that read the film), so the last part of the run takes about 3.5 s,
+  two that read the film, and the app's start), so the last part of the run takes about 3.5 s,
   not 6.5 s; each exit took the same 0.5-0.6 s with five at once as with
   four, also held to 2 cores.
 - **CI links with mold** (`-fuse-ld=mold`): linking the ~25 test programs

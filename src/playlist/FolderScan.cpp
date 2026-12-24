@@ -167,7 +167,10 @@ void FolderScan::start()
         // touches `this` only to post to it, under the lock, and only until
         // stop() (which the destructor calls) has set `stop`. Anything
         // posted is dropped if the object is deleted before it arrives.
-        const auto keepGoing = [&shared] { return !shared->stopping.load(); };
+        const auto keepGoing = [&shared] {
+            ++shared->steps;
+            return !shared->stopping.load();
+        };
         const auto post = [this, &shared](auto &&call) {
             const std::lock_guard<std::mutex> lock(shared->lock);
             if (!shared->stop)

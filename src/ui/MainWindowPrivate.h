@@ -244,6 +244,14 @@ public:
     /// replaced or cleared).
     void stopScans();
     void updateBusyCursor();
+    /// What was opened and has given nothing yet, not even whether it is
+    /// there: a folder being read, or files whose look at the disk is late
+    /// (classify()). If the disk is silent for kOpenWaitMs, that is said,
+    /// until it answers: on one that hangs, nothing else would tell.
+    const AddRequest *waitingToOpen() const;
+    void watchOpening();
+    void sayWaitingToOpen();
+    void endOpenWaitMessage();
     /// Says nothing could be played from `asked`; `oneFolder`: it is one
     /// folder (told by whoever looked at the disk, so the window doesn't).
     void reportNothingToPlay(SayWhen when, const QStringList &asked, bool oneFolder);
@@ -332,6 +340,12 @@ public:
     /// change those: nothing is asked of mpv until the file is opened again.
     void onReadStopped(const QString &path, double at, qint64 readTo);
     void waitForDisk(bool tryNow = true);
+    /// The disk of the film that plays, or is to open, doesn't answer at all
+    /// (DiskHangs): that is said until it does. mpv waits for it, and plays
+    /// on from there by itself.
+    void onDiskHangs(const QString &path, double at, bool opened);
+    void endHangMessage();
+    QString stoppedAtText(const QString &name, double at) const;
     /// The film shown is one whose disk stopped: waited for, or no longer.
     bool keepsStoppedPlace() const;
     /// Where the film is: its own place, or mpv's.
@@ -515,6 +529,12 @@ public:
     std::optional<ScanJob> m_scan;
     std::deque<AddRequest> m_queue;   // opens and drops waiting for it
     bool m_busyCursor = false;
+    QTimer *m_openWaitTimer = nullptr;   // sayWaitingToOpen(), while something is waited for:
+    quint64 m_openWaited = 0;            // ... that open (AddRequest::open); 0: none
+    int m_openWaitSteps = 0;             // what its reading had done at the last look (FolderScan::steps()),
+    QElapsedTimer m_openWaitSilent;      // ... and since when no more
+    std::optional<bool> m_openWaitSaid;  // it was said; true: nothing has played since
+    QString m_openWaitMessage;           // while it shows
     // The list ran out while folders were still being read: the next file
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
@@ -553,6 +573,7 @@ public:
     // waits for it to go on.
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
+    QString m_hangMessage;      // onDiskHangs(), while it shows
     QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
     QString m_vrMessage;        // sayVrViewOn()'s, until the view changes
     bool m_goneCheckWaits = false;
