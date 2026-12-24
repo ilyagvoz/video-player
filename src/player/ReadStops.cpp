@@ -126,8 +126,16 @@ ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::o
 
 void ReadStops::playedAt(double seconds, double skippedTo, double length)
 {
-    if (seconds > skippedTo + kPlayedOnSeconds && seconds < length - kNearEndSeconds)
+    if (seconds > m_wentAgainAt.value_or(skippedTo) + kPlayedOnSeconds && seconds < length - kNearEndSeconds)
         m_skipOpen = false;
+}
+
+void ReadStops::mpvGoesAgain(double at)
+{
+    if (!m_filtersChange || m_skipOpen)
+        return;   // (a skip that is open went there already)
+    m_skipOpen = true;
+    m_wentAgainAt = at;
 }
 
 bool ReadStops::isHeard() const

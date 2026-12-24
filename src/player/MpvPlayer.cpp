@@ -6510,7 +6510,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
     case MPV_EVENT_END_FILE: {
         const auto *ef = static_cast<const mpv_event_end_file *>(event.data);
         const std::optional<double> skippedTo = m_seeking || ReadStops::of(q)->skipOpen()
-                                                    ? std::optional<double>(m_seekTarget)
+                                                    ? std::optional<double>(ReadStops::of(q)->skippedTo(m_seekTarget))
                                                     : std::nullopt;
         resetSeeking();
         const bool letGo = std::exchange(m_endLetGo, false);
@@ -6660,6 +6660,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // (onSeekTaken()): any seek mpv runs after its word that it took
         // that one is that one, the newest it has (mpv runs only the last
         // of the seeks it holds).
+        if (!m_seeking)
+            ReadStops::of(q)->mpvGoesAgain(m_position);
         if (std::exchange(m_seekNotRunYet, false))
             qCDebug(lcSeek, "[%05lld] #%llu run by mpv", seekLogClock(), m_seekSerial);
         else if (!m_seeking && std::exchange(m_ownSeekWatch, false)) {
@@ -6942,7 +6944,7 @@ bool MpvPlayer::Private::saysDiskStopped()
     // The newest of the time the window has read and mpv's own, as there.
     ReadStops *stops = ReadStops::of(q);
     const bool skipped = m_seeking || stops->skipOpen();
-    const double at = skipped ? m_seekTarget : std::max(q->position(), place ? place->time : 0.0);
+    const double at = skipped ? stops->skippedTo(m_seekTarget) : std::max(q->position(), place ? place->time : 0.0);
     const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place, skipped);
     if (how == ReadStops::End::Whole || stops->takenAsEnd() || !stops->isHeard())
         return false;
@@ -7117,7 +7119,7 @@ bool MpvPlayer::Private::saysDiskStoppedAsItOpened()
     // for a film played to its end (ReadStops.h).
     ReadStops *stops = ReadStops::of(q);
     const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
-    const double at = stops->skipOpen() ? m_seekTarget : 0.0;
+    const double at = stops->skipOpen() ? stops->skippedTo(m_seekTarget) : 0.0;
     const ReadStops::End how = ReadStops::howItEnded(at, stops->lengthOf(m_currentFile, m_duration), place,
                                                           stops->skipOpen());
     if (how == ReadStops::End::Whole || !stops->isHeard() || m_currentFile.contains(QLatin1String("://")))
@@ -7631,6 +7633,7 @@ bool MpvPlayer::Private::lookVrView(const vrview::Look &look)
 
 void MpvPlayer::Private::writeVrFilters(const QVariantList &filters)
 {
+    ReadStops::of(q)->filtersChange();
     q->setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
     // mpv makes a new filter for each entry that changed (a turned view is
     // a new v360) and frees the one it replaces or takes away, with what it

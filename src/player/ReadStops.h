@@ -52,10 +52,27 @@ public:
     /// does, and on the file's end: its time is then that of the end, as if
     /// played to it. So the place the last skip was asked to go to counts
     /// until the film has played on from there.
-    void skipSent() { m_skipOpen = true; }
+    void skipSent()
+    {
+        m_skipOpen = true;
+        m_wentAgainAt.reset();
+    }
     void playedAt(double seconds, double skippedTo, double length);
-    void forgetSkip() { m_skipOpen = false; }
+    /// For a file that starts.
+    void forgetSkip()
+    {
+        m_skipOpen = false;
+        m_wentAgainAt.reset();
+        m_filtersChange = false;
+    }
     bool skipOpen() const { return m_skipOpen; }
+    /// As a film's filters change (V, where the processor makes the flat VR
+    /// view), mpv goes again to where it is, `at`, for that picture, by itself
+    /// or told to (showFrameAgain()): as a skip to there, for all of the above.
+    void filtersChange() { m_filtersChange = true; }
+    void mpvGoesAgain(double at);
+    /// Where the skip that is open went, `asked` if it was one of the player's.
+    double skippedTo(double asked) const { return m_wentAgainAt.value_or(asked); }
     /// The pause last asked of the player. mpv pauses a file by itself too,
     /// at the end it holds, and says both alike.
     void pauseAsked(bool paused) { m_pauseAsked = paused; }
@@ -120,6 +137,8 @@ private:
 
     bool m_takenAsEnd = false;   // while endTaken() is out
     bool m_skipOpen = false;     // skipSent(), and not played on since
+    bool m_filtersChange = false;           // filtersChange(), in this file
+    std::optional<double> m_wentAgainAt;    // the skip open is mpv's own (mpvGoesAgain())
     bool m_pauseAsked = false;
     QString m_againPath;         // opensAgain()
     double m_againLength = 0.0;

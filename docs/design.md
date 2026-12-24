@@ -680,7 +680,9 @@ without a word. A film stopped in the last 3% of its bytes (32 MB at
 most) ends as if played, since a whole file can hold its index there.
 After a skip that finds nothing to play, mpv's time is that of the file's
 end. So the place skipped to counts, and the disk is tried first: if it
-answers, that was the end, as before.
+answers, that was the end, as before. The same goes for the place V was
+pressed at where the processor makes the flat view: mpv goes there again
+for its picture (`ReadStops::mpvGoesAgain()`).
 
 A disk or network folder can hang instead: a read of it neither gives data
 nor fails, for minutes or for good. mpv waits for it, the picture standing
