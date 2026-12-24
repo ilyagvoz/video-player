@@ -3167,6 +3167,10 @@ void MainWindow::Private::toggleVrView()
 {
     // The menu item has checked itself already: what it shows is the
     // player's, which says each change (vrViewChanged()).
+    if (nothingLoaded()) {   // the list was cleared as the look for V went on (VrFinder::answered())
+        m_actVrView->setChecked(false);
+        return;
+    }
     if (m_vrToggleAsked || !m_player->isVideoSizeSettled() || m_player->isIdle()) {
         // The file asked for (Next), or to be opened again once its disk
         // answers, shows no picture yet: the view is made from its frames,

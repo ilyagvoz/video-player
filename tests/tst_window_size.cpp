@@ -2665,7 +2665,16 @@ private slots:
         QTest::qWait(1000);   // longer than a look takes
         QVERIFY(!player->isVrViewOn());
         QCOMPARE(player->videoSize(), QSize(640, 360));
-        player->stop();   // so the copy can go
+        // Nor for an empty list, which says that it was cleared.
+        m_window->playRow(0);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == plain, 10000);
+        QTRY_VERIFY(!finder->isLooking());
+        m_window->toggleVrView();
+        QVERIFY(finder->isAsked());
+        m_window->clearPlaylist();
+        QSignalSpy answered(finder, &VrFinder::answered);
+        QVERIFY(answered.wait(10000));
+        QCOMPARE(m_window->controls()->message(), QStringLiteral("Playlist cleared"));
     }
 
     // V's choice is for the file it was made for: another put in its place
