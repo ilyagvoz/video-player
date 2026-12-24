@@ -2314,6 +2314,14 @@ private slots:
         const sizing::FitResult fit = m_window->sizer()->lastFit();
         QVERIFY(fit.valid && sizing::mpvFillsFramebuffer(vrViewSize(), fit.framebuffer, player->videoSourceHeight()));
 
+        // Then on to another before that one shows: V was for it alone.
+        goTo(film(2));
+        item->trigger();
+        goTo(film(1));
+        QVERIFY(shows(film(1), vrViewSize()));
+        QTest::qWait(300);   // longer than a V that waited for its picture takes
+        QVERIFY(player->isVrViewOn());
+
         // Twice: as the film opens.
         goTo(film(2));
         item->trigger();
