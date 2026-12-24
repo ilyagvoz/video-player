@@ -12,6 +12,7 @@
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
+#include "playlist/ScanSteps.h"
 #include "power/KeepAwake.h"
 #include "sizing/WindowSizing.h"
 #include "ui/Accessibility.h"
@@ -2203,7 +2204,7 @@ void MainWindow::Private::watchOpening()
         return;
     endOpenWaitMessage();
     m_openWaitSaid.reset();
-    m_openWaitSteps = 0;
+    m_openWaitSteps = folderScanSteps();
     m_openWaitSilent.start();
     if (request)
         m_openWaitTimer->start(uitiming::ms(kOpenWaitMs / 4));
@@ -2216,7 +2217,7 @@ void MainWindow::Private::sayWaitingToOpen()
     const AddRequest *request = waitingToOpen();
     if (!request)
         return;
-    if (const int steps = m_scan ? m_scan->scan->steps() : 0; steps != std::exchange(m_openWaitSteps, steps)) {
+    if (const int steps = folderScanSteps(); steps != std::exchange(m_openWaitSteps, steps)) {
         endOpenWaitMessage();   // a big folder: the disk gives it
         m_openWaitSaid.reset();
         m_openWaitSilent.start();

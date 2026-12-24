@@ -540,7 +540,7 @@ public:
     bool m_busyCursor = false;
     QTimer *m_openWaitTimer = nullptr;   // sayWaitingToOpen(), while something is waited for:
     quint64 m_openWaited = 0;            // ... that open (AddRequest::open); 0: none
-    int m_openWaitSteps = 0;             // what its reading had done at the last look (FolderScan::steps()),
+    int m_openWaitSteps = 0;             // what its reading had done at the last look (folderScanSteps()),
     QElapsedTimer m_openWaitSilent;      // ... and since when no more
     std::optional<bool> m_openWaitSaid;  // it was said; true: nothing has played since
     QString m_openWaitMessage;           // while it shows

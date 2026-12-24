@@ -106,6 +106,7 @@ add_library(vp_core_parts OBJECT
     playlist/MediaSniff.h
     playlist/FolderScan.cpp
     playlist/FolderScan.h
+    playlist/ScanSteps.h
     playlist/MissingFiles.cpp
     playlist/MissingFiles.h
     instance/SingleInstance.cpp

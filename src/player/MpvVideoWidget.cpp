@@ -28,6 +28,7 @@
 #include <QtMath>
 
 #include <cmath>
+#include <memory>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -391,16 +392,17 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
 
     // The player goes on with another engine (DiskHangs.h): its picture is
     // drawn from then on, where this one's was.
-    connect(DiskHangs::of(player), &DiskHangs::engineGoes, this, [this] {
-        m_takeNextEngine = m_ctx != nullptr;
+    const auto drew = std::make_shared<bool>(false);   // from engineGoes() to engineCame()
+    connect(DiskHangs::of(player), &DiskHangs::engineGoes, this, [this, drew] {
+        *drew = m_ctx != nullptr;
         if (!m_ctx)
             return;
         makeCurrent();
         destroyRenderContext();
         doneCurrent();
     });
-    connect(DiskHangs::of(player), &DiskHangs::engineCame, this, [this] {
-        if (!std::exchange(m_takeNextEngine, false))
+    connect(DiskHangs::of(player), &DiskHangs::engineCame, this, [this, drew] {
+        if (!std::exchange(*drew, false))
             return;
         makeCurrent();
         initializeGL();
