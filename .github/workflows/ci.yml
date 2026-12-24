@@ -110,8 +110,8 @@ jobs:
           APT_SNAPSHOT: '1'
         run: bash scripts/ci/apt-install.sh $APT_PACKAGES
 
-      # "g1": objects built with -g1 (below). A cache of the earlier -g
-      # objects would only miss. Restored here and saved by the last step,
+      # "g1-clang18": objects built with -g1 by Clang 18 (below). A cache of
+      # another compiler's would only miss. Restored here and saved by the last step,
       # also when a test failed or the tests reached their stop: with
       # actions/cache's own save, at the end of a job that passed, a failed
       # run on main saved nothing, so every run after it compiled again what
@@ -135,7 +135,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-
+        run: bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-clang18-
 
       - name: Restore main's newest compiler cache (pull request)
         if: steps.main-ccache.outputs.key != ''
@@ -149,8 +149,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-linux-debug-g1-${{ github.sha }}
-          restore-keys: ccache-linux-debug-g1-
+          key: ccache-linux-debug-g1-clang18-${{ github.sha }}
+          restore-keys: ccache-linux-debug-g1-clang18-
 
       # GitHub's caches are scoped: main reads only main's, never a pull
       # request's, so the first run on main after a merge found main's
@@ -205,6 +205,12 @@ jobs:
       #   inputs that a dependency generates; there are none here, no .ui or
       #   generated headers), so the long test files start compiling at
       #   once instead of after the libraries are linked.
+      # - Clang, not GCC, since 24 December 2026: the same files in about a
+      #   sixth less time (37 files, as #707's run compiled: 26.8-27.3 s
+      #   against 32.2-32.7 s on 4 cores here), and the tests as fast. Neither
+      #   is what the app is shipped with (MSVC, Apple's Clang); GCC still
+      #   builds it in formats.yml. By its number: the runner image has a few,
+      #   and the compiler cache is this one's (its key names it).
       # - scripts/ci/moc.sh, a moc that reads less, with the same output: 4 s
       #   of processor for a build's 58 files, not 11.
       # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
@@ -220,6 +226,7 @@ jobs:
       - name: Configure (Debug, window test and app-quit test on)
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
             -DCMAKE_AUTOMOC_EXECUTABLE="$PWD/scripts/ci/moc.sh" \
             -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
             -DVP_SHORT_COMPILE_JOBS=4 \
