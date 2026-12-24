@@ -98,6 +98,10 @@ struct Route {
     /// before it ("0:02" at its start), its length grew as it played, and a
     /// click on the bar landed that much early.
     bool findStart = false;
+    /// Read this Matroska file with FFmpeg's reader (mpv's demuxer=lavf),
+    /// with findStart: mpv's own ends its clusters too early
+    /// (mkvstart::Look::sizesMisread).
+    bool matroskaByLavf = false;
     /// Play its frames one after another at `frameRate` a second, the
     /// times stamped on them ignored (mpv's correct-pts off): raw Dirac
     /// (isRawDirac()), whose times FFmpeg gets wrong.

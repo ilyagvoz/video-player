@@ -644,6 +644,13 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   of 100 MB/s that had 30 % read already. The picture stands still
   meanwhile; Next works. Skips back, and to places passed before, take no
   such time.
+  A size can be marked as unknown in one byte as well as in eight, and the
+  Matroska project's test file of a live stream does so. The mpv of the
+  Windows and Mac builds takes the short marks for a size (127
+  bytes, for one byte: `ebml_read_length` in its ebml.c), and said that the
+  file is damaged. Where the first cluster has one, and the file goes on past
+  what it would say (`mkvstart::Look::sizesMisread`, read with the look for a
+  late start), FFmpeg's reader plays the file, for that file alone.
 - **An MP3 or AVI cut short, or still being written as it opens**: its
   length is the frames counted (`countMpegAudio`, `countAvi`), and the
   bar's end grows as playback passes it. Once the file reaches the size

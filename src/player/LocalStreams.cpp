@@ -317,7 +317,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.vr = vrLayoutFor(header.vr, path, header.frame, route.vrFrame);
     }
     if (mkvstart::isMatroskaFileName(path)) {
-        route.mkvStartAtZero = mkvstart::startsLateFile(path);
+        const mkvstart::Look start = mkvstart::lookAtFile(path);
+        route.mkvStartAtZero = start.late;
+        route.matroskaByLavf = start.sizesMisread;
+        route.findStart = route.findStart || start.sizesMisread;
         // Still being written (a download that comes in as it plays): read
         // a whole cluster at a time, waiting at the end of what has come
         // (GrowingMatroska.h).
@@ -1409,6 +1412,10 @@ void OnLoad::run()
                         mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
                     if (route.findStart)
                         mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-probe-info", "yes");
+                    if (route.matroskaByLavf) {
+                        qInfo("mpv: Matroska written live, with short marks for its sizes: read by FFmpeg's reader");
+                        mpv_set_property_string(m_client, "file-local-options/demuxer", "lavf");
+                    }
                     if (route.picturesOwnClock)
                         mpv_set_property_string(m_client, "file-local-options/video-sync", "desync");
                     if (route.rawPictures.isValid()) {

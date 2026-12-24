@@ -11266,15 +11266,14 @@ private slots:
     }
 
     // clip_30s_sound.mkv as Chrome saves a recording (MediaRecorder): its
-    // Segment and clusters of no stated size, no length, no index. Its
-    // clusters' times moved on by `later` ms.
-    static QByteArray writtenLive(quint64 later = 0)
+    // Segment and clusters of no stated size (`noSize`: how that is
+    // marked), no length, no index. Its clusters' times moved on by `later` ms.
+    static QByteArray writtenLive(quint64 later = 0, const QByteArray &noSize = QByteArray::fromHex("01FFFFFFFFFFFFFF"))
     {
         QFile in(media("clip_30s_sound.mkv"));
         if (!in.open(QIODevice::ReadOnly))
             return {};
         const QByteArray mkv = in.readAll();
-        const QByteArray noSize = QByteArray::fromHex("01FFFFFFFFFFFFFF");
         // An element's ID, and where its body starts and ends.
         struct Element { quint32 id; qsizetype at, body, end; };
         const auto element = [&mkv](qsizetype at) {
@@ -11405,6 +11404,39 @@ private slots:
         more.close();
         QTRY_VERIFY2_WITH_TIMEOUT(player.duration() < length - 0.05,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
+    // A recording that marks its sizes as unknown with one byte each, not
+    // eight, and has a few bytes of nothing before its tracks (as the
+    // Matroska project's own test file of a live stream): a newer mpv takes
+    // the mark for a size of 127 bytes, and didn't open it. FFmpeg's reader
+    // reads it: from 0:00, though its stream had run for 12 s, with its
+    // whole length, and skips land.
+    void liveRecordingWithShortMarksPlays()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray mark = QByteArray::fromHex("FF");
+        QByteArray live = writtenLive(12000, mark);
+        const qsizetype segment = live.indexOf(QByteArray::fromHex("18538067FF"));
+        QVERIFY(segment > 0);
+        live.insert(segment + 5, QByteArray(38, '\x0A'));
+        const QString path = dir.filePath(QStringLiteral("live.mkv"));
+        QVERIFY(writeAsOf(path, live, 60));
+        QVERIFY(localstreams::routeFor(path).matroskaByLavf);
+        const QString usual = dir.filePath(QStringLiteral("usual.mkv"));
+        QVERIFY(writeAsOf(usual, writtenLive(12000), 60));
+        QVERIFY(!localstreams::routeFor(usual).matroskaByLavf);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY2(player.position() < 0.05, qPrintable(QString::number(player.position())));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("current-demuxer")).toString(), QStringLiteral("lavf"));
+        player.seek(20.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 20.0) < 0.15, qPrintable(QString::number(player.position())));
     }
 
     // The same file with an index: FFmpeg then believes the header's 2^30

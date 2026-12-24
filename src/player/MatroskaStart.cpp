@@ -16,6 +16,7 @@ namespace {
 constexpr quint32 kEbmlHeader = 0x1A45DFA3;
 constexpr quint32 kSegment = 0x18538067;
 constexpr quint32 kInfo = 0x1549A966;
+constexpr quint32 kTracks = 0x1654AE6B;
 constexpr quint32 kTimestampScale = 0x2AD7B1;
 constexpr quint32 kCluster = 0x1F43B675;
 constexpr quint32 kClusterTimestamp = 0xE7;
@@ -30,6 +31,7 @@ constexpr int kMaxElements = 512;   // elements looked at, in all
 constexpr int kMaxBlocks = 48;      // first frames looked at
 constexpr qint64 kChunk = 64 * 1024;
 constexpr int kMaxReads = 8;        // 64 KiB reads, at most
+constexpr qint64 kMaxJunk = 64 * 1024;   // bytes of no element passed over, at a time
 constexpr qint64 kOneSecondNs = 1000000000;
 
 // The file's bytes, read 64 KiB at a time and the last such read kept.
@@ -61,7 +63,8 @@ public:
     /// An EBML variable-length number at `at` (RFC 8794 4): an element's ID
     /// with its length marker kept (`keepMarker`), or a size without it,
     /// kUnknownSize where all its bits are set. `at` moves past it.
-    std::optional<quint64> vint(qint64 &at, bool keepMarker)
+    /// `asSize`: the number that mark is, if taken for a size.
+    std::optional<quint64> vint(qint64 &at, bool keepMarker, quint64 *asSize = nullptr)
     {
         const auto first = byteAt(at);
         if (!first || *first == 0)
@@ -81,8 +84,11 @@ public:
             allOnes = allOnes && *b == 0xFF;
         }
         at += length;
-        if (!keepMarker && allOnes)
+        if (!keepMarker && allOnes) {
+            if (asSize)
+                *asSize = value;
             return kUnknownSize;
+        }
         return value;
     }
 
@@ -115,6 +121,7 @@ struct Element {
     quint64 id = 0;
     qint64 body = 0;
     qint64 end = 0;
+    quint64 mark = 0;   // of unknown size: what that mark is as a number
 };
 
 std::optional<Element> elementAt(Reader &reader, qint64 at, qint64 limit)
@@ -123,7 +130,7 @@ std::optional<Element> elementAt(Reader &reader, qint64 at, qint64 limit)
     const auto id = reader.vint(at, true);
     if (!id)
         return std::nullopt;
-    const auto size = reader.vint(at, false);
+    const auto size = reader.vint(at, false, &e.mark);
     if (!size)
         return std::nullopt;
     e.id = *id;
@@ -144,9 +151,25 @@ std::optional<qint64> blockTime(Reader &reader, qint64 at)
     return qint64(qint16(quint16(*t)));
 }
 
-} // namespace
+// The first ID of a segment's info, tracks or cluster from `at` on, before
+// `limit`.
+std::optional<qint64> nextOfSegment(Reader &reader, qint64 at, qint64 limit)
+{
+    quint32 id = 0;
+    for (qint64 i = at; i < limit; ++i) {
+        const auto b = reader.byteAt(i);
+        if (!b)
+            return std::nullopt;
+        id = id << 8 | *b;
+        if (id == kInfo || id == kTracks || id == kCluster)
+            return i - 3;
+    }
+    return std::nullopt;
+}
 
-bool startsLate(QIODevice &file)
+// look(), its `sizesMisread` in `found` as soon as it is known; returns
+// `late`.
+bool walk(QIODevice &file, Look *found)
 {
     Reader reader(file);
     const qint64 fileEnd = reader.size();
@@ -166,8 +189,15 @@ bool startsLate(QIODevice &file)
     std::optional<Element> cluster;
     while (at < segment->end && budget-- > 0) {
         const auto e = elementAt(reader, at, segment->end);
-        if (!e)
-            return false;
+        if (!e) {
+            // Bytes of no element, as a live stream may have before its
+            // tracks: readers go on at the next one they know.
+            const auto next = nextOfSegment(reader, at + 1, std::min(at + kMaxJunk, segment->end));
+            if (!next)
+                return false;
+            at = *next;
+            continue;
+        }
         if (e->id == kCluster) {
             cluster = e;
             break;
@@ -191,6 +221,10 @@ bool startsLate(QIODevice &file)
     }
     if (!cluster)
         return false;
+    // Look::sizesMisread. (3 bytes: 2 MB. 4 bytes, 268 MB: no cluster is as
+    // long as that.)
+    found->sizesMisread = cluster->mark > 0 && cluster->mark < quint64(1) << 21
+                          && cluster->mark < quint64(fileEnd - cluster->body);
 
     // The cluster's timestamp, and its first frames' times against it.
     std::optional<quint64> clusterTime;
@@ -234,12 +268,31 @@ bool startsLate(QIODevice &file)
     return firstNs < double(kOneSecondNs);
 }
 
-bool startsLateFile(const QString &path)
+} // namespace
+
+Look look(QIODevice &file)
+{
+    Look found;
+    found.late = walk(file, &found);
+    return found;
+}
+
+bool startsLate(QIODevice &file)
+{
+    return look(file).late;
+}
+
+Look lookAtFile(const QString &path)
 {
     QFile file;
     if (!localstreams::openToRead(file, path, true))
-        return false;
-    return startsLate(file);
+        return {};
+    return look(file);
+}
+
+bool startsLateFile(const QString &path)
+{
+    return lookAtFile(path).late;
 }
 
 bool isMatroskaFileName(const QString &path)

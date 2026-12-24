@@ -3523,15 +3523,17 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
     // is how far it has read (1.4 s at the start). Unknown until its
     // pictures are counted, or their number estimated, a moment from now.
     const bool motionJpeg = format == QLatin1String("mjpeg");
-    // Matroska / WebM (mpv's own reader: "mkv") and MP4 / MOV: an
+    // Matroska / WebM (mpv's own reader: "mkv"; FFmpeg's where the app
+    // chose it, Route::matroskaByLavf: "matroska,webm") and MP4 / MOV: an
     // interrupted download or copy keeps a header that states the whole
     // length. Only a look at the file's top level says whether it was cut
     // (milliseconds), and only then are its frames' places read.
-    const bool mayBeCut = format == QLatin1String("mkv") || format.contains(QLatin1String("mp4"))
+    const bool matroska = format == QLatin1String("mkv") || format.startsWith(QLatin1String("matroska"));
+    const bool mayBeCut = matroska || format.contains(QLatin1String("mp4"))
                           || format.contains(QLatin1String("mov"));
     if (mayBeCut && !mpegAudio && !avi && !ra144 && !motionJpeg) {
         countCutShortLength();
-        if (format == QLatin1String("mkv")) {
+        if (matroska) {
             m_liveLooks = true;
             lookForLiveLength();
         }
@@ -4171,8 +4173,9 @@ void MpvPlayer::Private::lookForLiveLength()
                 d->m_durationOverride = -1;
                 mpv_get_property_async(d->m_mpv, kLengthReplyTag | generation, "duration", MPV_FORMAT_DOUBLE);
             }
-            // (mpv may have read all of a short one by now.)
-            if (length && *length > d->m_duration) {
+            // (mpv may have read all of a short one by now. FFmpeg's reader
+            // says a guess from the sound's bit rate.)
+            if (length && (*length > d->m_duration || d->m_fileFormat != QLatin1String("mkv"))) {
                 qInfo("mpv: the file states no length; its last frame is at %.1f s", *length);
                 d->m_liveLength = true;
                 d->setDurationOverride(*length);
@@ -5005,7 +5008,8 @@ void MpvPlayer::Private::applyDuration(double seconds)
             setDurationOverride(read);
         // Written live: mpv has read a later frame than its last ones, in a
         // big file of joined recordings (medialength::scanLiveLength()).
-        if (m_liveLength && seconds > m_durationOverride)
+        // (FFmpeg's reader's is a guess: Route::matroskaByLavf.)
+        if (m_liveLength && seconds > m_durationOverride && m_fileFormat == QLatin1String("mkv"))
             setDurationOverride(seconds);
         return;
     }
