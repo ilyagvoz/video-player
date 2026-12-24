@@ -206,7 +206,10 @@ runs, over what its container, its name or its pictures say
 (`vrview::noteViewersChoice()`, `src/player/VrFinder.h`). After V showed
 it as stored, it opens as stored, and the window's size read ahead is the
 stored picture's. After V showed it flat, it opens flat as V showed it, in
-every kind of file. A choice is kept with the
+every kind of file. V on a file that opened as stored for this choice shows
+it as its container or its name says, as when it first opened
+(`vrview::ownLayout()`, noted anew at each opening); only a file that
+doesn't say is guessed at (below). A choice is kept with the
 size of the file's frames as it stores them: a file put in its place under
 the same name, with frames of another size (an ordinary 16:9 film over a
 VR video), is another file, and opens as it says itself; what the look
@@ -705,6 +708,9 @@ in the family 3 sample, at its low bitrate).
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures
   made it VR, and in a kind of file whose boxes aren't read (raw frames).
+  (`aFilmThatSaysItsKindIsNotGuessedAtAfterItWasLeftAsStored`): V off,
+  another film, back and V: the view is the kind its container says; and a
+  file put in its place that says nothing is guessed at.
 - When the chip refuses the shader: `tst_vr_view`
   (`theRenderersRefusalIsKnown`), the renderer's words; `tst_player`
   (`aRefusedFlatVrViewGoesToTheFilter`), what the player does at them, on

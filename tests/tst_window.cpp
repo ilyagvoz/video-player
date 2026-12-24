@@ -5639,13 +5639,17 @@ private slots:
     {
         MpvPlayer *player = m_window->player();
         const QStringList files = {data("clip_160x90.mp4"), data("clip_30s.mp4"), data("tone.opus")};
+        // Before the file plays: where the system refuses the keyboard, asking
+        // takes 5 s, and a key so late (MainWindow::kMoveOnGraceMs) is meant for
+        // the next file.
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
         std::unique_ptr<holdmpv::BeforeNextFile> hold;
         playToTheEndOfRow(files, 0, 0, hold);
         if (QTest::currentTestFailed())
             return;
         LoadsSince loads(*player);
         // (Right, meant in the file that ended, doesn't skip in this one.)
-        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        keepTheKeys();
         QTest::keyClick(m_window.get(), Qt::Key_Right);
         QVERIFY(player->isStarting());
         hold->release();
@@ -6436,12 +6440,14 @@ private slots:
         MpvPlayer *player = m_window->player();
         auto *time = m_window->findChild<QLabel *>(QStringLiteral("TimeLabel"));
         QVERIFY(time);
+        // (Not once it is near its end: it could play on to it meanwhile.)
+        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
         m_window->openFiles({data("seek_gop10s.ts")});
         QTRY_VERIFY_WITH_TIMEOUT(!player->isIdle() && player->duration() > 20 && player->position() > 0, 10000);
         const double length = player->duration();
         player->seek(length - 3.5);
         QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->position() > length - 4, 5000);
-        QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+        keepTheKeys();
         QTest::keyClick(m_window.get(), Qt::Key_Right);
         // Until mpv has paused, which the window hasn't read yet.
         QElapsedTimer waited;
@@ -6483,7 +6489,10 @@ private slots:
 
         // Taken back: by Left right after it, or by Previous (the first film
         // starts over). It began 5 s in.
+        // (The keyboard is looked after before the film opens: it would have
+        // opened by the time it is back.)
         for (const bool byPrevious : {false, true}) {
+            keepTheKeys();
             m_window->playRow(0);
             press(Qt::Key_Right);
             if (byPrevious)
@@ -6496,6 +6505,7 @@ private slots:
         }
 
         // One pressed in a film that never opened isn't the next one's.
+        keepTheKeys();
         m_window->playRow(0);
         press(Qt::Key_Right);
         m_window->playNext();
@@ -6504,6 +6514,7 @@ private slots:
                                  && player->position() > 0 && !player->isSeeking(), 10000);
         QVERIFY2(player->position() >= 4.9 && player->position() < 7, at());
 
+        keepTheKeys();
         m_window->playNext();
         press(Qt::Key_Right);
         QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == data("raw_160x90.h264") && !player->isStarting()
@@ -10724,6 +10735,15 @@ private slots:
     }
 
 private:
+    // Right before a key pressed some time after the keyboard was asked for:
+    // another program's window can have taken it meanwhile. Asks only then:
+    // where macOS leaves Terminal in front, each ask takes 5 s (KeysActive.h).
+    void keepTheKeys()
+    {
+        if (QApplication::activeWindow() != m_window.get())
+            QVERIFY(keysactive::activate(m_window.get()) != keysactive::How::None);
+    }
+
     // The list moves on by itself as a file ends; on a busy computer mpv
     // starts the next file some time after it was asked for, and the file
     // that ended stays on screen meanwhile. Plays `files` from `row`, from

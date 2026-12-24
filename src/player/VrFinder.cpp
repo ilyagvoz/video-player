@@ -325,6 +325,7 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
 namespace {
 QMutex g_spokenMutex;
 QSet<QString> g_spoken;   // files whose container says what the picture is
+QHash<QString, Layout> g_own;   // noteOwnLayout()
 struct Choice {
     QSize stored;
     Layout shown;
@@ -357,6 +358,21 @@ bool containerSpoke(const QString &path)
 {
     const QMutexLocker lock(&g_spokenMutex);
     return g_spoken.contains(spelled(path));
+}
+
+void noteOwnLayout(const QString &path, const Layout &own)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    if (own.isVr())
+        g_own.insert(spelled(path), own);
+    else
+        g_own.remove(spelled(path));
+}
+
+Layout ownLayout(const QString &path)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    return g_own.value(spelled(path));
 }
 
 void noteViewersChoice(const QString &path, const QSize &stored, const Layout &shown)
@@ -619,6 +635,13 @@ bool picturesCanTell(const QSize &frame)
 bool VrFinder::flatView(vrview::Layout *layout)
 {
     *layout = {};
+    // What the file says itself comes before any guess. It opened as stored
+    // all the same: the viewer turned its flat view off the last time.
+    if (m_viewed != m_player->fileGeneration()) {
+        *layout = vrview::ownLayout(m_player->currentFile());
+        if (layout->isVr())
+            return true;
+    }
     // Another file is on its way: nothing is known of its frames yet.
     if (m_player->fileGeneration() != m_generation || !m_player->isVideoSizeSettled())
         return true;

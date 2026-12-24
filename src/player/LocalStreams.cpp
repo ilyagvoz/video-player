@@ -196,6 +196,7 @@ void applyPicture(mpv_handle *client, const containercrop::Crop &crop, const vrv
 vrview::Layout vrLayoutFor(const vrview::Metadata &metadata, const QString &path, const QSize &stored,
                            const QSize &frame)
 {
+    vrview::noteOwnLayout(path, vrview::decide(metadata, path, frame));
     const vrview::Layout vr = vrview::opensWith(metadata, path, stored, frame);
     if (vrview::Layout chosen; vrview::viewersChoice(path, stored, &chosen))
         qInfo("VR: %s, as the viewer chose for this file", chosen.isVr() ? qPrintable(vrview::describe(chosen))
