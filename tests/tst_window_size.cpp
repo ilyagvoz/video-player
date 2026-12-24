@@ -2553,6 +2553,81 @@ private slots:
         player->stop();   // so the copy can go
     }
 
+    // V turned off a film that says itself what kind of VR it is, only inside
+    // the file; then another film, and back. It opens as stored, as the viewer
+    // left it, and V shows it as it says again, not as its pictures or its
+    // shape would have it: until the player was closed, a whole sphere showed
+    // its left half as a VR180. The clip's pictures are two eyes', so that a
+    // guess is seen as one. And a file put in its place that says nothing, its
+    // frames as large, is guessed at: not shown as the first one said.
+    void aFilmThatSaysItsKindIsNotGuessedAtAfterItWasLeftAsStored()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("plain.mp4")), next = data("h264_640x360.mp4");
+        QFile clip(data("vrmeta_hemi_sbs.mp4")), copy(path);
+        QVERIFY(clip.open(QIODevice::ReadOnly) && copy.open(QIODevice::WriteOnly));
+        QByteArray bytes = clip.readAll();
+        // Its boxes made a whole sphere's, in one picture: no eyes, no bounds.
+        const qsizetype eyes = bytes.indexOf("st3d"), ball = bytes.indexOf("equi");
+        QVERIFY(eyes > 0 && ball > 0);
+        bytes[eyes + 8] = 0;
+        bytes.replace(ball + 8, 16, QByteArray(16, '\0'));
+        QCOMPARE(copy.write(bytes), bytes.size());
+        copy.close();
+        const vrview::Layout says{vrview::Projection::Equirect, vrview::Stereo::Mono, 0};
+        const vrview::Layout looks{vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0};
+
+        STEP(openWindow(false, true));
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({path, next});
+        const auto goTo = [&](const QString &file, const QSize &size) {
+            m_window->playRow(int(m_window->playlist()->files().indexOf(file)));
+            return QTest::qWaitFor([&] {
+                return player->currentFile() == file && player->isVideoSizeSettled() && player->videoSize() == size;
+            }, 10000);
+        };
+        QTRY_COMPARE(m_window->playlist()->count(), 2);
+        const QSize stored(1024, 512), flat = vrshader::viewSize(says, stored);
+        QVERIFY(goTo(path, flat));
+        QTRY_VERIFY2(player->vrLayout() == says, qPrintable(vrview::describe(player->vrLayout())));
+        // V, then the other film.
+        const auto offAndAway = [&] {
+            m_window->toggleVrView();
+            return !player->isVrViewOn() && goTo(next, QSize(640, 360));
+        };
+        // Back, and V: the view it comes on in.
+        const auto backAndOn = [&](vrview::Layout *shown) {
+            if (!goTo(path, stored))
+                return false;
+            QTest::qWait(300);   // longer than an answer of mpv's takes
+            if (player->isVrViewOn())
+                return false;
+            m_window->toggleVrView();
+            const bool on = QTest::qWaitFor([&] { return player->isVrViewOn(); }, 10000);
+            *shown = player->vrLayout();
+            return on;
+        };
+        vrview::Layout shown;
+        QVERIFY(offAndAway());
+        QVERIFY(backAndOn(&shown));
+        QVERIFY2(shown == says, qPrintable(vrview::describe(shown)));
+        // And it opens so, now that this is the viewer's choice.
+        QVERIFY(goTo(next, QSize(640, 360)));
+        QVERIFY(goTo(path, flat));
+        QTRY_VERIFY2(player->vrLayout() == says, qPrintable(vrview::describe(player->vrLayout())));
+
+        // The file in its place: the same pictures, and nothing said of them.
+        QVERIFY(offAndAway());
+        bytes.replace("st3d", "free");
+        bytes.replace("sv3d", "free");
+        QVERIFY(copy.open(QIODevice::WriteOnly));
+        QCOMPARE(copy.write(bytes), bytes.size());
+        copy.close();
+        QVERIFY(backAndOn(&shown));
+        QVERIFY2(shown == looks, qPrintable(vrview::describe(shown)));
+        player->stop();   // so the copy can go
+    }
+
     // V pressed after the next film was asked for and before its picture
     // shows is for that film, and waits for it: its view is made from its
     // own frames, not in the last film's shape and size, which it kept (an

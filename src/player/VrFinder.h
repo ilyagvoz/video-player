@@ -61,6 +61,13 @@ Layout askedLayoutSeen(const QVector<EyesSeen> &seen, const QSize &frame);
 void noteContainersWord(const QString &path, bool spoke);
 bool containerSpoke(const QString &path);
 
+/// The flat view that `path` says itself it has, by its container and its
+/// name (decide()), whatever the viewer chose: noted each time it opens (on
+/// any thread), None too. V shows it so (VrFinder::flatView()) where the
+/// viewer's choice had it open as stored.
+void noteOwnLayout(const QString &path, const Layout &own);
+Layout ownLayout(const QString &path);
+
 /// The viewer chose how to see `path` (the V key), whose frames are
 /// `stored` in size as the file keeps them (before any crop, not turned):
 /// its flat view as `shown`, or as stored (None). That stands each time the
@@ -117,9 +124,10 @@ public:
     bool isLooking() const { return m_mpv; }
 
     /// The viewer asked for the flat view (V) of the file playing now, which
-    /// didn't open in one: how to show it, by its name, else by its pictures
-    /// where its shape can be two kinds of VR (docs/vr.md, "V on a file that
-    /// doesn't say"). None: as the player guesses (MpvPlayer::setVrView()).
+    /// didn't open in one: how to show it, by what the file says itself
+    /// (vrview::ownLayout()), by its name, else by its pictures where its
+    /// shape can be two kinds of VR (docs/vr.md, "V on a file that doesn't
+    /// say"). None: as the player guesses (MpvPlayer::setVrView()).
     /// False if its pictures have still to be looked at: answered() comes
     /// once they have been, within kLongestAskedMs. If that was too short (a
     /// large film on a slow computer), what was seen by then has to do for
