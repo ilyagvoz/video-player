@@ -16546,7 +16546,13 @@ private slots:
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && std::abs(player.duration() - kLength) < 0.01, kTimeoutMs);
+        // While its copy pauses, its length is what is there (69 of its 100
+        // frames whole). Not the header's 17.07 s, which shows until its frames are
+        // counted: on a busy machine that count was in before this first
+        // looked, and the wait never ended.
+        const double shown = pauses ? 69 * 8192 / 48000.0 : kLength;
+        QTRY_VERIFY2_WITH_TIMEOUT(player.canSeek() && std::abs(player.duration() - shown) < 0.01,
+                                  qPrintable(QStringLiteral("shows %1 s, not %2").arg(player.duration()).arg(shown)), kTimeoutMs);
         // Both leave more to play than ao=pcm holds (65536 samples, 8.2 s
         // here): the Windows build's engine ends a paused file whose whole
         // rest is in there. And both have that much in the part copied.
