@@ -118,8 +118,10 @@ add_library(vp_core_parts OBJECT
 # The look for black bars reads every pixel of a frame: compiled without
 # optimisation, it was more than half of tst_black_bars' work. So it is
 # optimised in a Debug build too (its assertions and debug information stay).
+# The look for VR in the pictures (VrView.cpp) likewise: it compares two
+# halves of a picture at many places, in every test that shows a wide one.
 if(NOT MSVC)
-    set_source_files_properties(sizing/BlackBars.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+    set_source_files_properties(sizing/BlackBars.cpp player/VrView.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 endif()
 target_include_directories(vp_core_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core_parts PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)

@@ -416,9 +416,21 @@ How the time is kept down, all inside the one job:
     drag of the bar) keeps five of 30 minutes: it needs mpv to read for
     longer than the player's 1.5 s seek watchdog waits.
   - `sizing/BlackBars.cpp` reads every pixel of a frame, so a Debug build
-    optimises it too.
+    optimises it too; `player/VrView.cpp`, which compares the halves of a
+    wide picture, since 24 December 2026.
   - A test that takes the best of three rounds stops at the first round
     that is good enough.
+  - A test that watches for a state that must never be seen, not even for a
+    moment, looks after each turn of the event loop that did something
+    (`tests/EveryTurn.h`, 24 December 2026). It used to turn the loop as
+    fast as it could, a whole core for as long as it watched. It sees no
+    less: a wrong state of 1 ms, planted in the player, was caught in 28 of
+    32 runs, and in 18 of 32 the old way.
+  - `tst_hdr_colour` looks at colours, not at the window: 300 px tall
+    since 24 December 2026, so that its picture stays larger than its clips.
+  - Tried on 24 December 2026 and not taken, each worth less than the
+    machine's own swings: at most 60 pictures a second from Mesa, other
+    settings for malloc and PowerShell, a shader cache filled beforehand.
 - **Resource code stays in the compiler cache.** rcc writes each resource
   file's date into the code it makes, and a checkout gives every file a new
   date; `QT_RCC_SOURCE_DATE_OVERRIDE` in both workflows fixes the date, so

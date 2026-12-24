@@ -7,6 +7,7 @@
 // under xvfb-run). Sound goes nowhere (ao=null).
 
 #include "DragPoint.h"
+#include "EveryTurn.h"
 #include "FakeMediaControls.h"
 #include "HoldMpv.h"
 #include "KeysActive.h"
@@ -7102,12 +7103,7 @@ private slots:
         emit player->volumeChanged(double(startLevel));
         emit player->mutedChanged(startMuted);
         look();
-        QElapsedTimer clock;
-        clock.start();
-        while (clock.elapsed() < 250) {   // mpv reports within milliseconds
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-            look();
-        }
+        everyturn::Watch(look).wait(250);   // mpv reports within milliseconds
         QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("expected %1 at %2 %, saw: %3")
                                                  .arg(muted ? "muted" : "unmuted")
                                                  .arg(level)

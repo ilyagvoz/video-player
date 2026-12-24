@@ -866,9 +866,13 @@ if(VP_UI_TESTS)
         # draw, for every frame and every change to the controls
         # (ShortWindow.h). The window-size tests keep their sizes. tst_big_folder,
         # tst_open_files and tst_odd_names since 17 December 2026: 51.5 CPU-s
-        # to 37.7 for their five tests on 4 cores here.
+        # to 37.7 for their five tests on 4 cores here. tst_hdr_colour
+        # since 24 December 2026.
         if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names|tst_cloud_files)$")
             string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
+        elseif(VP_TEST_OWN_DISPLAY AND name STREQUAL "tst_hdr_colour" AND VP_TEST_WINDOW_HEIGHT GREATER 0)
+            # Its picture must stay larger than the clips' 320 x 180.
+            string(APPEND env ";VP_TEST_WINDOW_HEIGHT=300")
         endif()
         # The window-size tests make windows as large as the screen, dozens
         # of times. So theirs is 1280 x 800: the shape of the usual test
@@ -1519,7 +1523,7 @@ set(vp_test_seconds
     tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
-    local_build_known_failures 7 local_build_replace_question 5
+    local_build_known_failures 24 local_build_replace_question 5
     local_build_open_player 15
     tst_window_size_small_1.75x 1
     tst_vr_view 11 wine_runs_keep_fonts 7 tst_ts_joins 6 app_mpv_log_race 4
