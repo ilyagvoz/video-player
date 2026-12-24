@@ -201,6 +201,80 @@ QByteArray makePiece(const Piece &piece)
     return out;
 }
 
+/// The check of a table's section (CRC-32/MPEG-2): 0 over one that ends in
+/// its own.
+quint32 crcOf(const QByteArray &section)
+{
+    quint32 crc = 0xFFFFFFFF;
+    for (const char c : section) {
+        for (int bit = 7; bit >= 0; --bit) {
+            const bool on = ((crc >> 31) ^ (quint8(c) >> bit)) & 1;
+            crc = (crc << 1) ^ (on ? 0x04C11DB7 : 0);
+        }
+    }
+    return crc;
+}
+
+/// A channel of a raw recording of a TV multiplex.
+struct Channel {
+    int number;
+    int pid;                 ///< of its map; its pictures' and clock's is one more, its sound's two more
+    qint64 start;            ///< its first frame's time, in ticks
+    bool pictures = true;    ///< whether the frames its map names are there
+    bool sound = true;
+    int soundPid = 0;        ///< its sound is another channel's
+    int secondSoundFrom = 0; ///< frames until its map names a second sound, sent all the time (0: none)
+};
+
+/// 3 s of all of `channels`, as they were sent: 25 frames a second, the
+/// tables every third frame (the first `tablesAfter` frames in), and
+/// `spare` null packets for the bit rate with each frame.
+QByteArray recordingOf(const std::vector<Channel> &channels, int tablesAfter = 0, int spare = 1)
+{
+    const auto number = [](int n) { return QByteArray{} + char(n >> 8) + char(n); };
+    const auto pidField = [&](int pid) { return number(0xE000 | pid); };
+    const auto table = [&](int id, int of, const QByteArray &body, int version = 0) {
+        QByteArray s = char(id) + number(0xB000 | int(5 + body.size() + 4)) + number(of)
+                       + char(0xC1 | version << 1) + number(0) + body;
+        const quint32 crc = crcOf(s);
+        return '\0' + s + number(crc >> 16) + number(crc & 0xFFFF);
+    };
+    QByteArray list;
+    for (const Channel &c : channels)
+        list += number(c.number) + pidField(c.pid);
+    const QByteArray network = number(0) + pidField(0x10);   // no channel
+    QByteArray out;
+    std::map<int, int> cc;
+    for (int n = 0; n < 75; ++n) {
+        if (n >= tablesAfter && (n - tablesAfter) % 3 == 0) {
+            out += tsPacket(0, true, -1, table(0, 1, network + list), cc[0]);
+            for (const Channel &c : channels) {
+                const int soundPid = c.soundPid ? c.soundPid : c.pid + 2;
+                const QByteArray streams = '\x1B' + pidField(c.pid + 1) + number(0xF000) + '\x03' + pidField(soundPid)
+                                           + number(0xF000);
+                const bool second = c.secondSoundFrom && n >= c.secondSoundFrom;
+                const QByteArray map = table(2, c.number, pidField(c.pid + 1) + number(0xF000) + streams
+                                                              + (second ? '\x03' + pidField(c.pid + 3) + number(0xF000)
+                                                                        : QByteArray()),
+                                             second);
+                out += tsPacket(c.pid, true, -1, map + QByteArray(184 - map.size(), '\xFF'), cc[c.pid]);
+            }
+        }
+        for (const Channel &c : channels) {
+            const qint64 t = c.start + n * kFrame;
+            out += tsPacket(c.pid + 1, c.pictures, t - 63000,
+                            c.pictures ? pesHeader(0xE0, t, -1) : QByteArray(), cc[c.pid + 1]);
+            if (c.sound && !c.soundPid)
+                out += tsPacket(c.pid + 2, true, -1, pesHeader(0xC0, t, -1), cc[c.pid + 2]);
+            if (c.secondSoundFrom)
+                out += tsPacket(c.pid + 3, true, -1, pesHeader(0xC1, t, -1), cc[c.pid + 3]);
+        }
+        for (int i = 0; i < spare; ++i)
+            out += tsPacket(0x1FFF, false, -1, {}, cc[0x1FFF]);
+    }
+    return out;
+}
+
 /// The times in a file, read independently of the code under test.
 struct Time {
     qint64 at;
@@ -573,8 +647,107 @@ private slots:
         checkRunsOn(moved.mid(fix.joins[0].at), 188);
     }
 
-    // A whole TV multiplex (more than one programme, each with a clock of
-    // its own), and files that aren't TS: left as they are.
+    // A raw recording of several TV channels, each with a clock of its own,
+    // is read as one of the channel that plays: the lowest-numbered one with
+    // pictures. Its own packets are as they were, and at their places.
+    void aRecordingOfSeveralChannelsIsReadAsOne()
+    {
+        QCOMPARE(crcOf("123456789"), 0x0376E6E7u);   // the check of the check
+        const Channel news{301, 0x200, 9946 * kSecond}, films{257, 0x300, 50 * kSecond}, sport{900, 0x400, 77 * kSecond};
+        const auto packetsOfPid = [](const QByteArray &file, int pid) {
+            std::vector<std::pair<qsizetype, QByteArray>> out;
+            for (qsizetype at = 0; at < file.size(); at += 188) {
+                if (((file[at + 1] & 0x1F) << 8 | quint8(file[at + 2])) == pid)
+                    out.push_back({at, file.mid(at, 188)});
+            }
+            return out;
+        };
+        const auto checkIsOnly = [&](const QByteArray &file, const Channel &one) {
+            const Fix fix = fixOf(file);
+            QVERIFY(fix.needed());
+            QVERIFY(fix.joins.empty());
+            QCOMPARE(fix.programme, one.number);
+            const QByteArray read = readMoved(file, fix, 188 * 100);
+            QCOMPARE(read.size(), file.size());
+            for (const qint64 step : {qint64(100), qint64(4096)})
+                QCOMPARE(readMoved(file, fix, step), read);
+            const int sound = one.soundPid ? one.soundPid : one.pid + 2;
+            for (const int pid : {one.pid, one.pid + 1, sound, one.pid + 3})
+                QVERIFY(packetsOfPid(read, pid) == packetsOfPid(file, pid));
+            const auto lists = packetsOfPid(read, 0);
+            QCOMPARE(lists.size(), packetsOfPid(file, 0).size());
+            for (const auto &[at, p] : lists) {
+                const QByteArray s = p.mid(5, 16);   // one channel, and its map
+                QCOMPARE(crcOf(s), 0u);
+                QCOMPARE(quint8(s[2]), 13);
+                QCOMPARE(quint8(s[8]) << 8 | quint8(s[9]), one.number);
+                QCOMPARE((s[10] & 0x1F) << 8 | quint8(s[11]), one.pid);
+                QCOMPARE(p.mid(21), QByteArray(167, '\xFF'));
+            }
+            // Nothing of the others, and so nothing to do for the file it is now.
+            for (const Time &t : timesIn(read, 188))
+                QVERIFY(t.pid == one.pid + 1 || t.pid == sound || (one.secondSoundFrom && t.pid == one.pid + 3));
+            QVERIFY(!fixOf(read).needed());
+        };
+        checkIsOnly(recordingOf({news, films, sport}), films);
+        checkIsOnly(recordingOf({news, sport}), news);
+        // The list of them comes after 390 KB, as in a wide multiplex.
+        checkIsOnly(recordingOf({news, films, sport}, 20, 100), films);
+        // The first is off the air: its map names streams that have nothing.
+        // (It didn't open: on the same clock too.)
+        Channel empty{1, 0x500, 0, false, false};
+        checkIsOnly(recordingOf({empty, news, sport}), news);
+        empty.start = news.start;
+        checkIsOnly(recordingOf({empty, news}), news);
+        // A radio channel comes after one with pictures, and plays if there
+        // is no other.
+        const Channel radio{2, 0x600, 5 * kSecond, false}, music{3, 0x700, 8000 * kSecond, false};
+        checkIsOnly(recordingOf({radio, news}), news);
+        checkIsOnly(recordingOf({radio, music}), radio);
+        // Its map changes, soon or long after the look: a sound that was
+        // there all the time.
+        for (const int from : {6, 60}) {
+            Channel changing = films;
+            changing.secondSoundFrom = from;
+            checkIsOnly(recordingOf({news, changing, sport}), changing);
+        }
+        // Its sound is another channel's too.
+        Channel shared = films;
+        shared.soundPid = sport.pid + 2;
+        checkIsOnly(recordingOf({shared, sport, news}), shared);
+
+        // A damaged time in the first channel's sound, before its first
+        // picture: the look goes on to that.
+        {
+            QByteArray file = recordingOf({films, news}, 3);
+            const std::vector<Time> sound = timesOf(file, 'p', 0, films.pid + 2);
+            for (qint64 at = 0; at < sound[3].at; at += 188) {
+                if (((file[at + 1] & 0x1F) << 8 | quint8(file[at + 2])) == films.pid + 1)
+                    file[at + 1] = file[at + 1] & ~0x40;   // no frame starts here
+            }
+            setShown(file, sound[1].at, sound[1].value + 5 * kSecond);
+            checkIsOnly(file, films);
+        }
+
+        // Channels on one clock play right as they are, and so does one alone.
+        Channel second = news;
+        second.number = 302;
+        second.pid = 0x300;
+        second.start += kSecond / 2;
+        QVERIFY(!fixOf(recordingOf({news, second})).needed());
+        QVERIFY(!fixOf(recordingOf({news})).needed());
+        // None has anything in it; or the look is stopped.
+        QVERIFY(!fixOf(recordingOf({empty, Channel{4, 0x100, 0, false, false}})).needed());
+        QByteArray file = recordingOf({news, films});
+        QBuffer device(&file);
+        QVERIFY(device.open(QIODevice::ReadOnly));
+        int asked = 0;
+        QVERIFY(!check(device, [&] { return ++asked < 2; }).needed());
+        QCOMPARE(asked, 2);
+    }
+
+    // A whole TV multiplex whose tables can't be read, and files that aren't
+    // TS: left as they are.
     void otherFilesAreLeftAlone()
     {
         Piece multiplex;

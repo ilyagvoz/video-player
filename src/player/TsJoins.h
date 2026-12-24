@@ -50,10 +50,18 @@ struct mpv_handle;
 /// byte plays as it always did. A look that takes more than kMostLookMs
 /// (a slow network drive) gives up. A file whose clock never
 /// starts again, the usual TV recording or download, isn't read through
-/// this stream. Nor are a file with more than one programme (a whole TV
-/// multiplex, each programme with a clock of its own), and a file written
-/// to in the last kStillWritingMs (a download still coming in, which mpv's
-/// own reader follows as it grows).
+/// this stream. Nor is a file written to in the last kStillWritingMs (a
+/// download still coming in, which mpv's own reader follows as it grows).
+///
+/// A file with more than one programme (a raw recording of a whole TV
+/// multiplex, each channel with a clock of its own) isn't looked at for
+/// joins, but may go through the same stream for another reason: FFmpeg
+/// takes the earliest clock of all the channels for the file's start, and
+/// the latest for its end, so the one channel that plays started at 2:45:46,
+/// say, in a file of 8 s; and mpv plays the lowest-numbered channel, which
+/// may have nothing in it (a channel off the air), and then the file didn't
+/// open. The stream leaves out the other channels: the file is then a
+/// recording of one, from 0:00 to its end (Fix::programme).
 namespace tsjoin {
 
 /// From byte `at` on, every time in the file is moved on by `shift`.
@@ -70,7 +78,21 @@ struct Fix {
     int packetSize = 0;
     qint64 firstPacket = 0;    ///< where the first whole packet starts
     std::vector<Join> joins;   ///< in the order of `at`, each up to the next
-    bool needed() const { return !joins.empty(); }
+    /// Of a file with several programmes (channels), the number of the one
+    /// that is read, the others left out; 0: all that is there. The
+    /// lowest-numbered one with a picture (a radio channel's if none has).
+    /// Set only where the others would do harm: their clocks are over
+    /// kOwnClock from this one's, or one of a lower number would play that
+    /// has no picture. A file read so has no joins.
+    int programme = 0;
+    int programmeMap = 0;   ///< the PID of its map (PMT)
+    /// The PIDs that are the others' alone, in order: their packets are
+    /// read as null packets, which every reader passes over. A PID that no
+    /// programme names is left as it is, unless it holds frames on another
+    /// clock.
+    std::vector<int> othersPids;
+    int hevcPid = -1;   ///< of its first HEVC video stream (-1: none), for keyframeGapOfFile()
+    bool needed() const { return !joins.empty() || programme > 0; }
     /// The shift of the packet that starts at `at`: 0 before the first join.
     qint64 shiftAt(qint64 at) const;
 };
@@ -127,6 +149,18 @@ constexpr qint64 kNearClock = 10LL * 90000;
 /// network drive.
 constexpr qint64 kMostLookMs = 2000;
 
+/// Programmes whose first frames are shown within this of each other share a
+/// clock (1 s, in 90 kHz ticks), and the file plays right as it is.
+constexpr qint64 kOwnClock = 90000;
+
+/// What each programme of a file with several holds is looked for in this
+/// many bytes from its start at most, and only until each has shown a picture,
+/// or this many ticks of frames have gone by (1.5 s): a broadcast names its
+/// programmes at least twice a second, and sends each one's pictures all
+/// the time. (8 MB: over a second of the widest TV channel.)
+constexpr qint64 kProgrammeLookBytes = 8LL * 1024 * 1024;
+constexpr qint64 kProgrammeLookTicks = 135000;
+
 /// A file last written to this recently may still be being written: a
 /// download or a recording still coming in. It is read as it is, through
 /// the app's stream that waits for more at its end while it grows
@@ -136,8 +170,9 @@ constexpr qint64 kMostLookMs = 2000;
 constexpr qint64 kStillWritingMs = 30000;
 
 /// Finds where the clock of the TS file `file` (open, any position) starts
-/// again. Asks `goOn` before each read, and stops (no fix) when it says no.
-/// Leaves the position where it was.
+/// again, or which one of its programmes to read (Fix::programme). Asks
+/// `goOn` before each read, and stops (no fix) when it says no. Leaves the
+/// position where it was.
 Fix check(QIODevice &file, const std::function<bool()> &goOn = {});
 
 /// True for the file names that may be MPEG-TS: .ts, .m2ts, .mts, .m2t,
@@ -160,9 +195,10 @@ Fix checkFile(const QString &path, const std::function<bool()> &goOn = {});
 void setMostLookMsForTest(qint64 ms);
 
 /// Moves the times in `n` bytes read from the file at offset `at`, as `fix`
-/// says. The bytes hold whole packets from `at` on, where a packet starts
-/// by `fix` (a packet that isn't where it should be, after damage, is
-/// looked for); the times of a packet cut by the end of the bytes are left.
+/// says, and leaves out the programmes it says. The bytes hold whole
+/// packets from `at` on, where a packet starts by `fix` (a packet that isn't
+/// where it should be, after damage, is looked for); a packet cut by the end
+/// of the bytes is left as it is.
 void apply(const Fix &fix, qint64 at, char *bytes, qint64 n);
 
 /// Reads `n` bytes of `file` from offset `at` into `buf`, with their times
@@ -219,7 +255,8 @@ constexpr qint64 kKeyframeLookBytes = 64LL * 1024 * 1024;
 /// nothing. None if the file holds no HEVC video by its tables in its first
 /// 256 KB, fewer than two such pictures are found, or `goOn` said no before
 /// two were (asked before each read). Leaves the position where it was.
-std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &goOn = {});
+/// `pid`: the stream to look at, if it is known (Fix::hevcPid).
+std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &goOn = {}, int pid = -1);
 
 /// keyframeGap() on the file at `path`; none if it can't be read or is
 /// only in the cloud (CloudFiles.h: a read would wait for all of it). Call

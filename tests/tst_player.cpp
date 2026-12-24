@@ -17933,6 +17933,100 @@ private slots:
         QVERIFY2(times.last() > 21.0, qPrintable(QStringLiteral("the clock stopped short: ") + shown.join(' ')));
     }
 
+    // A raw recording of several TV channels: the first is off the air (its
+    // map names a picture that never comes), and the third has a clock two
+    // hours ahead. The second plays, from 0:00, as long as it lasts, and a
+    // skip lands. (A newer mpv didn't open it; without its first channel, it
+    // started at two hours.)
+    void recordingOfSeveralChannelsPlaysTheFirstWithAPicture()
+    {
+        QFile in(media("tv_mpeg2_8s.ts"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray one = in.readAll();
+        const auto pidOf = [](const char *p) { return (p[1] & 0x1F) << 8 | quint8(p[2]); };
+        const auto putPid = [](char *b, int pid) {
+            b[0] = char((b[0] & 0xE0) | pid >> 8);
+            b[1] = char(pid);
+        };
+        // The table in the packet `p`, one section after a pointer of 0,
+        // changed by `change` (from its first byte to its check).
+        const auto changeTable = [](QByteArray &p, const std::function<void(QByteArray &)> &change) {
+            QByteArray s = p.mid(5, 3 + ((p[6] & 0x0F) << 8 | quint8(p[7])) - 4);
+            change(s);
+            s[1] = char(0xB0 | (s.size() + 1) >> 8);
+            s[2] = char(s.size() + 1);
+            quint32 crc = 0xFFFFFFFF;
+            for (const char c : std::as_const(s)) {
+                crc ^= quint32(quint8(c)) << 24;
+                for (int i = 0; i < 8; ++i)
+                    crc = crc & 0x80000000 ? crc << 1 ^ 0x04C11DB7 : crc << 1;
+            }
+            for (int shift = 24; shift >= 0; shift -= 8)
+                s += char(crc >> shift);
+            p = (p.left(5) + s).leftJustified(188, '\xFF');
+        };
+        constexpr int kMap = 0x1000, kApart = 0x400;   // from one channel's PIDs to the next one's
+        const auto channel = [&](QByteArray p, int number) {   // a packet of `one`, as that channel's
+            const int apart = (number - 1) * kApart;
+            const int pid = pidOf(p.constData());
+            putPid(p.data() + 1, pid + apart);
+            if (pid == kMap) {
+                changeTable(p, [&](QByteArray &map) {
+                    map[4] = char(number);
+                    putPid(map.data() + 8, pidOf(map.constData() + 7) + apart);
+                    for (qsizetype at = 12; at + 5 <= map.size(); at += 5 + quint8(map[at + 4]))
+                        putPid(map.data() + at + 1, pidOf(map.constData() + at) + apart);
+                });
+            }
+            return p;
+        };
+        tsjoin::Fix ahead;
+        ahead.packetSize = 188;
+        ahead.joins = {{0, 7200LL * 90000}};
+        QByteArray all;
+        for (qsizetype at = 0; at < one.size(); at += 188) {
+            QByteArray p = one.mid(at, 188);
+            const int pid = pidOf(p.constData());
+            if (pid == 0) {
+                changeTable(p, [&](QByteArray &list) {
+                    list.truncate(8);
+                    for (int number = 1; number <= 3; ++number) {
+                        const int map = kMap + (number - 1) * kApart;
+                        list += QByteArray{} + '\0' + char(number) + char(0xE0 | map >> 8) + char(map);
+                    }
+                });
+                all += p;
+            } else if (pid == kMap || (pid >= 0x20 && pid < 0x1FFF)) {
+                if (pid == kMap)
+                    all += channel(p, 1);
+                all += channel(p, 2);
+                QByteArray third = channel(p, 3);
+                tsjoin::apply(ahead, 0, third.data(), third.size());
+                all += third;
+            }
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("multiplex.ts"));
+        QVERIFY(writeAsOf(path, all, 60));
+        QCOMPARE(tsjoin::checkFile(path).programme, 2);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player.duration() > 0, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize().height(), 90, kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 8.0) < 0.3, qPrintable(QString::number(player.duration())));
+        QVERIFY2(player.position() < 0.3, qPrintable(QString::number(player.position())));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("track-list/count")).toInt(), 2);
+        player.seekTo(5.0, /*exact=*/true);
+        // (To the picture, or up to a group of them later, 0.48 s: as this
+        // mpv does in that channel's own file.)
+        QTRY_VERIFY2_WITH_TIMEOUT(!player.isSeeking() && std::abs(player.position() - 5.0) < 0.5,
+                                  qPrintable(QString::number(player.position())), kTimeoutMs);
+    }
+
     /// An HDR10 file that lost its colour tags gets its colours back for
     /// itself alone (MpvPlayer::checkUntaggedHdr()). The app asks mpv whether
     /// it is Dolby Vision first; if Next comes before the window reads the

@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QMap>
 #include <QUrl>
 
 #include <algorithm>
@@ -647,6 +648,276 @@ std::pair<int, qint64> packetsOf(const QByteArray &head)
     return best;
 }
 
+// The check at the end of a table's section (ISO 13818-1 annex A): 0 over a
+// section with its check.
+quint32 sectionCheck(const uchar *b, int n)
+{
+    quint32 crc = 0xFFFFFFFF;
+    for (int i = 0; i < n; ++i) {
+        crc ^= quint32(b[i]) << 24;
+        for (int k = 0; k < 8; ++k)
+            crc = crc & 0x80000000 ? crc << 1 ^ 0x04C11DB7 : crc << 1;
+    }
+    return crc;
+}
+
+// The sections of one PID's tables, put together from its packets (a long
+// one takes several, and one packet can hold several short ones).
+class Sections
+{
+public:
+    /// Takes the PID's next packet; `each` gets every section that it
+    /// completes, if its check is right.
+    void add(const uchar *p, const std::function<void(const uchar *, int)> &each)
+    {
+        const int control = (p[3] >> 4) & 3;
+        int at = control & 2 ? 5 + p[4] : 4;
+        if (!(control & 1) || (p[3] & 0xC0) || at >= kTsPacket)
+            return;
+        if (p[1] & 0x40) {
+            // A section starts here, after the rest of the one before it.
+            const int start = at + 1 + p[at];
+            if (start > kTsPacket) {
+                m_held.clear();
+                return;
+            }
+            if (!m_held.isEmpty())
+                take(p + at + 1, start - at - 1, each);
+            m_held.clear();
+            at = start;
+        } else if (m_held.isEmpty()) {
+            return;   // the rest of one whose start wasn't seen
+        }
+        take(p + at, kTsPacket - at, each);
+    }
+
+private:
+    void take(const uchar *b, int n, const std::function<void(const uchar *, int)> &each)
+    {
+        m_held.append(reinterpret_cast<const char *>(b), n);
+        while (m_held.size() >= 3 && uchar(m_held[0]) != 0xFF) {
+            const auto *s = reinterpret_cast<const uchar *>(m_held.constData());
+            const int size = 3 + ((s[1] & 0x0F) << 8 | s[2]);
+            if (m_held.size() < size)
+                return;
+            if (size >= 12 && sectionCheck(s, size) == 0)
+                each(s, size);
+            m_held.remove(0, size);
+        }
+        if (!m_held.isEmpty() && uchar(m_held[0]) == 0xFF)
+            m_held.clear();   // stuffing, to the packet's end
+    }
+
+    QByteArray m_held;
+};
+
+// A programme of the file, by its tables.
+struct Programme {
+    int map = 0;               // the PID of its map (PMT)
+    QByteArray versions;       // of its map, that were read
+    std::vector<int> clocks;   // the PIDs of its clock by those (0x1FFF: none)
+    std::vector<int> pids;     // of its streams, in the map's order
+    int hevcPid = -1;
+};
+
+// What the frames of a PID are.
+struct Frames {
+    bool picture = false;
+    bool sound = false;    // sound for sure; neither: AC-3 and its like, subtitles or teletext
+    qint64 first = -1;     // the time of the first one seen; -1: scrambled
+};
+
+// How many programmes the file has, and which one of several to read, the
+// others left out, in `fix` (Fix::programme): nothing in it where the file
+// plays right as it is, or has no programme that can be played. 0 if its
+// tables name none; -1 if the look was stopped.
+int chooseProgramme(QIODevice &file, const std::function<bool()> &goOn, Fix &fix)
+{
+    QHash<int, Sections> tables;
+    QMap<int, Programme> programmes;   // by their numbers
+    QHash<int, Frames> frames;
+    const auto pidAt = [](const uchar *b) { return (b[0] & 0x1F) << 8 | b[1]; };
+    const auto isMap = [&](int pid) {
+        return std::any_of(programmes.cbegin(), programmes.cend(), [&](const Programme &p) { return p.map == pid; });
+    };
+    const auto readTable = [&](const uchar *s, int size) {
+        if (!(s[5] & 1))
+            return;   // the next table, not yet in use
+        const int number = s[3] << 8 | s[4];
+        if (s[0] == 0x00) {
+            for (int e = 8; e + 4 <= size - 4; e += 4) {
+                if (const int listed = s[e] << 8 | s[e + 1]; listed != 0 && !programmes.contains(listed))
+                    programmes[listed].map = pidAt(s + e + 2);
+            }
+        } else if (s[0] == 0x02 && programmes.contains(number)) {
+            // (Its streams can change as the look goes on: another version.)
+            Programme &p = programmes[number];
+            if (p.versions.contains(s[5]))
+                return;
+            p.versions.append(char(s[5]));
+            p.clocks.push_back(pidAt(s + 8));
+            for (int e = 12 + ((s[10] & 0x0F) << 8 | s[11]); e + 5 <= size - 4;
+                 e += 5 + ((s[e + 3] & 0x0F) << 8 | s[e + 4])) {
+                p.pids.push_back(pidAt(s + e + 1));
+                if (s[e] == 0x24 && p.hevcPid < 0)
+                    p.hevcPid = p.pids.back();
+            }
+        }
+    };
+    // Whether a programme has shown a frame of its pictures: all there is to
+    // know of it. (A radio channel never does: kProgrammeLookTicks.)
+    const auto known = [&](const Programme &p) {
+        return !p.versions.isEmpty() && std::any_of(p.pids.begin(), p.pids.end(), [&](int pid) {
+                   return frames.value(pid).picture;
+               });
+    };
+    bool enough = false;
+    int late = 0;   // frames that came kProgrammeLookTicks after their PID's first: two, as a time can be damaged
+    if (!forEachPacket(file, fix.packetSize, fix.firstPacket, fix.firstPacket + kProgrammeLookBytes, 512 * 1024, goOn,
+                       [&](qint64, const uchar *p) {
+                           const int pid = pidAt(p + 1);
+                           if (pid == 0 || isMap(pid)) {
+                               tables[pid].add(p, readTable);
+                               return programmes.size() != 1;   // one alone: nothing to choose
+                           }
+                           if (!(p[1] & 0x40))
+                               return true;
+                           if (p[3] & 0xC0) {
+                               if (!frames.contains(pid))
+                                   frames.insert(pid, {});
+                               return true;
+                           }
+                           const Stamps s = stampsOf(p);
+                           if (s.pts < 0)
+                               return true;
+                           const qint64 time = readTime(p + s.pts);
+                           Frames &f = frames[pid];
+                           if (f.first < 0) {
+                               f.first = time;
+                               f.picture = (s.streamId >= 0xE0 && s.streamId <= 0xEF) || s.streamId == 0xFD;
+                               f.sound = s.streamId >= 0xC0 && s.streamId <= 0xDF;
+                               enough = programmes.size() > 1
+                                        && std::all_of(programmes.cbegin(), programmes.cend(), known);
+                           } else if (const qint64 d = signedTicks(time - f.first);
+                                      (f.picture || f.sound) && d >= kProgrammeLookTicks && d < kForwardJump) {
+                               enough = ++late > 1;
+                           }
+                           return !enough;
+                       }))
+        return -1;
+    const int count = int(programmes.size());
+    if (count < 2)
+        return count;
+
+    // The first with pictures, or else with sound, or with what may be sound.
+    const auto firstWith = [&](const std::function<bool(const Frames &)> &is) {
+        return std::find_if(programmes.cbegin(), programmes.cend(), [&](const Programme &p) {
+            return !p.versions.isEmpty() && std::any_of(p.pids.begin(), p.pids.end(), [&](int pid) {
+                       const Frames f = frames.value(pid);
+                       return f.first >= 0 && is(f);
+                   });
+        });
+    };
+    auto chosen = firstWith([](const Frames &f) { return f.picture; });
+    if (chosen == programmes.cend())
+        chosen = firstWith([](const Frames &f) { return f.sound; });
+    if (chosen == programmes.cend())
+        chosen = firstWith([](const Frames &) { return true; });
+    if (chosen == programmes.cend())
+        return count;
+
+    const auto startOf = [&](const Programme &p) {
+        std::optional<qint64> start;
+        for (const int pid : p.pids) {
+            const qint64 t = frames.value(pid).first;
+            if (t >= 0 && (!start || signedTicks(t - *start) < 0))
+                start = t;
+        }
+        return start;
+    };
+    const qint64 start = *startOf(*chosen);
+    bool harm = false;
+    for (auto p = programmes.cbegin(); p != programmes.cend(); ++p) {
+        if (p == chosen)
+            continue;
+        if (p->map == chosen->map)
+            return count;   // one map's packets for both: they can't be told apart
+        const std::optional<qint64> other = startOf(*p);
+        harm = harm || (p.key() < chosen.key() && !p->versions.isEmpty() && !p->pids.empty())
+               || (other && std::abs(signedTicks(*other - start)) > kOwnClock);
+    }
+    if (!harm)
+        return count;
+
+    const auto isChosens = [&](int pid) {
+        const auto among = [pid](const std::vector<int> &pids) {
+            return std::find(pids.begin(), pids.end(), pid) != pids.end();
+        };
+        return pid == 0 || pid == chosen->map || among(chosen->clocks) || among(chosen->pids);
+    };
+    std::vector<int> others;
+    for (const Programme &p : std::as_const(programmes)) {
+        others.push_back(p.map);
+        others.insert(others.end(), p.clocks.begin(), p.clocks.end());
+        others.insert(others.end(), p.pids.begin(), p.pids.end());
+    }
+    // And frames that no map names (one that wasn't seen): FFmpeg would take
+    // them for streams of the file. (On the chosen one's clock they do no
+    // harm, and may be its own, named by a later map; they can begin as late
+    // as the look ends.)
+    for (auto f = frames.cbegin(); f != frames.cend(); ++f) {
+        if (f->first >= 0 && std::abs(signedTicks(f->first - start)) > kOwnClock + kProgrammeLookTicks)
+            others.push_back(f.key());
+    }
+    others.erase(std::remove_if(others.begin(), others.end(), isChosens), others.end());
+    std::sort(others.begin(), others.end());
+    others.erase(std::unique(others.begin(), others.end()), others.end());
+    fix.programme = chosen.key();
+    fix.programmeMap = chosen->map;
+    fix.othersPids = std::move(others);
+    fix.hevcPid = chosen->hevcPid;
+    return count;
+}
+
+// Makes the TS packet `p` one that every reader passes over.
+void makeNull(uchar *p)
+{
+    p[1] = 0x1F;
+    p[2] = 0xFF;
+    p[3] = 0x10;
+}
+
+// Leaves the programmes that `fix` leaves out, out of the packet `p`: the
+// table of programmes (PAT) names the one alone.
+void keepProgramme(uchar *p, const Fix &fix)
+{
+    const int pid = (p[1] & 0x1F) << 8 | p[2];
+    if (std::binary_search(fix.othersPids.begin(), fix.othersPids.end(), pid)) {
+        makeNull(p);
+        return;
+    }
+    if (pid != 0)
+        return;
+    const int control = (p[3] >> 4) & 3;
+    const int payload = control & 2 ? 5 + p[4] : 4;
+    constexpr int kTable = 16;   // one programme: 8 bytes, 4 for it, and the check
+    const int section = sectionStart(p);
+    // The rest of a table that takes several packets, or one with no room.
+    if (section < 0 || p[section] != 0x00 || section + 8 > kTsPacket || payload + 1 + kTable > kTsPacket) {
+        makeNull(p);
+        return;
+    }
+    const uchar table[kTable - 4] = {0x00, 0xB0, kTable - 3, p[section + 3], p[section + 4], p[section + 5], 0, 0,
+                                     uchar(fix.programme >> 8), uchar(fix.programme),
+                                     uchar(0xE0 | fix.programmeMap >> 8), uchar(fix.programmeMap)};
+    const quint32 check = sectionCheck(table, sizeof table);
+    std::memset(p + payload, 0xFF, size_t(kTsPacket - payload));
+    p[payload] = 0;
+    std::memcpy(p + payload + 1, table, sizeof table);
+    for (int i = 0; i < 4; ++i)
+        p[payload + 1 + int(sizeof table) + i] = uchar(check >> (24 - 8 * i));
+}
+
 // The joins in the stretches of the file `ranges` (in order, apart), each
 // read whole, with each piece's shift.
 std::optional<std::vector<Join>> joinsIn(QIODevice &file, int size,
@@ -781,13 +1052,18 @@ Fix check(QIODevice &file, const std::function<bool()> &goOn)
     const auto [packet, first] = packetsOf(head);
     if (packet == 0)
         return done({});
-    // A whole TV multiplex: each programme has a clock of its own.
-    if (programsIn(head, packet, first) > 1)
-        return done({});
-
     Fix fix;
     fix.packetSize = packet;
     fix.firstPacket = first;
+    // A whole TV multiplex: each programme has a clock of its own. (Its
+    // table of them may come after the first bytes: it is sent every 0.1 s
+    // or so, 700 KB apart in the widest.)
+    if (const int listed = programsIn(head, packet, first); listed != 1) {
+        const int programmes = chooseProgramme(file, goOn, fix);
+        if (listed > 1 || programmes > 1 || programmes < 0)
+            return done(fix.needed() ? fix : Fix());
+    }
+
     std::vector<std::pair<qint64, qint64>> ranges;
     const qint64 span = size - first;
     if (span <= kWholeLookBytes) {
@@ -1005,7 +1281,7 @@ std::optional<double> lengthOfFile(const QString &path, qint64 *start, const std
     return double(latest) / 90000.0;
 }
 
-std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &goOn)
+std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &goOn, int pid)
 {
     const qint64 start = file.pos();
     const auto done = [&](std::optional<double> gap) {
@@ -1021,7 +1297,8 @@ std::optional<double> keyframeGap(QIODevice &file, const std::function<bool()> &
     const auto [packet, first] = packetsOf(head);
     if (packet == 0 || first < 0)
         return done(std::nullopt);
-    const int pid = hevcPidIn(head, packet, first);
+    if (pid < 0)
+        pid = hevcPidIn(head, packet, first);
     if (pid < 0)
         return done(std::nullopt);
 
@@ -1092,7 +1369,8 @@ std::optional<double> keyframeGapOfFile(const QString &path, const std::function
     QFile file;
     if (!localstreams::openToRead(file, path))
         return std::nullopt;
-    return keyframeGap(file, goOn);
+    // (Of several programmes, the one that plays, as OnLoad found it.)
+    return keyframeGap(file, goOn, checkFile(path, goOn).hevcPid);
 }
 
 void setMostLookMsForTest(qint64 ms)
@@ -1118,7 +1396,9 @@ void apply(const Fix &fix, qint64 at, char *bytes, qint64 n)
             x = y;
             continue;
         }
-        if (const qint64 shift = fix.shiftAt(at + x))
+        if (fix.programme > 0)
+            keepProgramme(b + x + sync, fix);
+        else if (const qint64 shift = fix.shiftAt(at + x))
             shiftPacket(b + x + sync, shift);
         x += size;
     }
@@ -1128,7 +1408,7 @@ qint64 read(QIODevice &file, const Fix &fix, qint64 at, char *buf, qint64 n, QBy
 {
     if (at < 0 || n < 0)
         return -1;
-    if (!fix.needed() || at + n <= fix.joins.front().at) {
+    if (!fix.needed() || (fix.programme == 0 && at + n <= fix.joins.front().at)) {
         // Before the first join: as it is.
         if (file.pos() != at && !file.seek(at))
             return -1;

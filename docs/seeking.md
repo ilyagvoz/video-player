@@ -345,14 +345,29 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   to follow the one before, so the clock runs on, the seek bar has the
   whole length, and skips past the join and back land where they were
   asked to (to 10, 21, 1, 15.5, 0.6 and 3 s, paused, each on its own
-  piece's picture). Files with no join, with several programmes (a TV
-  recording), written in the last 30 s (a download or recording still
+  piece's picture). Files with no join, written in the last 30 s (a
+  download or recording still
   growing, read as it comes: below), or only in the cloud, open as before, and so
   does a file whose look takes over 2 s (a slow network drive: mpv waits
   for the look before it opens the file); that answer is kept, so the
   next open doesn't wait again. A look stops at its next read once mpv
   no longer waits for it (Next, or the app quits). The file on disk is
   never changed.
+- **A raw recording of several TV channels** (all that a transmitter sends:
+  MPEG-TS with several programmes, each with a clock of its own): FFmpeg
+  takes the earliest clock of all for the file's start and the latest for
+  its end, and the channel that plays is hours from it: 8 s of it started at
+  2:45:46. And mpv plays the lowest-numbered channel that lists streams: one
+  that sends nothing didn't open. The same look as for joins reads the
+  tables and the first frames of each channel (until each has shown a
+  picture, 1.5 s of them or 8 MB at most: 2-12 ms), and the same stream then
+  leaves the other channels out (`Fix::programme`: their packets are read as
+  null packets, and the table of programmes names the one): the
+  lowest-numbered with pictures, or with sound where none has. That is the
+  channel that mpv plays, but for one that sends nothing or a radio channel
+  before it. The player has no choice of channels, so nothing is lost by it.
+  Channels on one clock (within 1 s) are left as they are. A file written in
+  the last 30 s is too: it still shows the broadcaster's clock.
 - **An MPEG-TS recording that grew while it was open, then stopped** (a
   TV or screen recording, `.ts`, `.m2ts`, `.mts` and the other TS names):
   mpv's own reader, once it had seen the file grow, waited at its end for
