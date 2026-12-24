@@ -2,7 +2,7 @@
 
 #include <QSet>
 #include <QString>
-#include <QVariantList>
+#include <QVariant>
 
 /// A sound track the engine can decode, when the one it would choose isn't.
 ///

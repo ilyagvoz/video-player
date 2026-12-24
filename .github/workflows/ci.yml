@@ -193,8 +193,7 @@ jobs:
       # The build is the part of the job that a change decides: a change to
       # a header that many files include (MpvPlayer.h: 32 files) has the
       # compiler cache miss 35-40 files, which took 33-60 s of the job on
-      # 13-14 December 2026, the 4 cores busy throughout. Two settings cut
-      # that work:
+      # 13-14 December 2026, the 4 cores busy throughout. These cut that work:
       # - -g1, not Debug's -g: line numbers and function names, which the
       #   crash reports' backtraces use (tests/CrashReport.cpp, addr2line),
       #   without the full description of every variable and type. GCC spent
@@ -206,6 +205,8 @@ jobs:
       #   inputs that a dependency generates; there are none here, no .ui or
       #   generated headers), so the long test files start compiling at
       #   once instead of after the libraries are linked.
+      # - scripts/ci/moc.sh, a moc that reads less, with the same output: 4 s
+      #   of processor for a build's 58 files, not 11.
       # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
       #   once, so the five longest test files (tst_player.cpp 16-19 s on 4
       #   cores, tst_window.cpp, tst_playlist.cpp, tst_window_size.cpp,
@@ -219,6 +220,7 @@ jobs:
       - name: Configure (Debug, window test and app-quit test on)
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_AUTOMOC_EXECUTABLE="$PWD/scripts/ci/moc.sh" \
             -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
             -DVP_SHORT_COMPILE_JOBS=4 \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \

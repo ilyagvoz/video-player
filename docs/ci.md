@@ -291,6 +291,20 @@ How the time is kept down, all inside the one job:
   files start compiling at once. Tried and not taken: precompiled Qt
   headers (10 % less compiling, but a 150-200 MB file per group of programs
   in a 200 MB cache) and clang (3 s less than GCC with `-g1`).
+- **moc reads less** (`scripts/ci/moc.sh`, `CMAKE_AUTOMOC_EXECUTABLE`): CI
+  builds in a new folder and no cache holds moc's output, so moc reads all
+  58 files on every run. It read the system's headers too and expanded
+  `QVERIFY` and its like through the long tests, to write out the classes
+  alone: 11.3 CPU s for the 58, 4.1 with the script, and 1.3 s against 0.3
+  for `tst_player.cpp`, which starts to compile only then. The output is the
+  same to the byte for all 58. A file whose `#if` asks about a name that
+  the system's headers may set gets them as before: a test function that
+  moc leaves out never runs, and nothing says so. `ci_moc_same_output`, one
+  of the tests, holds the script to plain moc's output on both kinds of
+  file.
+- **`<QVariant>`, not `<QVariantList>` or `<QVariantMap>`, in a header.** In
+  Qt 6.4 those two names bring in Qt's JSON values, which almost no file
+  that includes the player's headers uses.
 - **The longest test files compile first** (`VP_SHORT_COMPILE_JOBS=4`,
   `tests/CMakeLists.txt`): at most 4 of the other files compile at once,
   and `tst_player.cpp`, `tst_window.cpp`, `tst_playlist.cpp`,

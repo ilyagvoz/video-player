@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QList>
 #include <QString>
-#include <QVariantList>
+#include <QVariant>
 
 class QIODevice;
 struct mpv_handle;

@@ -577,6 +577,16 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME late_starts_check
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/late_starts_test.py")
     set_tests_properties(late_starts_check PROPERTIES TIMEOUT 30)
+    # CI's moc (scripts/ci/moc.sh) reads less than the plain one: the same
+    # output, so no test function is left out of a program. Under a second.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Qt6::moc)
+        add_test(NAME ci_moc_same_output
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_moc_test.py" $<TARGET_FILE:Qt6::moc>
+                         $<TARGET_PROPERTY:Qt6::Core,INTERFACE_INCLUDE_DIRECTORIES>
+                         $<TARGET_PROPERTY:Qt6::Test,INTERFACE_INCLUDE_DIRECTORIES>
+                 COMMAND_EXPAND_LISTS)
+        set_tests_properties(ci_moc_same_output PROPERTIES TIMEOUT 30)
+    endif()
     # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
     # sample in the format check (tests/formats/offered_clips.py), or is named
     # there as one no free encoder makes: a type added to the Open dialog
@@ -1579,7 +1589,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
-    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check ci_moc_same_output offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict measure_vr_check compare_vr_view_check pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list

@@ -6,7 +6,7 @@
 #include <QRect>
 #include <QSize>
 #include <QString>
-#include <QVariantList>
+#include <QVariant>
 
 class QIODevice;
 
