@@ -346,6 +346,12 @@ How the time is kept down, all inside the one job:
 - **`<QVariant>`, not `<QVariantList>` or `<QVariantMap>`, in a header.** In
   Qt 6.4 those two names bring in Qt's JSON values, which almost no file
   that includes the player's headers uses.
+- **The build is configured while the compiler caches download**
+  (`scripts/ci/in-background.sh`), and GitHub is asked for the name of
+  `main`'s newest cache while the packages unpack: steps run one after
+  another, and those mostly wait. On #707's run at `721f2fd` configuring took
+  3.9 s of the job and asking 1.9 s. The Build step waits for the first,
+  the install step for the second, and each fails if its command failed.
 - **The longest test files compile first** (`VP_SHORT_COMPILE_JOBS=4`,
   `tests/CMakeLists.txt`): at most 4 of the other files compile at once,
   and `tst_player.cpp`, `tst_window.cpp`, `tst_playlist.cpp`,

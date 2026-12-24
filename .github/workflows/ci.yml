@@ -109,83 +109,26 @@ jobs:
       # .deb files alone when they cover the packages (no 'apt-get update',
       # no download), else update and install as before, and then make the
       # snapshot. dpkg skips fsync (a throwaway machine).
+      #
+      # A pull request's run asks GitHub for main's newest compiler cache
+      # (below) meanwhile, about 2 s of waiting.
       - name: Install Qt 6, libmpv, Ninja, Xvfb, openbox, PulseAudio, ccache, mold
+        id: setup
         env:
           APT_SNAPSHOT: '1'
-        run: bash scripts/ci/apt-install.sh $APT_PACKAGES
-
-      # "g1-clang18": objects built with -g1 by Clang 18 (below). A cache of
-      # another compiler's would only miss. Restored here and saved by the last step,
-      # also when a test failed or the tests reached their stop: with
-      # actions/cache's own save, at the end of a job that passed, a failed
-      # run on main saved nothing, so every run after it compiled again what
-      # that run had compiled (64-72 s of the job, 14 December 2026).
-      # A pull request's own cache, saved by its last run, is restored ahead
-      # of main's newer one, however old. Each pull request run builds the
-      # pull request merged with main as it is then, so once main had moved
-      # on, the build compiled again what main's runs had compiled already:
-      # 48 of 165 files on #557's run at 51aeb56 (79 s of the job on a slow
-      # AMD EPYC 7763 runner, room 6 s) and 37 on #561's at be4311b (70 s,
-      # room 20 s), 18 December 2026. So a pull request run that has a cache
-      # of its own also restores main's newest first, and its own over it
-      # (next step): the build finds each file in one or the other. #557 at
-      # 51aeb56, built here: 49 files compiled on its own cache (59 s), 31 on
-      # main's and its own (44 s), the 31 its own changes need. Not on its
-      # first run (main's newest is the one restored then anyway) nor on a
-      # re-run of the same commit (scripts/ci/main-ccache-key.sh).
-      - name: Find main's newest compiler cache (pull request)
-        id: main-ccache
-        if: github.event_name == 'pull_request'
-        env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-clang18-
-
-      - name: Restore main's newest compiler cache (pull request)
-        if: steps.main-ccache.outputs.key != ''
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache
-          key: ${{ steps.main-ccache.outputs.key }}
-
-      - name: Restore compiler cache
-        id: ccache
-        uses: actions/cache/restore@v4
-        with:
-          path: .ccache
-          key: ccache-linux-debug-g1-clang18-${{ github.sha }}
-          restore-keys: ccache-linux-debug-g1-clang18-
-
-      # GitHub's caches are scoped: main reads only main's, never a pull
-      # request's, so the first run on main after a merge found main's
-      # previous cache and compiled again all that the pull request changed,
-      # which its own runs had just compiled (17 December 2026: builds of
-      # 70 s and 38 s after #527 and #528, 5 s and 16 s on a re-run; room to
-      # the stop 23 s and 56 s). Artifacts aren't scoped that way. Each run
-      # of a pull request from this repository's own branches shares the
-      # compiler cache entries its build used (the two "Share" steps), and a
-      # run on main, or one started by hand, takes the artifact of the pull
-      # request its commit came from as ccache's read-only remote storage:
-      # what main's cache lacks comes from there (a second or two to fetch,
-      # ~20 MB). ccache checks every entry as it checks its own, so a wrong
-      # or stale one is a miss, never a wrong object. Without a pull request
-      # or an artifact the build runs on main's cache alone, as before.
-      - name: Add the merged pull request's compiler cache
-        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/fetch-pr-ccache.sh "$RUNNER_TEMP/ccache-pr"
-
-      # A pull request of this repository (not a fork) writes every entry its
-      # build uses, compiled or found, to a folder of its own as well
-      # (ccache's remote storage, CCACHE_RESHARE: also the hits), which the
-      # last step uploads as the artifact ccache-pr-<number>.
-      - name: Share this build's compiler cache (pull request)
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          echo "CCACHE_REMOTE_STORAGE=file:$RUNNER_TEMP/ccache-share" >> "$GITHUB_ENV"
-          echo "CCACHE_RESHARE=true" >> "$GITHUB_ENV"
+          bash scripts/ci/in-background.sh start main-ccache \
+            bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-clang18-
+          bash scripts/ci/apt-install.sh $APT_PACKAGES
+          bash scripts/ci/in-background.sh wait main-ccache
 
+      # Configured beside the next steps, which mostly wait for downloads (the
+      # compiler caches), and waited for as the build begins: since 24 December
+      # 2026, 4 s of the job. With CCACHE_DISABLE: CMake's trial compiles leave
+      # alone the cache that is being unpacked.
+      #
       # One Debug build for everything: Debug keeps the app's own asserts on,
       # so app_quit_clean catches a crash or assert at exit, and the unit,
       # sizing and window tests run in the same build.
@@ -230,8 +173,9 @@ jobs:
       #   tst_player.cpp (19 files) 21.5-22.0 s to 18.0-18.3 s; #561's
       #   change (70 steps) 25.7-25.9 s to 24.7-24.8 s; a build from nothing
       #   69 s to 61 s.
-      - name: Configure (Debug, window test and app-quit test on)
+      - name: Start to configure (Debug, window test and app-quit test on)
         run: |
+          bash scripts/ci/in-background.sh start configure env CCACHE_DISABLE=1 \
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_COMPILER=clang++-18 \
             -DCMAKE_AUTOMOC_EXECUTABLE="$PWD/scripts/ci/moc.sh" \
@@ -244,6 +188,70 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold \
             -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=mold
 
+      # "g1-clang18": objects built with -g1 by Clang 18 (above). A cache of
+      # another compiler's would only miss. Restored here and saved by the last
+      # step, also when a test failed or the tests reached their stop: with
+      # actions/cache's own save, at the end of a job that passed, a failed
+      # run on main saved nothing, so every run after it compiled again what
+      # that run had compiled (64-72 s of the job, 14 December 2026).
+      # A pull request's own cache, saved by its last run, is restored ahead
+      # of main's newer one, however old. Each pull request run builds the
+      # pull request merged with main as it is then, so once main had moved
+      # on, the build compiled again what main's runs had compiled already:
+      # 48 of 165 files on #557's run at 51aeb56 (79 s of the job on a slow
+      # AMD EPYC 7763 runner, room 6 s) and 37 on #561's at be4311b (70 s,
+      # room 20 s), 18 December 2026. So a pull request run that has a cache
+      # of its own also restores main's newest first, and its own over it
+      # (next step): the build finds each file in one or the other. #557 at
+      # 51aeb56, built here: 49 files compiled on its own cache (59 s), 31 on
+      # main's and its own (44 s), the 31 its own changes need. Not on its
+      # first run (main's newest is the one restored then anyway) nor on a
+      # re-run of the same commit (scripts/ci/main-ccache-key.sh).
+      - name: Restore main's newest compiler cache (pull request)
+        if: steps.setup.outputs.key != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ${{ steps.setup.outputs.key }}
+
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-linux-debug-g1-clang18-${{ github.sha }}
+          restore-keys: ccache-linux-debug-g1-clang18-
+
+      # GitHub's caches are scoped: main reads only main's, never a pull
+      # request's, so the first run on main after a merge found main's
+      # previous cache and compiled again all that the pull request changed,
+      # which its own runs had just compiled (17 December 2026: builds of
+      # 70 s and 38 s after #527 and #528, 5 s and 16 s on a re-run; room to
+      # the stop 23 s and 56 s). Artifacts aren't scoped that way. Each run
+      # of a pull request from this repository's own branches shares the
+      # compiler cache entries its build used (the two "Share" steps), and a
+      # run on main, or one started by hand, takes the artifact of the pull
+      # request its commit came from as ccache's read-only remote storage:
+      # what main's cache lacks comes from there (a second or two to fetch,
+      # ~20 MB). ccache checks every entry as it checks its own, so a wrong
+      # or stale one is a miss, never a wrong object. Without a pull request
+      # or an artifact the build runs on main's cache alone, as before.
+      - name: Add the merged pull request's compiler cache
+        if: github.event_name != 'pull_request' && steps.ccache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/fetch-pr-ccache.sh "$RUNNER_TEMP/ccache-pr"
+
+      # A pull request of this repository (not a fork) writes every entry its
+      # build uses, compiled or found, to a folder of its own as well
+      # (ccache's remote storage, CCACHE_RESHARE: also the hits), which the
+      # last step uploads as the artifact ccache-pr-<number>.
+      - name: Share this build's compiler cache (pull request)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          echo "CCACHE_REMOTE_STORAGE=file:$RUNNER_TEMP/ccache-share" >> "$GITHUB_ENV"
+          echo "CCACHE_RESHARE=true" >> "$GITHUB_ENV"
+
       # The compiler cache then keeps only what this build used. It is saved
       # after each run and restored whole, but its files keep their dates,
       # so ccache's own clean-up at CCACHE_MAXSIZE threw out first what was
@@ -254,6 +262,7 @@ jobs:
       # didn't use is older than the build, and goes.
       - name: Build
         run: |
+          bash scripts/ci/in-background.sh wait configure
           ccache --zero-stats
           build_start=$(date +%s)
           cmake --build build
