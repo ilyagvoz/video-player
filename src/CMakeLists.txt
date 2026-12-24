@@ -339,3 +339,12 @@ vp_add_app_resources(VideoPlayer)
 # Windows: the manifest that says which Windows versions the app was made
 # for (cmake/WindowsManifest.cmake, resources/windows/VideoPlayer.manifest).
 vp_add_windows_manifest(VideoPlayer)
+
+# CI's build only (cmake/QtHeadersOnce.cmake). Not for the files that include
+# no QObject, nor for the two compiled with -O2, which can't use what was read
+# without it.
+vp_qt_headers(Core "QObject" Qt6::Core Qt6::Gui Qt6::Network)
+vp_use_qt_headers(Core vp_core_parts
+                  EXCEPT player/EndPlace.cpp sizing/NativePixels.cpp sizing/BlackBars.cpp player/VrView.cpp)
+vp_use_qt_headers(Core vp_core)   # and vp_core_test_hooks, of the same files
+vp_use_qt_headers(Core vp_ui EXCEPT ui/ComeForwardNone.cpp)

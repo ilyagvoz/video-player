@@ -322,6 +322,27 @@ How the time is kept down, all inside the one job:
   moc leaves out never runs, and nothing says so. `ci_moc_same_output`, one
   of the tests, holds the script to plain moc's output on both kinds of
   file.
+- **Qt's most used headers are read once per build**
+  (`cmake/QtHeadersOnce.cmake`, `VP_QT_HEADERS_ONCE`, Clang's precompiled
+  headers): with this, Clang and moc.sh together, #707's change (48 of 179
+  files, its base's cache there) built in 22.0-22.7 s on 4 cores here,
+  against 40.1-41.8 s before (three builds each, 24 December 2026), and in
+  half the processor time (79 s, not 153). About a second of each file's
+  compiling went into reading `<QObject>`, `<QTest>` and `<QWidget>` and
+  what they include, and a changed header compiles 35-50 files. ccache keeps
+  the three as it keeps objects, so a build that compiles nothing doesn't
+  make them either (the cache of one build grows from 38 to 70 MB with
+  them). Whole groups of Qt headers, with GCC, were tried earlier and not
+  taken (above); these hold only what each file that gets one includes
+  anyway.
+
+  A precompiled header hides a missing `#include`, which would then fail
+  only on the owner's computers. So `ci_qt_headers_hide_nothing` follows
+  the `#include` lines of every file that uses one, and fails for a file
+  that doesn't reach the same headers itself. It can't see that a header
+  uses `QString` a line before the one that includes it; `formats.yml` and
+  every build on a computer can. `scripts/local/linux.sh` and `test.sh`
+  build without this, as before.
 - **`<QVariant>`, not `<QVariantList>` or `<QVariantMap>`, in a header.** In
   Qt 6.4 those two names bring in Qt's JSON values, which almost no file
   that includes the player's headers uses.

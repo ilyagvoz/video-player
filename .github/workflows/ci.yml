@@ -49,6 +49,10 @@ jobs:
         pulseaudio pulseaudio-utils mold
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 200M
+      # For the Qt headers read once (cmake/QtHeadersOnce.cmake): ccache keeps
+      # nothing that uses such headers unless told that a macro or a date in
+      # them doesn't matter. The files that use them don't ask for either.
+      CCACHE_SLOPPINESS: pch_defines,time_macros
       # rcc writes each resource file's date into the code it makes, and a
       # checkout gives every file a new date, so the resource code of every
       # program missed the compiler cache on every run. A fixed date makes
@@ -213,6 +217,9 @@ jobs:
       #   and the compiler cache is this one's (its key names it).
       # - scripts/ci/moc.sh, a moc that reads less, with the same output: 4 s
       #   of processor for a build's 58 files, not 11.
+      # - VP_QT_HEADERS_ONCE: Qt's most used headers are read once per build,
+      #   not once per file (cmake/QtHeadersOnce.cmake). With Clang and
+      #   moc.sh, a build of 48 files takes 22 s, not 41 s, on 4 cores here.
       # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
       #   once, so the five longest test files (tst_player.cpp 16-19 s on 4
       #   cores, tst_window.cpp, tst_playlist.cpp, tst_window_size.cpp,
@@ -228,6 +235,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_COMPILER=clang++-18 \
             -DCMAKE_AUTOMOC_EXECUTABLE="$PWD/scripts/ci/moc.sh" \
+            -DVP_QT_HEADERS_ONCE=ON \
             -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
             -DVP_SHORT_COMPILE_JOBS=4 \
             -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \

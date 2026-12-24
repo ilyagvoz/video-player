@@ -587,6 +587,12 @@ if(Python3_Interpreter_FOUND)
                  COMMAND_EXPAND_LISTS)
         set_tests_properties(ci_moc_same_output PROPERTIES TIMEOUT 30)
     endif()
+    # And its Qt headers read once (below) hide no missing #include.
+    if(VP_QT_HEADERS_ONCE)
+        add_test(NAME ci_qt_headers_hide_nothing
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/qt_headers_once_test.py" "${CMAKE_BINARY_DIR}")
+        set_tests_properties(ci_qt_headers_hide_nothing PROPERTIES TIMEOUT 30)
+    endif()
     # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
     # sample in the format check (tests/formats/offered_clips.py), or is named
     # there as one no free encoder makes: a type added to the Open dialog
@@ -1589,7 +1595,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
-    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check ci_moc_same_output offered_types_have_samples display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check ci_moc_same_output ci_qt_headers_hide_nothing offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict measure_vr_check compare_vr_view_check pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
@@ -1769,5 +1775,21 @@ if(VP_SHORT_COMPILE_JOBS AND CMAKE_GENERATOR MATCHES "Ninja")
         if(TARGET ${name})
             set_property(TARGET ${name} PROPERTY JOB_POOL_COMPILE vp_long_compiles)
         endif()
+    endforeach()
+endif()
+
+# CI's build only (cmake/QtHeadersOnce.cmake): every test program includes
+# QTest, and those of the window QWidget.
+vp_qt_headers(Test "QObject;QTest" Qt6::Core Qt6::Gui Qt6::Network Qt6::Test)
+foreach(name tst_player tst_playlist tst_playback tst_sizing tst_black_bars tst_container_crop tst_vr_view
+             tst_matroska_start tst_iamf_mix tst_ambisonic_sound tst_ts_joins tst_single_instance tst_startup_trace)
+    vp_use_qt_headers(Test ${name})
+endforeach()
+if(VP_UI_TESTS)
+    vp_qt_headers(WindowTest "QObject;QTest;QWidget" Qt6::Core Qt6::Gui Qt6::Network Qt6::Test Qt6::Widgets Qt6::OpenGLWidgets)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
+                 tst_access tst_mixed_folder tst_hdr_colour tst_vanished_files tst_closing
+                 tst_cloud_files tst_open_size tst_no_opengl tst_media_keys)
+        vp_use_qt_headers(WindowTest ${name} EXCEPT NoSystemMediaKeys.cpp DiskSyncs.cpp)
     endforeach()
 endif()
