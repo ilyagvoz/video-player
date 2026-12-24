@@ -1141,6 +1141,63 @@ private slots:
         STEP(checkCalm(watch));
     }
 
+    // The same where the disk fails for a moment only, in the film's last
+    // minute: it answers again by the time it is asked. That was taken for the
+    // film's end, as after a skip past its last keyframe, and 10 s into a film
+    // of 30 s it was over.
+    void vAsTheDiskFailsForAMomentIsNoEnd_data()
+    {
+        QTest::addColumn<bool>("paused");
+        QTest::newRow("playing") << false;
+        QTest::newRow("paused") << true;
+    }
+    void vAsTheDiskFailsForAMomentIsNoEnd()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        QFETCH(bool, paused);
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/film.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+        QSignalSpy atEnd(player, &MpvPlayer::reachedEnd);
+        QSignalSpy stopped(ReadStops::of(player), &ReadStops::stopped);
+        // The disk answers from the moment that the player says it stopped:
+        // the window's first try of it comes after (tryStoppedDisk()).
+        connect(ReadStops::of(player), &ReadStops::stopped, player, [] { slowdrive::letGo(); });
+        m_window->openFiles({film});
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled(), 10000);
+        m_window->toggleVrView();
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 10000);
+        // (On from there, for mpv to have said how far into the file it reads:
+        // it is asked a few times a second.)
+        const double from = player->position();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > from + 0.6, 5000);
+        if (paused) {
+            m_window->togglePlayPause();
+            QTRY_VERIFY_WITH_TIMEOUT(player->isPaused(), 5000);
+        }
+
+        slowdrive::failReads(m_dir->path(), 0);
+        const auto eof = [player] {
+            return player->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool();
+        };
+        if (!paused)
+            QTRY_VERIFY_WITH_TIMEOUT(eof(), 5000);
+        m_window->toggleVrView();
+        QTRY_VERIFY_WITH_TIMEOUT(!stopped.isEmpty(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 5000);
+        QCOMPARE(player->isPauseAsked(), paused);
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && !player->isSeeking() && player->position() > from + 0.3, 5000);
+        QVERIFY2(player->position() < from + 6, qPrintable(QString::number(player->position())));
+        QCOMPARE(atEnd.count(), 0);
+    }
+
     // The bar dragged in a paused film goes from keyframe to keyframe, and is
     // let go as the film's disk stops: the film stays there. The way from the
     // hand to the keyframe it showed, 9 s here, was taken for the time that

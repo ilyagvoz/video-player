@@ -106,7 +106,7 @@ ReadStops *ReadStops::of(QObject *player)
 }
 
 ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place,
-                                     bool skipped)
+                                     bool skipped, bool again)
 {
     const double left = length - endedAt;
     const double pictures = place ? (kNearEndPictures + (skipped ? 1.0 : 0.0)) * place->picture() : 0.0;
@@ -121,13 +121,30 @@ ReadStops::End ReadStops::howItEnded(double endedAt, double length, const std::o
         return End::Whole;
     // (A slide show skipped to its last pictures looks the same whether it
     // ended or its disk stopped: the disk is asked there too.)
-    return skipped && left <= std::max(kLastKeyframeSeconds, pictures) ? End::Unsure : End::Stopped;
+    // Not where mpv went again to the picture that showed: there is one there.
+    return skipped && left <= std::max(again ? 0.0 : kLastKeyframeSeconds, pictures) ? End::Unsure : End::Stopped;
+}
+
+ReadStops::End ReadStops::howItEndedNow(double endedAt, double length, std::optional<endplace::Place> &place,
+                                        bool skipped) const
+{
+    const End how = howItEnded(endedAt, length, place, skipped, wentAgain());
+    if (how != End::Unsure || !wentAgain() || !place || place->readTo >= 0 || m_readBefore < 0)
+        return how;
+    std::optional<endplace::Place> before = place;
+    before->readTo = m_readBefore;
+    if (howItEnded(endedAt, length, before, skipped, true) != End::Stopped)
+        return how;
+    place = before;
+    return End::Stopped;
 }
 
 void ReadStops::playedAt(double seconds, double skippedTo, double length)
 {
-    if (seconds > m_wentAgainAt.value_or(skippedTo) + kPlayedOnSeconds && seconds < length - kNearEndSeconds)
+    if (seconds > m_wentAgainAt.value_or(skippedTo) + kPlayedOnSeconds && seconds < length - kNearEndSeconds) {
         m_skipOpen = false;
+        m_wentAgainAt.reset();
+    }
 }
 
 void ReadStops::mpvGoesAgain(double at)

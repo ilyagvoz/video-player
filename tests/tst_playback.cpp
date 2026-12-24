@@ -198,6 +198,9 @@ private slots:
         QCOMPARE(ended(22.7, 25.0, 160364, 161116), End::Whole);    // read to its end
         QCOMPARE(ended(22.7, 25.0, -1, 161116), End::Unsure);
         QCOMPARE(ended(7150.0, 7200.0, 3800000000LL, 4000000000LL), End::Unsure);
+        // Not where mpv went again to the picture that showed (V).
+        QCOMPARE(ReadStops::howItEnded(22.7, 25.0, endplace::Place{22.7, 100000, 161116, 1.0, 0.04}, true, true), End::Stopped);
+        QCOMPARE(ReadStops::howItEnded(22.7, 25.0, endplace::Place{22.7, 160364, 161116, 1.0, 0.04}, true, true), End::Whole);
         // Further back there is a keyframe to come.
         QCOMPARE(ended(6000.0, 7200.0, 3300000000LL, 4000000000LL), End::Stopped);
         // A slide show's pictures count here too, and one more of them: it
@@ -214,6 +217,36 @@ private slots:
         QCOMPARE(slides(164.0, true, 0.0, 40.0), End::Unsure);
         QCOMPARE(slides(164.0, true, 0.04, 40.0), End::Stopped);
         QCOMPARE(slides(164.0, true, 0.0, 40.0, true), End::Stopped);
+    }
+
+    // As a film's filters change (V), mpv goes again to the picture that
+    // shows, and hasn't said yet how far into the file it reads: as far as
+    // before that counts, through a second press of V too, until a skip or
+    // the next file.
+    void whatWasReadBeforeMpvWentAgainCounts()
+    {
+        using End = ReadStops::End;
+        QObject player;
+        ReadStops *stops = ReadStops::of(&player);
+        std::optional<endplace::Place> place;
+        const auto now = [&] {
+            place = endplace::Place{22.7, -1, 161116, 1.0, 0.04};
+            return stops->howItEndedNow(22.7, 25.0, place, true);
+        };
+        stops->filtersChange(100000);
+        QCOMPARE(now(), End::Unsure);   // mpv didn't go there again
+        stops->mpvGoesAgain(22.7);
+        QCOMPARE(now(), End::Stopped);
+        QCOMPARE(place->readTo, 100000);
+        stops->filtersChange(-1);
+        QCOMPARE(now(), End::Stopped);
+        stops->skipSent();
+        QCOMPARE(now(), End::Unsure);
+        QCOMPARE(place->readTo, -1);
+        stops->forgetSkip();
+        stops->filtersChange(160364);   // all read by then
+        stops->mpvGoesAgain(22.7);
+        QCOMPARE(now(), End::Unsure);
     }
 
     // A file whose frames a filter cuts (ContainerCrop.h) is decoded the

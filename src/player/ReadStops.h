@@ -45,8 +45,14 @@ public:
     };
     /// How a file of `length` seconds ended at `endedAt` (`place`: as mpv
     /// last had it). `skipped`: a skip went there, and the file hasn't played
-    /// on from it (skipOpen()).
-    static End howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place, bool skipped);
+    /// on from it (skipOpen()). `again`: not to another place, but to the
+    /// picture that showed there (wentAgain()).
+    static End howItEnded(double endedAt, double length, const std::optional<endplace::Place> &place, bool skipped,
+                          bool again = false);
+    /// The same for the file that plays, as mpv went last. Where mpv hasn't
+    /// said how far it read since it went again, `place` gets how far that was
+    /// before, if much of the file was unread then.
+    End howItEndedNow(double endedAt, double length, std::optional<endplace::Place> &place, bool skipped) const;
 
     /// For the player. A skip that finds nothing to read lands for mpv as any
     /// does, and on the file's end: its time is then that of the end, as if
@@ -56,6 +62,7 @@ public:
     {
         m_skipOpen = true;
         m_wentAgainAt.reset();
+        m_readBefore = -1;
     }
     void playedAt(double seconds, double skippedTo, double length);
     /// For a file that starts.
@@ -64,15 +71,25 @@ public:
         m_skipOpen = false;
         m_wentAgainAt.reset();
         m_filtersChange = false;
+        m_readBefore = -1;
     }
     bool skipOpen() const { return m_skipOpen; }
     /// As a film's filters change (V, where the processor makes the flat VR
     /// view), mpv goes again to where it is, `at`, for that picture, by itself
     /// or told to (showFrameAgain()): as a skip to there, for all of the above.
-    void filtersChange() { m_filtersChange = true; }
+    /// `readTo`: how far it had read the file by then (EndPlace.h). Not known
+    /// so soon after another change (V twice, the view turned by hand), it is
+    /// as before that one.
+    void filtersChange(qint64 readTo)
+    {
+        m_filtersChange = true;
+        if (readTo >= 0)
+            m_readBefore = readTo;
+    }
     void mpvGoesAgain(double at);
     /// Where the skip that is open went, `asked` if it was one of the player's.
     double skippedTo(double asked) const { return m_wentAgainAt.value_or(asked); }
+    bool wentAgain() const { return m_skipOpen && m_wentAgainAt; }
     /// The pause last asked of the player. mpv pauses a file by itself too,
     /// at the end it holds, and says both alike.
     void pauseAsked(bool paused) { m_pauseAsked = paused; }
@@ -138,6 +155,7 @@ private:
     bool m_takenAsEnd = false;   // while endTaken() is out
     bool m_skipOpen = false;     // skipSent(), and not played on since
     bool m_filtersChange = false;           // filtersChange(), in this file
+    qint64 m_readBefore = -1;               // ... how far the file was read by then
     std::optional<double> m_wentAgainAt;    // the skip open is mpv's own (mpvGoesAgain())
     bool m_pauseAsked = false;
     QString m_againPath;         // opensAgain()
