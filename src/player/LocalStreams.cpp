@@ -1251,6 +1251,14 @@ bool OnLoad::joinSplitSound()
     return true;
 }
 
+static QString stringProperty(mpv_handle *mpv, const char *name)
+{
+    char *value = mpv_get_property_string(mpv, name);
+    const QString text = QString::fromUtf8(value);
+    mpv_free(value);
+    return text;
+}
+
 bool OnLoad::mixAmbisonicSound(const ambisonic::Sound &sound)
 {
     if (sound.isEmpty())
@@ -1259,8 +1267,11 @@ bool OnLoad::mixAmbisonicSound(const ambisonic::Sound &sound)
     const bool chooses = aid && std::strcmp(aid, "auto") == 0;
     mpv_free(aid);
     qint64 id = 0;
-    QByteArray filter = chooses ? ambisonic::filterFor(sound, trackList(m_client), &id) : QByteArray();
-    if (filter.isEmpty())
+    const QVariantList tracks = trackList(m_client);
+    QByteArray filter = chooses ? ambisonic::filterFor(sound, tracks, &id) : QByteArray();
+    // With languages asked for (--mpv-option=alang=…), mpv may choose another
+    // track than `id`.
+    if (filter.isEmpty() || !soundchoice::languageAllows(tracks, id, stringProperty(m_client, "alang")))
         return false;
     // Ahead of the filters that are set already (--mpv-option=af=…), which
     // the file's own list would take the place of.

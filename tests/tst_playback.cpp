@@ -1110,6 +1110,26 @@ private slots:
                                 QVariantMap{{QStringLiteral("codec"), QStringLiteral("opus")}}};
         QCOMPARE(soundchoice::decoderCodecs(list), (QSet<QString>{QStringLiteral("aac"), QStringLiteral("opus")}));
 
+        // Languages asked for (--mpv-option=alang=…) are mpv's to weigh, where
+        // another track has one of them that counts as much, or more.
+        const auto spoken = [&](int id, const char *language) {
+            QVariantMap t = sound(id, QStringLiteral("opus"));
+            t.insert(QStringLiteral("lang"), QLatin1String(language));
+            return t;
+        };
+        const QVariantList two{video, spoken(1, "eng"), spoken(2, "jpn")};
+        using soundchoice::languageAllows;
+        QVERIFY(languageAllows(two, 1, QString()));
+        QVERIFY(languageAllows(two, 1, QStringLiteral("eng,jpn")));
+        QVERIFY(!languageAllows(two, 1, QStringLiteral("jpn,eng")));
+        QVERIFY(!languageAllows(two, 1, QStringLiteral("ja")));
+        QVERIFY(languageAllows(two, 1, QStringLiteral("en-GB")));
+        QVERIFY(languageAllows(two, 1, QStringLiteral("fr")));
+        QVERIFY(languageAllows({video, spoken(1, "eng"), spoken(2, "eng")}, 1, QStringLiteral("en")));
+        QVERIFY(!languageAllows({video, spoken(1, "en-US"), spoken(2, "en-GB")}, 1, QStringLiteral("en-GB")));
+        QVERIFY(!languageAllows({video, sound(1, QStringLiteral("opus")), spoken(2, "eng")}, 1, QStringLiteral("en")));
+        QVERIFY(languageAllows({video, spoken(1, "eng")}, 1, QStringLiteral("jpn")));
+
         // Once mpv has chosen: no sound played, and none could be decoded.
         const auto selected = [](QVariantMap t) {
             t.insert(QStringLiteral("selected"), true);

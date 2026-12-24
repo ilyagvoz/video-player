@@ -1,6 +1,10 @@
 #include "SoundChoice.h"
 
+#include <QLocale>
+#include <QStringList>
 #include <QVariantMap>
+
+#include <algorithm>
 
 namespace soundchoice {
 
@@ -44,6 +48,35 @@ QVariantMap chosen(const QVariantList &tracks)
             first = track;
     }
     return first;
+}
+
+bool languageAllows(const QVariantList &tracks, qint64 id, const QString &asked)
+{
+    // As mpv has it: "en", "eng" and "en-GB" are one language.
+    const QStringList languages = asked.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    const auto place = [&languages](const QString &language) {
+        const auto main = [](const QString &tag) { return QLocale::codeToLanguage(tag.section(QLatin1Char('-'), 0, 0)); };
+        qsizetype i = 0;
+        while (i < languages.size() && languages[i] != language
+               && (main(language) == QLocale::AnyLanguage || main(languages[i]) != main(language)))
+            ++i;
+        return i;
+    };
+    QString language;
+    QStringList others;
+    for (const QVariant &t : tracks) {
+        const QVariantMap track = t.toMap();
+        if (track.value(QStringLiteral("type")).toString() != QLatin1String("audio"))
+            continue;
+        const QString spoken = track.value(QStringLiteral("lang")).toString();
+        if (track.value(QStringLiteral("id")).toLongLong() == id)
+            language = spoken;
+        else
+            others << spoken;
+    }
+    return std::none_of(others.cbegin(), others.cend(), [&](const QString &other) {
+        return other != language && place(other) < languages.size() && place(other) <= place(language);
+    });
 }
 
 qint64 playableInstead(const QVariantList &tracks, const QSet<QString> &decoders)
