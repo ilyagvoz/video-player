@@ -50,6 +50,12 @@ bool mayHaveCrop(const QString &path);
 /// it (Header::copyProtected): MP4 and its kin, sound files too.
 bool mayBeCopyProtected(const QString &path);
 
+/// Whether a file of this name is looked at for a wait at its start
+/// (Header::startsAt): MP4 and QuickTime by all their names, and Matroska's
+/// (a file can have the wrong one). Every name of the two above is among
+/// them.
+bool mayStartLate(const QString &path);
+
 /// The crop of the first video track of an MP4 or QuickTime file (its
 /// clean aperture), or an invalid Crop. Reads the box headers on the way
 /// to the video's sample description, not the media.
@@ -65,6 +71,12 @@ Crop readMatroska(QIODevice &file);
 /// can take as long as the drive does: never call it on the window's
 /// thread.
 Crop cropOf(const QString &path);
+
+/// The shortest wait at a file's start that is left out as it plays
+/// (Header::startsAt), in seconds. Shorter ones are how a film with
+/// B-frames is copied from Matroska, and show as 0:00; and FFmpeg finds one
+/// of up to 1 s only where no other track (a camera's time code) is earlier.
+constexpr double kLateStart = 1.0;
 
 /// All that the same read finds of the first video track's picture: its
 /// crop, its stored frame, and whether its container marks it as a VR
@@ -86,6 +98,15 @@ struct Header {
     /// turns with the view (AmbisonicSound.h): Opus tracks, and an MP4's
     /// with Google's box for it.
     QList<ambisonic::Setup> sounds;
+    /// Seconds before anything of an MP4 or QuickTime file shows or sounds:
+    /// every picture and sound track of it starts with an empty edit, as in
+    /// a clip cut out of a longer film with its times kept. The shortest of
+    /// those edits; 0 where a track starts at once, it is shorter than
+    /// kLateStart, or the edits leave out frames of a track, whose length
+    /// FFmpeg then has wrong. (mpv opens such a file with FFmpeg's look for its start
+    /// left out, and would show that wait: LocalStreams.h,
+    /// Route::findStart.)
+    double startsAt = 0;
     /// The frames as they leave the crop: the part shown, or all of them.
     QSize shown() const { return crop.isValid() ? crop.rect.size() : frame; }
 };

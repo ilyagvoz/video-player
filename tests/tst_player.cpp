@@ -73,11 +73,32 @@
 #ifdef __GLIBC__
 #include <malloc.h>   // mallinfo2()
 #endif
+#ifdef Q_OS_LINUX
+#include <dlfcn.h>
+#include <sys/vfs.h>
+#endif
 
 #include <atomic>
 #include <mutex>
 
 Q_DECLARE_METATYPE(vrview::Layout)
+
+#ifdef Q_OS_LINUX
+// True: every folder is a network share for the app, which asks this program's
+// own statfs() (localstreams::isOnNetworkDrive()), in front of the C library's
+// as in SlowDrive.cpp. mpv asks the C library, so what it does then is what
+// the app has told it.
+static std::atomic<bool> s_allOnNetworkDrive{false};
+extern "C" int statfs(const char *path, struct statfs *buf) noexcept
+{
+    using Statfs = int (*)(const char *, struct statfs *);
+    static const Statfs real = reinterpret_cast<Statfs>(dlsym(RTLD_NEXT, "statfs"));
+    const int result = real(path, buf);
+    if (result == 0 && s_allOnNetworkDrive)
+        buf->f_type = 0x6969;   // NFS
+    return result;
+}
+#endif
 
 namespace {
 QString media(const char *name)
@@ -1458,6 +1479,95 @@ private slots:
             QVERIFY(failed.isEmpty());
             QCOMPARE(incomplete.count(), song == path ? 1 : 0);
         }
+    }
+
+    // A WMA song that keeps the header of a longer one it was cut from (2 s
+    // of sound here, 10 stated): it lasts as long as its last packet says,
+    // and nothing says that it is cut short. One that is cut short, a
+    // broadcast and a film are left to mpv. (Made here, its sound plain
+    // samples, half its packets with one piece of sound and half with ten.)
+    void wmaThatStatesMoreThanItHoldsLastsAsLongAsItsSound()
+    {
+        const auto le = [](quint64 v, int n) {
+            QByteArray b;
+            for (; n > 0; --n, v >>= 8)
+                b += char(v & 0xFF);
+            return b;
+        };
+        constexpr int kPacket = 1700;   // of 0.1 s: 1600 bytes
+        constexpr int kPreroll = 1000;
+        // `film`: its one stream is a picture. `inside`: a picture is described
+        // in the header's extension.
+        const auto song = [&](double stated, int flags, bool film, bool inside = false) {
+            QByteArray packets;
+            for (int i = 0; i < 20; ++i) {
+                const quint64 at = quint64(kPreroll + i * 100);
+                const bool ten = i % 2;
+                QByteArray body = QByteArray("\x01\x07", 2);   // stream 1, a piece's number
+                if (ten) {
+                    body = '\x81' + body + le(at, 4) + le(1, 1) + le(10, 1) + le(10 * 161, 2);
+                    for (int k = 0; k < 10; ++k)
+                        body += le(160, 1) + QByteArray(160, '\0');
+                } else {
+                    body += le(0, 4) + le(8, 1) + le(1600, 4) + le(at, 4) + QByteArray(1600, '\0');
+                }
+                const int padding = kPacket - 12 - int(body.size());
+                packets += QByteArray("\x82\0\0", 3) + (ten ? '\x09' : '\x08') + '\x5D' + le(quint64(padding), 1)
+                           + le(at, 4) + le(100, 2) + body + QByteArray(padding, '\0');
+            }
+            // Parity of the ones before it: no sound, whatever it looks like.
+            packets += QByteArray("\x92\x02\0", 3) + packets.mid(3, 9) + "\x01\x07" + le(0, 4) + le(8, 1) + le(1600, 4)
+                       + le(9000, 4) + QByteArray(kPacket - 27, '\0');
+            const QByteArray file = QByteArray::fromHex("A1DCAB8C47A9CF118EE400C00C205365") + le(104, 8)
+                                    + QByteArray(32, '\0') + le(20, 8) + le(quint64((stated * 1000 + kPreroll) * 10000), 8)
+                                    + le(quint64(stated * 1e7), 8) + le(kPreroll, 8) + le(quint64(flags), 4)
+                                    + le(kPacket, 4) + le(kPacket, 4) + le(128000, 4);
+            const QByteArray stream = QByteArray::fromHex("9107DCB7B7A9CF118EE600C00C205365") + le(78 + 18, 8)
+                                      + QByteArray::fromHex(film ? "C0EF19BC4D5BCF11A8FD00805F5C442B"
+                                                                 : "409E69F84D5BCF11A8FD00805F5C442B")
+                                      + QByteArray::fromHex("0057FB20555BCF11A8FD00805F5C442B") + le(0, 8) + le(18, 4)
+                                      + le(0, 4) + le(1, 2) + le(0, 4) + le(1, 2) + le(1, 2) + le(8000, 4)
+                                      + le(16000, 4) + le(2, 2) + le(16, 2) + le(0, 2);
+            const QByteArray extension
+                = !inside ? QByteArray()
+                          : QByteArray::fromHex("B503BF5F2EA9CF118EE300C00C205365") + le(24 + 40, 8)
+                                + QByteArray::fromHex("9107DCB7B7A9CF118EE600C00C205365") + le(40, 8)
+                                + QByteArray::fromHex("C0EF19BC4D5BCF11A8FD00805F5C442B");
+            const QByteArray head = QByteArray::fromHex("3026B2758E66CF11A6D900AA0062CE6C")
+                                    + le(quint64(30 + file.size() + stream.size() + extension.size()), 8) + le(2, 4)
+                                    + "\x01\x02" + file + stream + extension;
+            return head + QByteArray::fromHex("3626B2758E66CF11A6D900AA0062CE6C") + le(quint64(50 + packets.size()), 8)
+                   + QByteArray(16, '\0') + le(21, 8) + le(0x0101, 2) + packets;
+        };
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song.wma"));
+        const auto count = [&](const QByteArray &bytes) -> std::optional<soundlength::Count> {
+            return writeAsOf(path, bytes, 60) ? soundlength::count(QStringLiteral("asf"), path) : std::nullopt;
+        };
+        QVERIFY(!count(song(2.4, 2, false)));   // near enough
+        QVERIFY(!count(song(10, 1, false)));    // a broadcast
+        QVERIFY(!count(song(10, 2, true)));     // a film
+        QVERIFY(!count(song(10, 2, false, true)));
+        const QByteArray wma = song(10, 2, false);
+        QVERIFY(!count(wma.left(wma.size() - 1)));
+        QVERIFY(!count(wma.left(100)));
+        const std::optional<soundlength::Count> whole = count(wma);
+        QVERIFY(whole && whole->misstated && !whole->unstated && whole->claimedSeconds < 0);
+        QVERIFY2(std::abs(whole->seconds - 2) < 0.001, qPrintable(QString::number(whole->seconds)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        player.load(path);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 2) < 0.01,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        player.seek(1.8);
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(incomplete.isEmpty());
     }
 
     // Songs whose header states a length that nothing looks at again: cut
@@ -8035,6 +8145,59 @@ private slots:
         QVERIFY(!medialength::scanCutShort(media(qPrintable(file))));
     }
 
+    // A clip cut out of a longer film with its times kept, or a camera's:
+    // nothing in it is shown before its fifth second (an empty edit at the
+    // start of every track). It plays from 0:00, for as long as it lasts,
+    // and a skip lands where it was asked to; it started at 0:05, at its own
+    // end, and its length grew as it played. Cut short, it is as much
+    // shorter. (clip_30s_sound_late.mp4 without its sound, which starts at
+    // once and keeps the wait.)
+    void clipWithNothingAtItsStartPlaysFromZero()
+    {
+        const QString late = media("clip_30s_sound_late.mp4");
+        QVERIFY(!localstreams::routeFor(late).findStart);
+        QFile in(late);
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        QByteArray bytes = in.readAll();
+        const qsizetype sound = bytes.lastIndexOf("trak");
+        QVERIFY(sound > bytes.indexOf("trak"));
+        bytes.replace(sound, 4, "free");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("cut out.mp4"));
+        QVERIFY(writeAsOf(path, bytes, 60));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player.duration() > 0, kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.05, qPrintable(QString::number(player.duration())));
+        QVERIFY2(player.position() < 0.05, qPrintable(QString::number(player.position())));
+        player.seek(20.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 20.0) < 0.15, qPrintable(QString::number(player.position())));
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.05, qPrintable(QString::number(player.duration())));
+
+        const QString half = dir.filePath(QStringLiteral("half.mp4"));
+        QVERIFY(localstreams::routeFor(path).findStart);
+        QVERIFY(writeAsOf(half, bytes.left(bytes.size() / 2), 60));
+        // Under a camera's name for an MP4, too.
+        const QString camera = dir.filePath(QStringLiteral("camera.insv"));
+        QVERIFY(writeAsOf(camera, bytes.left(bytes.size() / 2), 60));
+        QVERIFY(localstreams::routeFor(camera).findStart);
+        // (Played, too: which names are looked at is asked before that.)
+        const QString whole = dir.filePath(QStringLiteral("whole.insv"));
+        QVERIFY(writeAsOf(whole, bytes, 60));
+        loaded.clear();
+        player.load(whole);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player.duration() > 0, kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 30.0) < 0.05, qPrintable(QString::number(player.duration())));
+        QVERIFY2(player.position() < 0.05, qPrintable(QString::number(player.position())));
+        QCOMPARE(medialength::scanCutShort(camera).value_or(-1), medialength::scanCutShort(half).value_or(-2));
+        const double there = medialength::scanCutShort(half).value_or(-1);
+        QVERIFY2(std::abs(there - 11.1) < 0.02, qPrintable(QString::number(there)));   // 16.1 with the wait
+    }
+
     // Any other edit list shows frames at times that can't be told from
     // where they lie in the file, or that mpv doesn't show as the list
     // says: such a file is left to mpv, cut short or not, rather than given
@@ -11221,15 +11384,14 @@ private slots:
     }
 
     // clip_30s_sound.mkv as Chrome saves a recording (MediaRecorder): its
-    // Segment and clusters of no stated size, no length, no index. Its
-    // clusters' times moved on by `later` ms.
-    static QByteArray writtenLive(quint64 later = 0)
+    // Segment and clusters of no stated size (`noSize`: how that is
+    // marked), no length, no index. Its clusters' times moved on by `later` ms.
+    static QByteArray writtenLive(quint64 later = 0, const QByteArray &noSize = QByteArray::fromHex("01FFFFFFFFFFFFFF"))
     {
         QFile in(media("clip_30s_sound.mkv"));
         if (!in.open(QIODevice::ReadOnly))
             return {};
         const QByteArray mkv = in.readAll();
-        const QByteArray noSize = QByteArray::fromHex("01FFFFFFFFFFFFFF");
         // An element's ID, and where its body starts and ends.
         struct Element { quint32 id; qsizetype at, body, end; };
         const auto element = [&mkv](qsizetype at) {
@@ -11360,6 +11522,39 @@ private slots:
         more.close();
         QTRY_VERIFY2_WITH_TIMEOUT(player.duration() < length - 0.05,
                                   qPrintable(QString::number(player.duration())), kTimeoutMs);
+    }
+
+    // A recording that marks its sizes as unknown with one byte each, not
+    // eight, and has a few bytes of nothing before its tracks (as the
+    // Matroska project's own test file of a live stream): a newer mpv takes
+    // the mark for a size of 127 bytes, and didn't open it. FFmpeg's reader
+    // reads it: from 0:00, though its stream had run for 12 s, with its
+    // whole length, and skips land.
+    void liveRecordingWithShortMarksPlays()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray mark = QByteArray::fromHex("FF");
+        QByteArray live = writtenLive(12000, mark);
+        const qsizetype segment = live.indexOf(QByteArray::fromHex("18538067FF"));
+        QVERIFY(segment > 0);
+        live.insert(segment + 5, QByteArray(38, '\x0A'));
+        const QString path = dir.filePath(QStringLiteral("live.mkv"));
+        QVERIFY(writeAsOf(path, live, 60));
+        QVERIFY(localstreams::routeFor(path).matroskaByLavf);
+        const QString usual = dir.filePath(QStringLiteral("usual.mkv"));
+        QVERIFY(writeAsOf(usual, writtenLive(12000), 60));
+        QVERIFY(!localstreams::routeFor(usual).matroskaByLavf);
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        player.load(path);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 30.0) < 0.1,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        QVERIFY2(player.position() < 0.05, qPrintable(QString::number(player.position())));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("current-demuxer")).toString(), QStringLiteral("lavf"));
+        player.seek(20.0);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(std::abs(player.position() - 20.0) < 0.15, qPrintable(QString::number(player.position())));
     }
 
     // The same file with an index: FFmpeg then believes the header's 2^30
@@ -16546,13 +16741,16 @@ private slots:
         player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
-        // While its copy pauses, its length is what is there (69 of its 100
-        // frames whole). Not the header's 17.07 s, which shows until its frames are
+        // While it is being copied, its length is what is there: 69 of its 100
+        // frames whole as its copy pauses, and more by the moment as it goes
+        // on. Not the header's 17.07 s, which shows until its frames are
         // counted: on a busy machine that count was in before this first
-        // looked, and the wait never ended.
-        const double shown = pauses ? 69 * 8192 / 48000.0 : kLength;
-        QTRY_VERIFY2_WITH_TIMEOUT(player.canSeek() && std::abs(player.duration() - shown) < 0.01,
-                                  qPrintable(QStringLiteral("shows %1 s, not %2").arg(player.duration()).arg(shown)), kTimeoutMs);
+        // looked, and the wait ended too late or never.
+        const double least = coming ? 69 * 8192 / 48000.0 : kLength;
+        const double most = pauses ? least : kLength;
+        QTRY_VERIFY2_WITH_TIMEOUT(player.canSeek() && player.duration() > least - 0.01 && player.duration() < most + 0.01,
+                                  qPrintable(QStringLiteral("shows %1 s, not %2 to %3").arg(player.duration()).arg(least).arg(most)),
+                                  kTimeoutMs);
         // Both leave more to play than ao=pcm holds (65536 samples, 8.2 s
         // here): the Windows build's engine ends a paused file whose whole
         // rest is in there. And both have that much in the part copied.
@@ -17765,6 +17963,111 @@ private slots:
         for (qsizetype i = 1; i < times.size(); ++i)
             QVERIFY2(times[i] >= times[i - 1] - 0.05, qPrintable(QStringLiteral("the clock fell back: ") + shown.join(' ')));
         QVERIFY2(times.last() > 21.0, qPrintable(QStringLiteral("the clock stopped short: ") + shown.join(' ')));
+    }
+
+    // A raw recording of several TV channels: the first is off the air (its
+    // map names a picture that never comes), and the third has a clock two
+    // hours ahead. The second plays, from 0:00, as long as it lasts, and a
+    // skip lands. (A newer mpv didn't open it; without its first channel, it
+    // started at two hours.)
+    void recordingOfSeveralChannelsPlaysTheFirstWithAPicture()
+    {
+        QFile in(media("tv_mpeg2_8s.ts"));
+        QVERIFY(in.open(QIODevice::ReadOnly));
+        const QByteArray one = in.readAll();
+        const auto pidOf = [](const char *p) { return (p[1] & 0x1F) << 8 | quint8(p[2]); };
+        const auto putPid = [](char *b, int pid) {
+            b[0] = char((b[0] & 0xE0) | pid >> 8);
+            b[1] = char(pid);
+        };
+        // The table in the packet `p`, one section after a pointer of 0,
+        // changed by `change` (from its first byte to its check).
+        const auto changeTable = [](QByteArray &p, const std::function<void(QByteArray &)> &change) {
+            QByteArray s = p.mid(5, 3 + ((p[6] & 0x0F) << 8 | quint8(p[7])) - 4);
+            change(s);
+            s[1] = char(0xB0 | (s.size() + 1) >> 8);
+            s[2] = char(s.size() + 1);
+            quint32 crc = 0xFFFFFFFF;
+            for (const char c : std::as_const(s)) {
+                crc ^= quint32(quint8(c)) << 24;
+                for (int i = 0; i < 8; ++i)
+                    crc = crc & 0x80000000 ? crc << 1 ^ 0x04C11DB7 : crc << 1;
+            }
+            for (int shift = 24; shift >= 0; shift -= 8)
+                s += char(crc >> shift);
+            p = (p.left(5) + s).leftJustified(188, '\xFF');
+        };
+        constexpr int kMap = 0x1000, kApart = 0x400;   // from one channel's PIDs to the next one's
+        const auto channel = [&](QByteArray p, int number) {   // a packet of `one`, as that channel's
+            const int apart = (number - 1) * kApart;
+            const int pid = pidOf(p.constData());
+            putPid(p.data() + 1, pid + apart);
+            if (pid == kMap) {
+                changeTable(p, [&](QByteArray &map) {
+                    map[4] = char(number);
+                    putPid(map.data() + 8, pidOf(map.constData() + 7) + apart);
+                    for (qsizetype at = 12; at + 5 <= map.size(); at += 5 + quint8(map[at + 4]))
+                        putPid(map.data() + at + 1, pidOf(map.constData() + at) + apart);
+                });
+            }
+            return p;
+        };
+        tsjoin::Fix ahead;
+        ahead.packetSize = 188;
+        ahead.joins = {{0, 7200LL * 90000}};
+        QByteArray all;
+        for (qsizetype at = 0; at < one.size(); at += 188) {
+            QByteArray p = one.mid(at, 188);
+            const int pid = pidOf(p.constData());
+            if (pid == 0) {
+                changeTable(p, [&](QByteArray &list) {
+                    list.truncate(8);
+                    for (int number = 1; number <= 3; ++number) {
+                        const int map = kMap + (number - 1) * kApart;
+                        list += QByteArray{} + '\0' + char(number) + char(0xE0 | map >> 8) + char(map);
+                    }
+                });
+                all += p;
+            } else if (pid == kMap || (pid >= 0x20 && pid < 0x1FFF)) {
+                if (pid == kMap)
+                    all += channel(p, 1);
+                all += channel(p, 2);
+                QByteArray third = channel(p, 3);
+                tsjoin::apply(ahead, 0, third.data(), third.size());
+                all += third;
+            }
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("multiplex.ts"));
+        QVERIFY(writeAsOf(path, all, 60));
+        QCOMPARE(tsjoin::checkFile(path).programme, 2);
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player.duration() > 0, kTimeoutMs);
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize().height(), 90, kTimeoutMs);
+        QVERIFY2(std::abs(player.duration() - 8.0) < 0.3, qPrintable(QString::number(player.duration())));
+        QVERIFY2(player.position() < 0.3, qPrintable(QString::number(player.position())));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("track-list/count")).toInt(), 2);
+        player.seekTo(5.0, /*exact=*/true);
+        // (To the picture, or up to a group of them later, 0.48 s: as this
+        // mpv does in that channel's own file.)
+        QTRY_VERIFY2_WITH_TIMEOUT(!player.isSeeking() && std::abs(player.position() - 5.0) < 0.5,
+                                  qPrintable(QString::number(player.position())), kTimeoutMs);
+#ifdef Q_OS_LINUX
+        // From a network folder it is read far ahead, as mpv reads any file
+        // there but one that comes through the app's stream: with 1 s of it
+        // held, each short stall of the network stopped the picture.
+        s_allOnNetworkDrive = true;
+        const auto localAgain = qScopeGuard([] { s_allOnNetworkDrive = false; });
+        loaded.clear();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("cache")).toString(), QStringLiteral("true"));   // not "auto"
+#endif
     }
 
     /// An HDR10 file that lost its colour tags gets its colours back for

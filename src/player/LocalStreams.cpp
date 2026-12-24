@@ -113,8 +113,8 @@ bool mayGoThroughAStream(const QString &path)
     return wavfix::isWavFileName(path) || dssend::isDssFileName(path) || ra144fix::isRealMediaFileName(path)
            || amigasound::isAmigaSoundFileName(path) || isMotionJpegFileName(path)
            || QFileInfo(path).suffix().compare(QLatin1String("roq"), Qt::CaseInsensitive) == 0
-           || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayHaveCrop(path) || mkvstart::isMatroskaFileName(path)
-           || containercrop::mayBeCopyProtected(path) || isRawDiracFileName(path) || tsjoin::isTsFileName(path)
+           || isIamfFileName(path) || isVivoFileName(path) || containercrop::mayStartLate(path)
+           || isRawDiracFileName(path) || tsjoin::isTsFileName(path)
            || mayBeReadStraight(path)
            || isDahuaExportFileName(path) || isMusepackFileName(path) || isFilmstripFileName(path)
            || growingmkv::isRawVideoFileName(path)
@@ -297,8 +297,12 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.picturesOwnClock = true;             // and its sound has no times
     }
     containercrop::Header header;
-    if (containercrop::mayHaveCrop(path) || containercrop::mayBeCopyProtected(path) || mkvstart::isMatroskaFileName(path))
+    if (containercrop::mayStartLate(path))
         header = containercrop::headerOf(path);
+    route.findStart = header.startsAt > 0;
+    // (The rest of it is for these names alone.)
+    if (!containercrop::mayHaveCrop(path) && !containercrop::mayBeCopyProtected(path) && !mkvstart::isMatroskaFileName(path))
+        header = {};
     route.copyProtected = header.copyProtected;
     if (route.copyProtected)
         return route;
@@ -313,7 +317,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.vr = vrLayoutFor(header.vr, path, header.frame, route.vrFrame);
     }
     if (mkvstart::isMatroskaFileName(path)) {
-        route.mkvStartAtZero = mkvstart::startsLateFile(path);
+        const mkvstart::Look start = mkvstart::lookAtFile(path);
+        route.mkvStartAtZero = start.late;
+        route.matroskaByLavf = start.sizesMisread;
+        route.findStart = route.findStart || start.sizesMisread;
         // Still being written (a download that comes in as it plays): read
         // a whole cluster at a time, waiting at the end of what has come
         // (GrowingMatroska.h).
@@ -337,9 +344,12 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
         route.song = media::karaokeSongBeside(path);
     // MPEG-TS joined from pieces whose clocks start again: their times
     // moved to follow on, for one clock, the whole length and seeks that
-    // land (TsJoins.h).
-    if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed())
+    // land (TsJoins.h). Or of several channels, each with a clock of its
+    // own: one of them alone.
+    if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed()) {
         route.url = tsjoin::streamUrl(path);
+        route.readAhead = isOnNetworkDrive(path);
+    }
     // An MPEG-TS recording still being written (a TV or screen recording,
     // one clock): read as it is, as raw video above, so that once it has
     // stopped a skip to its end, or playback, meets that end at once
@@ -1403,6 +1413,12 @@ void OnLoad::run()
                         applyPicture(m_client, route.crop, route.vr, route.vrFrame);
                     if (route.mkvStartAtZero)
                         mpv_set_property_string(m_client, "file-local-options/demuxer-mkv-probe-start-time", "no");
+                    if (route.findStart)
+                        mpv_set_property_string(m_client, "file-local-options/demuxer-lavf-probe-info", "yes");
+                    if (route.matroskaByLavf) {
+                        qInfo("mpv: Matroska written live, with short marks for its sizes: read by FFmpeg's reader");
+                        mpv_set_property_string(m_client, "file-local-options/demuxer", "lavf");
+                    }
                     if (route.picturesOwnClock)
                         mpv_set_property_string(m_client, "file-local-options/video-sync", "desync");
                     if (route.rawPictures.isValid()) {

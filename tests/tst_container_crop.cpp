@@ -337,6 +337,57 @@ private slots:
         QVERIFY(!readBytes(QByteArray(64, '\xFF'), true).isValid());
     }
 
+    // A clip with nothing at its start (an empty edit first in every track):
+    // how long that lasts, in the movie's time scale. Not where a track
+    // starts at once, nor for a wait too short to see.
+    void waitsAtTheStart()
+    {
+        const auto be64 = [](quint64 v) { return be32(quint32(v >> 32)) + be32(quint32(v)); };
+        // One track with `edits` (its edit list's body; empty: no list), of
+        // `frames` ms in all.
+        const auto track = [](const char *kind, const QByteArray &edits, quint32 frames = 30000) {
+            const QByteArray hdlr = box("hdlr", be32(0) + be32(0) + QByteArray(kind, 4) + QByteArray(12, '\0'));
+            return box("trak", box("tkhd", QByteArray(84, '\0'))
+                                   + (edits.isEmpty() ? QByteArray() : box("edts", box("elst", edits)))
+                                   + box("mdia", box("mdhd", QByteArray(12, '\0') + be32(1000) + be32(frames) + be32(0))
+                                                     + hdlr));
+        };
+        const auto edits = [](std::initializer_list<QByteArray> list) {
+            QByteArray all = be32(0) + be32(quint32(list.size()));
+            for (const QByteArray &e : list)
+                all += e;
+            return all;
+        };
+        const auto empty = [](quint32 lasts) { return be32(lasts) + be32(0xFFFFFFFF) + be32(0x10000); };
+        const QByteArray shown = be32(30000) + be32(1024) + be32(0x10000);
+        const auto startsAt = [](const QByteArray &tracks) {
+            const QByteArray mvhd = box("mvhd", QByteArray(12, '\0') + be32(1000) + QByteArray(84, '\0'));
+            QByteArray file = box("ftyp", QByteArray("isom\0\0\0\0isom", 12)) + box("moov", mvhd + tracks);
+            QBuffer buffer(&file);
+            buffer.open(QIODevice::ReadOnly);
+            return readMp4Header(buffer).startsAt;
+        };
+        const QByteArray late = track("vide", edits({empty(4218), shown}));
+        QCOMPARE(startsAt(late), 4.218);
+        QCOMPARE(startsAt(late + track("soun", edits({empty(2762), shown}))), 2.762);
+        QCOMPARE(startsAt(late + track("text", {})), 4.218);
+        // Frames left out by the edit after it: its end would show too late.
+        QCOMPARE(startsAt(track("vide", edits({empty(4218), shown}), 60000)), 0.0);
+        QCOMPARE(startsAt(track("vide", edits({empty(4218), shown}), 30200)), 4.218);
+        QCOMPARE(startsAt(track("vide", edits({empty(4218), be32(0) + shown.mid(4)}))), 4.218);   // "all the rest"
+        QCOMPARE(startsAt(track("vide", edits({empty(4218), shown}), 0xFFFFFFFF)), 0.0);   // not known
+        const QByteArray wide = be32(0x01000000) + be32(2) + be64(10000) + be64(~quint64(0)) + be32(0x10000)
+                                + be64(30000) + be64(0) + be32(0x10000);
+        QCOMPARE(startsAt(track("vide", wide)), 10.0);
+        for (const QByteArray &tracks : {
+                 track("vide", {}), track("vide", edits({shown})), track("vide", edits({empty(999), shown})),
+                 track("vide", edits({shown, empty(4218)})), track("vide", edits({})), track("vide", be32(0)),
+                 late + track("soun", {}), late + track("soun", edits({shown})), track("text", edits({empty(4218)}))})
+            QCOMPARE(startsAt(tracks), 0.0);
+        QCOMPARE(headerOf(data("clip_30s_sound_late.mp4")).startsAt, 0.0);      // its sound starts at once
+        QCOMPARE(headerOf(data("clip_30s_sound_remuxed.mp4")).startsAt, 0.0);
+    }
+
     // The headers are read in one or two large reads, not one per box or
     // element (on a slow network share each read waits for the server),
     // and nothing past what mpv reads as it opens the file: in an MP4 with

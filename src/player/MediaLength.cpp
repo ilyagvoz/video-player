@@ -1,6 +1,7 @@
 #include "MediaLength.h"
 
 #include "player/CloudFiles.h"
+#include "player/ContainerCrop.h"
 #include "player/FileBytes.h"
 #include "playlist/MediaSniff.h"
 
@@ -439,6 +440,7 @@ constexpr quint64 kEbmlHeader = 0x1A45DFA3;
 constexpr quint64 kSegment = 0x18538067;
 constexpr quint64 kInfo = 0x1549A966;
 constexpr quint64 kTimestampScale = 0x2AD7B1;
+constexpr quint64 kTracks = 0x1654AE6B;
 constexpr quint64 kCluster = 0x1F43B675;
 constexpr quint64 kClusterTimestamp = 0xE7;
 constexpr quint64 kClusterPosition = 0xA7;
@@ -733,6 +735,20 @@ std::optional<qint64> lastBlockFrom(FileBytes &bytes, qint64 at, qint64 size, Wa
     return latest;
 }
 
+// The next of a Segment's Info, Tracks and clusters at or after `from`, by
+// its ID, within 64 KB; -1 if none.
+qint64 nextOfSegment(FileBytes &bytes, qint64 from, qint64 size)
+{
+    const qint64 n = std::min(size - from, FileBytes::kWindow);
+    const uchar *data = n >= 4 ? bytes.at(from, n) : nullptr;
+    for (qint64 i = 0; data && i + 4 <= n; ++i) {
+        const quint64 id = quint64(data[i]) << 24 | data[i + 1] << 16 | data[i + 2] << 8 | data[i + 3];
+        if (id == kInfo || id == kTracks || id == kCluster)
+            return from + i;
+    }
+    return -1;
+}
+
 // `live`: of a file written live (scanLiveLength()), not of one cut short.
 std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> &goOn, qint64 *clusterHint,
                                   bool live = false)
@@ -753,8 +769,15 @@ std::optional<double> cutMatroska(FileBytes &bytes, const std::function<bool()> 
     qint64 pos = segment->body;
     for (int n = 0; n < kMaxTopElements && pos < size; ++n) {
         const auto e = ebmlAt(bytes, pos);
-        if (!e)
-            break;
+        if (!e) {
+            // Bytes of no element, as a live stream may have before its
+            // tracks: readers go on at the next one they know.
+            const qint64 next = live ? nextOfSegment(bytes, pos, size) : -1;
+            if (next < 0)
+                break;
+            pos = next;
+            continue;
+        }
         if (e->id == kCluster) {
             firstCluster = pos;
             break;
@@ -1233,7 +1256,12 @@ std::optional<double> scanCutShort(const QString &path, const std::function<bool
         return std::nullopt;
     if (be32(head) == kEbmlHeader)
         return cutMatroska(bytes, goOn, clusterHint);
-    return cutMp4(bytes, goOn);
+    std::optional<double> seconds = cutMp4(bytes, goOn);
+    // One with nothing at its start plays without that wait, and is as much
+    // shorter.
+    if (seconds && containercrop::mayStartLate(path))
+        seconds = std::max(0.0, *seconds - containercrop::headerOf(path).startsAt);
+    return seconds;
 }
 
 bool isWrittenLive(const QString &path)

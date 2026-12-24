@@ -345,14 +345,32 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   to follow the one before, so the clock runs on, the seek bar has the
   whole length, and skips past the join and back land where they were
   asked to (to 10, 21, 1, 15.5, 0.6 and 3 s, paused, each on its own
-  piece's picture). Files with no join, with several programmes (a TV
-  recording), written in the last 30 s (a download or recording still
+  piece's picture). Files with no join, written in the last 30 s (a
+  download or recording still
   growing, read as it comes: below), or only in the cloud, open as before, and so
   does a file whose look takes over 2 s (a slow network drive: mpv waits
   for the look before it opens the file); that answer is kept, so the
   next open doesn't wait again. A look stops at its next read once mpv
   no longer waits for it (Next, or the app quits). The file on disk is
   never changed.
+- **A raw recording of several TV channels** (all that a transmitter sends:
+  MPEG-TS with several programmes, each with a clock of its own): FFmpeg
+  takes the earliest clock of all for the file's start and the latest for
+  its end, and the channel that plays is hours from it: 8 s of it started at
+  2:45:46. And mpv plays the lowest-numbered channel that lists streams: one
+  that sends nothing didn't open. The same look as for joins reads the
+  tables and the first frames of each channel (until each has shown a
+  picture, 1.5 s of them or 8 MB at most: 2-12 ms), and the same stream then
+  leaves the other channels out (`Fix::programme`: their packets are read as
+  null packets, and the table of programmes names the one): the
+  lowest-numbered with pictures, or with sound where none has. That is the
+  channel that mpv plays, but for one that sends nothing or a radio channel
+  before it. The player has no choice of channels, so nothing is lost by it.
+  Channels on one clock (within 1 s) are left as they are. A file written in
+  the last 30 s is too: it still shows the broadcaster's clock.
+  From a network folder, such a recording and a joined one are read as far
+  ahead as mpv reads any file there (`Route::readAhead`): it doesn't by
+  itself for what comes through the app's stream, and held 1 s of them.
 - **An MPEG-TS recording that grew while it was open, then stopped** (a
   TV or screen recording, `.ts`, `.m2ts`, `.mts` and the other TS names):
   mpv's own reader, once it had seen the file grow, waited at its end for
@@ -570,7 +588,8 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   whole before its sound (not beside it) keeps the video's length though
   part of the sound is gone. Frames are timed as shown (B-frames' offsets)
   and moved by the track's edit list; an edit list of more than one edit
-  (a track that starts late, after an empty edit) is left to mpv. That time is the file's
+  (a track that starts late, after an empty edit) is left to mpv, but for
+  the wait that all tracks start with (the next point). That time is the file's
   length, so the bar spans what can be played and a click lands in the
   film. Milliseconds, in the background; a whole file reads a few headers.
   The end of such a file is still told as early ("ended early: the file is
@@ -597,6 +616,21 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   drive that doubled the traffic of the download). Playback that passes
   the length grows it at once. A length found only after Next (mpv still
   taking the file down) isn't shown beside the next file's name.
+- **An MP4 or MOV with nothing at its start** (a clip cut out of a longer
+  film or a camera's recording, its times kept: every sound and picture
+  track begins with an empty edit): mpv doesn't move an MP4's times to 0, as
+  it takes FFmpeg not to look for their start ("skipinfo" in its
+  demux_lavf.c), so a clip of 10 s with a wait of 10 s started at 0:10,
+  "0:10 / 0:10", and its length grew to 0:19 as it played; a click at 60 %
+  went back to the start. As such a file opens (its header is read for its
+  crop anyway: `containercrop::Header::startsAt`), the player has mpv look for
+  the start (`demuxer-lavf-probe-info`), for that file alone: it plays from
+  0:00, and lasts as long as it lasts. Only where every track waits, for
+  1 s or more (`kLateStart`): a track that starts later than another keeps
+  its wait, and the shifts of a frame or two that most MP4s have stay as
+  they were. Nor where the edits leave out frames of a track (a clip trimmed
+  by its edit list alone): FFmpeg's length of it is that of the frames, which
+  only the wait hides.
 - **Matroska and WebM written live**, front to back with nothing filled in
   after: a browser's recording of a screen or a webcam (MediaRecorder), or
   that of a recorder that stopped half-way. The Segment states no size,
@@ -628,6 +662,13 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   of 100 MB/s that had 30 % read already. The picture stands still
   meanwhile; Next works. Skips back, and to places passed before, take no
   such time.
+  A size can be marked as unknown in one byte as well as in eight, and the
+  Matroska project's test file of a live stream does so. The mpv of the
+  Windows and Mac builds takes the short marks for a size (127
+  bytes, for one byte: `ebml_read_length` in its ebml.c), and said that the
+  file is damaged. Where the first cluster has one, and the file goes on past
+  what it would say (`mkvstart::Look::sizesMisread`, read with the look for a
+  late start), FFmpeg's reader plays the file, for that file alone.
 - **An MP3 or AVI cut short, or still being written as it opens**: its
   length is the frames counted (`countMpegAudio`, `countAvi`), and the
   bar's end grows as playback passes it. Once the file reaches the size
@@ -661,6 +702,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   a FLAC whose sample rate or depth changes part-way. Formats that show what
   is there but say nothing of a cut: Ogg (Vorbis, Opus, Speex), CAF, W64,
   VOC, AC-3, DTS and WMA (a cut WMA's length is a few seconds off, too).
+  A whole WMA song can state more than it holds (one cut out of a longer song
+  with that one's header kept: 0:59 for 7 s, whose click at 60 % ended it).
+  Its last packets say when their sound starts and how long it is, and where
+  that is over 1 s short of what the header states, it is the length
+  (`countAsf`). Only of sound alone, with all its packets there: nothing says
+  that such a song is cut, as it isn't.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's
