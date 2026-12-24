@@ -617,6 +617,23 @@ up after itself. Killed outright, it can leave its disk in (and on the Mac its
 player open): the next run, or `--clean-up`, finds both by the folders it made.
 The start of the script says how.
 
+## A network folder that stops answering
+
+`network_folder.py` is a tool for the PC and the Mac, not run on CI. It puts in
+a network folder of its own (a small WebDAV server on the same computer, no
+administrator needed) that stops answering when told to: as the app is opened
+with a film in it, as Next goes to one, and in the middle of a film (the Mac
+only: Windows fetches such a film whole first). The app must say so, go on with
+Next, and play the film once the folder answers:
+
+```sh
+python3 tests/formats/network_folder.py --app PATH/TO/VideoPlayer
+```
+
+It cleans up after itself, and touches no network drive of the person's. Killed
+outright, it can leave its network folder in (and on the Mac its player open):
+the next run, or `--clean-up`, finds both. The start of the script says how.
+
 ## The app's test hook
 
 `--test-hooks` (hidden from `--help`) makes the app answer mpv
