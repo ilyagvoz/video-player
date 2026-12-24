@@ -1822,6 +1822,20 @@ private slots:
     // cube is black, the other eye and the two pixels that YouTube repeats
     // round each row of faces: none of that may be seen. In a view about as
     // fine as the file and in a coarser one, which averages. 0.5 s.
+    //
+    // How far off a place may be: little away from the faces' edges, more
+    // near them, where the next face's pixels don't lie quite in line. The
+    // worst seen with exact sines and cosines (Mesa's), and the worst that
+    // the shader's can make it, each wrong either way by 1/8192, as Metal
+    // lets a graphics chip's be, or by four times that (other pixels are then
+    // the nearest past an edge; no chip here is known to be that far off):
+    //                               exact     1/8192   1/2048   limit
+    //   away from the edges        0.0019     0.0031   0.0066   0.006
+    //   near them, plain cube      0.0062     0.0072   0.0102   0.012
+    //   near them, even in angle   0.0088     0.0112   0.0139   0.021
+    // A fifth of a pixel off everywhere gives 0.0138 and more away from the
+    // edges, a seam 0.22 and more near them, and so does the colour that
+    // runs over.
     void flatVrViewOfACubeHasNoSeams()
     {
         QFile file(vrshader::file());
@@ -1892,14 +1906,22 @@ private slots:
                     }
                     const QList<float> shown = alone.draw(pixels, frame, view);
                     const double yaw = qDegreesToRadians(look.yaw), pitch = qDegreesToRadians(look.pitch), side = std::tan(50 * M_PI / 180);
-                    double worst = 0;
-                    QPoint where;
+                    struct Worst {
+                        double limit, off = 0;
+                        QPoint at = {};
+                    } away{0.006}, atEdges{plain ? 0.012 : 0.021};
                     for (int y = 0; y < view.height(); ++y) {
                         for (int x = 0; x < view.width(); ++x) {
                             const double right = ((x + 0.5) / view.width() * 2 - 1) * side;
                             const double above = (1 - (y + 0.5) / view.height() * 2) * side * vrview::kShapeH / vrview::kShapeW;
                             const double up = above * std::cos(pitch) + std::sin(pitch), ahead = std::cos(pitch) - above * std::sin(pitch);
                             const Way is{right * std::cos(yaw) + ahead * std::sin(yaw), up, ahead * std::cos(yaw) - right * std::sin(yaw)};
+                            // The longest is its face's; at an edge the next is as long.
+                            Way sizes{std::abs(is[0]), std::abs(is[1]), std::abs(is[2])};
+                            std::sort(sizes.begin(), sizes.end());
+                            Worst &here = sizes[1] < 0.7 * sizes[2] ? away : atEdges;
+                            double &worst = here.off;
+                            QPoint &where = here.at;
                             for (int colour = 0; colour < 3; ++colour) {
                                 const double off = std::abs(shown[4 * (y * view.width() + x) + colour] - scene(is));
                                 if (off > worst) {
@@ -1909,8 +1931,11 @@ private slots:
                             }
                         }
                     }
-                    QVERIFY2(worst < 0.011, qPrintable(QStringLiteral("%1, %2 wide, %3: off by %4 at %5, %6")
-                        .arg(vrview::describe(layout)).arg(view.width()).arg(vrview::describe(look)).arg(worst).arg(where.x()).arg(where.y())));
+                    for (const Worst &one : {away, atEdges}) {
+                        QVERIFY2(one.off < one.limit, qPrintable(QStringLiteral("%1, %2 wide, %3: off by %4 at %5, %6, more than %7")
+                            .arg(vrview::describe(layout)).arg(view.width()).arg(vrview::describe(look)).arg(one.off)
+                            .arg(one.at.x()).arg(one.at.y()).arg(one.limit)));
+                    }
                 }
             }
         }
