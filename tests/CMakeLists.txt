@@ -253,11 +253,15 @@ vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
+# SlowDrive.h's stand-in for a slow drive, compiled once for the six test
+# programs that it is linked into.
+add_library(vp_slow_drive OBJECT EXCLUDE_FROM_ALL SlowDrive.cpp)
+target_link_libraries(vp_slow_drive PRIVATE Qt6::Core)
 # Its drive that can't keep up with the closer look at a clip (SlowDrive.h:
 # calls that mpv's reach only if the program exports them). Linux only: the
 # test that uses it is built nowhere else.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(tst_black_bars PRIVATE SlowDrive.cpp)
+    target_sources(tst_black_bars PRIVATE $<TARGET_OBJECTS:vp_slow_drive>)
     set_target_properties(tst_black_bars PROPERTIES ENABLE_EXPORTS ON)
     target_link_libraries(tst_black_bars PRIVATE ${CMAKE_DL_LIBS})
 endif()
@@ -917,7 +921,7 @@ if(VP_UI_TESTS)
     # the C library's file calls defined in the test program itself, which
     # Qt's and mpv's calls reach only if the program exports them (Linux).
     foreach(name tst_big_folder tst_window_size tst_window tst_vanished_files)
-        target_sources(${name} PRIVATE SlowDrive.cpp)
+        target_sources(${name} PRIVATE $<TARGET_OBJECTS:vp_slow_drive>)
         if(name STREQUAL "tst_big_folder")
             target_sources(${name} PRIVATE DiskSyncs.cpp)   # the window's syncs to disk (DiskSyncs.h)
         endif()
@@ -932,7 +936,7 @@ if(VP_UI_TESTS)
     # LD_PRELOAD, so Linux only. About 15 s, mostly playing up to the byte
     # where the reads stop.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(tst_closing tst_closing.cpp SlowDrive.cpp)
+        add_executable(tst_closing tst_closing.cpp $<TARGET_OBJECTS:vp_slow_drive>)
         target_link_libraries(tst_closing PRIVATE vp_ui vp_core Qt6::Test ${CMAKE_DL_LIBS} ${VP_CRASH_REPORT})
         set_target_properties(tst_closing PROPERTIES ENABLE_EXPORTS ON)   # SlowDrive.h
         set_target_properties(tst_closing PROPERTIES AUTORCC ON)

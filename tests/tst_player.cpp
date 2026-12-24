@@ -719,14 +719,18 @@ QByteArray flacOfBigFrames(int count)
 {
     constexpr int kSamples = 8192, kRate = 48000, kChannels = 8;
     const auto crc = [](const QByteArray &bytes, int bits, quint32 polynomial) {
-        const quint32 top = 1u << (bits - 1);
-        quint32 v = 0;
-        for (const char c : bytes) {
-            v ^= quint32(quint8(c)) << (bits - 8);
+        const quint32 top = 1u << (bits - 1), mask = (top << 1) - 1;
+        std::array<quint32, 256> ofByte;   // a song is megabytes: not bit by bit
+        for (quint32 b = 0; b < 256; ++b) {
+            quint32 v = b << (bits - 8);
             for (int i = 0; i < 8; ++i)
                 v = v & top ? v << 1 ^ polynomial : v << 1;
+            ofByte[b] = v & mask;
         }
-        return v & ((top << 1) - 1);
+        quint32 v = 0;
+        for (const char c : bytes)
+            v = (v << 8 ^ ofByte[v >> (bits - 8) ^ quint8(c)]) & mask;
+        return v;
     };
     QByteArray frames;
     qsizetype biggest = 0;
