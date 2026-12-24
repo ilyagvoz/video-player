@@ -3019,18 +3019,20 @@ void MainWindow::setAutoFit(bool on)
 
 void MainWindow::Private::toggleVrViewIfAsked()
 {
-    if (!m_vrToggleAsked || !m_player->isVideoSizeSettled())
+    // (No picture: a song, or a film whose disk stopped before its first one,
+    // which is opened again: playOnFromStop().)
+    if (!m_vrToggleAsked || !m_player->isVideoSizeSettled() || !hasPicture())
         return;
     // What the file opened as comes first, so V is the other picture, as it
     // is a moment later. The player asks mpv that as the file loads
     // (MpvPlayer::readVrView()), and on a busy computer hears it after the
     // picture's size: mpv answers in turn, so it is known once this is.
     m_player->readMpvProperty(QStringLiteral("vf"), q, [this, file = m_player->fileGeneration()](const QVariant &) {
-        if (!m_vrToggleAsked || !m_player->isVideoSizeSettled() || file != m_player->fileGeneration())
+        if (!m_vrToggleAsked || !m_player->isVideoSizeSettled() || !hasPicture() || file != m_player->fileGeneration())
             return;
         // The viewer's own choice for it from before waits for the size of
         // its frames (VrFinder::consider()): storedFrameSizeKnown().
-        if (hasPicture() && m_player->storedFrameSize().isEmpty() && vrview::viewerChose(m_player->currentFile()))
+        if (m_player->storedFrameSize().isEmpty() && vrview::viewerChose(m_player->currentFile()))
             return;
         m_vrToggleAsked = false;
         toggleVrView();
@@ -3045,9 +3047,10 @@ void MainWindow::Private::toggleVrView()
 {
     // The menu item has checked itself already: what it shows is the
     // player's, which says each change (vrViewChanged()).
-    if (m_vrToggleAsked || !m_player->isVideoSizeSettled()) {
-        // The file asked for (Next) shows no picture yet: the view is made
-        // from its frames, whose size isn't known, so the press waits.
+    if (m_vrToggleAsked || !m_player->isVideoSizeSettled() || m_player->isIdle()) {
+        // The file asked for (Next), or to be opened again once its disk
+        // answers, shows no picture yet: the view is made from its frames,
+        // whose size isn't known, so the press waits.
         m_actVrView->setChecked(m_player->isVrViewOn());
         m_vrToggleAsked = !m_vrToggleAsked;
         // (Of the film asked for: it goes as another is.)
@@ -4268,7 +4271,7 @@ void MainWindow::Private::updatePictureState()
     m_actFit->setEnabled(picture);
     // V counts from the moment a file is asked for, after a song too, which
     // leaves no picture meanwhile (toggleVrView()).
-    m_actVrView->setEnabled(picture || (!nothingLoaded() && !m_download && !m_player->isVideoSizeSettled()));
+    m_actVrView->setEnabled(picture || (!nothingLoaded() && !m_download && (!m_player->isVideoSizeSettled() || m_player->isIdle())));
     // The black after a batch from outside lasts until a file is asked for
     // (then a file starting keeps it), or until nothing more is to come.
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))

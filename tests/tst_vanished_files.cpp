@@ -931,6 +931,12 @@ private slots:
                 QVERIFY2(!player->isAtEnd(), qPrintable(name));
                 press(Qt::Key_MediaPause);
             }
+            // (No picture shows meanwhile, but for the last of the list: V
+            // waits for one, and was greyed out.)
+            const bool v = player->isIdle();
+            QCOMPARE(v, name.startsWith(QLatin1Char('1')));
+            if (v)
+                press(Qt::Key_V);
             slowdrive::letGo();
             QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), load + 1, 5000);
             if (skipTo > 0) {
@@ -942,6 +948,9 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(player->position() > from + 1.5, 5000);
             QVERIFY2(player->position() < from + 6, qPrintable(QString::number(player->position())));
             QTRY_VERIFY_WITH_TIMEOUT(!player->isPaused(), 5000);   // mpv says so a moment after the skip
+            QTRY_COMPARE_WITH_TIMEOUT(player->isVrViewOn(), v, 5000);
+            if (v)
+                press(Qt::Key_V);
             QVERIFY2(!m_window->controls()->message().contains(QStringLiteral("stopped at")),
                      qPrintable(m_window->controls()->message()));
             QVERIFY(m_window->playlist()->failureOf(share + QLatin1Char('/') + name).isEmpty());
