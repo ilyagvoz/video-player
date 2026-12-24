@@ -447,9 +447,10 @@ bool isFlacFileName(const QString &path);
 /// stream that can't seek, and held by mpv (Route::readWhole,
 /// Route::holdAll), which seeks among what it holds. That is up to 640 MB
 /// of memory: about 7 minutes of 8 channels at 96 kHz. One with frames of
-/// about 250 KB (8 channels at 192 kHz) doesn't play even so: the parser
-/// gives up on its first one. False where the header doesn't say. Reads the
-/// file's first 18 bytes, and 18 more after an ID3v2 tag.
+/// 231 KB or more (8 channels at 192 kHz, and 6 where the sound is full)
+/// doesn't play even so: the parser gives up on its first one. False where
+/// the header doesn't say. Reads the file's first 18 bytes, and 18 more
+/// after an ID3v2 tag.
 bool isFlacOfBigFrames(const QString &path);
 
 /// Whether the file at `path` is on a network drive, as mpv tells
