@@ -3652,6 +3652,7 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
         // alone for a while. Raw AAC never states one: not read until then.
         const bool settled = writtenMsAgo >= kSongSettledMs || bytes == songBytes;
         bool unstated = song && format == QLatin1String("aac");
+        bool misstated = false;
         if (ra144) {
             seconds = ra144fix::soundSecondsFile(path, goOn);
         } else if (const std::optional<soundlength::Count> count
@@ -3660,6 +3661,7 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
             claimed = count->claimedSeconds;
             wholeBytes = count->wholeBytes;
             unstated = count->unstated;
+            misstated = count->misstated;
         }
         if (unstated && !settled) {
             QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, format, bytes, writtenMsAgo] {
@@ -3673,7 +3675,7 @@ void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
             return;
         }
         // A song that states its length and holds it all: mpv has it right.
-        if (song && !unstated && claimed < 0)
+        if (song && !unstated && !misstated && claimed < 0)
             return;
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, s = *seconds, claimed, wholeBytes,
                                                                  avi = !mpegAudio && !ra144 && !song, song, unstated,

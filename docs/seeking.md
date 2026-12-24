@@ -684,6 +684,12 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   a FLAC whose sample rate or depth changes part-way. Formats that show what
   is there but say nothing of a cut: Ogg (Vorbis, Opus, Speex), CAF, W64,
   VOC, AC-3, DTS and WMA (a cut WMA's length is a few seconds off, too).
+  A whole WMA song can state more than it holds (one cut out of a longer song
+  with that one's header kept: 0:59 for 7 s, whose click at 60 % ended it).
+  Its last packets say when their sound starts and how long it is, and where
+  that is over 1 s short of what the header states, it is the length
+  (`countAsf`). Only of sound alone, with all its packets there: nothing says
+  that such a song is cut, as it isn't.
 - **An AVI whose header was never filled in** (written to a pipe or by a
   capture that stopped) claims 2^30 frames and has no index; FFmpeg then
   says anything from an hour to 1035 hours. The player counts the AVI's

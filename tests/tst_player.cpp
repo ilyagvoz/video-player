@@ -1460,6 +1460,95 @@ private slots:
         }
     }
 
+    // A WMA song that keeps the header of a longer one it was cut from (2 s
+    // of sound here, 10 stated): it lasts as long as its last packet says,
+    // and nothing says that it is cut short. One that is cut short, a
+    // broadcast and a film are left to mpv. (Made here, its sound plain
+    // samples, half its packets with one piece of sound and half with ten.)
+    void wmaThatStatesMoreThanItHoldsLastsAsLongAsItsSound()
+    {
+        const auto le = [](quint64 v, int n) {
+            QByteArray b;
+            for (; n > 0; --n, v >>= 8)
+                b += char(v & 0xFF);
+            return b;
+        };
+        constexpr int kPacket = 1700;   // of 0.1 s: 1600 bytes
+        constexpr int kPreroll = 1000;
+        // `film`: its one stream is a picture. `inside`: a picture is described
+        // in the header's extension.
+        const auto song = [&](double stated, int flags, bool film, bool inside = false) {
+            QByteArray packets;
+            for (int i = 0; i < 20; ++i) {
+                const quint64 at = quint64(kPreroll + i * 100);
+                const bool ten = i % 2;
+                QByteArray body = QByteArray("\x01\x07", 2);   // stream 1, a piece's number
+                if (ten) {
+                    body = '\x81' + body + le(at, 4) + le(1, 1) + le(10, 1) + le(10 * 161, 2);
+                    for (int k = 0; k < 10; ++k)
+                        body += le(160, 1) + QByteArray(160, '\0');
+                } else {
+                    body += le(0, 4) + le(8, 1) + le(1600, 4) + le(at, 4) + QByteArray(1600, '\0');
+                }
+                const int padding = kPacket - 12 - int(body.size());
+                packets += QByteArray("\x82\0\0", 3) + (ten ? '\x09' : '\x08') + '\x5D' + le(quint64(padding), 1)
+                           + le(at, 4) + le(100, 2) + body + QByteArray(padding, '\0');
+            }
+            // Parity of the ones before it: no sound, whatever it looks like.
+            packets += QByteArray("\x92\x02\0", 3) + packets.mid(3, 9) + "\x01\x07" + le(0, 4) + le(8, 1) + le(1600, 4)
+                       + le(9000, 4) + QByteArray(kPacket - 27, '\0');
+            const QByteArray file = QByteArray::fromHex("A1DCAB8C47A9CF118EE400C00C205365") + le(104, 8)
+                                    + QByteArray(32, '\0') + le(20, 8) + le(quint64((stated * 1000 + kPreroll) * 10000), 8)
+                                    + le(quint64(stated * 1e7), 8) + le(kPreroll, 8) + le(quint64(flags), 4)
+                                    + le(kPacket, 4) + le(kPacket, 4) + le(128000, 4);
+            const QByteArray stream = QByteArray::fromHex("9107DCB7B7A9CF118EE600C00C205365") + le(78 + 18, 8)
+                                      + QByteArray::fromHex(film ? "C0EF19BC4D5BCF11A8FD00805F5C442B"
+                                                                 : "409E69F84D5BCF11A8FD00805F5C442B")
+                                      + QByteArray::fromHex("0057FB20555BCF11A8FD00805F5C442B") + le(0, 8) + le(18, 4)
+                                      + le(0, 4) + le(1, 2) + le(0, 4) + le(1, 2) + le(1, 2) + le(8000, 4)
+                                      + le(16000, 4) + le(2, 2) + le(16, 2) + le(0, 2);
+            const QByteArray extension
+                = !inside ? QByteArray()
+                          : QByteArray::fromHex("B503BF5F2EA9CF118EE300C00C205365") + le(24 + 40, 8)
+                                + QByteArray::fromHex("9107DCB7B7A9CF118EE600C00C205365") + le(40, 8)
+                                + QByteArray::fromHex("C0EF19BC4D5BCF11A8FD00805F5C442B");
+            const QByteArray head = QByteArray::fromHex("3026B2758E66CF11A6D900AA0062CE6C")
+                                    + le(quint64(30 + file.size() + stream.size() + extension.size()), 8) + le(2, 4)
+                                    + "\x01\x02" + file + stream + extension;
+            return head + QByteArray::fromHex("3626B2758E66CF11A6D900AA0062CE6C") + le(quint64(50 + packets.size()), 8)
+                   + QByteArray(16, '\0') + le(21, 8) + le(0x0101, 2) + packets;
+        };
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("song.wma"));
+        const auto count = [&](const QByteArray &bytes) -> std::optional<soundlength::Count> {
+            return writeAsOf(path, bytes, 60) ? soundlength::count(QStringLiteral("asf"), path) : std::nullopt;
+        };
+        QVERIFY(!count(song(2.4, 2, false)));   // near enough
+        QVERIFY(!count(song(10, 1, false)));    // a broadcast
+        QVERIFY(!count(song(10, 2, true)));     // a film
+        QVERIFY(!count(song(10, 2, false, true)));
+        const QByteArray wma = song(10, 2, false);
+        QVERIFY(!count(wma.left(wma.size() - 1)));
+        QVERIFY(!count(wma.left(100)));
+        const std::optional<soundlength::Count> whole = count(wma);
+        QVERIFY(whole && whole->misstated && !whole->unstated && whole->claimedSeconds < 0);
+        QVERIFY2(std::abs(whole->seconds - 2) < 0.001, qPrintable(QString::number(whole->seconds)));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        player.pause();
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy incomplete(&player, &MpvPlayer::fileIncomplete);
+        player.load(path);
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(player.duration() - 2) < 0.01,
+                                  qPrintable(QString::number(player.duration())), kTimeoutMs);
+        player.seek(1.8);
+        player.play();
+        QVERIFY(ended.wait(kTimeoutMs));
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(incomplete.isEmpty());
+    }
+
     // Songs whose header states a length that nothing looks at again: cut
     // off part-way, they showed it all, and a click past the cut went to
     // the next song. The count (soundlength::count()) says what is there,

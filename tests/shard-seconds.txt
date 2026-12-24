@@ -197,6 +197,7 @@ tst_player xwmaPlaysFromItsFirstSampleAndSeeksWhereAsked 0.34
 tst_player motionJpegCountStopsWithThePlayer 0.32
 tst_player lateSizeReportBeforeTheNextFileIsNotSettled 0.31
 tst_player sizeReplyAfterNextIsNotTheNextFilesSize 0.31
+tst_player wmaThatStatesMoreThanItHoldsLastsAsLongAsItsSound 0.30
 tst_player rawVideoSkipInACostlierPartStopsAtWhatIsWritten 0.28
 tst_player aTiVoClockThatRollsOverIsMovedOn 0.27
 tst_player quickExactSeeksAreNotTakenForLate 0.26
