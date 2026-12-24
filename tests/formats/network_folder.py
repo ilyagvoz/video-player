@@ -409,22 +409,26 @@ def after_next(args, share, mount):
         app.plays("A.y4m", 1, 60)
         at = len(app.said())
         share.silent()
+        pressed = time.monotonic()
         app.send("vp-test-next")
         at, _ = watch.until("Next did not ask for the film in the network folder", r"Playing 2/3", 10, at)
         came = SHOWS.format(192) + "|" + HANGS.format("B.y4m")
-        end, said = watch.until("nothing was said of the folder that doesn't answer", came, 25, at)
+        end, _ = watch.until("nothing was said of the folder that doesn't answer", came, 25, at)
+        said = time.monotonic() - pressed
         if not share.held:
             raise h.NotChecked("the folder was asked nothing: this computer knew the answer")
         if not watch.said(HANGS.format("B.y4m"), at):
             raise h.NotChecked("the film came though the folder was silent")
+        pressed = time.monotonic()
         app.send("vp-test-next")
         at, _ = watch.until("the second Next did nothing", r"Playing 3/3", 25, end)
-        _, took = watch.until("the film on this computer did not play", SHOWS.format(160), 25, at)
+        watch.until("the film on this computer did not play", SHOWS.format(160), 25, at)
+        took = time.monotonic() - pressed
         share.free.set()
         watch.ends()
         if said > 15 or took > 8:
-            raise h.Fail(f"it was said after {said:.1f} s, and Next took {took:.1f} s")
-        return f"it was said after {said:.1f} s, and the next film showed {took:.1f} s after Next"
+            raise h.Fail(f"it was said {said:.1f} s after Next, and the second Next took {took:.1f} s")
+        return f"it was said {said:.1f} s after Next, and the next film showed {took:.1f} s after the second"
 
 
 def midway(args, share, mount):
