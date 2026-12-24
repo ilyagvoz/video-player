@@ -66,6 +66,14 @@ public:
     void load(const QString &path);
     void seekTo(double seconds, bool exact);
     bool setVrView(bool on, const vrview::Layout &as);
+    /// The player's setVrView() with a layout, asked for the view as it is
+    /// (on, or off) already: the file is laid out as `as` after all
+    /// (VrFinder::decided()). mpv goes from the one view to the other in one
+    /// step. One that the viewer has turned stays as it is, and one that is
+    /// off stays off: then it is so when it next comes on. True if it changed
+    /// what shows. (Said here, as a word more in MpvPlayer.h compiles most of
+    /// the app and the long tests again.)
+    bool correctVrView(const vrview::Layout &as);
 
     void onWakeup();
     /// A seek's landing, and mpv's first word of its time after it, are
@@ -145,7 +153,8 @@ public:
     void writeVrShader(bool on);
     /// The flat view on or off by its filter, m_vrEntry (setVrView(),
     /// leaveVrShader()).
-    void writeVrFilterView(bool on);
+    /// `another`: in place of a view that shows now (correctVrView()).
+    void writeVrFilterView(bool on, bool another = false);
     /// A line of mpv's log: if it says that the renderer won't draw the
     /// flat view (vrshader::saysItWontDraw()), the filter does from here on.
     void readRendererLine(const char *prefix, const char *text);
@@ -931,7 +940,10 @@ public:
     vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
     vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off
     QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
+    QSize m_vrFrame;                   // the file's frames that either was made from; none: made as the file opened
     bool m_vrShaderLeft = false;       // leaveVrShader(): the shader is still among mpv's options for this file
+    vrview::Layout m_vrCorrected;      // correctVrView(): in place of those two when the view next comes on
+    QSize m_vrCorrectedFrame;          // the file's frames then
     vrview::Look m_vrLook;             // vrLook()
     bool m_vrTurnAsked = false;        // lookVrView()'s write is on its way to mpv
     quint64 m_vrAsks = 0;              // setVrView() calls, ever

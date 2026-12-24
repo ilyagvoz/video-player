@@ -276,6 +276,9 @@ public:
     void sayOfFilm(SayWhen when, const QString &text, int ms, const QString &name = QString(),
                    const QString &shortText = QString());
     void sayVrViewOn(SayWhen when);
+    /// The film's pictures have shown that it is stored as `layout`, and not
+    /// as V showed it (VrFinder::decided()).
+    void correctVrView(const vrview::Layout &layout, const QSize &frame);
     void playCurrent();
     /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
     /// this computer: stops what plays, has the system fetch it, says so on

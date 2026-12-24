@@ -2076,8 +2076,9 @@ private slots:
     // The look has 3 s in the app, and so has Fit's wait for the view's size
     // after it. A slow machine can need longer for these small pictures: here
     // both have all the time they need, so what is shown is what the look
-    // saw. In the last row the look has no time, and the file is shown as its
-    // shape alone says: 2:1 as VR180, also one that is a whole sphere.
+    // saw. In the last row V doesn't wait, and the file is shown as its
+    // shape alone says: 2:1 as VR180, also one that is a whole sphere. What
+    // the look sees then puts that right.
     void vLooksAtAFileNotLookedAtYet_data()
     {
         QTest::addColumn<QString>("file");
@@ -2094,7 +2095,7 @@ private slots:
                                                  << vrview::Layout{Projection::Equirect, Stereo::Mono, 0} << true;
         QTest::newRow("a 360 in 16:9, two eyes") << "Title 360 [twice].y4m"
                                                  << vrview::Layout{Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0} << true;
-        QTest::newRow("one whole sphere, out of time") << "vrname_walk_360.mp4" << vr180 << false;
+        QTest::newRow("one whole sphere, out of time") << "vrname_walk_360.mp4" << vrview::Layout{Projection::Equirect, Stereo::Mono, 0} << false;
     }
     void vLooksAtAFileNotLookedAtYet()
     {
@@ -2152,11 +2153,14 @@ private slots:
         auto *sizeWait = m_window->findChild<QTimer *>(QStringLiteral("VrSizeWait"));
         QVERIFY(sizeWait);
         // What decided: the pictures, or the clock. (A VR180 comes on either way.)
+        if (!inTime)
+            QTest::ignoreMessage(QtInfoMsg, QRegularExpression(QStringLiteral("\\(V: not said; .* ms, it took too long\\)$")));
         QTest::ignoreMessage(QtInfoMsg, QRegularExpression(
-            inTime ? QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$")
-                         .arg(layout.projection == vrview::Projection::TurnedEquiAngularCubemap ? QStringLiteral("VR180 side by side")   // its pictures'
-                                                                                                : vrview::describe(layout))
-                   : QStringLiteral("\\(V: not said; .* ms, it took too long\\)$")));
+            QStringLiteral("\\(V: %1; .* ms, (sure|all looked at)\\)$")
+                .arg(layout.projection == vrview::Projection::TurnedEquiAngularCubemap ? QStringLiteral("VR180 side by side")   // its pictures'
+                                                                                       : vrview::describe(layout))));
+        vrview::Layout first;   // as V's answer showed it
+        connect(finder, &VrFinder::answered, this, [&] { first = player->vrLayout(); });
         m_window->openFiles({path});
         QTRY_VERIFY_WITH_TIMEOUT(player->isVideoSizeSettled() && player->currentFile() == path, 10000);
         QTRY_VERIFY(item->isEnabled());
@@ -2176,8 +2180,10 @@ private slots:
         FitSpy fitted(m_window->sizer());
         item->trigger();
         m_window->fitWindowToVideo();   // Fit at once waits for the view, and fits that
-        QVERIFY(QTest::qWaitFor([&] { return !finder->isAsked(); }, kAllItNeedsMs + 5000));
+        QVERIFY(QTest::qWaitFor([&] { return !finder->isLooking(); }, kAllItNeedsMs + 5000));
         QVERIFY(player->isVrViewOn());
+        const vrview::Layout byShape{vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0};
+        QVERIFY2(first == (inTime ? layout : byShape), qPrintable(vrview::describe(first)));
         VP_TRY_FITS(fitted, 1, kAllItNeedsMs + 5000);
         QCOMPARE(player->videoSize(), view);
         QVERIFY(sizing::mpvFillsFramebuffer(player->videoSize(), m_window->sizer()->lastFit().framebuffer,
@@ -2189,6 +2195,223 @@ private slots:
         item->trigger();
         QVERIFY(player->isVrViewOn() && player->vrLayout() == layout);
         player->stop();   // so the copy can go
+    }
+
+    // On a slow computer the look at a large film's pictures takes longer
+    // than V waits for it: V shows a guess then (a whole sphere as VR180),
+    // the look goes on, and the view is put right by itself once the
+    // pictures have said how the film is stored. Only as V left it: a view
+    // turned since, or taken off, stays so, and is right the next time it
+    // comes on. The look ends with the film, and with Next; a film gone back
+    // to is put right then. Here V waits for no time at all.
+    void aViewShownByAGuessIsPutRightOnceThePicturesSay()
+    {
+        const vrview::Layout guess{vrview::Projection::HalfEquirect, vrview::Stereo::SideBySide, 0};
+        const vrview::Layout right{vrview::Projection::Equirect, vrview::Stereo::Mono, 0};
+        QTemporaryDir dir;
+        const auto film = [&dir](const char *name) { return dir.filePath(QLatin1String(name)); };
+        const QStringList spheres{film("left.mp4"), film("turned.mp4"), film("off.mp4"), film("next.mp4"), film("ended.mp4")};
+        for (const QString &path : spheres)
+            QVERIFY(QFile::copy(data("vrname_walk_360.mp4"), path));
+        const QString plain = film("plain.y4m"), ordinary = data("h264_640x360.mp4");   // plain: grey, says nothing
+        QFile raw(plain);
+        QVERIFY(raw.open(QIODevice::WriteOnly));
+        raw.write("YUV4MPEG2 W1024 H512 F1:1 Ip A1:1 C420jpeg\n");
+        for (int frame = 0; frame < 3; ++frame)
+            raw.write("FRAME\n" + QByteArray(1024 * 512 * 3 / 2, '\x80'));
+        raw.close();
+
+        STEP(openWindow(false, true));
+        auto *finder = m_window->findChild<VrFinder *>();
+        QVERIFY(finder);
+        finder->setLongestAsked(1);
+        MpvPlayer *player = m_window->player();
+        // What the person does right after V has shown the guess, before the
+        // look can say more (it does through the event loop).
+        std::function<void()> then;
+        bool answered = false, guessed = false;
+        connect(finder, &VrFinder::answered, this, [&] {
+            answered = true;
+            guessed = player->vrLayout() == guess && finder->isLooking();
+            if (then)
+                then();
+        });
+        QSignalSpy decided(finder, &VrFinder::decided);
+        const auto open = [&](const QString &path) {
+            m_window->playRow(int(m_window->playlist()->files().indexOf(path)));
+            return QTest::qWaitFor([&] { return player->currentFile() == path && player->isVideoSizeSettled(); }, 10000);
+        };
+        const auto guessedAfterV = [&](const std::function<void()> &next) {
+            then = next;
+            answered = guessed = false;
+            m_window->toggleVrView();
+            return QTest::qWaitFor([&] { return answered; }, 10000) && guessed;
+        };
+        // (However long the look takes on this machine.)
+        const auto lookEnds = [&] { return QTest::qWaitFor([&] { return !finder->isLooking(); }, VrFinder::kLongestMs); };
+        const auto offAndOn = [&] {
+            m_window->toggleVrView();
+            const bool off = !player->isVrViewOn();
+            m_window->toggleVrView();
+            return off;
+        };
+        m_window->openFiles(spheres + QStringList{plain, ordinary});
+        QTRY_COMPARE(m_window->playlist()->count(), 7);
+
+        QVERIFY(open(spheres[0]));
+        const QRect window = m_window->geometry();
+        QVERIFY(guessedAfterV({}));
+        QVERIFY(lookEnds());
+        QVERIFY2(player->vrLayout() == right, qPrintable(vrview::describe(player->vrLayout())));
+        QVERIFY2(m_window->controls()->message().contains(vrview::describe(right)), qPrintable(m_window->controls()->message()));
+        QCOMPARE(decided.count(), 1);
+        QTRY_COMPARE(player->videoSize(), vrshader::viewSize(right, QSize(1024, 512)));
+        QCOMPARE(m_window->geometry(), window);
+        // mpv has it too, in the other's place.
+        vrview::Layout mpvs;
+        const auto readBack = [&](const vrview::Layout &layout) {
+            if (layout.isVr())
+                mpvs = layout;
+        };
+        QObject reading;
+        const auto asMpvHasIt = [&] {
+            player->readMpvProperty(QStringLiteral("glsl-shader-opts"), &reading,
+                                    [&](const QVariant &v) { readBack(vrshader::layoutOf(v.toMap())); });
+            player->readMpvProperty(QStringLiteral("vf"), &reading,
+                                    [&](const QVariant &v) { readBack(vrview::layoutOfFilters(v.toList())); });
+            return mpvs;
+        };
+        QTRY_VERIFY2(asMpvHasIt() == right, qPrintable(vrview::describe(mpvs)));
+        QVERIFY(offAndOn() && player->vrLayout() == right);
+
+        QVERIFY(open(spheres[1]));
+        QVERIFY(guessedAfterV([&] { m_window->turnVrView(vrview::kTurnDegrees, 0); }));
+        QVERIFY(lookEnds());
+        QCOMPARE(decided.count(), 2);
+        QVERIFY(player->vrLayout() == guess);
+        QCOMPARE(player->vrLook().yaw, vrview::kTurnDegrees);
+        QVERIFY(offAndOn() && player->vrLayout() == right);
+
+        QVERIFY(open(spheres[2]));
+        QVERIFY(guessedAfterV([&] { m_window->toggleVrView(); }));
+        QVERIFY(lookEnds());
+        QCOMPARE(decided.count(), 3);
+        QVERIFY(!player->isVrViewOn());
+        m_window->toggleVrView();
+        QVERIFY(player->vrLayout() == right);
+
+        QVERIFY(open(spheres[3]));
+        bool stopped = false;
+        QVERIFY(guessedAfterV([&] {
+            m_window->playRow(int(m_window->playlist()->files().indexOf(ordinary)));
+            stopped = !finder->isLooking();
+        }));
+        QVERIFY(stopped);
+        QTRY_VERIFY_WITH_TIMEOUT(player->currentFile() == ordinary && player->isVideoSizeSettled(), 10000);
+        QVERIFY(!player->isVrViewOn());
+        QCOMPARE(decided.count(), 3);
+        QVERIFY(open(spheres[3]));
+        QTRY_VERIFY_WITH_TIMEOUT(player->vrLayout() == right, VrFinder::kLongestMs);
+        QCOMPARE(decided.count(), 4);
+
+        QVERIFY(open(spheres[4]));
+        QVERIFY(guessedAfterV([&] {
+            emit player->endOfFile(MpvPlayer::EndReason::Stop, spheres[4]);   // the window goes on to no other film
+            stopped = !finder->isLooking();
+        }));
+        QVERIFY(stopped && player->vrLayout() == guess);
+        // Looked at again; and again, if it couldn't be opened then.
+        const QString away = film("away.mp4");
+        QVERIFY(QFile::rename(spheres[4], away));
+        QVERIFY(offAndOn() && player->vrLayout() == guess && finder->isLooking());
+        QVERIFY(lookEnds());
+        QVERIFY(QFile::rename(away, spheres[4]));
+        QCOMPARE(decided.count(), 4);
+        QVERIFY(offAndOn() && player->vrLayout() == guess && finder->isLooking());
+        m_window->turnVrView(vrview::kTurnDegrees, 0);
+        QVERIFY(lookEnds());
+        QCOMPARE(decided.count(), 5);
+        QVERIFY(player->vrLayout() == guess);
+
+        // Gone before V could be answered: no more looking.
+        QVERIFY(open(plain));
+        then = {};
+        answered = false;
+        m_window->toggleVrView();
+        player->stop();
+        for (int i = 0; i < 1000 && !player->isIdle(); ++i) {
+            QTest::qSleep(5);
+            QCoreApplication::sendPostedEvents(player);   // the look hears nothing yet
+        }
+        QVERIFY(player->isIdle() && finder->isLooking() && !answered);
+        QTRY_VERIFY(answered);
+        QVERIFY(!finder->isLooking());
+
+        // Nothing to tell it by: the guess stands. (What the last film was
+        // to be put right to is not for this one.)
+        QVERIFY(open(plain));
+        QVERIFY(guessedAfterV({}));
+        QVERIFY(lookEnds());
+        QCOMPARE(decided.count(), 5);
+        QVERIFY(player->vrLayout() == guess);
+
+        // One put right opens so again.
+        QVERIFY(open(spheres[4]));
+        QTRY_VERIFY2(player->vrLayout() == right, qPrintable(vrview::describe(player->vrLayout())));
+        QCOMPARE(decided.count(), 5);
+        player->stop();   // so the copies can go
+    }
+
+    // A view put right can be of another size. The window keeps its own,
+    // unless Fit gave it that for the view and it was left so: then it fits
+    // the new one.
+    void aViewPutRightKeepsTheWindowOrItsFit()
+    {
+        const QSize frame(1024, 512);
+        const vrview::Layout first{vrview::Projection::Equirect, vrview::Stereo::Mono, 0};
+        const vrview::Layout lens{vrview::Projection::Fisheye, vrview::Stereo::SideBySide, 190};
+        vrview::Layout other{vrview::Projection::Fisheye, vrview::Stereo::SideBySide, 200};
+        STEP(openWindow(false, true));
+        STEP(play(QStringLiteral("vrname_walk_360.mp4"), frame));
+        MpvPlayer *player = m_window->player();
+        auto *finder = m_window->findChild<VrFinder *>();
+        auto *sizeWait = m_window->findChild<QTimer *>(QStringLiteral("VrSizeWait"));
+        QVERIFY(finder && sizeWait);
+        const auto shows = [&](const vrview::Layout &layout) {
+            return QTest::qWaitFor([&] {
+                return player->vrLayout() == layout && player->videoSize() == vrshader::viewSize(layout, frame) && !sizeWait->isActive();
+            }, 10000);
+        };
+        m_window->toggleVrView();
+        QVERIFY(QTest::qWaitFor([&] { return player->isVrViewOn(); }, 10000));
+        QVERIFY(shows(first));
+        const QRect window = m_window->geometry();
+        emit finder->decided(lens, frame);
+        QVERIFY(shows(lens));
+        QCOMPARE(m_window->geometry(), window);
+        // Nothing cuts it, or cut the one before to its size meanwhile.
+        QObject reading;
+        QVariant crop;
+        player->readMpvProperty(QStringLiteral("video-crop"), &reading, [&](const QVariant &value) { crop = value; });
+        QTRY_VERIFY(crop.isValid());
+        QCOMPARE(crop.toString(), QString());
+
+        FitSpy fitted(m_window->sizer());
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        const auto fills = [&](const vrview::Layout &layout) {
+            return sizing::mpvFillsFramebuffer(vrshader::viewSize(layout, frame), m_window->sizer()->lastFit().framebuffer,
+                                               player->videoSourceHeight());
+        };
+        // (All of one size where mpv's renderer draws them: nothing to fit.)
+        const bool sameSize = vrshader::viewSize(lens, frame) == vrshader::viewSize(first, frame);
+        while (!sameSize && fills(other) && other.fov < 230)   // which do depends on the screen
+            ++other.fov;
+        QVERIFY(fills(lens) && fills(other) == sameSize);
+        emit finder->decided(other, frame);
+        QVERIFY(shows(other));
+        VP_TRY_FITS(fitted, sameSize ? 1 : 2, fitwait::kButtonMs);
+        QVERIFY(fills(other));
     }
 
     // What the viewer chose with V for a file stands when it opens again

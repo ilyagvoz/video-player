@@ -228,7 +228,8 @@ it flat, as the first of these that says how (`VrFinder::flatView()`):
    1400 pixels high, or of another shape than 2:1) or hasn't ended, those it
    sees now. V then comes on once it has: 0.2 to 1.3 s on the test clips, up
    to 2.8 s with frames of 5760 x 2880 decoded in software. After 3 s what was
-   seen by then has to do. V pressed again before that leaves the view off.
+   seen by then has to do, and the look goes on (A guess put right, below).
+   V pressed again before that leaves the view off.
    - 2:1: two eyes, as above; else one whole sphere if the picture goes on
      across its middle or from its right edge round to its left, and its
      halves are seen to differ (alike by less than 0.65); two of them, one
@@ -258,6 +259,19 @@ says something else than the shape does answers at once, without the look.)
 Such a number doesn't open a file flat by itself, as "The.360.Show" and
 "Making of 360 4K" are ordinary films. A file that has been in its flat view
 goes back to it as it was, at once.
+
+**A guess put right.** Where nothing but the processor decodes, the look at a
+large film can take longer than those 3 s: on 4 cores at 2.1 GHz about 6 s for
+one of 6K and 11 s for one of 8K at a high bit rate. V then shows what the
+shape or the name says, mostly VR180, also of a whole sphere, and the look goes
+on beside the film. Once it has ended and says something else, the view changes
+to that by itself, once (`VrFinder::decided()`, `MpvPlayer::setVrView()`),
+in one step from the one view to the other. The window keeps its size; one that
+Fit gave its size for the view, and that was left so, fits the new one. A view
+turned since V stays as it is, and one taken off stays off; both are right the
+next time V turns the view on. The look ends as the film is left or stopped; the
+list's last film, held on its last picture, can still be put right. A film left
+before that opens again with the guess, which is then put right the same way.
 
 **Whole or cut.** The step in grey from one column of the 256 x 128 picture
 to the next is compared with the two steps beside it: up to 1.5 times their
