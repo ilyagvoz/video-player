@@ -346,8 +346,10 @@ Route routeFor(const QString &path, const std::function<bool()> &goOn)
     // moved to follow on, for one clock, the whole length and seeks that
     // land (TsJoins.h). Or of several channels, each with a clock of its
     // own: one of them alone.
-    if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed())
+    if (tsjoin::isTsFileName(path) && tsjoin::checkFile(path, goOn).needed()) {
         route.url = tsjoin::streamUrl(path);
+        route.readAhead = isOnNetworkDrive(path);
+    }
     // An MPEG-TS recording still being written (a TV or screen recording,
     // one clock): read as it is, as raw video above, so that once it has
     // stopped a skip to its end, or playback, meets that end at once

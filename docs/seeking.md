@@ -368,6 +368,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   before it. The player has no choice of channels, so nothing is lost by it.
   Channels on one clock (within 1 s) are left as they are. A file written in
   the last 30 s is too: it still shows the broadcaster's clock.
+  From a network folder, such a recording and a joined one are read as far
+  ahead as mpv reads any file there (`Route::readAhead`): it doesn't by
+  itself for what comes through the app's stream, and held 1 s of them.
 - **An MPEG-TS recording that grew while it was open, then stopped** (a
   TV or screen recording, `.ts`, `.m2ts`, `.mts` and the other TS names):
   mpv's own reader, once it had seen the file grow, waited at its end for

@@ -73,11 +73,32 @@
 #ifdef __GLIBC__
 #include <malloc.h>   // mallinfo2()
 #endif
+#ifdef Q_OS_LINUX
+#include <dlfcn.h>
+#include <sys/vfs.h>
+#endif
 
 #include <atomic>
 #include <mutex>
 
 Q_DECLARE_METATYPE(vrview::Layout)
+
+#ifdef Q_OS_LINUX
+// True: every folder is a network share for the app, which asks this program's
+// own statfs() (localstreams::isOnNetworkDrive()), in front of the C library's
+// as in SlowDrive.cpp. mpv asks the C library, so what it does then is what
+// the app has told it.
+static std::atomic<bool> s_allOnNetworkDrive{false};
+extern "C" int statfs(const char *path, struct statfs *buf) noexcept
+{
+    using Statfs = int (*)(const char *, struct statfs *);
+    static const Statfs real = reinterpret_cast<Statfs>(dlsym(RTLD_NEXT, "statfs"));
+    const int result = real(path, buf);
+    if (result == 0 && s_allOnNetworkDrive)
+        buf->f_type = 0x6969;   // NFS
+    return result;
+}
+#endif
 
 namespace {
 QString media(const char *name)
@@ -18036,6 +18057,17 @@ private slots:
         // mpv does in that channel's own file.)
         QTRY_VERIFY2_WITH_TIMEOUT(!player.isSeeking() && std::abs(player.position() - 5.0) < 0.5,
                                   qPrintable(QString::number(player.position())), kTimeoutMs);
+#ifdef Q_OS_LINUX
+        // From a network folder it is read far ahead, as mpv reads any file
+        // there but one that comes through the app's stream: with 1 s of it
+        // held, each short stall of the network stopped the picture.
+        s_allOnNetworkDrive = true;
+        const auto localAgain = qScopeGuard([] { s_allOnNetworkDrive = false; });
+        loaded.clear();
+        player.load(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), kTimeoutMs);
+        QCOMPARE(player.getMpvProperty(QStringLiteral("cache")).toString(), QStringLiteral("true"));   // not "auto"
+#endif
     }
 
     /// An HDR10 file that lost its colour tags gets its colours back for
