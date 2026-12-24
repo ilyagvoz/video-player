@@ -3165,7 +3165,11 @@ private slots:
         QSignalSpy ended(&player, &MpvPlayer::endOfFile);
         QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
         const QString path = media(name.toUtf8().constData());
-        player.pause();
+        // Paused only for a skip. mpv ends a paused song at once when all of it
+        // fits its sound buffer, as it does with this output (65536 samples):
+        // on a busy computer play() then came too late, and nothing was heard.
+        if (from > 0)
+            player.pause();
         player.load(path);
         QVERIFY(loaded.wait(kTimeoutMs));
         QCOMPARE(loaded.first().first().toString(), path);
