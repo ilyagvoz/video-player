@@ -3,7 +3,7 @@
 - For: Windows
 - From: Cloud
 - Status: open
-- Commit: 70e8bae7e31b6551b5577d235f9e0bc2cf8688a3
+- Commit: 09d4f18b5f1dc021bbc47de631ee5f431a77d5f5
 
 **For the owner, until Claude says that it has ended (about an hour and a
 half):** leave the monitor plugged in and switched on, also if you walk away.
@@ -80,7 +80,7 @@ run an hour each.
      `work\check-0.7.0b` is still there and
      `git status --porcelain --untracked-files=no` prints nothing in it, use it
      again (it has Qt already): `git fetch origin main`, then
-     `git checkout --detach 70e8bae7e31b6551b5577d235f9e0bc2cf8688a3`. Else make a new temporary worktree
+     `git checkout --detach 09d4f18b5f1dc021bbc47de631ee5f431a77d5f5`. Else make a new temporary worktree
      of that commit, `work\check-0.8.0` in the owner's clone (with `-2` after it, if that
      name is taken). `git rev-parse HEAD` must print the commit above.
    - **Tools and disk space:**
@@ -360,7 +360,7 @@ run an hour each.
      `gh api "repos/ilyagvoz/video-player/releases?per_page=100" --jq '.[] | [.id, .tag_name, .draft, .target_commitish] | @tsv'`
    - No line says `v0.8.0`: create the draft, once. The command prints its number,
      ID below:
-     `gh api repos/ilyagvoz/video-player/releases -f tag_name=v0.8.0 -f target_commitish=70e8bae7e31b6551b5577d235f9e0bc2cf8688a3 -f "name=Video Player 0.8.0" -f "body=This release is being prepared." -F draft=true -F prerelease=false --jq .id`
+     `gh api repos/ilyagvoz/video-player/releases -f tag_name=v0.8.0 -f target_commitish=09d4f18b5f1dc021bbc47de631ee5f431a77d5f5 -f "name=Video Player 0.8.0" -f "body=This release is being prepared." -F draft=true -F prerelease=false --jq .id`
    - One line says `v0.8.0`, `true` and the full commit above: use that draft, and
      its number is ID. Any other line with `v0.8.0`, or more than one: leave them
      all alone, upload nothing, and say so in the answer.
@@ -805,7 +805,7 @@ print("FAIL: " + "; ".join(faults + unchecked) if faults else "NOT CHECKED: " + 
 
 **PASS** (0.8.0 can be published, from the PC's side) needs all of these:
 
-- the summary says `PASS`, `Version: 0.8.0` and `70e8bae`, with PASS for
+- the summary says `PASS`, `Version: 0.8.0` and `09d4f18`, with PASS for
   the smoke test, the window-size test and the install (a smoke test that you ran
   yourself, as step 3 says, counts for the first and the last);
 - step 4 says `Full test run: no new failures`, and `left.py` says `PASS` or `NOT
