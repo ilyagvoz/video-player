@@ -1078,6 +1078,44 @@ holds, where asked. Its length is the header's samples
 (`medialength::musepackSv8Length`; tst_player
 musepackSkipLandsWhereTheClockSays, `steps_12s.mpc`).
 
+FLAC is a row of frames, each with the same number of samples, and FFmpeg
+finds a place in one by going there and reading on to the next frame's
+start. Its parser gives up after 104 KB without one (FFmpeg 6.1 to 8.0), so
+in a song with bigger frames a click on the bar ended it, or it didn't open
+at all. Those are surround songs at 96 or 192 kHz made with FFmpeg, whose
+frames last about 0.09 s at any rate; the `flac` program's hold 4096 samples,
+98 KB at the very most. Such a file, told by the largest frame its header
+states, is read straight through and held, as the films above
+(`localstreams::isFlacOfBigFrames`; tst_player `flacOfBigFramesSkipsLand`):
+
+| Channels, rate (24 bit) | Largest frame | Before | Now |
+|---|---|---|---|
+| 8, 96 kHz | 135 KB | a click ended it | every click lands |
+| 6, 192 kHz | 194 and 210 KB | "Can't play" (one of 184 KB played until a click) | plays, every click lands |
+| 6, 192 kHz | 231 KB and more | "Can't play" | the same: the parser gives up on the first frame |
+| 8, 192 kHz | 269 and 354 KB | "Can't play" | the same |
+
+It costs memory: as much as the song is big, up to 640 MB. A 10-minute song
+of 944 MB took about 0.9 GB in all, and clicks at 92, 10 and 95 % of it, past
+what is held and back, landed within 3 s from a local disk
+(`MpvPlayer::startReach()`). Every other FLAC opens as before, once the first
+18 bytes have been read. Giving FFmpeg a seek table made here instead would
+hold nothing, but it needs every frame it names found first, and a song with
+frames over 160 KB still didn't open with one. The songs with the biggest
+frames need a change in FFmpeg.
+
+Such a song may still be being copied or downloaded as it plays. Read so, it
+ended where the file did as mpv got there, though the rest came later. One
+written to in the last 30 s is read through the growing-file stream instead
+(`vpgrowline://`, `growingmkv::linearStreamUrl()`), which waits at the end
+until the song is all there, or the file has not grown for 30 s: a longer
+pause of the copy ends the song where the copy stood. Playback that catches up
+with it meanwhile says that it waits. (With 3 s, as other growing files have,
+a copy that paused for longer, or a click during the pause, made playback jump
+ahead, start over or end: the player then drops what mpv holds and reads on,
+and this stream can't go back for it. So no song read straight through is read
+on, `m_readStraight`.)
+
 ## Amiga sound
 
 FFmpeg's IFF reader hands an Amiga sample (.8svx, .svx, .iff, .16sv) over

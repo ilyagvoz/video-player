@@ -1,5 +1,6 @@
 #pragma once
 
+#include "player/AmbisonicSound.h"
 #include "player/VrView.h"
 
 #include <QRect>
@@ -81,6 +82,10 @@ struct Header {
     /// protected (docs/design.md, "Copy-protected files"). Only told, never
     /// undone.
     bool copyProtected = false;
+    /// What its sound tracks say of themselves, where that may be sound that
+    /// turns with the view (AmbisonicSound.h): Opus tracks, and an MP4's
+    /// with Google's box for it.
+    QList<ambisonic::Setup> sounds;
     /// The frames as they leave the crop: the part shown, or all of them.
     QSize shown() const { return crop.isValid() ? crop.rect.size() : frame; }
 };

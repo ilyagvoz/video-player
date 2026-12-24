@@ -711,6 +711,60 @@ double stepTone(int k)
     return 400.0 + 200.0 * k;
 }
 
+// A FLAC file of `count` frames of 8192 samples of 8 channels at 48 kHz, 16
+// bits each, stored as they are ("verbatim"), so 131 KB a frame: a song in 7.1
+// with frames as big as FFmpeg's encoder makes them at 96 kHz. Every
+// channel has the same tone, another each second (stepTone()).
+QByteArray flacOfBigFrames(int count)
+{
+    constexpr int kSamples = 8192, kRate = 48000, kChannels = 8;
+    const auto crc = [](const QByteArray &bytes, int bits, quint32 polynomial) {
+        const quint32 top = 1u << (bits - 1);
+        quint32 v = 0;
+        for (const char c : bytes) {
+            v ^= quint32(quint8(c)) << (bits - 8);
+            for (int i = 0; i < 8; ++i)
+                v = v & top ? v << 1 ^ polynomial : v << 1;
+        }
+        return v & ((top << 1) - 1);
+    };
+    QByteArray frames;
+    qsizetype biggest = 0;
+    for (int n = 0; n < count; ++n) {
+        QByteArray channel(1, 0x02);   // verbatim
+        for (int i = 0; i < kSamples; ++i) {
+            const double t = double(n * kSamples + i) / kRate;
+            const auto v = qint16(6000 * std::sin(2 * M_PI * stepTone(int(t)) * t));
+            channel += char(v >> 8);
+            channel += char(v & 0xff);
+        }
+        // Fixed size; 8192 samples, 48 kHz; 8 channels, 16 bits; its number
+        // (in UTF-8's way, below 128 a byte).
+        QByteArray frame("\xff\xf8\xda\x78", 4);
+        frame += char(n);
+        frame += char(crc(frame, 8, 0x07));
+        for (int c = 0; c < kChannels; ++c)
+            frame += channel;
+        const quint32 sum = crc(frame, 16, 0x8005);
+        frame += char(sum >> 8);
+        frame += char(sum & 0xff);
+        biggest = std::max(biggest, frame.size());
+        frames += frame;
+    }
+    QByteArray info;
+    const auto put = [&](quint64 v, int bytes) {
+        for (int i = bytes - 1; i >= 0; --i)
+            info += char(v >> (8 * i) & 0xff);
+    };
+    put(kSamples, 2);
+    put(kSamples, 2);
+    put(quint64(biggest), 3);
+    put(quint64(biggest), 3);
+    put(quint64(kRate) << 44 | quint64(kChannels - 1) << 41 | quint64(16 - 1) << 36 | quint64(count) * kSamples, 8);
+    info += QByteArray(16, '\0');
+    return QByteArray("fLaC\x80\0\0\x22", 8) + info + frames;
+}
+
 // Writes an IMA ADPCM WAV (mono, 8 kHz, 256-byte blocks of 505 samples, as
 // voice recorders make them) of `seconds`, a different tone each second
 // (stepTone()), whose header says `statedBytesPerSecond`. The blocks make
@@ -3047,6 +3101,153 @@ private slots:
         QCOMPARE(sound().value(QStringLiteral("id")).toInt(), 1);
         QTRY_COMPARE_WITH_TIMEOUT(channels(), 4, kTimeoutMs);
         QVERIFY(failed.isEmpty());
+    }
+
+    // Sound that turns with the view, as 360 films from YouTube have it
+    // (AmbisonicSound.h): mpv took none of it, so such a film played in
+    // silence and a sound file not at all. It is heard as stereo: the
+    // tone from the left (440 Hz) at the left alone, the one from the right
+    // (880 Hz) at the right alone, the one from the front (1320 Hz) in both,
+    // at half. And after a skip.
+    void soundThatTurnsWithTheViewIsHeardInStereo_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<double>("from");
+        QTest::addColumn<double>("seconds");
+        QTest::addColumn<bool>("swapped");
+        QTest::newRow("film") << QStringLiteral("film_ambisonic.webm") << 0.0 << 2.0 << false;
+        QTest::newRow("film, after a skip") << QStringLiteral("film_ambisonic.webm") << 1.0 << 1.0 << false;
+        QTest::newRow("film, with a filter set already") << QStringLiteral("film_ambisonic.webm") << 0.0 << 2.0 << true;
+        QTest::newRow("Opus with a matrix") << QStringLiteral("sound_ambisonic_3.opus") << 0.0 << 1.0 << false;
+        QTest::newRow("PCM") << QStringLiteral("sound_ambisonic_pcm.mov") << 0.0 << 0.5 << false;
+    }
+
+    void soundThatTurnsWithTheViewIsHeardInStereo()
+    {
+        QFETCH(QString, name);
+        QFETCH(double, from);
+        QFETCH(double, seconds);
+        QFETCH(bool, swapped);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[option, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                            {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                            {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), option, v.constData()) >= 0, option);
+        }
+        // A filter of the viewer's own (--mpv-option=af=…) comes after the mix.
+        // This one swaps the sides, at half the level.
+        if (swapped)
+            QVERIFY(mpv_set_option_string(player.handle(), "af", "@own:lavfi=[pan=stereo|c0=.5*c1|c1=.5*c0]") >= 0);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
+        const QString path = media(name.toUtf8().constData());
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.first().first().toString(), path);
+        if (from > 0) {
+            QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && player.duration() > from, kTimeoutMs);
+            player.seek(from);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        }
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(undecodable.isEmpty());
+
+        // mpv's sound output may still be writing the last of it.
+        QByteArray bytes;
+        const auto heard = [&] {
+            QFile file(out);
+            bytes = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+            return double(bytes.size()) / 4 / 8000;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(heard() - seconds) < 0.1,
+                                  qPrintable(QStringLiteral("heard %1 s").arg(heard())), 3000);
+        // How loud `hz` is on a side (0 left, 1 right), over 0.2 s from the
+        // middle on.
+        const auto level = [&](int side, double hz) {
+            const auto *pcm = reinterpret_cast<const qint16 *>(bytes.constData());
+            const qsizetype first = bytes.size() / 8, count = 1600;
+            double c = 0, s = 0;
+            for (qsizetype i = 0; i < count && (first + i) * 2 + side < bytes.size() / 2; ++i) {
+                const double v = pcm[(first + i) * 2 + side] / 32768.0;
+                c += v * std::cos(2 * M_PI * hz * double(i) / 8000);
+                s += v * std::sin(2 * M_PI * hz * double(i) / 8000);
+            }
+            return 2 * std::hypot(c, s) / double(count);
+        };
+        for (const auto &[side, hz, loud] : {std::tuple{0, 440, 0.2}, {1, 440, 0.0}, {0, 880, 0.0}, {1, 880, 0.2},
+                                             {0, 1320, 0.1}, {1, 1320, 0.1}}) {
+            const int at = swapped ? 1 - side : side;
+            const double want = swapped ? loud / 2 : loud;
+            QVERIFY2(std::abs(level(at, hz) - want) < 0.02,
+                     qPrintable(QStringLiteral("%1 Hz at the %2: %3, not %4")
+                                    .arg(hz).arg(at ? QStringLiteral("right") : QStringLiteral("left"))
+                                    .arg(level(at, hz)).arg(want)));
+        }
+
+        // The mix was for that file only.
+        loaded.clear();
+        player.load(media("clip_160x90.mp4"));
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("af")).toList().size(), swapped ? 1 : 0);
+        if (swapped)
+            return;
+        // A mono file after it plays as it is.
+        QTRY_COMPARE_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("audio-params")).toMap().value(
+                                      QStringLiteral("channel-count")).toInt(), 1, kTimeoutMs);
+    }
+
+    // The same film where that can't be done, here for a table that names a
+    // channel there isn't, so no decoder opens, or a name that isn't looked
+    // into: the picture plays to its end, and the player says that the
+    // sound can't be decoded.
+    void filmWhoseSoundNothingCanUseSaysSo_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<int>("firstChannel");
+        QTest::newRow("no decoder opens") << QStringLiteral("film.webm") << 200;
+        QTest::newRow("no channels for mpv") << QStringLiteral("film.bin") << 0;
+    }
+
+    void filmWhoseSoundNothingCanUseSaysSo()
+    {
+        QFETCH(QString, name);
+        QFETCH(int, firstChannel);
+        QFile sample(media("film_ambisonic.webm"));
+        QVERIFY(sample.open(QIODevice::ReadOnly));
+        QByteArray bytes = sample.readAll();
+        const qsizetype head = bytes.indexOf("OpusHead");
+        QVERIFY(head > 0);
+        bytes[head + 21] = char(firstChannel);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(name);
+        QFile film(path);
+        QVERIFY(film.open(QIODevice::WriteOnly) && film.write(bytes) == bytes.size());
+        film.close();
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.setMpvProperty(QStringLiteral("ao"), QStringLiteral("null"));
+        QSignalSpy failed(&player, &MpvPlayer::loadFailed);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        QSignalSpy undecodable(&player, &MpvPlayer::soundUndecodable);
+        player.load(path);
+        QTRY_COMPARE_WITH_TIMEOUT(undecodable.count(), 1, kTimeoutMs);
+        QCOMPARE(undecodable.first().first().toString(), path);
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        QVERIFY(failed.isEmpty());
+        // Once, however often it starts again.
+        QCOMPARE(undecodable.count(), 1);
     }
 
     // The same picture with the APAC track alone: no sound can be had, so
@@ -16257,6 +16458,194 @@ private slots:
         QVERIFY(!localstreams::isXwma(other));
         QVERIFY(localstreams::routeFor(other).url.isEmpty());
         QVERIFY(!localstreams::routeFor(other).holdAll);
+    }
+
+    // FLAC whose frames are bigger than FFmpeg can find a place among
+    // (LocalStreams.h, isFlacOfBigFrames()): a click on the bar ended the
+    // song. Read straight through and held, a skip on and one back land where
+    // they were asked to: after them the sound goes to a file (mpv's ao=pcm)
+    // and must be the rest of the song, each second's tone in place. So too
+    // one still being copied: it ended where the file had, as it opened. And
+    // where the copy pauses for longer than a growing file is waited for
+    // (growingmkv::kStillComingMs): playback jumped ahead there, or ended.
+    void flacOfBigFramesSkipsLand_data()
+    {
+        QTest::addColumn<bool>("coming");
+        QTest::addColumn<bool>("pauses");
+        QTest::newRow("all there") << false << false;
+        QTest::newRow("still being copied") << true << false;
+        QTest::newRow("a copy that pauses") << true << true;
+    }
+
+    void flacOfBigFramesSkipsLand()
+    {
+        QFETCH(bool, coming);
+        QFETCH(bool, pauses);
+        if (pauses)
+            growingmkv::setStillComingForTests(100);
+        const auto stillComingBack = qScopeGuard([] { growingmkv::setStillComingForTests(0); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("surround.flac"));
+        constexpr int kFrames = 100;
+        constexpr double kLength = kFrames * 8192 / 48000.0;   // 17.07 s
+        const QByteArray song = flacOfBigFrames(kFrames);
+        qsizetype there = coming ? song.size() * 7 / 10 : song.size();
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write(song.constData(), there) == there && file.flush());
+        if (!coming)
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
+        QVERIFY(localstreams::isFlacOfBigFrames(path));
+        // A little more of it every 0.2 s, and all the rest once it plays.
+        QTimer copying;
+        const auto copy = [&](qsizetype most) {
+            const qsizetype n = std::min(most, song.size() - there);
+            there += file.write(song.constData() + there, n);
+            file.flush();
+        };
+        connect(&copying, &QTimer::timeout, this, [&] { copy(song.size() / 200); });
+        if (coming && !pauses)
+            copying.start(200);
+        const QString out = dir.filePath(QStringLiteral("heard.raw"));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        for (const auto &[option, value] : {std::pair{"ao", "pcm"}, {"ao-pcm-file", nullptr},
+                                            {"ao-pcm-waveheader", "no"}, {"audio-format", "s16"},
+                                            {"audio-channels", "mono"}, {"audio-samplerate", "8000"}}) {
+            const QByteArray v = value ? QByteArray(value) : out.toUtf8();
+            QVERIFY2(mpv_set_option_string(player.handle(), option, v.constData()) >= 0, option);
+        }
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QTRY_VERIFY_WITH_TIMEOUT(player.canSeek() && std::abs(player.duration() - kLength) < 0.01, kTimeoutMs);
+        // Both leave more to play than ao=pcm holds (65536 samples, 8.2 s
+        // here): the Windows build's engine ends a paused file whose whole
+        // rest is in there. And both have that much in the part copied.
+        const double kBackTo = coming ? 1.0 : 5.0;
+        for (const double to : {coming ? 1.5 : 8.0, kBackTo}) {
+            player.seek(to);
+            QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+            QVERIFY(ended.isEmpty());
+            QVERIFY2(std::abs(player.position() - to) < 0.15, qPrintable(QString::number(player.position())));
+        }
+        player.play();
+        if (coming) {
+            QTest::qWait(500);   // all that was there has been heard by now
+            copying.stop();
+            copy(song.size());
+            QCOMPARE(there, song.size());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!ended.isEmpty(), kTimeoutMs);
+        QCOMPARE(ended.first().at(0).value<MpvPlayer::EndReason>(), MpvPlayer::EndReason::Eof);
+        std::vector<qint16> heard;
+        const auto seconds = [&] {
+            QFile file(out);
+            const QByteArray bytes = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+            heard.resize(size_t(bytes.size() / 2));
+            std::memcpy(heard.data(), bytes.constData(), heard.size() * 2);
+            return double(heard.size()) / 8000;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(std::abs(seconds() - (kLength - kBackTo)) < 0.15,
+                                  qPrintable(QStringLiteral("heard %1 s").arg(double(heard.size()) / 8000)), 3000);
+        for (int second = int(kBackTo); second < 11; ++second) {
+            const double tone = toneAt(heard, second - kBackTo + 0.1, 0.8);
+            QVERIFY2(std::abs(tone - stepTone(second)) < 10,
+                     qPrintable(QStringLiteral("second %1: %2 Hz, not %3").arg(second).arg(tone).arg(stepTone(second))));
+        }
+    }
+
+    // Such a song's playback catches up with a copy that has paused: it waits
+    // there, and says so, however long ago the copy last came on. The read of
+    // the file waits, where other songs wait at the end mpv has met
+    // (MpvPlayer::onDownloadEdge()), and it stood still without a word.
+    void flacOfBigFramesSaysItWaitsForACopyThatPauses()
+    {
+        growingmkv::setStillComingForTests(100);
+        const auto stillComingBack = qScopeGuard([] { growingmkv::setStillComingForTests(0); });
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("surround.flac"));
+        const QByteArray song = flacOfBigFrames(60);   // 10.24 s
+        QFile file(path);
+        qsizetype there = 0;
+        const auto copyTo = [&](double part) {
+            const qsizetype to = qsizetype(double(song.size()) * part);
+            const bool ok = file.write(song.constData() + there, to - there) == to - there && file.flush();
+            there = to;
+            return ok;
+        };
+        QVERIFY(file.open(QIODevice::WriteOnly) && copyTo(0.4));
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QVERIFY(mpv_set_option_string(player.handle(), "ao", "null") >= 0);
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QSignalSpy waits(&player, &MpvPlayer::waitingForDownloadChanged);
+        QSignalSpy ended(&player, &MpvPlayer::endOfFile);
+        player.pause();
+        player.load(path);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        // Its length is what is there of it: seen to grow, and then for more
+        // than growingmkv::kStillComingMs no more.
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 0 && player.duration() < 4.5, kTimeoutMs);
+        QVERIFY(copyTo(0.5));
+        QTRY_VERIFY_WITH_TIMEOUT(player.duration() > 4.5, kTimeoutMs);
+        QTest::qWait(growingmkv::kStillComingMs + 1200);   // and a look after it, each second
+        QVERIFY(waits.isEmpty());
+        player.seek(3.5);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        player.play();
+        QTRY_COMPARE_WITH_TIMEOUT(waits.size(), 1, kTimeoutMs);
+        QVERIFY(waits.first().at(0).toBool());
+        QVERIFY(player.position() > 3.4 && player.position() < 5.2);
+        // It plays on from there as the rest comes, and says it waits no more.
+        QVERIFY(copyTo(1));
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 5.5, kTimeoutMs);
+        QVERIFY(!waits.last().at(0).toBool());
+        QVERIFY(player.position() < 7);
+        QVERIFY(ended.isEmpty());
+    }
+
+    // Every other FLAC is opened as it is, and so is one whose header doesn't
+    // say how big its frames are, or that is no FLAC.
+    void onlyFlacOfBigFramesIsReadStraight()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray big = flacOfBigFrames(1);
+        const auto written = [&](const char *name, const QByteArray &bytes) {
+            const QString path = dir.filePath(QLatin1String(name));
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() ? path : QString();
+        };
+        const auto stating = [&](int bytes) {
+            QByteArray song = big;
+            song[15] = char(bytes >> 16);
+            song[16] = char(bytes >> 8 & 0xff);
+            song[17] = char(bytes & 0xff);
+            return song;
+        };
+        const QString path = written("big.FLAC", big);
+        QVERIFY(growingmkv::isLinearStreamUrl(localstreams::routeFor(path).url));   // written to just now
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite)
+                && file.setFileTime(QDateTime::currentDateTime().addSecs(-60), QFileDevice::FileModificationTime));
+        const localstreams::Route route = localstreams::routeFor(path);
+        QVERIFY(realaudio1::isLinearStreamUrl(route.url));
+        QVERIFY(route.readWhole && route.holdAll);
+        // After an ID3v2 tag, as some programs write one.
+        QVERIFY(localstreams::isFlacOfBigFrames(
+            written("tagged.flac", QByteArray("ID3\x04\0\0\0\0\x01\x00", 10) + QByteArray(128, '\0') + big)));
+        // The most that the flac program's frames can hold: 4096 samples of 8
+        // channels, 24 bits each.
+        for (const QString &other : {written("usual.flac", stating(4096 * 8 * 3 + 50)), written("unsaid.flac", stating(0)),
+                                    written("short.flac", big.left(17)), written("other.flac", QByteArray(200, 'x')),
+                                    dir.filePath(QStringLiteral("none.flac"))}) {
+            QVERIFY2(localstreams::routeFor(other).url.isEmpty(), qPrintable(other));
+            QVERIFY(!localstreams::routeFor(other).holdAll);
+        }
     }
 
     // An hour of PS2 music (.ss2) or xWMA game sound, files whose length

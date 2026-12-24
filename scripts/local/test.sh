@@ -31,7 +31,7 @@ for arg in "$@"; do
     esac
 done
 
-lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_vr_view tst_matroska_start tst_iamf_mix tst_ts_joins tst_single_instance
+lite=(tst_playlist tst_playback tst_sizing tst_container_crop tst_vr_view tst_matroska_start tst_iamf_mix tst_ambisonic_sound tst_ts_joins tst_single_instance
       tst_startup_trace tst_cloud_files tst_open_size tst_no_opengl tst_media_keys)
 
 if [[ ! -f $build/CMakeCache.txt ]]; then

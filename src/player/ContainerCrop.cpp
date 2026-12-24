@@ -467,6 +467,44 @@ vrview::Metadata sphericalXmlOf(Reader &file, const Box &trak, int &budget)
     return {};
 }
 
+
+// Header::sounds of a track list, its TrackEntry elements in [from, to).
+QList<ambisonic::Setup> matroskaSounds(Reader &file, qint64 from, qint64 to, int &budget)
+{
+    constexpr quint32 kTrackNumber = 0xD7;
+    constexpr quint32 kCodecId = 0x86;
+    constexpr quint32 kCodecPrivate = 0x63A2;
+    constexpr quint64 kMostPrivate = 64 * 1024;
+    QList<ambisonic::Setup> sounds;
+    for (qint64 at = from; budget-- > 0;) {
+        const std::optional<Element> entry = elementAt(file, at, to);
+        if (!entry || entry->size == kUnknownSize)
+            break;
+        at = entry->end(to);
+        if (entry->id != kTrackEntry)
+            continue;
+        bool opus = false;
+        ambisonic::Setup sound;
+        for (qint64 in = entry->body; in < at && budget-- > 0;) {
+            const std::optional<Element> e = elementAt(file, in, at);
+            if (!e || e->size == kUnknownSize)
+                break;
+            if (e->id == kTrackNumber) {
+                sound.track = qint64(readUnsigned(file, *e).value_or(0));
+            } else if (e->id == kCodecId) {
+                opus = file.read(e->body, 6, e->end(at)) == "A_OPUS";
+            } else if (e->id == kCodecPrivate && e->size <= kMostPrivate) {
+                sound.at = e->body;
+                sound.bytes = file.read(e->body, qint64(e->size), e->end(at));
+            }
+            in = e->end(at);
+        }
+        if (opus && !sound.bytes.isEmpty())
+            sounds.append(sound);
+    }
+    return sounds;
+}
+
 // A movie box of up to 2 MiB is read whole: mpv reads all of it as it
 // opens the file, and the video track may lie behind a large sound
 // track's tables.
@@ -661,6 +699,41 @@ bool mp4CopyProtected(Reader &file, const Box &moov, qint64 tracks)
     return false;
 }
 
+// One of Header::sounds: the first sample entry of a sound track, where it
+// is Opus or holds Google's box.
+void readSound(Reader &file, const Box &trak, const Box &mdia, int &budget, QList<ambisonic::Setup> &sounds)
+{
+    std::optional<Box> box = findChild(file, mdia.body, mdia.end, "minf", budget);
+    if (box)
+        box = findChild(file, box->body, box->end, "stbl", budget);
+    if (box)
+        box = findChild(file, box->body, box->end, "stsd", budget);
+    if (!box || box->end - box->body > kMaxStsdBytes)
+        return;
+    const QByteArray stsd = file.read(box->body, box->end - box->body, box->end);
+    const quint64 size = stsd.size() < 16 || bigEndian(stsd, 4, 4) == 0 ? 0 : bigEndian(stsd, 8, 4);
+    if (size < 8 || size > quint64(stsd.size() - 8))
+        return;
+    const QByteArray entry = stsd.mid(8, int(size));
+    if (entry.mid(4, 4) == "Opus" || entry.contains("SA3D"))
+        sounds.append({qint64(trackId(file, trak, budget)), box->body + 8, entry});
+}
+
+// The rest of Header::sounds: the tracks from `at` on.
+void readSoundsFrom(Reader &file, qint64 at, const Box &moov, QList<ambisonic::Setup> &sounds)
+{
+    for (int budget = kMaxBoxes; budget > 0;) {
+        const std::optional<Box> trak = findChild(file, at, moov.end, "trak", budget);
+        if (!trak)
+            return;
+        at = trak->end;
+        const std::optional<Box> mdia = findChild(file, trak->body, trak->end, "mdia", budget);
+        const std::optional<Box> hdlr = mdia ? findChild(file, mdia->body, mdia->end, "hdlr", budget) : std::nullopt;
+        if (hdlr && file.read(hdlr->body + 8, 4, hdlr->end) == "soun")
+            readSound(file, *trak, *mdia, budget, sounds);
+    }
+}
+
 Crop mp4(Reader &file, Header *header = nullptr)
 {
     int budget = kMaxBoxes;
@@ -687,8 +760,11 @@ Crop mp4(Reader &file, Header *header = nullptr)
         if (!mdia)
             continue;
         const std::optional<Box> hdlr = findChild(file, mdia->body, mdia->end, "hdlr", budget);
-        if (!hdlr || hdlr->end - hdlr->body < 12 || file.read(hdlr->body + 8, 4, hdlr->end) != "vide")
-            continue;   // not a video track
+        const QByteArray kind = hdlr ? file.read(hdlr->body + 8, 4, hdlr->end) : QByteArray();
+        if (kind == "soun" && header)
+            readSound(file, *trak, *mdia, budget, header->sounds);
+        if (kind != "vide")
+            continue;
         std::optional<Box> box = findChild(file, mdia->body, mdia->end, "minf", budget);
         if (box)
             box = findChild(file, box->body, box->end, "stbl", budget);
@@ -713,12 +789,16 @@ Crop mp4(Reader &file, Header *header = nullptr)
             if (xml.marked)
                 header->vr = xml;
         }
+        // Its sound, which mostly comes after the picture: walked in the
+        // file's order, for the fewest reads.
+        if (header)
+            readSoundsFrom(file, at, *moov, header->sounds);
         return crop;
     }
     return {};
 }
 
-Crop matroska(Reader &file, MatroskaPicture *picture = nullptr)
+Crop matroska(Reader &file, MatroskaPicture *picture = nullptr, QList<ambisonic::Setup> *sounds = nullptr)
 {
     int budget = kMaxBoxes;
     const qint64 size = file.size();
@@ -748,6 +828,10 @@ Crop matroska(Reader &file, MatroskaPicture *picture = nullptr)
             // inside the track list would leave each element a read of its
             // own.
             file.setRegion(e->end(end));
+            if (sounds) {
+                int soundBudget = kMaxBoxes;
+                *sounds = matroskaSounds(file, e->body, e->end(end), soundBudget);
+            }
             return matroskaTracks(file, e->body, e->end(end), budget, picture);
         }
         if (e->id == kSeekHead && e->size != kUnknownSize && !tracksAt) {
@@ -850,7 +934,7 @@ Header readMatroskaHeader(QIODevice &file)
     Reader reader(file);
     MatroskaPicture picture;
     Header header;
-    header.crop = matroska(reader, &picture);
+    header.crop = matroska(reader, &picture, &header.sounds);
     if (!header.crop.isValid())
         header.crop = Crop();
     header.frame = picture.frame;
@@ -870,7 +954,7 @@ Header headerOf(const QString &path)
     Header header;
     if (head.startsWith(QByteArray("\x1A\x45\xDF\xA3", 4))) {
         MatroskaPicture picture;
-        header.crop = matroska(reader, &picture);
+        header.crop = matroska(reader, &picture, &header.sounds);
         header.frame = picture.frame;
         header.vr = picture.vr;
     } else if (head.size() == 8) {

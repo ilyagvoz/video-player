@@ -726,7 +726,7 @@ about 15 s of the run):
 | Video | Audio-only |
 |---|---|
 | H.266 / VVC in MP4 and MKV (ready-made; vvenc's files start their picture late in MKV, which the app corrects: src/player/MatroskaStart.h) | IAMF 5.1 raw (.iamf), in MP4, and in MP4 beside an H.264 picture, every channel checked; scalable IAMF (5.1 base, 7.1.4 layer), raw and in MP4, the base layer's every channel checked; scalable IAMF whose base layer has an output gain, each channel within 0.3 dB; IAMF stereo in MP4 (ready-made; FFmpeg can't seek in raw IAMF, so the app reads it without seeking) |
-| APV 4:2:2 10-bit (Samsung's camera codec, ready-made) | Opus 7.1; Opus ambisonics (refused with a message: mpv can't take its channel layout) |
+| APV 4:2:2 10-bit (Samsung's camera codec, ready-made) | Opus 7.1; Opus ambisonics (heard in stereo) |
 | AV1 10-bit HDR10 with film grain (MKV) | FLAC in MP4 |
 | Dolby Vision profile 5 (MP4) and 8.1 (MKV, E-AC-3 5.1), ready-made | DSD: DSF and DFF (written byte by byte) |
 | HEVC with alpha (Apple), MV-HEVC spatial video (iPhone), both ready-made | LC3 (Bluetooth LE Audio, ready-made): refused, as no shipped FFmpeg decodes it, and the app doesn't offer .lc3 |
