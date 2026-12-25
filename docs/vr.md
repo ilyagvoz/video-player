@@ -10,6 +10,9 @@ video's content and quality on a computer screen, without a headset.
 
 - **V** turns the flat view on and off (**Flat VR View** in the View menu
   and the right-click menu). A file the player knows is VR opens in it.
+  Pressed right after Next or Previous, before the new file's picture
+  shows, it counts once that does: the view is made from that file's own
+  frames. A second press before then takes it back.
 - **Drag the picture** with the mouse to look around; a click still pauses.
 - **J, L, I, K** turn it left, right, up and down, 30 degrees a press, to
   see the rest of the picture.
@@ -203,7 +206,10 @@ runs, over what its container, its name or its pictures say
 (`vrview::noteViewersChoice()`, `src/player/VrFinder.h`). After V showed
 it as stored, it opens as stored, and the window's size read ahead is the
 stored picture's. After V showed it flat, it opens flat as V showed it, in
-every kind of file. A choice is kept with the
+every kind of file. V on a file that opened as stored for this choice shows
+it as its container or its name says, as when it first opened
+(`vrview::ownLayout()`, noted anew at each opening); only a file that
+doesn't say is guessed at (below). A choice is kept with the
 size of the file's frames as it stores them: a file put in its place under
 the same name, with frames of another size (an ordinary 16:9 film over a
 VR video), is another file, and opens as it says itself; what the look
@@ -225,7 +231,8 @@ it flat, as the first of these that says how (`VrFinder::flatView()`):
    1400 pixels high, or of another shape than 2:1) or hasn't ended, those it
    sees now. V then comes on once it has: 0.2 to 1.3 s on the test clips, up
    to 2.8 s with frames of 5760 x 2880 decoded in software. After 3 s what was
-   seen by then has to do. V pressed again before that leaves the view off.
+   seen by then has to do, and the look goes on (A guess put right, below).
+   V pressed again before that leaves the view off.
    - 2:1: two eyes, as above; else one whole sphere if the picture goes on
      across its middle or from its right edge round to its left, and its
      halves are seen to differ (alike by less than 0.65); two of them, one
@@ -255,6 +262,19 @@ says something else than the shape does answers at once, without the look.)
 Such a number doesn't open a file flat by itself, as "The.360.Show" and
 "Making of 360 4K" are ordinary films. A file that has been in its flat view
 goes back to it as it was, at once.
+
+**A guess put right.** Where nothing but the processor decodes, the look at a
+large film can take longer than those 3 s: on 4 cores at 2.1 GHz about 6 s for
+one of 6K and 11 s for one of 8K at a high bit rate. V then shows what the
+shape or the name says, mostly VR180, also of a whole sphere, and the look goes
+on beside the film. Once it has ended and says something else, the view changes
+to that by itself, once (`VrFinder::decided()`, `MpvPlayer::setVrView()`),
+in one step from the one view to the other. The window keeps its size; one that
+Fit gave its size for the view, and that was left so, fits the new one. A view
+turned since V stays as it is, and one taken off stays off; both are right the
+next time V turns the view on. The look ends as the film is left or stopped; the
+list's last film, held on its last picture, can still be put right. A film left
+before that opens again with the guess, which is then put right the same way.
 
 **Whole or cut.** The step in grey from one column of the 256 x 128 picture
 to the next is compared with the two steps beside it: up to 1.5 times their
@@ -351,6 +371,16 @@ window's pixel is measured on the one face too. Read as the frame has them,
 the cube's edges would show as lines. YouTube's cube maps repeat two pixels
 round each row of faces, which the view leaves out, as v360 does.
 
+A video has its colour at half its size, and mpv enlarges it before the view
+is drawn, in the frame as it lies. So near a face's edge some colour of the
+face beside it in the frame runs over, and drew a thin line along the edges
+of the plain cube, which has no pixels to spare between its faces. The view
+takes a face's outermost pixels (three in the plain cube, one in YouTube's)
+with their own brightness and the colour of the nearest pixel further in.
+Measured on a scene known in every direction, stored so, in views across the
+edges of the plain cube: 27 to 36 dB beside them before, the worst pixel
+off by 0.14 to 0.40 of white; now 42 to 49 dB and at most 0.04, as v360's.
+
 The layout and the direction are its parameters (`glsl-shader-opts`), so a
 turn changes two numbers and nothing is rebuilt. The frames never leave the
 graphics chip: the decoder's own frames are drawn from. mpv's "dumb mode"
@@ -375,6 +405,16 @@ window for up to 200 ms, since the core may itself be waiting for the
 window to draw the first frame (mpv's `vo_libmpv.c`, "not being called or
 stuck"), and the frame is dropped. Measured on Linux in a window: 89 of
 215 loads held for over 50 ms, most of them near 200 ms.
+
+A driver may not take the shader's code, or give no texture to draw it into.
+mpv then shows the frame as the file stores it, squashed into 16:9, and has
+no property that says so: only its renderer's own words in mpv's log, once
+(`vrshader::saysItWontDraw()`). The renderer tries that shader no more for as
+long as it lives. So from those words on the filter makes the view, for the
+file that is playing, looking the same way, and for every later one until the
+player is closed. It may be too slow for an 8K film, but it is the right
+picture. What the driver takes and then draws wrong, nothing says, and
+nothing here notices.
 
 ### On the processor
 
@@ -574,6 +614,47 @@ The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding)
 The sample clips' views match an exact render of their scene to about one
 grey level of 255 on average (tests below).
 
+## Sound that turns with the view
+
+YouTube's 360 films, and others, can carry ambisonic sound: channels that
+are no speakers' but the sound field round the camera, which a headset turns
+with the head. Such a film played here in complete silence, with no message
+(a tester's find with Firefox's `opus-mapping2` samples, December 2026).
+FFmpeg gives this sound a channel layout of its own kind, which no mpv takes
+yet, for each piece: "Converting libavcodec frame to mpv frame failed".
+
+It is now heard as ordinary stereo: what comes from the left of the film's
+middle on the left, from the right on the right, and from ahead, behind,
+above and below in both. It doesn't turn with the flat view. Music laid
+beside the field as a plain stereo pair ("head-locked") is mixed in.
+
+- **How:** the player reads the file through a stream of its own that
+  changes the few bytes in its header that say what the channels are, so
+  that mpv takes them as numbered ones, and a filter for that file mixes
+  them (`src/player/AmbisonicSound.h`). The file itself is never changed.
+- **Which:** Opus with channel mapping family 2 (WebM, Matroska, MP4, Ogg)
+  and 3 (all but MP4), and plain PCM with Google's "SA3D" box in MP4 and
+  QuickTime files; any whole order, up to 64 channels. AAC with that box was
+  always heard: its own header names speakers.
+- **The mix:** half of W with half of Y added at the left and taken away at
+  the right. A sound right at the left keeps its level there, one ahead is
+  6 dB down in each speaker, and the field alone can never clip.
+- **On a network drive** mpv reads some 50 s ahead of a film, but only 1 s
+  of one that comes through a stream of the player's, which then stood still
+  whenever the drive did for a moment. So the player looks at the drive as
+  mpv does (`localstreams::isOnNetworkDrive()`) and has as much read ahead.
+- **Where it can't be done** (family 3 in MP4, a film that is still being
+  downloaded, a damaged header), the film plays on and the player says "No
+  sound: this player can't decode the sound of ...". A sound file with only
+  such sound says that it can't be played.
+
+All of this is measured on made-up films, whose sound FFmpeg's and
+libopus's own encoders wrote by the published rules
+(`tests/data/make_ambisonic_sound.py`): no real one was at hand. Tones
+from the left, the right and ahead came out at 0.200, 0.200 and 0.100 of
+full scale where they should, and under 0.001 on the other side (up to 0.004
+in the family 3 sample, at its low bitrate).
+
 ## Limits
 
 - One eye only; no 3D. Either eye is the same scene a few centimetres
@@ -581,6 +662,8 @@ grey level of 255 on average (tests below).
 - Fisheye files are read as FFmpeg reads a fisheye (equidistant, the
   circle filling its half of the frame). A lens whose circle is smaller or
   off-centre shows a little magnified or shifted.
+- Sound that turns with the view in a headset is plain stereo here, and
+  stays where it is as the view turns.
 - The direction of the view isn't kept: each file, and each time V turns
   the view on, starts straight ahead.
 - The playlist's rows and the window's title don't say a file is VR; the
@@ -618,12 +701,22 @@ grey level of 255 on average (tests below).
   edges; a half sphere's picture lies as many degrees across as the file says.
   (`flatVrViewOfACubeHasNoSeams`): the shader alone again, on each kind of
   cube map: the view is the scene that was stored, over the cube's edges and
-  corners too, in a fine view and a coarse one.
+  corners too, in a fine view and a coarse one, with none of the colour that
+  runs over between faces beside each other in the frame.
   (`unlabelledVrIsFoundByItsPictures`): the clips with
   no name and no boxes to go by open flat, a single wide picture and a mesh don't.
   (`theViewersChoiceStandsWhenTheFileOpensAgain`): after V, the same file
   opened again stays as V left it, whether its container or its pictures
   made it VR, and in a kind of file whose boxes aren't read (raw frames).
+  (`aFilmThatSaysItsKindIsNotGuessedAtAfterItWasLeftAsStored`): V off,
+  another film, back and V: the view is the kind its container says; and a
+  file put in its place that says nothing is guessed at.
+- When the chip refuses the shader: `tst_vr_view`
+  (`theRenderersRefusalIsKnown`), the renderer's words; `tst_player`
+  (`aRefusedFlatVrViewGoesToTheFilter`), what the player does at them, on
+  Linux too; `tst_window_size` (`aShaderTheChipRefusesGivesWayToTheFilter`,
+  only where the renderer draws the view), a mistake put in the shader's
+  file, so that a new mpv with other words is noticed.
 - `tst_vr_view` (`twoEyesAreSeenInThePictures`,
   `aSkyOverSoftGroundIsNoTwoEyes`): the look at the pictures on made-up
   ones: two eyes and two lenses are found, a film's two halves aren't, nor
@@ -635,6 +728,11 @@ grey level of 255 on average (tests below).
   along its edge. `tst_window_size` (`aDragLooksRoundTheFlatVrView`): drags
   and clicks in the window, quick and slow, playing and paused.
 - `tst_open_size`: the size read ahead is the view's.
+- `tst_ambisonic_sound` (lite): what is changed in each kind of header, the
+  mix for each number of channels, and what is left alone. `tst_player`
+  (`soundThatTurnsWithTheViewIsHeardInStereo`,
+  `filmWhoseSoundNothingCanUseSaysSo`): the level of each tone on each side,
+  after a skip too, and the message.
 - By hand, on a computer with a graphics chip (`tests/formats/vr_file_again.py
   --app PATH/TO/VideoPlayer`, 5 to 15 s, not on CI): the view comes back in
   the window once the shader's file has been removed from the temporary folder.

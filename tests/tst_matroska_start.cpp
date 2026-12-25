@@ -181,6 +181,41 @@ private slots:
         QCOMPARE(::late(file), late);
     }
 
+    // Clusters whose mark of unknown size mpv takes for a size
+    // (Look::sizesMisread): of 1 to 3 bytes, where the file goes on past what
+    // they would say. The segment's does no harm.
+    void shortMarksOfUnknownSize()
+    {
+        const QByteArray ebml = element(0x1A45DFA3, element(0x4282, "matroska"));
+        const QByteArray info = element(0x1549A966, uintElement(0x2AD7B1, 1000000));
+        const QByteArray frames = uintElement(0xE7, 0) + element(0xA3, blockBody(0)) + element(0xA3, blockBody(40));
+        const QByteArray segment("\x18\x53\x80\x67", 4), cluster("\x1F\x43\xB6\x75", 4);
+        const auto mark = [](int bytes) { return char(0xFF >> (bytes - 1)) + QByteArray(bytes - 1, '\xFF'); };
+        const auto misread = [&](const QByteArray &ofSegment, const QByteArray &ofCluster, qsizetype more,
+                                 const QByteArray &junk = {}) {
+            QByteArray file = ebml + segment + ofSegment + junk + info + cluster + ofCluster + frames
+                              + element(0xEC, QByteArray(more, '\0'));
+            QBuffer buffer(&file);
+            buffer.open(QIODevice::ReadOnly);
+            return look(buffer).sizesMisread;
+        };
+        QVERIFY(misread(mark(1), mark(1), 200));
+        QVERIFY(misread(mark(8), mark(1), 200));
+        QVERIFY(misread(mark(8), mark(2), 20000));
+        QVERIFY(misread(mark(8), mark(3), 3 << 20));
+        // Bytes of nothing before the tracks: passed over, up to a point.
+        QVERIFY(misread(mark(1), mark(1), 200, QByteArray(38, '\x0A')));
+        QVERIFY(misread(mark(8), mark(1), 200, QByteArray(60000, '\0')));
+        QVERIFY(!misread(mark(8), mark(1), 200, QByteArray(70000, '\0')));
+        QVERIFY(!misread(mark(1), mark(8), 200));
+        QVERIFY(!misread(mark(3), mark(8), 3 << 20));
+        QVERIFY(!misread(mark(8), mark(8), 3 << 20));
+        QVERIFY(!misread(mark(5), mark(4), 3 << 20));
+        QVERIFY(!misread(mark(2), mark(2), 200));   // the file ends before the size they would be
+        // The size of a whole cluster is no mark: 126 bytes in one byte.
+        QVERIFY(!misread(mark(8), QByteArray("\xFE", 1), 200));
+    }
+
     void notMatroska()
     {
         QVERIFY(!late(QByteArray()));

@@ -1,6 +1,7 @@
 #include "ContainerCrop.h"
 
 #include "player/LocalStreams.h"
+#include "player/MatroskaStart.h"
 #include "player/VrMesh.h"
 
 #include <QFile>
@@ -467,6 +468,44 @@ vrview::Metadata sphericalXmlOf(Reader &file, const Box &trak, int &budget)
     return {};
 }
 
+
+// Header::sounds of a track list, its TrackEntry elements in [from, to).
+QList<ambisonic::Setup> matroskaSounds(Reader &file, qint64 from, qint64 to, int &budget)
+{
+    constexpr quint32 kTrackNumber = 0xD7;
+    constexpr quint32 kCodecId = 0x86;
+    constexpr quint32 kCodecPrivate = 0x63A2;
+    constexpr quint64 kMostPrivate = 64 * 1024;
+    QList<ambisonic::Setup> sounds;
+    for (qint64 at = from; budget-- > 0;) {
+        const std::optional<Element> entry = elementAt(file, at, to);
+        if (!entry || entry->size == kUnknownSize)
+            break;
+        at = entry->end(to);
+        if (entry->id != kTrackEntry)
+            continue;
+        bool opus = false;
+        ambisonic::Setup sound;
+        for (qint64 in = entry->body; in < at && budget-- > 0;) {
+            const std::optional<Element> e = elementAt(file, in, at);
+            if (!e || e->size == kUnknownSize)
+                break;
+            if (e->id == kTrackNumber) {
+                sound.track = qint64(readUnsigned(file, *e).value_or(0));
+            } else if (e->id == kCodecId) {
+                opus = file.read(e->body, 6, e->end(at)) == "A_OPUS";
+            } else if (e->id == kCodecPrivate && e->size <= kMostPrivate) {
+                sound.at = e->body;
+                sound.bytes = file.read(e->body, qint64(e->size), e->end(at));
+            }
+            in = e->end(at);
+        }
+        if (opus && !sound.bytes.isEmpty())
+            sounds.append(sound);
+    }
+    return sounds;
+}
+
 // A movie box of up to 2 MiB is read whole: mpv reads all of it as it
 // opens the file, and the video track may lie behind a large sound
 // track's tables.
@@ -661,6 +700,110 @@ bool mp4CopyProtected(Reader &file, const Box &moov, qint64 tracks)
     return false;
 }
 
+// One of Header::sounds: the first sample entry of a sound track, where it
+// is Opus or holds Google's box.
+void readSound(Reader &file, const Box &trak, const Box &mdia, int &budget, QList<ambisonic::Setup> &sounds)
+{
+    std::optional<Box> box = findChild(file, mdia.body, mdia.end, "minf", budget);
+    if (box)
+        box = findChild(file, box->body, box->end, "stbl", budget);
+    if (box)
+        box = findChild(file, box->body, box->end, "stsd", budget);
+    if (!box || box->end - box->body > kMaxStsdBytes)
+        return;
+    const QByteArray stsd = file.read(box->body, box->end - box->body, box->end);
+    const quint64 size = stsd.size() < 16 || bigEndian(stsd, 4, 4) == 0 ? 0 : bigEndian(stsd, 8, 4);
+    if (size < 8 || size > quint64(stsd.size() - 8))
+        return;
+    const QByteArray entry = stsd.mid(8, int(size));
+    if (entry.mid(4, 4) == "Opus" || entry.contains("SA3D"))
+        sounds.append({qint64(trackId(file, trak, budget)), box->body + 8, entry});
+}
+
+// The rest of Header::sounds: the tracks from `at` on.
+void readSoundsFrom(Reader &file, qint64 at, const Box &moov, QList<ambisonic::Setup> &sounds)
+{
+    for (int budget = kMaxBoxes; budget > 0;) {
+        const std::optional<Box> trak = findChild(file, at, moov.end, "trak", budget);
+        if (!trak)
+            return;
+        at = trak->end;
+        const std::optional<Box> mdia = findChild(file, trak->body, trak->end, "mdia", budget);
+        const std::optional<Box> hdlr = mdia ? findChild(file, mdia->body, mdia->end, "hdlr", budget) : std::nullopt;
+        if (hdlr && file.read(hdlr->body + 8, 4, hdlr->end) == "soun")
+            readSound(file, *trak, *mdia, budget, sounds);
+    }
+}
+
+// Header::startsAt of the file with this movie box, whose first track is at
+// `tracks`. A file with a track that starts at once is told at that track,
+// its first one mostly.
+double mp4StartsAt(Reader &file, const Box &moov, qint64 tracks)
+{
+    int budget = kMaxBoxes;
+    std::optional<double> shortest;
+    quint64 movieScale = 0;
+    for (qint64 at = tracks; budget > 0;) {
+        const std::optional<Box> trak = findChild(file, at, moov.end, "trak", budget);
+        if (!trak)
+            return budget > 0 ? shortest.value_or(0) : 0;
+        at = trak->end;
+        const std::optional<Box> mdia = findChild(file, trak->body, trak->end, "mdia", budget);
+        const std::optional<Box> hdlr = mdia ? findChild(file, mdia->body, mdia->end, "hdlr", budget) : std::nullopt;
+        const QByteArray kind = hdlr ? file.read(hdlr->body + 8, 4, hdlr->end) : QByteArray();
+        if (kind != "vide" && kind != "soun")
+            continue;
+        // The first edit: empty if its media time is -1.
+        const std::optional<Box> edts = findChild(file, trak->body, trak->end, "edts", budget);
+        const std::optional<Box> elst = edts ? findChild(file, edts->body, edts->end, "elst", budget) : std::nullopt;
+        constexpr int kMaxEdits = 64;   // more: left as it is
+        const QByteArray list = elst ? file.read(elst->body, std::min<qint64>(8 + kMaxEdits * 20, elst->end - elst->body),
+                                                 elst->end)
+                                     : QByteArray();
+        const int wide = !list.isEmpty() && list[0] == 1 ? 8 : 4;   // bytes of a time
+        const int editBytes = 2 * wide + 4;
+        const quint64 edits = list.size() >= 8 ? bigEndian(list, 4, 4) : 0;
+        if (edits == 0 || edits > quint64((list.size() - 8) / editBytes)
+            || bigEndian(list, 8 + wide, wide) != (wide == 8 ? ~quint64(0) : 0xFFFFFFFFu))
+            return 0;
+        // Edits last in the movie's time scale.
+        if (movieScale == 0) {
+            const std::optional<Box> mvhd = findChild(file, moov.body, moov.end, "mvhd", budget);
+            const QByteArray fields = mvhd ? file.read(mvhd->body, 24, mvhd->end) : QByteArray();
+            const int scaleAt = !fields.isEmpty() && fields[0] == 1 ? 20 : 12;
+            if (fields.size() >= scaleAt + 4)
+                movieScale = bigEndian(fields, scaleAt, 4);
+            if (movieScale == 0)
+                return 0;
+        }
+        const double lasts = double(bigEndian(list, 8, wide)) / double(movieScale);
+        if (lasts < kLateStart)
+            return 0;
+        // Frames that the edits after it leave out: FFmpeg's length of such a
+        // track is that of all its frames, up to the wait and the edits
+        // together, so with the wait gone the bar would be that much too
+        // long, with nothing at its end. Such a clip is left as it is.
+        double shown = 0;
+        for (quint64 i = 1; i < edits; ++i)
+            shown += double(bigEndian(list, 8 + int(i) * editBytes, wide)) / double(movieScale);
+        const std::optional<Box> mdhd = findChild(file, mdia->body, mdia->end, "mdhd", budget);
+        const QByteArray fields = mdhd ? file.read(mdhd->body, 32, mdhd->end) : QByteArray();
+        const int timeWide = !fields.isEmpty() && fields[0] == 1 ? 8 : 4;
+        const int scaleAt = 4 + 2 * timeWide;
+        if (fields.size() < scaleAt + 4 + timeWide || bigEndian(fields, scaleAt, 4) == 0)
+            return 0;
+        const quint64 ticks = bigEndian(fields, scaleAt + 4, timeWide);
+        const double frames = ticks == (timeWide == 8 ? ~quint64(0) : 0xFFFFFFFFu)   // not known
+                                  ? lasts + shown
+                                  : double(ticks) / double(bigEndian(fields, scaleAt, 4));
+        constexpr double kLeftOut = 0.25;
+        if (shown > 0 && std::min(frames, lasts + shown) - shown > kLeftOut)
+            return 0;
+        shortest = std::min(shortest.value_or(lasts), lasts);
+    }
+    return 0;
+}
+
 Crop mp4(Reader &file, Header *header = nullptr)
 {
     int budget = kMaxBoxes;
@@ -677,6 +820,8 @@ Crop mp4(Reader &file, Header *header = nullptr)
     if (header) {
         header->copyProtected = mp4CopyProtected(file, *moov, first->start);
         readInMovieBox(file, *moov);
+        header->startsAt = mp4StartsAt(file, *moov, first->start);
+        readInMovieBox(file, *moov);
     }
     for (qint64 at = first->start; budget-- > 0;) {
         const std::optional<Box> trak = findChild(file, at, moov->end, "trak", budget);
@@ -687,8 +832,11 @@ Crop mp4(Reader &file, Header *header = nullptr)
         if (!mdia)
             continue;
         const std::optional<Box> hdlr = findChild(file, mdia->body, mdia->end, "hdlr", budget);
-        if (!hdlr || hdlr->end - hdlr->body < 12 || file.read(hdlr->body + 8, 4, hdlr->end) != "vide")
-            continue;   // not a video track
+        const QByteArray kind = hdlr ? file.read(hdlr->body + 8, 4, hdlr->end) : QByteArray();
+        if (kind == "soun" && header)
+            readSound(file, *trak, *mdia, budget, header->sounds);
+        if (kind != "vide")
+            continue;
         std::optional<Box> box = findChild(file, mdia->body, mdia->end, "minf", budget);
         if (box)
             box = findChild(file, box->body, box->end, "stbl", budget);
@@ -713,12 +861,16 @@ Crop mp4(Reader &file, Header *header = nullptr)
             if (xml.marked)
                 header->vr = xml;
         }
+        // Its sound, which mostly comes after the picture: walked in the
+        // file's order, for the fewest reads.
+        if (header)
+            readSoundsFrom(file, at, *moov, header->sounds);
         return crop;
     }
     return {};
 }
 
-Crop matroska(Reader &file, MatroskaPicture *picture = nullptr)
+Crop matroska(Reader &file, MatroskaPicture *picture = nullptr, QList<ambisonic::Setup> *sounds = nullptr)
 {
     int budget = kMaxBoxes;
     const qint64 size = file.size();
@@ -748,6 +900,10 @@ Crop matroska(Reader &file, MatroskaPicture *picture = nullptr)
             // inside the track list would leave each element a read of its
             // own.
             file.setRegion(e->end(end));
+            if (sounds) {
+                int soundBudget = kMaxBoxes;
+                *sounds = matroskaSounds(file, e->body, e->end(end), soundBudget);
+            }
             return matroskaTracks(file, e->body, e->end(end), budget, picture);
         }
         if (e->id == kSeekHead && e->size != kUnknownSize && !tracksAt) {
@@ -823,6 +979,19 @@ bool mayBeCopyProtected(const QString &path)
                        [&](const char *s) { return suffix == QLatin1String(s); });
 }
 
+bool mayStartLate(const QString &path)
+{
+    // MP4's other names: phones', cameras' (Insta360, GoPro, Sony), Flash's,
+    // ringtones and Motion JPEG 2000.
+    static const char *const kSuffixes[] = {"mp4v", "lmp4", "3gpp", "3gp2", "3gpp2", "k3g", "skm", "sdv", "insv",
+                                            "360",  "lrv",  "moov", "mqv",  "f4v",   "f4a", "f4b", "m4r", "mj2",
+                                            "mjp2"};
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return mayHaveCrop(path) || mayBeCopyProtected(path) || mkvstart::isMatroskaFileName(path)
+           || std::any_of(std::begin(kSuffixes), std::end(kSuffixes),
+                          [&](const char *s) { return suffix == QLatin1String(s); });
+}
+
 Crop readMp4(QIODevice &file)
 {
     Reader reader(file);
@@ -850,7 +1019,7 @@ Header readMatroskaHeader(QIODevice &file)
     Reader reader(file);
     MatroskaPicture picture;
     Header header;
-    header.crop = matroska(reader, &picture);
+    header.crop = matroska(reader, &picture, &header.sounds);
     if (!header.crop.isValid())
         header.crop = Crop();
     header.frame = picture.frame;
@@ -870,7 +1039,7 @@ Header headerOf(const QString &path)
     Header header;
     if (head.startsWith(QByteArray("\x1A\x45\xDF\xA3", 4))) {
         MatroskaPicture picture;
-        header.crop = matroska(reader, &picture);
+        header.crop = matroska(reader, &picture, &header.sounds);
         header.frame = picture.frame;
         header.vr = picture.vr;
     } else if (head.size() == 8) {

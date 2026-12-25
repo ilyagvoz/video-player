@@ -8,11 +8,15 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QList>
+#include <QMap>
 #include <QPointer>
 #include <QSet>
+#include <QVariant>
 
 #include <atomic>
 #include <map>
+#include <utility>
 
 class QTimer;
 struct mpv_event;
@@ -38,12 +42,38 @@ public:
     /// destructor here, which run while it has none, call none of them.
     MpvPlayer *const q;
 
+    /// The engine (mpv's core, with the app's streams and watches on it), in
+    /// two steps: made, with the options it has from its start, and started.
+    void makeEngine();
+    void startEngine();
+    void makeTimers();
+    /// A file asked for, or a stop, and mpv still holds the file before it:
+    /// a read that its disk never answers keeps mpv from closing it, and so
+    /// from starting another (DiskHangs.h). That engine is left to close by
+    /// itself, once the disk answers, and a new one, set as it was, plays
+    /// what was asked for. For the player and the window it is as if mpv had
+    /// let go of the file now. Only an engine that answers is left (mpv does,
+    /// as it waits), as its picture can't be let go of otherwise.
+    void leaveStuckEngine();
+    void lookWhetherLetGo(int afterMs);
+    void stopLetGo();
+    /// The loadfile of `path`, the load() with this number.
+    void sendLoad(quint64 token, const QString &path);
+
     // The player's functions of the same names, whose steps are nearly all
     // on the state here: it only calls them.
     bool preload(const QString &path);
     void load(const QString &path);
     void seekTo(double seconds, bool exact);
     bool setVrView(bool on, const vrview::Layout &as);
+    /// The player's setVrView() with a layout, asked for the view as it is
+    /// (on, or off) already: the file is laid out as `as` after all
+    /// (VrFinder::decided()). mpv goes from the one view to the other in one
+    /// step. One that the viewer has turned stays as it is, and one that is
+    /// off stays off: then it is so when it next comes on. True if it changed
+    /// what shows. (Said here, as a word more in MpvPlayer.h compiles most of
+    /// the app and the long tests again.)
+    bool correctVrView(const vrview::Layout &as);
 
     void onWakeup();
     /// A seek's landing, and mpv's first word of its time after it, are
@@ -121,6 +151,17 @@ public:
     /// The flat view set to `m_vrLayout`, or off, in mpv's renderer
     /// (VrShader.h), for the file playing now.
     void writeVrShader(bool on);
+    /// The flat view on or off by its filter, m_vrEntry (setVrView(),
+    /// leaveVrShader()).
+    /// `another`: in place of a view that shows now (correctVrView()).
+    void writeVrFilterView(bool on, bool another = false);
+    /// A line of mpv's log: if it says that the renderer won't draw the
+    /// flat view (vrshader::saysItWontDraw()), the filter does from here on.
+    void readRendererLine(const char *prefix, const char *text);
+    /// The renderer won't draw the flat view, and this file has it from
+    /// there: its filter takes over, looking the same way. Not before the
+    /// file's frame size is known, which the filter is made from.
+    void leaveVrShader();
     /// The flat view looks `look` from now on.
     bool lookVrView(const vrview::Look &look);
     /// m_vrLook, to the renderer's shader.
@@ -448,6 +489,9 @@ public:
     static QString audioOnlyCodec(const QVariantList &tracks);
     /// soundUndecodable() if no track of m_unplayedSound can be decoded.
     void sayIfSoundUndecodable();
+    /// The same once the file's picture is there, if there is a decoder for
+    /// its sound, and mpv said that this one failed, and has no sound of it.
+    void sayIfSoundUnusable();
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
     /// Works out canSeek() and clockRuns() for this file again.
@@ -501,6 +545,20 @@ public:
     // Where mpv says a file was as it took it down, read off this thread
     // (EndPlace.h): whether a file that warns it is cut short ended early.
     std::unique_ptr<endplace::Watch> m_endPlaces;
+
+    // leaveStuckEngine(): the file mpv has started and not yet ended (its
+    // playlist entry; -1: none), when to look whether it has let go of it,
+    // the question whether its core answers at that moment (its number, and
+    // when it was asked, or that it was answered), where that file was, for
+    // its end, and what was set of mpv for all files (setMpvProperty()), in
+    // that order, for the next engine.
+    qint64 m_entryInMpv = -1;
+    QTimer *m_letGoTimer = nullptr;
+    quint64 m_letGoAsk = 0;
+    QElapsedTimer m_letGoAskedAt;
+    bool m_coreAnswers = false;
+    std::optional<endplace::Place> m_leftAt;
+    QList<std::pair<QString, QVariant>> m_setForAll;
 
     // libmpv identifies files by playlist entry id; these map ids to the
     // paths given to load() so events can name the file they belong to.
@@ -576,6 +634,7 @@ public:
     std::optional<bool> m_pauseAsked;
     int m_pauseAsksQueued = 0;
     bool m_pauseLastAsked = false;   // by the window: never mpv's own pause at a held end
+    bool m_playFromSeek = false;     // asked to play as a seek ran: from where it lands (endSeek())
     bool m_idle = true;
     bool m_atEnd = false;
     bool m_saidCutShort = false;   // there (sayIfCutShort()), and not left since
@@ -648,6 +707,7 @@ public:
     bool m_seekReadOnMade = false;   // ... and this one goes there, read on already
     bool m_dropWithNextSeek = false; // readOnFromHere(): the next seek goes with a drop
     bool m_askingReadOn = false;     // readOnFromHere() calls seekTo()
+    bool m_askingSkip = false;       // seekRelative() does
     bool m_readOnIsNext = false;     // the seek asked last is a read on's own (seekTo(), startSeek())
     bool m_seekNotRunYet = false;    // the seek running is taken, not run yet (MPV_EVENT_SEEK, onSeekTaken())
     double m_pendingTarget = 0.0;
@@ -857,12 +917,18 @@ public:
     bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
     QString m_soundCodec;            // its selected sound track's codec (useOggPageOffset())
     QVariantList m_unplayedSound;    // its tracks, if none of its sound played (sayIfSoundUndecodable())
+    // The files (m_fileGeneration) whose sound's decoder mpv said had failed,
+    // whose start is done, and that sayIfSoundUnusable() has asked about.
+    quint64 m_soundFailedFile = 0;
+    quint64 m_restartedFile = 0;
+    quint64 m_soundFailureSeen = 0;
     std::optional<QSet<QString>> m_decoderCodecs;   // mpv's decoders' codecs, once read
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
     bool m_noSeekStream = false;     // read through the app's stream that can't seek (RealAudio1.h)
     bool m_pictureOff = false;       // setVideoOn(false): files play as sound alone
     int m_readStraight = -1;         // readsStraightThrough(): 1 yes, 0 no, -1 not known yet
+    bool m_waitsInStream = false;    // read through the stream that waits at its end itself (growingmkv::linearStreamUrl())
     medialength::Seeking m_seekSupport; // canSeek(), clockRuns()
     QTimer *m_bitrateTimer = nullptr;
     int m_bitrateTicks = 0;
@@ -885,6 +951,10 @@ public:
     vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
     vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off
     QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
+    QSize m_vrFrame;                   // the file's frames that either was made from; none: made as the file opened
+    bool m_vrShaderLeft = false;       // leaveVrShader(): the shader is still among mpv's options for this file
+    vrview::Layout m_vrCorrected;      // correctVrView(): in place of those two when the view next comes on
+    QSize m_vrCorrectedFrame;          // the file's frames then
     vrview::Look m_vrLook;             // vrLook()
     bool m_vrTurnAsked = false;        // lookVrView()'s write is on its way to mpv
     quint64 m_vrAsks = 0;              // setVrView() calls, ever

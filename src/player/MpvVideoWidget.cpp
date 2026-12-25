@@ -1,5 +1,6 @@
 #include "MpvVideoWidget.h"
 
+#include "player/DiskHangs.h"
 #include "player/MpvPlayer.h"
 #include "player/PlaybackPolicy.h"
 #include "player/StartupTrace.h"
@@ -27,6 +28,7 @@
 #include <QtMath>
 
 #include <cmath>
+#include <memory>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -386,6 +388,26 @@ MpvVideoWidget::MpvVideoWidget(MpvPlayer *player, QWidget *parent)
     connect(player, &MpvPlayer::idleChanged, this, [this] {
         redraw();
         scheduleDirectCheck();
+    });
+
+    // The player goes on with another engine (DiskHangs.h): its picture is
+    // drawn from then on, where this one's was.
+    const auto drew = std::make_shared<bool>(false);   // from engineGoes() to engineCame()
+    connect(DiskHangs::of(player), &DiskHangs::engineGoes, this, [this, drew] {
+        *drew = m_ctx != nullptr;
+        if (!m_ctx)
+            return;
+        makeCurrent();
+        destroyRenderContext();
+        doneCurrent();
+    });
+    connect(DiskHangs::of(player), &DiskHangs::engineCame, this, [this, drew] {
+        if (!std::exchange(*drew, false))
+            return;
+        makeCurrent();
+        initializeGL();
+        doneCurrent();
+        redraw();
     });
 
     m_enterTimer = new QTimer(this);
