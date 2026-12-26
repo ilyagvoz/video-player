@@ -65,6 +65,7 @@
 #include <QThread>
 #include <QTest>
 #include <QTimer>
+#include <QtEndian>
 
 #include <mpv/client.h>
 
@@ -1178,8 +1179,39 @@ private slots:
         // At its end alone, where an MP4's index can be.
         slowdrive::failReads(m_dir->path(), QFileInfo(mp4).size() - 1000);
         QCOMPARE(why(mp4), disk);
+        // Where a song's sound begins alone, after a tag of 100,010 bytes with
+        // its cover.
+        const QString song = m_dir->path() + QStringLiteral("/song.mp3");
+        QFile tagged(song);
+        QVERIFY(tagged.open(QIODevice::WriteOnly));
+        tagged.write(QByteArray::fromHex("4944330300000006" "0d20") + QByteArray(200000, '\0'));
+        tagged.close();
+        slowdrive::failReads(m_dir->path(), 100010, 110000);
+        QCOMPARE(why(song), disk);
+        // So in the other kinds of song, after 200,000 bytes of cover and more
+        // (a FLAC block, an MP4 box, Ogg pages); and in the cover itself.
+        const QByteArray cover(200000, '\0');
+        const QByteArray page = QByteArrayLiteral("OggS") + QByteArray(2, '\0') + QByteArray(8, '\xff') + QByteArray(12, '\0')
+                                + QByteArray(1, '\xff') + QByteArray(255, '\xff') + QByteArray(255 * 255, '\0');
+        const QList<std::pair<QString, QByteArray>> songs = {
+            {QStringLiteral("/song.flac"), QByteArrayLiteral("fLaC") + QByteArray::fromHex("86030d40") + cover},
+            {QStringLiteral("/song.m4a"), QByteArray::fromHex("0000000866747970" "00030d48") + "free" + cover},
+            {QStringLiteral("/song.opus"), page + page + page + page}};
+        for (const auto &[name, head] : songs) {
+            const QString covered = m_dir->path() + name;
+            QFile out(covered);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(head + (name.endsWith(QLatin1String("opus")) ? QByteArrayLiteral("OggS") + QByteArray(4, '\1')
+                                                                   : QByteArray::fromHex("7fffffff") + "mdat")
+                      + cover);
+            out.close();
+            slowdrive::failReads(m_dir->path(), head.size() + 8, head.size() + 9000);
+            QVERIFY2(why(covered) == disk, qPrintable(name));
+            slowdrive::failReads(m_dir->path(), 90000, 100000);
+            QVERIFY2(why(covered) == disk, qPrintable(name));
+        }
         slowdrive::letGo();
-        for (const QString &path : {film, mp4, noise})
+        for (const QString &path : {film, mp4, noise, song, m_dir->path() + songs.at(0).first})
             QCOMPARE(why(path), damaged);
         QCOMPARE(why(empty), QStringLiteral("the file is empty (0 bytes)"));
         // The disk answers again: the film plays.
@@ -1346,6 +1378,50 @@ private slots:
         QCOMPARE(loaded.count(), 2);
         QVERIFY(failed.isEmpty() && m_window->playlist()->failureOf(film).isEmpty());
         STEP(checkCalm(watch));
+    }
+
+    // A song with a cover, and a disk with errors only where its sound begins:
+    // its start and its end can be read, so it was called damaged, and the
+    // next song played. It waits, and plays once the disk answers.
+    void aDiskThatFailsWhereASongsSoundBeginsIsWaitedFor()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        // The sound further in than a try of the disk reads (1,200,000 bytes
+        // of FLAC's own padding, as a big cover), and more after it. It says
+        // it is 30 s long: a song of 2 s is over where it begins.
+        QFile tone(data(QStringLiteral("tone_cover.flac")));
+        QVERIFY(tone.open(QIODevice::ReadOnly));
+        QByteArray bytes = tone.readAll();
+        bytes.replace(22, 4, QByteArray::fromHex("00142ff8"));   // samples, 44,100 a second
+        bytes.insert(4 + 4 + 34, QByteArray::fromHex("01124f80") + QByteArray(1200000, '\0'));   // after "fLaC" and the first block
+        qint64 sound = 4;
+        for (bool last = false; !last; sound += 4 + (qFromBigEndian<quint32>(bytes.constData() + sound) & 0xffffff))
+            last = bytes.at(sound) & 0x80;
+        const qint64 soundEnds = bytes.size();
+        bytes.append(QByteArray(70000, '\0'));
+        const QString song = m_dir->path() + QStringLiteral("/1 song.flac");
+        const QString next = m_dir->path() + QStringLiteral("/2 next.flac");
+        QFile file(song);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+        file.close();
+        QVERIFY(copy(QStringLiteral("tone.flac"), next));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.1);   // the disk tried every 0.1 s, for 2 s
+        MpvPlayer *player = m_window->player();
+        player->setMpvProperty(QStringLiteral("speed"), 1.0);
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        Watch watch(m_window.get());
+        slowdrive::failReads(song, sound, soundEnds);
+        m_window->openFiles({song, next});
+        QTRY_VERIFY2_WITH_TIMEOUT(watch.sawNote(QStringLiteral("1 song.flac stopped at 0:00")) || failed.count() > 0,
+                                  qPrintable(watch.allNotes()), 10000);
+        QVERIFY2(failed.isEmpty(), qPrintable(m_window->playlist()->failureOf(song)));
+        slowdrive::letGo();
+        QTRY_VERIFY2_WITH_TIMEOUT(player->position() > 0.05, qPrintable(watch.allNotes()), 5000);
+        QCOMPARE(player->currentFile(), song);
+        QVERIFY(failed.isEmpty() && m_window->playlist()->failureOf(song).isEmpty());
     }
 
     // The bar held past the last keyframe of a recording finds nothing to

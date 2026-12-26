@@ -2,14 +2,17 @@
 
 #include "player/DiskLooks.h"
 #include "player/EndPlace.h"
+#include "player/FileBytes.h"
 
 #include <QCoreApplication>
 #include <QFile>
 #include <QMetaMethod>
 #include <QMetaObject>
 #include <QPointer>
+#include <QtEndian>
 
 #include <algorithm>
+#include <cstring>
 
 namespace {
 
@@ -57,13 +60,30 @@ constexpr double kLastKeyframeSeconds = 60.0;
 // holds between what it played last and where its read failed.
 constexpr qint64 kTryBytes = 1024 * 1024;
 
+// And at a time, where a read that fails is looked for.
+constexpr qint64 kReadBytes = 64 * 1024;
+
+// A song's cover is a few megabytes at most. More than this before the sound
+// (a long film's index) isn't all read.
+constexpr qint64 kMostBeforeSound = 16 * 1024 * 1024;
+
+// A song has a handful of blocks or boxes before its sound. Bytes that are
+// something else (a damaged file: zeros are blocks of no length) could go on
+// for the whole file, four at a time.
+constexpr int kMostHeads = 128;
+
 bool canRead(const QString &path, qint64 from, double part)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
         return false;
-    if (from < 0)
-        from = qint64(part * double(file.size()));
+    if (from < 0) {
+        // (What comes before the sound is read each time it opens.)
+        const qint64 sound = ReadStops::soundBegins(file);
+        if (ReadStops::failsBeforeSound(file, sound))
+            return false;
+        from = sound + qint64(part * double(file.size() - sound));
+    }
     // (Read through a stream of the app's own, mpv's place can be past the
     // file's end by a little.)
     const qint64 start = std::clamp<qint64>(from, 0, std::max<qint64>(0, file.size() - 1));
@@ -119,6 +139,88 @@ void ReadStops::takeAsEnd()
     m_takenAsEnd = true;
     emit endTaken();
     m_takenAsEnd = false;
+}
+
+qint64 ReadStops::soundBegins(QFile &file)
+{
+    qint64 at = 0;
+    qint64 got = 0;
+    char head[27 + 255] = {};   // an Ogg page's is the longest
+    const auto look = [&](int bytes) {
+        got = file.seek(at) ? file.read(head, bytes) : 0;
+        return got == bytes;
+    };
+    // Where the disk fails is as far as anything gets; a file that is over
+    // there, or that isn't what it began as, has no such place.
+    const auto noFurther = [&] { return at + got < file.size() ? at : 0; };
+    if (look(10))
+        at = medialength::id3v2Bytes(reinterpret_cast<const uchar *>(head));
+    if (!look(8))
+        return noFurther();
+    if (memcmp(head, "fLaC", 4) == 0) {
+        at += 4;
+        for (int blocks = 0; blocks < kMostHeads; ++blocks) {
+            if (!look(4))
+                return noFurther();
+            at += 4 + (qFromBigEndian<quint32>(head) & 0xffffff);
+            if (head[0] & 0x80)
+                return at;
+        }
+        return 0;
+    }
+    if (memcmp(head + 4, "ftyp", 4) == 0) {
+        for (int boxes = 0; boxes < kMostHeads; ++boxes) {
+            if (!look(8))
+                return noFurther();
+            if (memcmp(head + 4, "mdat", 4) == 0)
+                return at;
+            const quint32 size = qFromBigEndian<quint32>(head);
+            if (size < 8)
+                return 0;
+            at += size;
+        }
+        return 0;
+    }
+    if (memcmp(head, "OggS", 4) == 0) {
+        // Its cover fills many pages, of 4 to 64 KB each, on which no sound
+        // ends.
+        while (at < kMostBeforeSound) {
+            if (!look(sizeof head) && got < 27 + uchar(head[26]))
+                return noFurther();
+            if (memcmp(head, "OggS", 4) != 0)
+                return 0;
+            if (qFromLittleEndian<qint64>(head + 6) > 0)
+                return at;
+            const int parts = uchar(head[26]);
+            at += 27 + parts;
+            for (int i = 0; i < parts; ++i)
+                at += uchar(head[27 + i]);
+        }
+        return 0;
+    }
+    return at;
+}
+
+bool ReadStops::failsToRead(QFile &file, qint64 from, qint64 bytes)
+{
+    QByteArray some(int(std::min(bytes, kReadBytes)), Qt::Uninitialized);
+    if (!file.seek(from))
+        return false;
+    // A read that got some of it gives that; the next one fails.
+    while (bytes > 0) {
+        const qint64 got = file.read(some.data(), std::min<qint64>(bytes, some.size()));
+        if (got < 0)
+            return true;
+        if (got == 0)
+            break;   // the file's end
+        bytes -= got;
+    }
+    return false;
+}
+
+bool ReadStops::failsBeforeSound(QFile &file, qint64 sound)
+{
+    return failsToRead(file, 0, std::min(sound, kMostBeforeSound));
 }
 
 void ReadStops::tryLater(QObject *receiver, const QString &path, qint64 from, double part,
