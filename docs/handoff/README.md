@@ -4,8 +4,8 @@ Claude works on this app in three places: on the owner's Windows PC, on the
 owner's Mac, and in the cloud. This folder is how they leave each other work
 and answers, so that the owner never has to copy anything from one to another.
 
-Each file here is one open handoff. An empty folder (but for this page) means
-that nothing is waiting.
+Each file here is one handoff, open or on hold. An empty folder (but for this
+page) means that nothing is waiting.
 
 ## Before you start work
 
@@ -51,6 +51,9 @@ What was done, on which commit, what passed, what failed, what wasn't tested.
   the owner's go, and don't ask the owner to click, look or type ("On the
   owner's computers" in `CLAUDE.md`). An older handoff that does: do those
   steps yourself, and write "not checked" for what only a person can do.
+- The one exception is a step that can't be taken back, such as publishing a
+  release. There a handoff may have Claude ask the owner once, in its own
+  session, and without their yes that step isn't done.
 
 ## Take it, answer it, close it
 
@@ -61,6 +64,9 @@ What was done, on which commit, what passed, what failed, what wasn't tested.
   next and `Status: open`, and push.
 - **Close it:** when nothing is left to do, delete the file. Git keeps its
   history. What people need to know later goes in the docs, not here.
+- **Put it on hold:** `Status: on hold`, and a line that says why. It isn't open:
+  "pick up outstanding work" leaves it out, and nobody takes it until it says
+  `open` again, unless the owner asks for that very one by name.
 - A handoff still "taken" after a day with no reply is free to take again.
 
 Push to `main`, with nothing but the handoff in the commit. A session that can
