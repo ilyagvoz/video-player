@@ -3,13 +3,16 @@
 
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
+#include "player/DiskHangs.h"
 #include "player/ReadStops.h"
 #include "player/VideoProbe.h"
 #include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "player/StartupTrace.h"
 #include "playlist/MediaFiles.h"
 #include "playlist/MissingFiles.h"
 #include "playlist/Playlist.h"
+#include "playlist/ScanSteps.h"
 #include "power/KeepAwake.h"
 #include "sizing/WindowSizing.h"
 #include "ui/Accessibility.h"
@@ -85,6 +88,8 @@ constexpr double kLongSeek = 30.0;
 // Seek keys closer together than this are one burst (a key held down
 // repeats every 30-90 ms; separate presses are 150 ms or more apart).
 constexpr int kSeekBurstMs = 200;
+// A key held down repeats within this of its last press; fingers seldom do.
+constexpr int kKeyRepeatMs = 120;
 // The burst is over when no seek key came for this long: land exactly.
 constexpr int kSeekSettleMs = 250;
 // How long "This file can't be skipped through" shows after a seek key.
@@ -109,6 +114,8 @@ constexpr int kDiskTryMs = 1000;
 constexpr int kDiskSlowMs = 3000;
 // Its note goes as the wait ends, which a skip begins anew: as good as for ever.
 constexpr int kDiskWaitMessageMs = 60 * 60 * 1000;
+// What was opened, and whose disk gives nothing for this long, is said to be waited for.
+constexpr int kOpenWaitMs = 1000;
 // Opened again, it plays on once it is this far past where it stopped. Short
 // of that, it stopped there again: a damaged file can also end before the
 // place it was taken to, or play up to it from its start.
@@ -370,6 +377,14 @@ void MainWindow::Private::setUp()
     });
     // V was pressed, and how the file is stored had to be looked at first.
     connect(m_vrFinder, &VrFinder::answered, q, &MainWindow::toggleVrView);
+    // V showed the film by a guess, as that look took too long (a large film
+    // on a slow computer), and it has ended since.
+    connect(m_vrFinder, &VrFinder::decided, q, [this](const vrview::Layout &layout, const QSize &frame) {
+        correctVrView(layout, frame);
+    });
+    // V pressed before the file's picture showed.
+    connect(m_player, &MpvPlayer::videoSizeSettled, q, [this] { toggleVrViewIfAsked(); });
+    connect(m_player, &MpvPlayer::storedFrameSizeKnown, q, [this] { toggleVrViewIfAsked(); });
 
     m_saveVolumeTimer->setSingleShot(true);
     m_saveVolumeTimer->setInterval(400);
@@ -402,13 +417,13 @@ void MainWindow::Private::setUp()
     connect(m_controls, &ControlBar::seekRequested, q, [this](double seconds, bool exact) {
         if (goToWhileStopped(seconds) || m_player->isIdle())
             return;
-        const bool playAgain = playsOnFromTheEnd(seconds);
+        const bool playAgain = playsOnFromTheEnd(seconds), meetsEnd = mayMeetTheEnd(seconds);
         m_resumedAt = 0.0;
         m_player->seekTo(seconds, exact);
-        if (playAgain) {
+        if (playAgain || meetsEnd)
             m_player->play();
+        if (playAgain)
             playNewVersion(seconds);
-        }
     });
     connect(m_controls, &ControlBar::seekBarHeld, m_player, &MpvPlayer::setSeekBarHeld);
     connect(m_controls, &ControlBar::seekBarHeld, q, [this](bool held) {
@@ -644,6 +659,17 @@ void MainWindow::Private::setUp()
         onLoadFailed(path, message);
     });
     connect(m_player, &MpvPlayer::fileIncomplete, q, [this](const QString &path) { onFileIncomplete(path); });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangs, q, [this](const QString &path, double at, bool opened) {
+        onDiskHangs(path, at, opened);
+    });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangOver, q, [this] {
+        endHangMessage();
+        // Shown in place of this note, which holds again.
+        if (m_player->isWaitingForDownload() && m_player->currentFile() == m_playlist->current())
+            onWaitingForDownload(true, m_player->isWaitingForDownloadEnd());
+    });
+    m_openWaitTimer = new QTimer(q);
+    connect(m_openWaitTimer, &QTimer::timeout, q, [this] { sayWaitingToOpen(); });
     connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
         onReadStopped(path, at, readTo);
     });
@@ -2162,8 +2188,77 @@ void MainWindow::Private::stopScans()
     updateBusyCursor();
 }
 
+const MainWindow::Private::AddRequest *MainWindow::Private::waitingToOpen() const
+{
+    // (Undo of a Clear reads the rest of a folder quietly.)
+    if (m_scan)
+        return m_scan->added == 0 && m_scan->skipped == 0 && m_scan->request.skip == 0 ? &m_scan->request : nullptr;
+    return !m_queue.empty() && m_queue.front().kind == AddRequest::Kind::Looking ? &m_queue.front() : nullptr;
+}
+
+void MainWindow::Private::watchOpening()
+{
+    const AddRequest *request = waitingToOpen();
+    const quint64 open = request ? request->open : 0;
+    if (open == std::exchange(m_openWaited, open))
+        return;
+    endOpenWaitMessage();
+    m_openWaitSaid.reset();
+    m_openWaitSteps = folderScanSteps();
+    m_openWaitSilent.start();
+    if (request)
+        m_openWaitTimer->start(uitiming::ms(kOpenWaitMs / 4));
+    else
+        m_openWaitTimer->stop();
+}
+
+void MainWindow::Private::sayWaitingToOpen()
+{
+    const AddRequest *request = waitingToOpen();
+    if (!request)
+        return;
+    if (const int steps = folderScanSteps(); steps != std::exchange(m_openWaitSteps, steps)) {
+        endOpenWaitMessage();   // a big folder: the disk gives it
+        m_openWaitSaid.reset();
+        m_openWaitSilent.start();
+        return;
+    }
+    if (m_openWaitSilent.elapsed() < uitiming::ms(kOpenWaitMs))
+        return;
+    // With nothing playing there is nothing more to say, and it stands until
+    // the disk answers. Over a film that plays it shows for a while, and
+    // once more after that film; not over one started from the list since.
+    const bool idle = nothingLoaded() || listFinished();
+    const std::optional<bool> before = std::exchange(m_openWaitSaid, idle);
+    if (before == idle)
+        return;
+    endOpenWaitMessage();
+    if (before && !idle)
+        return;
+    const int count = int(request->paths.size());
+    QString name;
+    if (count == 1) {
+        const QFileInfo file(request->paths.first());
+        name = file.fileName().isEmpty() ? QDir::toNativeSeparators(file.filePath()) : file.fileName();
+    }
+    m_openWaitMessage =
+        count == 1 ? tr("Waiting for the disk or network folder of %1. It opens once that answers").arg(name)
+                   : tr("Waiting for the disk or network folder of %1 files. They open once that answers")
+                         .arg(QLocale().toString(count));
+    m_controls->showMessage(m_openWaitMessage, idle ? kDiskWaitMessageMs : 2 * ControlBar::kMessageMs, name, QString(),
+                            SayWhen::AfterFailure);
+    showControls();
+}
+
+void MainWindow::Private::endOpenWaitMessage()
+{
+    if (!m_openWaitMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_openWaitMessage, QString()));
+}
+
 void MainWindow::Private::updateBusyCursor()
 {
+    watchOpening();
     // The pointer with a small hourglass: busy, but the window still works.
     const bool busy = isReadingFolders();
     if (busy == m_busyCursor)
@@ -2371,6 +2466,17 @@ bool MainWindow::Private::playsOnFromTheEnd(double target) const
     return heldAtEnd() && pausedByItsEnd() && target < m_player->duration();
 }
 
+bool MainWindow::Private::mayMeetTheEnd(double target) const
+{
+    // Playing, in the last moments of the list's last file, or on the way to
+    // its end (Right, and Left at once): mpv may have paused at that end by
+    // now, or do so before it runs the seek back, and the window hasn't heard
+    // of it. So Play goes with the seek, as from the end itself.
+    constexpr double kLastMoments = 1.0;
+    return !m_playlist->hasNext() && !keepsStoppedPlace() && !ReadStops::of(m_player)->wasPauseAsked()
+           && m_player->duration() - m_player->position() < kLastMoments && target < m_player->duration();
+}
+
 bool MainWindow::Private::pausedByItsEnd() const
 {
     // Played on to its end; or a skip there landed once mpv had paused at
@@ -2481,6 +2587,7 @@ void MainWindow::Private::playPrevious()
         playCurrentBack(from);
         return;
     }
+    m_skippedAsItOpens = 0.0;   // still opening, and the first: from its start
     // A film whose disk stopped: as while it played, from its place.
     if ((place() > kRestartThreshold || !m_playlist->hasPrevious()) && goToWhileStopped(0))
         return;
@@ -2623,6 +2730,22 @@ void MainWindow::Private::seekBy(double seconds)
         showControls();
         return;
     }
+    if (m_loadPending && !m_download) {
+        // The film asked for is still opening (a slow drive takes seconds),
+        // and mpv takes no seek in it yet: it goes once the film has loaded
+        // (onFileLoaded()). Not one meant in the film that just ended, nor
+        // the repeats of a key held down (also from that film on): nothing
+        // shows how far they go, and the film would start minutes in.
+        // (Left right after Right is another key.)
+        const bool held = m_seekKeyClock.isValid() && m_seekKeyClock.elapsed() < kKeyRepeatMs
+                          && (seconds < 0) == m_seekKeyBack;
+        m_seekKeyBack = seconds < 0;
+        m_seekKeyClock.start();
+        if (!held && !movingOnByItself())
+            m_skippedAsItOpens = std::max(0.0, m_skippedAsItOpens + seconds);
+        showControls();
+        return;
+    }
     if (m_player->isIdle())
         return;
     if (!m_player->canSeek()) {
@@ -2648,14 +2771,15 @@ void MainWindow::Private::seekBy(double seconds)
     // before the next press, and every press is just exact.
     const bool overtakes = !repeat && m_player->isSeeking();
     const double target = m_player->position() + seconds;
-    const bool playAgain = seconds < 0 && playsOnFromTheEnd(target);
+    const bool playAgain = seconds < 0 && playsOnFromTheEnd(target), meetsEnd = seconds < 0 && mayMeetTheEnd(target);
     m_seekKeyClock.start();
+    m_seekKeyBack = seconds < 0;
     m_resumedAt = 0.0;
     m_player->seekRelative(seconds, !repeat && !overtakes);
-    if (playAgain) {
+    if (playAgain || meetsEnd)
         m_player->play();
+    if (playAgain)
         playNewVersion(target);
-    }
     if (repeat) {
         m_seekSettleTimer->start();
     } else if (overtakes) {
@@ -2995,7 +3119,8 @@ void MainWindow::Private::fitWindowToVideo()
 {
     if (!hasPicture())
         return;
-    if (m_vrFinder->isAsked() || (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad)) {
+    if (m_vrToggleAsked || m_vrFinder->isAsked()
+        || (m_vrSizeWait->isActive() && m_player->loadSerial() == m_vrSizeLoad)) {
         m_fitAfterVrSize = true;   // once the view's size is known
         showControls();
         return;
@@ -3013,10 +3138,53 @@ void MainWindow::setAutoFit(bool on)
     d->m_sizer->setAutoFit(on);
 }
 
+void MainWindow::Private::toggleVrViewIfAsked()
+{
+    // (No picture: a song, or a film whose disk stopped before its first one,
+    // which is opened again: playOnFromStop().)
+    if (!m_vrToggleAsked || !m_player->isVideoSizeSettled() || !hasPicture())
+        return;
+    // What the file opened as comes first, so V is the other picture, as it
+    // is a moment later. The player asks mpv that as the file loads
+    // (MpvPlayer::readVrView()), and on a busy computer hears it after the
+    // picture's size: mpv answers in turn, so it is known once this is.
+    m_player->readMpvProperty(QStringLiteral("vf"), q, [this, file = m_player->fileGeneration()](const QVariant &) {
+        if (!m_vrToggleAsked || !m_player->isVideoSizeSettled() || !hasPicture() || file != m_player->fileGeneration())
+            return;
+        // The viewer's own choice for it from before waits for the size of
+        // its frames (VrFinder::consider()): storedFrameSizeKnown().
+        if (m_player->storedFrameSize().isEmpty() && vrview::viewerChose(m_player->currentFile()))
+            return;
+        m_vrToggleAsked = false;
+        toggleVrView();
+        // Fit pressed meanwhile: once the view's size is known, or now if
+        // there is no view to wait for.
+        if (!m_vrSizeWait->isActive() && std::exchange(m_fitAfterVrSize, false))
+            fitWindowToVideo();
+    });
+}
+
 void MainWindow::Private::toggleVrView()
 {
     // The menu item has checked itself already: what it shows is the
     // player's, which says each change (vrViewChanged()).
+    if (nothingLoaded()) {   // the list was cleared as the look for V went on (VrFinder::answered())
+        m_actVrView->setChecked(false);
+        return;
+    }
+    if (m_vrToggleAsked || !m_player->isVideoSizeSettled() || m_player->isIdle()) {
+        // The file asked for (Next), or to be opened again once its disk
+        // answers, shows no picture yet: the view is made from its frames,
+        // whose size isn't known, so the press waits.
+        m_actVrView->setChecked(m_player->isVrViewOn());
+        m_vrToggleAsked = !m_vrToggleAsked;
+        // (Of the film asked for: it goes as another is.)
+        m_controls->showFilmMessage(m_vrToggleAsked ? tr("VR view: changes as the video appears")
+                                                    : tr("VR view: left as the video opens"));
+        if (!m_vrToggleAsked && std::exchange(m_fitAfterVrSize, false))
+            fitWindowToVideo();
+        return;
+    }
     const bool on = !m_player->isVrViewOn();
     vrview::Layout as;
     if (m_vrFinder->isAsked()) {   // pressed again before it came on
@@ -3048,6 +3216,32 @@ void MainWindow::Private::toggleVrView()
         sayVrViewOn(SayWhen::AtOnce);
     else
         sayOfFilm(SayWhen::AtOnce, tr("VR view off: shown as stored"), ControlBar::kMessageMs);
+}
+
+void MainWindow::Private::correctVrView(const vrview::Layout &layout, const QSize &frame)
+{
+    if (m_player->isVrViewOn()) {   // how it opens again, too
+        m_vrChoice = layout;
+        m_vrChoiceFile = m_player->fileGeneration();
+        noteVrChoice();
+    }
+    // By the button, for the view shown, and left so since.
+    const bool fitted = m_sizer->canUndoFit()
+                        && sizing::mpvFillsFramebuffer(m_player->videoSize(), m_sizer->lastFit().framebuffer,
+                                                       m_player->videoSourceHeight());
+    // (Asked for as it is, on or off, the player only puts the layout right.)
+    if (!m_player->setVrView(m_player->isVrViewOn(), layout))
+        return;
+    m_controls->endMessage(std::exchange(m_vrMessage, QString()));
+    sayVrViewOn(SayWhen::AfterFailure);
+    // The window keeps its size here too; one that Fit gave its size fits
+    // the new view, if that is of another size.
+    if (vrshader::viewSize(layout, frame) == m_player->videoSize())
+        return;
+    m_vrSizeLoad = m_player->loadSerial();
+    m_vrSizeWait->start();
+    if (fitted)
+        m_fitAfterVrSize = true;
 }
 
 void MainWindow::Private::sayVrViewOn(SayWhen when)
@@ -3174,6 +3368,7 @@ void MainWindow::Private::playCurrent()
     m_resumeInNewVersion = false;
     m_newVersionWaits = false;
     m_resumedAt = 0.0;
+    m_skippedAsItOpens = 0.0;
     // One line per file, for scripted runs (--exit-on-end) and bug reports.
     qInfo("Playing %d/%d: %s", m_playlist->currentIndex() + 1, m_playlist->count(), qPrintable(path));
     // A song follows a song (its card or its cover shows, or one was on
@@ -3188,7 +3383,10 @@ void MainWindow::Private::playCurrent()
     m_seekSettleTimer->stop();
     m_seekKeyClock.invalidate();
     endDownloadWait();
-    m_fitAfterVrSize = false;   // a Fit after V was for the last file
+    m_vrToggleAsked = false;   // V, and a Fit after it, were for the last file
+    m_vrFinder->forgetAsked();   // else its answer turns the view on for this one
+    m_fitAfterVrSize = false;
+    m_vrSizeWait->stop();   // else it ends as this one's size comes, and takes a Fit pressed for it
     if (cloudfiles::isCloudOnly(path)) {
         waitForDownload(path);
         return;
@@ -3485,6 +3683,9 @@ void MainWindow::Private::onFileLoaded(const QString &path)
     }
     m_resumeAt = -1;
     m_resumePath.clear();
+    const double skipped = std::exchange(m_skippedAsItOpens, 0.0);
+    if (skipped > 0 && m_player->requestedFile() == path)
+        m_player->seekRelative(skipped, true);
     if (m_stopped.reopened && path == m_stopped.path)
         m_stopped.loaded.start();
     // Whether a picture is to come at all, if mpv has said yet (else
@@ -3721,8 +3922,34 @@ void MainWindow::Private::onReadStopped(const QString &path, double at, qint64 r
     waitForDisk();
 }
 
+void MainWindow::Private::onDiskHangs(const QString &path, double at, bool opened)
+{
+    if (path != m_playlist->current() || keepsStoppedPlace())
+        return;
+    const QString name = QFileInfo(path).fileName();
+    endHangMessage();
+    m_hangMessage = opened ? stoppedAtText(name, at)
+                           : tr("%1 can't open yet: its disk or network folder doesn't answer. It opens once that does")
+                                 .arg(name);
+    m_controls->showFilmMessage(m_hangMessage, kDiskWaitMessageMs, name);
+    showControls();
+}
+
+void MainWindow::Private::endHangMessage()
+{
+    if (!m_hangMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_hangMessage, QString()));
+}
+
+QString MainWindow::Private::stoppedAtText(const QString &name, double at) const
+{
+    return tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does")
+        .arg(name, ControlBar::formatTime(at));
+}
+
 void MainWindow::Private::waitForDisk(bool tryNow)
 {
+    endHangMessage();   // it answered, with an error: its own message says so
     m_stopped.waiting = true;
     m_stopped.over = false;
     // Neither a try still on its way nor the look after the last wait
@@ -3888,8 +4115,8 @@ void MainWindow::Private::sayStopped()
         return;
     m_stopped.message = (m_stopped.changed
                              ? tr("%1 stopped at %2: its file has changed and can't be played yet. It plays on once it can")
-                             : tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does"))
-                            .arg(name, ControlBar::formatTime(m_stopped.stoppedAt));
+                                   .arg(name, ControlBar::formatTime(m_stopped.stoppedAt))
+                             : stoppedAtText(name, m_stopped.stoppedAt));
     // Until it plays on or the wait is over (endStoppedWait()).
     m_controls->showMessage(m_stopped.message, kDiskWaitMessageMs, name);
     showControls();
@@ -3901,7 +4128,12 @@ void MainWindow::Private::playOnFromStop()
     // network folder that dropped can be dead for good.
     StoppedRead stopped = m_stopped;
     qInfo("The disk answers again: %s plays on from %.1f s", qPrintable(stopped.path), stopped.at);
+    // V pressed as it was opened before, and a Fit after it, still count: it
+    // couldn't be opened then (toggleVrView()).
+    const bool vrAsked = m_vrToggleAsked, fitAsked = m_vrToggleAsked && m_fitAfterVrSize;
     playCurrent();   // ends the wait
+    m_vrToggleAsked = vrAsked;
+    m_fitAfterVrSize = fitAsked;
     m_sizer->opensAgain();
     ReadStops::of(m_player)->opensAgain(stopped.path, stopped.length);
     m_resumeAt = stopped.at;
@@ -4217,7 +4449,9 @@ void MainWindow::Private::updatePictureState()
     const bool picture = hasPicture();
     m_controls->setFitEnabled(picture);
     m_actFit->setEnabled(picture);
-    m_actVrView->setEnabled(picture);
+    // V counts from the moment a file is asked for, after a song too, which
+    // leaves no picture meanwhile (toggleVrView()).
+    m_actVrView->setEnabled(picture || (!nothingLoaded() && !m_download && (!m_player->isVideoSizeSettled() || m_player->isIdle())));
     // The black after a batch from outside lasts until a file is asked for
     // (then a file starting keeps it), or until nothing more is to come.
     if (m_outsideStillComing && !(nothingLoaded() && filesStillComing()))

@@ -62,6 +62,7 @@ struct Drive
     int closingsHeld = 0;        // closings held right now
     std::string failingFolder;   // failReads(): "" for none
     long long failFrom = 0;
+    long long failTo = -1;       // -1: to the end
     int readsFailed = 0;
     std::string stallingFolder;  // stallReads(): "" for none
     long long stallAt = 0;
@@ -188,7 +189,10 @@ ssize_t readable(int fd, size_t size)
     const std::lock_guard<std::mutex> lock(d.lock);
     if (!isUnder(path, d.failingFolder))
         return ssize_t(size);
-    const long long left = d.failFrom - lseek(fd, 0, SEEK_CUR);
+    const long long at = lseek(fd, 0, SEEK_CUR);
+    if (d.failTo >= 0 && at >= d.failTo)
+        return ssize_t(size);
+    const long long left = d.failFrom - at;
     if (left > 0)
         return ssize_t(std::min<long long>(left, (long long)size));
     ++d.readsFailed;
@@ -348,6 +352,14 @@ int open64(const char *path, int flags, ...)
     return f(path, flags, mode);
 }
 
+// The same as libstdc++ was built with it, to list a folder.
+int __openat_2(int dirfd, const char *path, int flags)
+{
+    static const auto f = real<int (*)(int, const char *, int)>("__openat_2");
+    look(path);
+    return f(dirfd, path, flags);
+}
+
 int openat(int dirfd, const char *path, int flags, ...)
 {
     static const auto f = real<int (*)(int, const char *, int, ...)>("openat");
@@ -483,7 +495,7 @@ void holdClosing(const QString &folder, int maxMs)
     g_closingOn.store(true, std::memory_order_release);
 }
 
-void failReads(const QString &folder, long long fromByte)
+void failReads(const QString &folder, long long fromByte, long long toByte)
 {
     const QString canonical = QFileInfo(folder).canonicalFilePath();   // as holdClosing()
     const std::string name = canonical.isEmpty() ? cleanFolder(folder) : canonical.toStdString();
@@ -492,6 +504,7 @@ void failReads(const QString &folder, long long fromByte)
         const std::lock_guard<std::mutex> lock(d.lock);
         d.failingFolder = name;
         d.failFrom = fromByte;
+        d.failTo = toByte;
         d.readsFailed = 0;
     }
     g_failingOn.store(true, std::memory_order_release);
@@ -578,7 +591,7 @@ void hold(const QString &, int) {}
 void letGo() {}
 void letGo(const QString &) {}
 void holdClosing(const QString &, int) {}
-void failReads(const QString &, long long) {}
+void failReads(const QString &, long long, long long) {}
 int readsFailed()
 {
     return 0;

@@ -88,6 +88,7 @@ void forgetViewersChoices();
 /// the shape two eyes side by side have (2:1) and a VR video's size, with
 /// an mpv core of its own that decodes a few keyframes, small (as
 /// BarProbe). found() if they are two eyes', while the file still plays.
+/// And at a file that the viewer asks for the flat view of (flatView()).
 class VrFinder : public QObject
 {
     Q_OBJECT
@@ -120,12 +121,18 @@ public:
     /// where its shape can be two kinds of VR (docs/vr.md, "V on a file that
     /// doesn't say"). None: as the player guesses (MpvPlayer::setVrView()).
     /// False if its pictures have still to be looked at: answered() comes
-    /// once they have been, within kLongestAskedMs.
+    /// once they have been, within kLongestAskedMs. If that was too short (a
+    /// large film on a slow computer), what was seen by then has to do for
+    /// answered(), the look goes on, and decided() comes once it has ended.
     bool flatView(vrview::Layout *layout);
     /// flatView() is still to be answered, for the file playing now.
     bool isAsked() const;
-    /// It needn't be any more: no answer comes, and no found().
-    void forgetAsked() { close(); }
+    /// It needn't be any more: no answer comes, no found() and no decided().
+    void forgetAsked()
+    {
+        if (m_asked || m_late)
+            close();
+    }
     static constexpr int kLongestAskedMs = 3000;
 
 signals:
@@ -133,17 +140,24 @@ signals:
     void found(const vrview::Layout &layout);
     /// flatView() can say now.
     void answered();
+    /// The file playing now is laid out so, and not as flatView() said when
+    /// time ran out: its pictures, with frames of `frame`, have shown it now.
+    void decided(const vrview::Layout &layout, const QSize &frame);
 
 private:
     enum class Step { Opening, FirstFrame, Seeking, Shooting };
 
     void consider();
+    bool layoutKnown(const QString &path, const QSize &frame, vrview::Layout *layout) const;
+    void lookOn(const QString &path);
     void start(const QString &path);
     void drain();
     void handle(const mpv_event &event);
     void next();
     void read(const mpv_event &event);
+    void timeIsUp();
     void finish(const char *why);
+    vrview::Layout note(const char *why, bool cutShort);
     void close();
 
     MpvPlayer *m_player;
@@ -155,6 +169,7 @@ private:
     quint64 m_serial = 0;
     quint64 m_generation = 0;     // MpvPlayer::fileGeneration() of the file looked at, or considered
     bool m_asked = false;         // flatView() waits for this look
+    bool m_late = false;          // it waited in vain: this look goes on for decided()
     quint64 m_viewed = 0;         // fileGeneration() of the last file shown in its flat view
     QSize m_frame;
     QString m_path;
@@ -166,6 +181,8 @@ private:
         QSize frame;
         vrview::Layout layout;   // layoutSeen(): shown so by itself
         vrview::Layout asked;    // askedLayoutSeen(): shown so with V
+        bool cutShort;           // the look hadn't ended: a guess
+        qsizetype seen;          // from this many pictures
     };
     QHash<QString, Known> m_known;
     QTimer m_timer;

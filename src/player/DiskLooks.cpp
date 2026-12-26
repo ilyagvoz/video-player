@@ -1,8 +1,12 @@
 #include "DiskLooks.h"
 
+#include <QFileInfo>
+
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -56,6 +60,14 @@ void start(const char *name, std::function<void()> work)
         --g_live;
         liveChanged().notify_all();
     }).detach();
+}
+
+void askFolderOf(const QString &path)
+{
+    if (path.contains(QLatin1String("://")))
+        return;
+    std::error_code error;
+    const std::filesystem::directory_iterator first(QFileInfo(path).filesystemAbsolutePath(), error);
 }
 
 int stillRunning()

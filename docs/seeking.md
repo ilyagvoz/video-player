@@ -14,6 +14,15 @@ the project's seeking report; `tests/tst_seek.cpp` reproduces them.
 | A click on the seek bar | One exact seek to the clicked time (it used to seek twice, on press and on release). |
 | Dragging the handle | Keyframe seeks while it moves, so the picture follows; letting go lands exactly where the handle is. |
 
+A press **while a film is still opening** (a moment, or seconds on a slow
+drive) goes once it has opened, that far from its start: mpv takes no seek
+before. Such a press was lost. A key held down counts once there, as nothing
+shows how far its repeats have gone, and a press in the first moment after
+the list moved on by itself was meant in the film that ended, so it doesn't
+count. Left takes a Right back however soon it comes, and Previous in the
+list's first film starts it at 0 (`MainWindow::Private::seekBy`,
+`playPrevious`, `tst_window` `skipsAsAFilmOpensCount`).
+
 Two things make bursts (a held key, a drag) show pictures as they go:
 
 - **Pacing** (`MpvPlayer::seekTo`). While a keyframe seek runs, the next
@@ -910,7 +919,9 @@ Two things make bursts (a held key, a drag) show pictures as they go:
   skip within the length waits too, the way back after Undo included (it
   is made as the window hears of the file, after the answers are asked
   for), since the answer says whether it is FLAC or Speex in Ogg (above).
-  Other skips within the length go at once.
+  So does every skip by a key (`MpvPlayer::seekRelative`): in a film no seek
+  works in (below), one sent before the answer ended it. Other seeks within
+  the length (the seek bar's, the way back after Undo) go at once.
   Raw H.266 shows no length at all (FFmpeg 8.0), so no seek was cut.
   Raw H.264, HEVC and Dirac can't be seeked in (below).
 - **FLIC animations** (Autodesk's .fli and .flc, from DOS games, Animator
@@ -1066,6 +1077,44 @@ running 1.67 s behind the sound to the end, in songs of any length; in a
 holds, where asked. Its length is the header's samples
 (`medialength::musepackSv8Length`; tst_player
 musepackSkipLandsWhereTheClockSays, `steps_12s.mpc`).
+
+FLAC is a row of frames, each with the same number of samples, and FFmpeg
+finds a place in one by going there and reading on to the next frame's
+start. Its parser gives up after 104 KB without one (FFmpeg 6.1 to 8.0), so
+in a song with bigger frames a click on the bar ended it, or it didn't open
+at all. Those are surround songs at 96 or 192 kHz made with FFmpeg, whose
+frames last about 0.09 s at any rate; the `flac` program's hold 4096 samples,
+98 KB at the very most. Such a file, told by the largest frame its header
+states, is read straight through and held, as the films above
+(`localstreams::isFlacOfBigFrames`; tst_player `flacOfBigFramesSkipsLand`):
+
+| Channels, rate (24 bit) | Largest frame | Before | Now |
+|---|---|---|---|
+| 8, 96 kHz | 135 KB | a click ended it | every click lands |
+| 6, 192 kHz | 194 and 210 KB | "Can't play" (one of 184 KB played until a click) | plays, every click lands |
+| 6, 192 kHz | 231 KB and more | "Can't play" | the same: the parser gives up on the first frame |
+| 8, 192 kHz | 269 and 354 KB | "Can't play" | the same |
+
+It costs memory: as much as the song is big, up to 640 MB. A 10-minute song
+of 944 MB took about 0.9 GB in all, and clicks at 92, 10 and 95 % of it, past
+what is held and back, landed within 3 s from a local disk
+(`MpvPlayer::startReach()`). Every other FLAC opens as before, once the first
+18 bytes have been read. Giving FFmpeg a seek table made here instead would
+hold nothing, but it needs every frame it names found first, and a song with
+frames over 160 KB still didn't open with one. The songs with the biggest
+frames need a change in FFmpeg.
+
+Such a song may still be being copied or downloaded as it plays. Read so, it
+ended where the file did as mpv got there, though the rest came later. One
+written to in the last 30 s is read through the growing-file stream instead
+(`vpgrowline://`, `growingmkv::linearStreamUrl()`), which waits at the end
+until the song is all there, or the file has not grown for 30 s: a longer
+pause of the copy ends the song where the copy stood. Playback that catches up
+with it meanwhile says that it waits. (With 3 s, as other growing files have,
+a copy that paused for longer, or a click during the pause, made playback jump
+ahead, start over or end: the player then drops what mpv holds and reads on,
+and this stream can't go back for it. So no song read straight through is read
+on, `m_readStraight`.)
 
 ## Amiga sound
 
