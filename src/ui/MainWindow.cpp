@@ -3,6 +3,7 @@
 
 #include "player/CloudFiles.h"
 #include "player/MpvVideoWidget.h"
+#include "player/DiskHangs.h"
 #include "player/ReadStops.h"
 #include "player/VideoProbe.h"
 #include "player/VrFinder.h"
@@ -109,6 +110,8 @@ constexpr int kDiskTryMs = 1000;
 constexpr int kDiskSlowMs = 3000;
 // Its note goes as the wait ends, which a skip begins anew: as good as for ever.
 constexpr int kDiskWaitMessageMs = 60 * 60 * 1000;
+// What was opened, and whose disk gives nothing for this long, is said to be waited for.
+constexpr int kOpenWaitMs = 1000;
 // Opened again, it plays on once it is this far past where it stopped. Short
 // of that, it stopped there again: a damaged file can also end before the
 // place it was taken to, or play up to it from its start.
@@ -644,6 +647,17 @@ void MainWindow::Private::setUp()
         onLoadFailed(path, message);
     });
     connect(m_player, &MpvPlayer::fileIncomplete, q, [this](const QString &path) { onFileIncomplete(path); });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangs, q, [this](const QString &path, double at, bool opened) {
+        onDiskHangs(path, at, opened);
+    });
+    connect(DiskHangs::of(m_player), &DiskHangs::hangOver, q, [this] {
+        endHangMessage();
+        // Shown in place of this note, which holds again.
+        if (m_player->isWaitingForDownload() && m_player->currentFile() == m_playlist->current())
+            onWaitingForDownload(true, m_player->isWaitingForDownloadEnd());
+    });
+    m_openWaitTimer = new QTimer(q);
+    connect(m_openWaitTimer, &QTimer::timeout, q, [this] { sayWaitingToOpen(); });
     connect(ReadStops::of(m_player), &ReadStops::stopped, q, [this](const QString &path, double at, qint64 readTo) {
         onReadStopped(path, at, readTo);
     });
@@ -2162,8 +2176,77 @@ void MainWindow::Private::stopScans()
     updateBusyCursor();
 }
 
+const MainWindow::Private::AddRequest *MainWindow::Private::waitingToOpen() const
+{
+    // (Undo of a Clear reads the rest of a folder quietly.)
+    if (m_scan)
+        return m_scan->added == 0 && m_scan->skipped == 0 && m_scan->request.skip == 0 ? &m_scan->request : nullptr;
+    return !m_queue.empty() && m_queue.front().kind == AddRequest::Kind::Looking ? &m_queue.front() : nullptr;
+}
+
+void MainWindow::Private::watchOpening()
+{
+    const AddRequest *request = waitingToOpen();
+    const quint64 open = request ? request->open : 0;
+    if (open == std::exchange(m_openWaited, open))
+        return;
+    endOpenWaitMessage();
+    m_openWaitSaid.reset();
+    m_openWaitSteps = 0;
+    m_openWaitSilent.start();
+    if (request)
+        m_openWaitTimer->start(uitiming::ms(kOpenWaitMs / 4));
+    else
+        m_openWaitTimer->stop();
+}
+
+void MainWindow::Private::sayWaitingToOpen()
+{
+    const AddRequest *request = waitingToOpen();
+    if (!request)
+        return;
+    if (const int steps = m_scan ? m_scan->scan->steps() : 0; steps != std::exchange(m_openWaitSteps, steps)) {
+        endOpenWaitMessage();   // a big folder: the disk gives it
+        m_openWaitSaid.reset();
+        m_openWaitSilent.start();
+        return;
+    }
+    if (m_openWaitSilent.elapsed() < uitiming::ms(kOpenWaitMs))
+        return;
+    // With nothing playing there is nothing more to say, and it stands until
+    // the disk answers. Over a film that plays it shows for a while, and
+    // once more after that film; not over one started from the list since.
+    const bool idle = nothingLoaded() || listFinished();
+    const std::optional<bool> before = std::exchange(m_openWaitSaid, idle);
+    if (before == idle)
+        return;
+    endOpenWaitMessage();
+    if (before && !idle)
+        return;
+    const int count = int(request->paths.size());
+    QString name;
+    if (count == 1) {
+        const QFileInfo file(request->paths.first());
+        name = file.fileName().isEmpty() ? QDir::toNativeSeparators(file.filePath()) : file.fileName();
+    }
+    m_openWaitMessage =
+        count == 1 ? tr("Waiting for the disk or network folder of %1. It opens once that answers").arg(name)
+                   : tr("Waiting for the disk or network folder of %1 files. They open once that answers")
+                         .arg(QLocale().toString(count));
+    m_controls->showMessage(m_openWaitMessage, idle ? kDiskWaitMessageMs : 2 * ControlBar::kMessageMs, name, QString(),
+                            SayWhen::AfterFailure);
+    showControls();
+}
+
+void MainWindow::Private::endOpenWaitMessage()
+{
+    if (!m_openWaitMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_openWaitMessage, QString()));
+}
+
 void MainWindow::Private::updateBusyCursor()
 {
+    watchOpening();
     // The pointer with a small hourglass: busy, but the window still works.
     const bool busy = isReadingFolders();
     if (busy == m_busyCursor)
@@ -3721,8 +3804,34 @@ void MainWindow::Private::onReadStopped(const QString &path, double at, qint64 r
     waitForDisk();
 }
 
+void MainWindow::Private::onDiskHangs(const QString &path, double at, bool opened)
+{
+    if (path != m_playlist->current() || keepsStoppedPlace())
+        return;
+    const QString name = QFileInfo(path).fileName();
+    endHangMessage();
+    m_hangMessage = opened ? stoppedAtText(name, at)
+                           : tr("%1 can't open yet: its disk or network folder doesn't answer. It opens once that does")
+                                 .arg(name);
+    m_controls->showFilmMessage(m_hangMessage, kDiskWaitMessageMs, name);
+    showControls();
+}
+
+void MainWindow::Private::endHangMessage()
+{
+    if (!m_hangMessage.isEmpty())
+        m_controls->endMessage(std::exchange(m_hangMessage, QString()));
+}
+
+QString MainWindow::Private::stoppedAtText(const QString &name, double at) const
+{
+    return tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does")
+        .arg(name, ControlBar::formatTime(at));
+}
+
 void MainWindow::Private::waitForDisk(bool tryNow)
 {
+    endHangMessage();   // it answered, with an error: its own message says so
     m_stopped.waiting = true;
     m_stopped.over = false;
     // Neither a try still on its way nor the look after the last wait
@@ -3888,8 +3997,8 @@ void MainWindow::Private::sayStopped()
         return;
     m_stopped.message = (m_stopped.changed
                              ? tr("%1 stopped at %2: its file has changed and can't be played yet. It plays on once it can")
-                             : tr("%1 stopped at %2: its disk or network folder doesn't answer. It plays on once that does"))
-                            .arg(name, ControlBar::formatTime(m_stopped.stoppedAt));
+                                   .arg(name, ControlBar::formatTime(m_stopped.stoppedAt))
+                             : stoppedAtText(name, m_stopped.stoppedAt));
     // Until it plays on or the wait is over (endStoppedWait()).
     m_controls->showMessage(m_stopped.message, kDiskWaitMessageMs, name);
     showControls();

@@ -183,6 +183,7 @@ private:
     MpvPlayer *m_player;
     mpv_render_context *m_ctx = nullptr;
     bool m_failed = false;
+    bool m_takeNextEngine = false;   // DiskHangs::engineGoes() to engineCame()
     std::atomic<quint64> m_framesAsked{0};   // counted on a thread of mpv's
     std::atomic<bool> m_redrawPosted{false}; // a redraw() is on its way
     quint64 m_framesAnswered = 0;
