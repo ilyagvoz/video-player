@@ -5,17 +5,16 @@
 - Status: open
 - Commit: 6b0f7c34674c2227acb0050f19043f052cb0a29c (0.7.0, which this PC has already: build and install nothing)
 
-This is a question, not a check of the app. The rules against giving the owner steps
-are about such checks. Only the owner can say whether their own films look good
-enough to them, and you may not look at those films. So here you do ask them, once.
-It takes about two minutes. If you think that you may not ask, push nothing, not even
+This is a question of taste, which this folder's README lets you ask: do the owner's
+own films look good enough to them? You may not look at those films, so ask. It takes
+about two minutes. If you still think that you may not ask, push nothing, not even
 "not checked", and leave this page open.
 
 **Limits.** Never open, list, search for, look at or name a film or its folder. Take
 no screenshot. Don't start or quit Video Player. Install nothing, change no setting,
 and read nothing about the PC but the size of that one screen. This repository is
-public: only the three lines of step 5 go into it, never a film's name or the
-owner's own words.
+public: only the four lines of step 5 go into it, never a film's name or the
+owner's own words, and not in a commit's message either.
 
 **"Not now" at any point, or no answer:** write nothing, leave this page open, and do
 nothing more with it. Do the same if they say that they have answered already. Ask
@@ -27,10 +26,12 @@ that as in step 5. Don't set `taken`: nothing is pushed before there is an answe
 
 1. **Ask the owner:**
 
-   > Do you have two minutes for a question about your VR films? I won't open or look
-   > at them. If so: do you watch them on your main screen or on another one? And do
-   > you know the resolution of one that you know well, such as 7680 x 3840? Please
-   > leave out its name. "Not now" is fine too.
+   > Do you have two minutes for a question about how your VR films look in Video
+   > Player on this PC? I won't open or look at them. Only your screen's size, the
+   > film's resolution and your answer go into the project's public repository. If so:
+   > do you watch on your main screen or on another one? And do you know the resolution
+   > of a film that you know well, such as 7680 x 3840? Please leave out its name. "Not
+   > now" is fine too.
 
 2. **Read that screen's size.** Save the script below as `work/vr-screen.ps1` in this
    repository (git ignores `work/`), and run
@@ -53,28 +54,31 @@ that as in step 5. Don't set `taken`: nothing is pushed before there is an answe
    picture's pixels by the screen's width. If that is over 0.95, or a 16:9 picture
    that wide is too high for the screen, it is full screen.
 
-   > Open that film in Video Player. If it is still bent or doubled after a few
-   > seconds, press **V** once. Then <how wide>. Pause with **Space** at two or three
-   > still moments, and look at the middle from close up. What do you see?
+   > Your screen is <width> x <height>. Open that film in Video Player. If it is still
+   > bent or doubled after a few seconds, press **V** once. Then <how wide>. Pause with
+   > **Space** at two or three still moments, and look at the middle from close up.
+   > What do you see? The number is enough.
    > 1. Flat and sharp enough
    > 2. Flat, but too soft
-   > 3. Bent, even after V
+   > 3. Bent or doubled, even after V
 
-   For `<how wide>`, one of these:
-   - full screen: "press **F** for full screen";
+   For `<how wide>`:
+   - full screen, also if they don't know the resolution: "press **F** for full screen";
    - a share: "press **W**, and drag the window's right edge inwards until the picture
-     is about <share> of the screen's width (the player keeps that size until you
-     change it)";
-   - they don't know the resolution: "press **F** for full screen. If it looks soft
-     there, press **F** again, then **W**, and drag the window's right edge inwards
-     until it looks sharp, but no further than <the share in the table's last row>
-     (the player keeps that size until you change it)".
+     is about <share> of the screen's width. Black bars above and below are normal, and
+     **W** makes it large again".
 
-4. **If they say 1** and you gave no fixed width, ask how wide the picture was. **If
-   they say 2,** ask at which width it looked too soft, and whether it looked sharp at
-   a smaller one. **If they say 3,** have them press **V** once more and wait a few
-   seconds. If it is flat then, ask again what they see. An answer without a width
-   counts too: write "not said".
+4. **Ask on only in these cases:**
+   - Bent or doubled: do they see one picture or two? If two, have them press **V** once
+     more and wait a few seconds. If it is flat then, ask again what they see. Else the
+     answer is 3, with what they see now, one picture or two.
+   - Too soft, or soft in full screen and good when smaller, which is 2 as well: if the
+     film's resolution isn't known, have them press **W** and drag the right edge inwards
+     until it looks sharp, but no further than <the share in the table's last row>. Was
+     it sharp, and at about which share? The answer stays 2.
+   - Something else is wrong, such as "it stutters": ask which of the three fits the
+     picture itself, and add the fault in one of the fixed forms of step 5.
+   - Any other words, such as "a bit soft": ask which of the three is nearest.
 
 5. **Write the answer.** `git fetch origin main`, then
    `git worktree add --detach work/vr-answer origin/main` (if that folder is there
@@ -85,17 +89,21 @@ that as in step 5. Don't set `taken`: nothing is pushed before there is an answe
        ### Windows, <date>
 
        - Screen: <width> x <height>
-       - Answer: <one of the three, word for word>
-       - Picture's width: <"full screen" or "about <share> of the screen"; after "too soft", also "sharp at <share>" or "sharp at no width"; after "bent", "-">
+       - Film: <width x height, or "not known">
+       - Answer: <one of the three, word for word, or "none of the three"; if something else is wrong, also "it stutters", "wrong colours", "no picture" or "another fault">
+       - Picture's width: <"full screen" or "about <share> of the screen"; if they made it smaller, also "sharp at <share>" or "sharp at no width"; after 3, "one picture" or "two pictures" instead>
 
-   Commit this file alone, and push it with
-   `git -C work/vr-answer push origin HEAD:main`. If that is refused, fetch, rebase
-   onto `origin/main` there, and push again. Then remove the worktree and
+   Commit this file alone, with the message "Handoff: the PC's answer on VR films" and
+   nothing about the answer in it. Push it with
+   `git -C work/vr-answer push origin HEAD:main`. If that is refused, fetch, and look at
+   this page on `origin/main` again, not at your copy: if it is gone or answered there,
+   stop and say so. Else rebase onto `origin/main` in that folder, and push again. At
+   the end, also after a stop, remove the worktree that you made and
    `work/vr-screen.ps1`. If it can't be pushed at all, keep both and tell the owner.
 
-6. **Tell the owner** that the answer is on `main`, so there is nothing to copy. After
-   "too soft", add what it means. Soft at the table's width too: most likely the film
-   itself. Soft only when larger: the film is stretched there.
+6. **Tell the owner** that Claude in the cloud can read the answer now, so there is
+   nothing to copy. After "too soft", add what it means. Sharp once it was smaller: the
+   film was only stretched too far. Else it is most likely the film itself.
 
 ## The script
 
