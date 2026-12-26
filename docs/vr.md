@@ -10,6 +10,9 @@ video's content and quality on a computer screen, without a headset.
 
 - **V** turns the flat view on and off (**Flat VR View** in the View menu
   and the right-click menu). A file the player knows is VR opens in it.
+  Pressed right after Next or Previous, before the new file's picture
+  shows, it counts once that does: the view is made from that file's own
+  frames. A second press before then takes it back.
 - **Drag the picture** with the mouse to look around; a click still pauses.
 - **J, L, I, K** turn it left, right, up and down, 30 degrees a press, to
   see the rest of the picture.

@@ -63,6 +63,9 @@ public:
     void toggleMute();
     void fitWindowToVideo();
     void toggleVrView();
+    /// Does what V asked for before the file's picture showed, once it does.
+    /// (V pressed again before then took it back: toggleVrView().)
+    void toggleVrViewIfAsked();
     void dragVrView(const QMouseEvent *event);
     void showControls();
     void clearPlaylist();
@@ -447,6 +450,7 @@ public:
     QTimer *m_vrSizeWait = nullptr;
     quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
     bool m_fitAfterVrSize = false;   // Fit was pressed while waiting
+    bool m_vrToggleAsked = false;    // V was pressed before the file's picture showed
     // V's choice, noted once mpv has said the size of the file's frames
     // (noteVrChoice()).
     vrview::Layout m_vrChoice;

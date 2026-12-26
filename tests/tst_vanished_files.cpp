@@ -1236,10 +1236,12 @@ private slots:
         // A skip meanwhile moves the place, as before.
         emit m_window->controls()->seekRequested(12, true);
         QCOMPARE(time->text(), QStringLiteral("0:12 / 0:30"));
+        m_window->toggleVrView();   // V counts once its picture shows
         QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 2, 10000);
         QCOMPARE(QFileInfo(loaded.last().first().toString()).fileName(), QStringLiteral("1 film.mkv"));
         QTRY_VERIFY_WITH_TIMEOUT(!player->isSeeking() && player->isPaused(), 5000);
         QCOMPARE(time->text(), QStringLiteral("0:12 / 0:30"));
+        QTRY_VERIFY_WITH_TIMEOUT(player->isVrViewOn(), 5000);
         QVERIFY(m_window->playlist()->failureOf(film).isEmpty());
         QVERIFY2(!watch.sawNote(QStringLiteral("Can't play")), qPrintable(watch.allNotes()));
 
