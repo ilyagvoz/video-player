@@ -24,6 +24,7 @@
 #include "player/TiVoClock.h"
 #include "player/TsJoins.h"
 #include "player/VrFinder.h"
+#include "player/VrShader.h"
 #include "player/WavHeaderFix.h"
 
 #include <mpv/client.h>
@@ -2433,6 +2434,94 @@ private slots:
         QTest::qWait(200);   // its filters, had it any, would be read by now
         QVERIFY(!player.isVrViewOn());
         QCOMPARE(changed.count(), 4);
+    }
+
+    // Where the graphics chip draws the view and then refuses to (mpv's
+    // renderer says so in its log), mpv shows the frame as it is stored. The
+    // filter takes over, looking the same way, whether the file is playing,
+    // just opening or shown as stored then, and for the next file. Headless,
+    // so nothing here draws the shader: the frame shows as it does there.
+    void aRefusedFlatVrViewGoesToTheFilter_data()
+    {
+        QTest::addColumn<QString>("when");
+        QTest::newRow("as it shows") << "shown";
+        QTest::newRow("as it opens") << "opening";
+        QTest::newRow("as it opens, its view read late") << "opening late";
+        QTest::newRow("while V has it off") << "off";
+    }
+    void aRefusedFlatVrViewGoesToTheFilter()
+    {
+        QFETCH(QString, when);
+        vrshader::setForTest(true);
+        const auto back = qScopeGuard([] {
+            vrshader::setForTest(false);
+            vrshader::setRefused(false);
+        });
+        const auto shaders = [](MpvPlayer &player) {
+            return player.getMpvProperty(QStringLiteral("glsl-shaders")).toStringList().size();
+        };
+        const auto shows = [](MpvPlayer &player, const vrview::Look &look) {
+            return QTest::qWaitFor([&] {
+                const VrSceneMatch match = matchVrScene(shownPicture(player.handle()), look);
+                return match.difference < 8 && match.red > 0.8 && match.blue == 0;
+            }, kTimeoutMs);
+        };
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        QSignalSpy changed(&player, &MpvPlayer::vrViewChanged);
+        const auto refuse = [&] {
+            mpvtesthooks::readRendererLine(player, "libmpv_render/libplacebo", "Failed executing hook, disabling\n");
+        };
+        const bool opening = when.startsWith(QLatin1String("opening"));
+        if (opening)
+            connect(&player, &MpvPlayer::fileLoaded, &player, refuse, Qt::SingleShotConnection);
+        player.pause();
+        // Late: that the file opened in the view is known after its size.
+        const bool late = when == QLatin1String("opening late");
+        player.holdReadAnswersForTests(late);
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        if (late) {
+            QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled(), kTimeoutMs);
+            QVERIFY(!player.isVrViewOn());
+            player.holdReadAnswersForTests(false);
+        }
+        vrview::Look look;
+        if (!opening) {
+            QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn() && player.isVideoSizeSettled(), kTimeoutMs);
+            QCOMPARE(videoFilters(player), QString());
+            QCOMPARE(shaders(player), 1);
+            QVERIFY(player.turnVrView(-20, 0));
+            look = {-20, 0};
+            QCOMPARE(shownPicture(player.handle()).width, 1024);   // as stored
+            if (when == QLatin1String("off")) {
+                QVERIFY(player.setVrView(false));
+                look = {};
+            }
+            refuse();
+            if (when == QLatin1String("off")) {
+                QVERIFY(!player.isVrViewOn());
+                QVERIFY(player.setVrView(true));
+            }
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        QVERIFY(player.isVrViewOn());
+        QVERIFY(player.vrLook() == look);
+        QVERIFY(shows(player, look));
+        QCOMPARE(videoFilters(player), QStringLiteral("lavfi"));
+        QTRY_COMPARE_WITH_TIMEOUT(shaders(player), 0, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("video-aspect-override")).toDouble() <= 0, kTimeoutMs);
+        QCOMPARE(changed.count(), when == QLatin1String("off") ? 3 : 1);
+        // Turned, off and on, and the next file: all with the filter.
+        QVERIFY(player.turnVrView(10, 0));
+        QVERIFY(shows(player, {look.yaw + 10, 0}));
+        QVERIFY(player.setVrView(false));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(1024, 512), kTimeoutMs);
+        QVERIFY(player.setVrView(true));
+        QTRY_COMPARE_WITH_TIMEOUT(player.videoSize(), QSize(388, 218), kTimeoutMs);
+        player.load(media("vrmeta_sphere_tb.mkv"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVideoSizeSettled() && player.isVrViewOn(), kTimeoutMs);
+        QCOMPARE(shaders(player), 0);
+        QVERIFY(shows(player, {}));
     }
 
     // J, L, I and K turn the view, paused too: mpv shows the scene turned

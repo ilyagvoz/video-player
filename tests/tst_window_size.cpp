@@ -1674,6 +1674,46 @@ private slots:
         player->stop();   // so the copy can go
     }
 
+    // Where the renderer draws the flat view and the graphics chip's driver
+    // won't take the shader, the filter makes the view: here with a mistake
+    // in the shader's file, so this libmpv's own words are what the player
+    // goes by (vrshader::saysItWontDraw()). tst_player's
+    // aRefusedFlatVrViewGoesToTheFilter has the rest, on Linux too.
+    void aShaderTheChipRefusesGivesWayToTheFilter()
+    {
+        STEP(openWindow(false, true));
+        if (!vrshader::rendererHasIt())
+            VP_SKIP("This libmpv, or this OpenGL, draws the flat view with the filter anyway");
+        QFile::remove(vrshader::file());   // one of its own, under a new name
+        QFile file(vrshader::file());
+        const auto back = qScopeGuard([&] {
+            file.remove();
+            vrshader::setRefused(false);
+        });
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QByteArray text = file.readAll();
+        text.replace("vec4 hook()\n{", "vec4 hook()\n{\n    no_chip_knows_this();");
+        QVERIFY(text.contains("no_chip_knows_this") && file.resize(0) && file.seek(0));
+        QCOMPARE(file.write(text), text.size());
+        file.close();
+
+        MpvPlayer *player = m_window->player();
+        m_window->openFiles({data("vrmeta_hemi_sbs.mp4")});
+        QTRY_VERIFY_WITH_TIMEOUT(vrshader::refused(), 10000);
+        QTRY_COMPARE(player->videoSize(), vrViewSize());
+        QVERIFY(player->isVrViewOn());
+        player->pause();
+        FitSpy fitted(m_window->sizer());
+        m_window->fitWindowToVideo();
+        VP_TRY_FITS(fitted, 1, fitwait::kButtonMs);
+        VrSceneMatch match;
+        QVERIFY2(QTest::qWaitFor([&] {
+            const QImage shown = grabPicture();
+            match = matchVrScene(shown.constBits(), shown.width(), shown.height(), shown.bytesPerLine());
+            return match.difference < 8 && match.red > 0.8 && match.blue == 0;
+        }, 5000), qPrintable(QStringLiteral("off by %1").arg(match.difference)));
+    }
+
     // The renderer's shader alone, drawn here by OpenGL with stand-ins for
     // what mpv gives it (so also where mpv draws the view with the filter,
     // as on Linux): one eye of a VR180 with fine upright stripes, in views
@@ -1777,9 +1817,10 @@ private slots:
     // The renderer's shader alone again, on cube maps: a scene of soft waves,
     // known in every direction, stored in each kind of cube. The view is that
     // scene wherever it looks, also where the cube's faces meet: no line, and
-    // nothing turned, mirrored or moved. What isn't of the cube is black, the
-    // other eye and the two pixels that YouTube repeats round each row of
-    // faces: none of that may be seen. In a view about as
+    // nothing turned, mirrored or moved, and none of the colour that runs
+    // over a face's edge from its neighbour in the picture. What isn't of the
+    // cube is black, the other eye and the two pixels that YouTube repeats
+    // round each row of faces: none of that may be seen. In a view about as
     // fine as the file and in a coarser one, which averages. 0.5 s.
     //
     // How far off a place may be: little away from the faces' edges, more
@@ -1803,11 +1844,14 @@ private slots:
         QVERIFY2(alone.compile(file.readAll()), qPrintable(alone.program().log()));
 
         using Way = std::array<double, 3>;   // right, up, ahead
-        const auto scene = [](const Way &way, int colour) {
+        const auto scene = [](const Way &way) {   // a grey
             const double length = std::hypot(way[0], way[1], way[2]);
             const auto at = [&](int i) { return way[size_t(i)] / length; };
-            return 0.5 + 0.2 * at(colour) + 0.2 * std::sin(14 * at((colour + 1) % 3) + 9 * at(colour) + 1);
+            return 0.5 + 0.1 * at(0) - 0.07 * at(1) + 0.2 * std::sin(14 * at(1) + 9 * at(0) - 5 * at(2) + 1);
         };
+        // The colour that runs over from the face beside it in the picture,
+        // where a video's colour was enlarged: as bright as grey is.
+        constexpr double kRunOver[3] = {0.2, -0.2 * 0.2126 / 0.7152, 0};
         using vrview::Projection;
         using vrview::Stereo;
         for (const vrview::Layout &layout : {vrview::Layout{Projection::Cubemap, Stereo::Mono, 0},
@@ -1834,12 +1878,13 @@ private slots:
                     double a = (x + 0.5 - edge) / wide - column - 0.5, b = (y + 0.5 - edge - row * eye.height() / 2) / high - 0.5;
                     if (column < 0 || column > 2 || std::abs(b) > 0.5)
                         continue;
+                    const double inside = std::min((0.5 - std::abs(a)) * wide, (0.5 - std::abs(b)) * high);
                     a = plain ? 2 * a : std::tan(a * M_PI / 2);
                     b = plain ? 2 * b : std::tan(b * M_PI / 2);
                     // A turned one's left is the frame's bottom.
                     const int at = 4 * (turned ? (one.height() - 1 - x) * frame.width() + y : y * frame.width() + x);
                     for (int colour = 0; colour < 3; ++colour)
-                        pixels[at + colour] = float(scene(way(row * 3 + column, a, b), colour));
+                        pixels[at + colour] = float(scene(way(row * 3 + column, a, b)) + (inside < (plain ? 3 : 1) ? kRunOver[colour] : 0));
                 }
             }
 
@@ -1876,7 +1921,7 @@ private slots:
                             double &worst = here.off;
                             QPoint &where = here.at;
                             for (int colour = 0; colour < 3; ++colour) {
-                                const double off = std::abs(shown[4 * (y * view.width() + x) + colour] - scene(is, colour));
+                                const double off = std::abs(shown[4 * (y * view.width() + x) + colour] - scene(is));
                                 if (off > worst) {
                                     worst = off;
                                     where = {x, y};
