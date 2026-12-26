@@ -498,6 +498,7 @@ tst_window_size audioOnlyKeepsTheWindowAndFitDoesNothing 12.22
 tst_window_size fitAsTheNextFileStarts 9.99
 tst_window_size containerCropShowsOnlyItsPart 9.52
 tst_window_size automaticFitAcrossRestarts 8.84
+tst_window_size aViewShownByAGuessIsPutRightOnceThePicturesSay 8.70
 tst_window_size changeBeforeTheFirstPictureStays 8.48
 tst_window_size flatVrViewKeepsFineDetailAndMakesNoneUp 8.13
 tst_window_size aFitDroppedInItsWaitForANormalWindowIsOver 8.10
@@ -522,6 +523,7 @@ tst_window_size whatThePersonDoesBeforeTheLateFrameWinsAtTheScreensHeight 3.29
 tst_window_size fitIsRememberedAcrossRestarts 3.18
 tst_window_size changeAsTheVideosSizeComesStays 2.98
 tst_window_size fitKeyFitsToo 2.86
+tst_window_size aViewPutRightKeepsTheWindowOrItsFit 2.80
 tst_window_size resolutionChangeMidFile 2.60
 tst_window_size automaticFitWithThePlaylistOpen 2.49
 tst_window_size aClearedListOutlivesAFitWithinItsOffer 2.39

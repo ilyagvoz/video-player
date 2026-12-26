@@ -829,6 +829,11 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     m_pictureTrimCheck->setSingleShot(true);
     m_pictureTrimCheck->setInterval(kPictureTrimCheckMs);
     connect(m_pictureTrimCheck, &QTimer::timeout, q, [this] { checkPictureTrim(); });
+    // The flat view turned before its file's first picture (lookVrView()).
+    connect(q, &MpvPlayer::videoSizeSettled, q, [this] {
+        if (q->isVrViewOn() && m_vrShaderLayout.isVr() && m_vrLook != vrview::Look())
+            writeVrLook();
+    });
 
     m_seekWatchdog = new QTimer(q);
     m_seekWatchdog->setSingleShot(true);
@@ -6228,6 +6233,7 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         // loads (readVrView()).
         m_vrEntry.clear();
         m_vrShaderLayout = {};
+        m_vrCorrected = {};
         m_vrLook = {};
         setVrLayout({});
         break;
@@ -7107,18 +7113,28 @@ void MpvPlayer::Private::setVrLayout(const vrview::Layout &layout)
 
 bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
 {
-    if (!m_fileWasLoaded || m_starting || !m_videoFrameSize.isValid() || !m_videoSize.isValid())
+    // Until this file's first picture shows, the sizes known are the last
+    // file's: a view made from them would be of its shape, and stay so.
+    if (!m_fileWasLoaded || m_starting || !m_videoSizeSettled || !m_videoFrameSize.isValid() || !m_videoSize.isValid())
         return false;
-    if (on == q->isVrViewOn())
+    const vrview::Layout corrected = on ? std::exchange(m_vrCorrected, {}) : vrview::Layout();
+    if (on == q->isVrViewOn() && !corrected.isVr())
         return true;
+    if (corrected.isVr()) {
+        m_vrEntry.clear();
+        m_vrShaderLayout = {};
+    }
     if (on && m_vrEntry.isEmpty() && !m_vrShaderLayout.isVr()) {
         // Not VR as it opened: the frames shown now are what the view is
         // made from.
-        const vrview::Layout layout = as.isVr() ? as : vrview::forFlatView(m_currentFile, m_videoFrameSize);
+        const QSize frame = corrected.isVr() ? m_vrCorrectedFrame : m_videoFrameSize;
+        const vrview::Layout layout = corrected.isVr() ? corrected
+                                      : as.isVr()      ? as
+                                                       : vrview::forFlatView(m_currentFile, frame);
         if (vrshader::knows(layout.projection) && vrshader::usedBy(m_mpv))
             m_vrShaderLayout = layout;
         else
-            m_vrEntry = vrview::filterEntryFor(layout, m_videoFrameSize);
+            m_vrEntry = vrview::filterEntryFor(layout, frame);
         if (m_vrEntry.isEmpty() && !m_vrShaderLayout.isVr())
             return false;
     }
@@ -7161,7 +7177,7 @@ bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
         int waiting = 2;
     };
     const auto answers = std::make_shared<Answers>();
-    const auto write = [this, generation, asks, on, answers] {
+    const auto write = [this, generation, asks, on, answers, another = corrected.isVr()] {
         // Not once the next file is asked for: mpv would take the write
         // as that file's, which starts with its own view (or none).
         if (--answers->waiting > 0 || generation != m_fileGeneration || asks != m_vrAsks || m_starting)
@@ -7182,8 +7198,16 @@ bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
         emit q->logMessage(QStringLiteral("info"),
                            on ? QStringLiteral("[player] VR: flat view on (%1)").arg(vrview::describe(m_vrLayout))
                               : QStringLiteral("[player] VR: flat view off, shown as stored"));
+        // mpv cuts the picture showing to a new video-crop at once, and the
+        // filters' next one comes up to half a second later on a slow
+        // computer. So a view that takes another's place has none, if its
+        // container names no crop to keep off it: never a corner of either.
+        const bool uncut = another && containercrop::videoCropForFilters(filters).isEmpty();
+        if (uncut)
+            q->setMpvProperty(QStringLiteral("file-local-options/video-crop"), QString());
         writeVrFilters(filters);
-        q->setMpvProperty(QStringLiteral("file-local-options/video-crop"), videoCrop);
+        if (!uncut)
+            q->setMpvProperty(QStringLiteral("file-local-options/video-crop"), videoCrop);
     };
     q->readMpvProperty(QStringLiteral("vf"), q, [answers, write](const QVariant &v) {
         answers->filters = v;
@@ -7199,6 +7223,13 @@ bool MpvPlayer::Private::setVrView(bool on, const vrview::Layout &as)
 bool MpvPlayer::setVrView(bool on, const vrview::Layout &as)
 {
     return d->setVrView(on, as);
+}
+
+bool MpvPlayer::correctVrView(const vrview::Layout &as, const QSize &frame)
+{
+    d->m_vrCorrected = as;
+    d->m_vrCorrectedFrame = frame;
+    return isVrViewOn() && vrLook() == vrview::Look() && d->setVrView(true, as);
 }
 
 void MpvPlayer::Private::writeVrShader(bool on)
@@ -7260,8 +7291,10 @@ bool MpvPlayer::Private::lookVrView(const vrview::Look &look)
         return false;
     m_vrLook = look;
     if (byShader) {
-        // Two numbers of the shader's: the next drawing has them.
-        if (!m_starting)
+        // Two numbers of the shader's: the next drawing has them. They go
+        // with the view's size, made from the frames' (writeVrLook()): once
+        // that is this file's, as its first picture shows.
+        if (!m_starting && m_videoSizeSettled)
             writeVrLook();
         return true;
     }

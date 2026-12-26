@@ -219,6 +219,12 @@ public:
     /// `as`: the layout to show a file in that didn't open with one (what
     /// its pictures showed: VrFinder.h), in place of that guess.
     bool setVrView(bool on, const vrview::Layout &as = {});
+    /// The file playing now, seen in its flat view, is laid out as `as` after
+    /// all, its frames of `frame` (VrFinder::decided()). mpv goes from the one
+    /// view to the other in one step. One that the viewer has turned stays as
+    /// it is, and one that is off stays off: then it is so when it next comes
+    /// on. True if it changed what shows.
+    bool correctVrView(const vrview::Layout &as, const QSize &frame);
     /// Where the flat view looks (vrview::Look); straight ahead as it
     /// comes on, and as the next file starts.
     vrview::Look vrLook() const;

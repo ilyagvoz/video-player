@@ -885,6 +885,8 @@ public:
     vrview::Layout m_vrLayout;         // isVrViewOn(), vrLayout()
     vrview::Layout m_vrShaderLayout;   // the flat view drawn by the renderer (VrShader.h), kept while it is off
     QVariantMap m_vrEntry;             // the flat view's filter for this file, kept while it is off
+    vrview::Layout m_vrCorrected;      // correctVrView(): in place of these two when the view next comes on
+    QSize m_vrCorrectedFrame;          // the file's frames then (m_videoFrameSize is the view's, if a filter draws it)
     vrview::Look m_vrLook;             // vrLook()
     bool m_vrTurnAsked = false;        // lookVrView()'s write is on its way to mpv
     quint64 m_vrAsks = 0;              // setVrView() calls, ever
