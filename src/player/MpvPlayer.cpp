@@ -740,7 +740,8 @@ void sayIfStopped(const QString &path, quint64 live, quint64 generation)
 // it.
 bool readStraightUrl(const QString &url)
 {
-    return realaudio1::isLinearStreamUrl(url) || dssend::isStreamUrl(url) || tivoclock::isStreamUrl(url);
+    return realaudio1::isLinearStreamUrl(url) || growingmkv::isLinearStreamUrl(url) || dssend::isStreamUrl(url)
+           || tivoclock::isStreamUrl(url);
 }
 
 // Raw aptX, aptX HD and SBC (mpv's file-format), counted as raw video is
@@ -940,17 +941,21 @@ MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
     // times moved on, so that its clock runs on and skips land
     // (TiVoClock.h).
     const bool ty = tivoclock::registerProtocol(m_mpv);
-    // All or none: OnLoad may send a file to any of the eight, and a file
+    // And sound that turns with the view, with other words for what its
+    // channels are, so that mpv takes them (AmbisonicSound.h).
+    const bool ambi = ambisonic::registerProtocol(m_mpv);
+    // All or none: OnLoad may send a file to any of the nine, and a file
     // sent to one that isn't there wouldn't open at all. libmpv refuses a
     // protocol only for a name that it or another stream already has
-    // (mpv_stream_cb_add_ro() in its client.c), which these eight don't.
-    if (wav && rm && ra1 && ts && growing && dss && iff && ty) {
+    // (mpv_stream_cb_add_ro() in its client.c), which these nine don't.
+    if (wav && rm && ra1 && ts && growing && dss && iff && ty && ambi) {
         m_localStreams = std::make_unique<localstreams::OnLoad>(m_mpv);
         if (!m_localStreams->ok())
             m_localStreams.reset();
     }
     if (!m_localStreams)
         qWarning("mpv: could not set up the app's own file streams; skips in some ADPCM WAVs land late, "
+                 "360 films whose sound turns with the view play silent, "
                  "some RealVideo files lose their sound on a skip, old RealAudio files may play nothing, "
                  "joined MPEG-TS files show the length of their last piece, and dictation (.dss) may end in "
                  "a burst, and Amiga sound's clock may stand still, and skips in TiVo recordings whose "
@@ -3303,6 +3308,25 @@ void MpvPlayer::Private::sayIfSoundUndecodable()
     }
 }
 
+void MpvPlayer::Private::sayIfSoundUnusable()
+{
+    // Both, in either order: mpv's log comes after its other events. From
+    // the restart on, mpv has the sound of a file that has any it can use.
+    if (m_soundFailedFile != m_fileGeneration || m_restartedFile != m_fileGeneration
+        || std::exchange(m_soundFailureSeen, m_fileGeneration) == m_fileGeneration)
+        return;
+    q->readMpvProperty(QStringLiteral("audio-params"), q, [this, generation = m_fileGeneration](const QVariant &sound) {
+        // A line of the last file's, a track that did open in its place, or
+        // sound alone, which ends as a file that can't be played.
+        if (sound.isValid() || generation != m_fileGeneration
+            || m_videoTrack.value_or(VideoTrack::None) == VideoTrack::None)
+            return;
+        qInfo("mpv: %s plays with no sound: its decoder gives none that mpv can use",
+              qPrintable(QFileInfo(m_currentFile).fileName()));
+        emit q->soundUndecodable(m_currentFile);
+    });
+}
+
 void MpvPlayer::Private::countFramesIfNeeded(const QString &format)
 {
     if (format == QLatin1String("dss")) {
@@ -4191,8 +4215,10 @@ void MpvPlayer::Private::onDownloadEdge()
 {
     if (m_waitingAtEdge)
         return;
-    // Whole now (its looks have ended): this is its end.
-    if (m_cutShortStated < 0 && m_soundCutStated < 0) {
+    // Whole now (its looks have ended): this is its end. So it is in a file
+    // read straight through (readStraightUrl()): its stream has waited for
+    // more already (growingmkv::linearStreamUrl()), and mpv can't read on.
+    if ((m_cutShortStated < 0 && m_soundCutStated < 0) || m_readStraight > 0) {
         leaveDownloadEdge();
         return;
     }
@@ -4285,7 +4311,11 @@ void MpvPlayer::Private::onPausedForCache(bool paused)
         sayWaitingForDownload(true, true);
         return;
     }
-    if (m_cacheWaitReadAhead >= 0 || whole || m_grewLooks < kStillComingLooks)
+    // A song read straight through is waited for as long as a download may
+    // pause, in its stream (growingmkv::linearStreamUrl()), never at the edge
+    // (onDownloadEdge()): said here, though its copy pauses.
+    const bool waitsInStream = m_readStraight > 0 && downloadStillComing();
+    if (m_cacheWaitReadAhead >= 0 || whole || (m_grewLooks < kStillComingLooks && !waitsInStream))
         return;
     qInfo("mpv: playback has caught up with what mpv read of a file still being written (%.1f s): it waits until "
           "%.0f s more are in",
@@ -4343,7 +4373,9 @@ void MpvPlayer::Private::readOnIfMpvHeldAnOldEnd(qint64 bytes)
 {
     // Only for what has come since mpv last read on: nothing new, nothing
     // to read (and no read of mpv's state each second).
-    if (bytes <= m_readOnBytes || m_endLookKept || m_atEnd || !m_seekSupport.canSeek)
+    // Nor in one read straight through (readStraightUrl()): what mpv let go
+    // of there it can't read again, and playback jumped ahead, or ended.
+    if (bytes <= m_readOnBytes || m_endLookKept || m_atEnd || !m_seekSupport.canSeek || m_readStraight > 0)
         return;
     const bool whole = m_cutShortStated < 0 && m_soundCutStated < 0;
     // Waiting at the end of what had come (onDownloadEdge()): on once a few
@@ -4407,7 +4439,9 @@ MpvPlayer::Private::SeekReadOn MpvPlayer::Private::readOnForASeek(double target)
 {
     // Only in a file still being written (found cut short, and looked at as
     // it grows): in a whole one mpv's end is the file's.
-    if (m_cutShortStated < 0 && m_soundCutStated < 0)
+    // Nor in one read straight through (readStraightUrl()): mpv seeks only in
+    // what it holds of it, and can't read again what it lets go of.
+    if ((m_cutShortStated < 0 && m_soundCutStated < 0) || m_readStraight > 0)
         return {};
     // mpv's cache, once its reader has met the end of a file (eof), takes a
     // seek anywhere past what it holds as one in what it holds: it lands at
@@ -6441,6 +6475,8 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
         }
 #endif
         onPlaybackRestart();
+        m_restartedFile = m_fileGeneration;
+        sayIfSoundUnusable();
         break;
 
     case MPV_EVENT_LOG_MESSAGE: {
@@ -6478,6 +6514,14 @@ void MpvPlayer::Private::handleEvent(const mpv_event &event)
                 m_loopLoads = m_nextLoadToken;
                 m_loopStops = m_stops;
             }
+        }
+        // Its sound's decoder didn't open, or gives sound with channels that
+        // mpv has no use for, a line for each piece of it.
+        if (std::strcmp(msg->prefix, "ad") == 0 && m_soundFailedFile != m_fileGeneration
+            && (std::strstr(msg->text, "Could not open codec")
+                || std::strstr(msg->text, "Converting libavcodec frame to mpv frame failed"))) {
+            m_soundFailedFile = m_fileGeneration;
+            sayIfSoundUnusable();
         }
         const QString text = QStringLiteral("[%1] %2")
                                  .arg(QString::fromUtf8(msg->prefix),

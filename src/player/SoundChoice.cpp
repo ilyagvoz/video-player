@@ -32,6 +32,20 @@ bool canDecode(const QVariantMap &track, const QSet<QString> &decoders)
     return !codec.isEmpty() && decoders.contains(codec);
 }
 
+QVariantMap chosen(const QVariantList &tracks)
+{
+    QVariantMap first;
+    for (const QVariant &t : tracks) {
+        const QVariantMap track = t.toMap();
+        if (track.contains(QStringLiteral("program-id")))
+            return {};
+        if (track.value(QStringLiteral("type")).toString() == QLatin1String("audio")
+            && (first.isEmpty() || preferred(track, first)))
+            first = track;
+    }
+    return first;
+}
+
 qint64 playableInstead(const QVariantList &tracks, const QSet<QString> &decoders)
 {
     if (decoders.isEmpty())

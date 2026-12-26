@@ -1,5 +1,6 @@
 #pragma once
 
+#include "player/AmbisonicSound.h"
 #include "player/ContainerCrop.h"
 #include "player/IamfMix.h"
 
@@ -40,12 +41,16 @@ struct mpv_handle;
 /// And PlayStation 2 music (.ss2), which FFmpeg can't seek in, and Xbox
 /// and PC games' xWMA sound and Westwood's .aud, whose start FFmpeg's seek
 /// to it misses, are read straight through, held whole (isPs2Stream(),
-/// isXwma(), isWestwoodAud(), Route::holdAll). And the films FFmpeg can't find a place in (MythTV's
+/// isXwma(), isWestwoodAud(), Route::holdAll), as is FLAC whose frames are
+/// too big for FFmpeg to seek in (isFlacOfBigFrames()). And the films FFmpeg can't find a place in (MythTV's
 /// .nuv, Nintendo's .thp and Nullsoft's .nsv) are read straight through
 /// and held whole the same way (isUnindexedFilm()); security cameras' .dav
 /// is read as it is, ahead into mpv's cache (isDahuaExport()), and so is
 /// Musepack SV8, held whole (isMusepackFileName()).
 /// And Amiga IFF sound is read as an AIFF ("vpiff://", AmigaSound.h).
+/// And 360 films whose sound turns with the view are read with other words
+/// for what its channels are, so that mpv takes them ("vpambi://",
+/// AmbisonicSound.h).
 /// And karaoke pictures (.cdg) play with the song beside them as their
 /// sound (Route::song).
 ///
@@ -115,6 +120,13 @@ struct Route {
     /// "on_preloaded" hook). Looked for only where mpv shows the sound split
     /// among tracks; empty otherwise.
     iamfmix::Layout iamf;
+    /// Sound that turns with the view, made ordinary stereo as the file's
+    /// tracks are chosen (AmbisonicSound.h). Empty for any other file.
+    ambisonic::Sound ambisonic;
+    /// Read far ahead, as mpv does of itself for a file on a network drive
+    /// (its cache=auto), but not for one it reads through the app's stream:
+    /// it held 1 s of such a film, and stood still at every short stall.
+    bool readAhead = false;
     /// Show the pictures by their own times, not held to the sound's
     /// (mpv's video-sync=desync): a Vivo film (isVivo()), whose sound has
     /// no times.
@@ -201,6 +213,10 @@ bool isIamfFileName(const QString &path);
 /// Whether `path` is named as Ogg sound: .ogg, .oga, .opus, .spx or .axa
 /// (Annodex's sound, Ogg with a Skeleton stream).
 bool isOggSoundFileName(const QString &path);
+
+/// The length of the Ogg page (RFC 3533 6) whose header starts at `at` of
+/// `bytes`, or 0 if no page header is there.
+int oggPageLength(const QByteArray &bytes, qsizetype at);
 
 /// Whether the file at `path` is a chained Ogg file: streams one after
 /// another, each starting when the last ends, as internet radio recordings
@@ -415,6 +431,32 @@ bool isXwmaFileName(const QString &path);
 /// first 12 bytes.
 bool isXwma(const QString &path);
 
+/// Whether `path` is named as FLAC (.flac).
+bool isFlacFileName(const QString &path);
+
+/// Whether the FLAC file at `path` says that its largest frame is more than
+/// about 100 KB: surround sound at 96 or 192 kHz as FFmpeg writes it, whose
+/// frames last 0.09 s at any rate (the `flac` program's hold 4096 samples:
+/// 98 KB at most, with 8 channels). FFmpeg looks for a place in FLAC by
+/// going there and reading on to the next frame's start, and its parser
+/// gives up after 104 KB without one (libavcodec/flac_parser.c, FFmpeg 6.1
+/// to 8.0): "read_timestamp() failed in the middle". The seek fails, which
+/// mpv takes for the file's end: a click on the bar ended the song. With
+/// frames of 160 KB or so mpv's first seek, to the start, failed too, and
+/// the song didn't play. So such a file is read straight through, by the
+/// stream that can't seek, and held by mpv (Route::readWhole,
+/// Route::holdAll), which seeks among what it holds. That is up to 640 MB
+/// of memory: about 7 minutes of 8 channels at 96 kHz. One with frames of
+/// about 250 KB (8 channels at 192 kHz) doesn't play even so: the parser
+/// gives up on its first one. False where the header doesn't say. Reads the
+/// file's first 18 bytes, and 18 more after an ID3v2 tag.
+bool isFlacOfBigFrames(const QString &path);
+
+/// Whether the file at `path` is on a network drive, as mpv tells
+/// (check_stream_network() in its stream/stream_file.c). Never call it on
+/// the window's thread: a drive that doesn't answer holds it up.
+bool isOnNetworkDrive(const QString &path);
+
 /// Whether `path` is named as Westwood Studios' game sound (.aud: Command
 /// & Conquer, Red Alert, Blade Runner).
 bool isWestwoodAudFileName(const QString &path);
@@ -550,7 +592,7 @@ bool isMusepackFileName(const QString &path);
 
 /// Whether `path` is named as a file that may be read straight through
 /// and held whole (isChainedOgg(), isPs2Stream(), isXwma(),
-/// isUnindexedFilm(), and Olympus dictation, DssEnd.h): by its name alone,
+/// isFlacOfBigFrames(), isUnindexedFilm(), and Olympus dictation, DssEnd.h): by its name alone,
 /// without a look inside.
 bool mayBeReadStraight(const QString &path);
 
@@ -619,6 +661,9 @@ private:
     // Then, if not: a sound track mpv can decode, where it would choose
     // one it can't (SoundChoice.h).
     void chooseDecodableSound();
+    // Or, first, the ambisonic track mpv would choose (AmbisonicSound.h),
+    // with the filter that makes stereo of it; true if it is one.
+    bool mixAmbisonicSound(const ambisonic::Sound &sound);
 
     mpv_handle *m_client = nullptr;
     std::shared_ptr<Shared> m_shared;

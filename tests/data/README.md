@@ -633,6 +633,9 @@ mpcenc --telephone steps.wav steps_12s.mpc
 | bars_short_change_joined.ts | bars_short.mp4's film, then bars_short_change.mp4's, joined end to end as MPEG-TS, so time jumps back in the middle: nothing is trimmed. About 57 KB |
 | bars_short_change_5_keyframes.mp4 | the same film with a keyframe every 0.9 s, its picture filling the frame for those 0.3 s, where no keyframe is: trimmed at first, then the closer look takes the trim off. About 9 KB |
 | bars_none_short_fade.mp4 | a lit painting in the middle of a black wall, 4 s, one keyframe, the light going up and down again: no bars, nothing is trimmed. About 3 KB |
+| film_ambisonic.webm | VP9 128x64, 2 s, with 4-channel ambisonic Opus sound (channel mapping family 2), as YouTube's 360 films have it: 440 Hz at the left, 880 Hz at the right, 1320 Hz ahead (tst_player: heard in stereo; tst_ambisonic_sound). Made up: no real film was at hand. Written by `python3 make_ambisonic_sound.py`. About 44 KB |
+| sound_ambisonic_3.opus | 1 s of the same sound alone, family 3 (a matrix in the header), by libopus's own encoder for it (same script). About 13 KB |
+| sound_ambisonic_pcm.mov | 0.5 s of the same sound as 16-bit PCM at 8 kHz, with Google's "SA3D" box (same script). About 32 KB |
 | sound_spatial_first.mov | H.264 160x90, 1 s; a 4-channel sound track (660 Hz) marked as Apple's spatial APAC, which no FFmpeg decodes, first and default, then AAC stereo (440 Hz), not default: newer iPhones' spatial sound (tst_player: the stereo track plays). Written by `python3 make_spatial_sound.py` (FFmpeg writes both in AAC; the first sample entry is then renamed "apac"). About 14 KB |
 | sound_spatial_first.m4a | the same two sound tracks alone, as a Voice Memos recording (tst_player: it plays, the stereo track). About 10 KB |
 | sound_spatial_only.mov | H.264 160x90, 1 s, with the APAC track alone (tst_player: the picture plays, and the player says its sound can't be decoded). About 9 KB |

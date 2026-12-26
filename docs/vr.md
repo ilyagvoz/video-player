@@ -574,6 +574,47 @@ The filter on the 4-core cloud machine (FFmpeg 6.1, mpv 0.37, software decoding)
 The sample clips' views match an exact render of their scene to about one
 grey level of 255 on average (tests below).
 
+## Sound that turns with the view
+
+YouTube's 360 films, and others, can carry ambisonic sound: channels that
+are no speakers' but the sound field round the camera, which a headset turns
+with the head. Such a film played here in complete silence, with no message
+(a tester's find with Firefox's `opus-mapping2` samples, December 2026).
+FFmpeg gives this sound a channel layout of its own kind, which no mpv takes
+yet, for each piece: "Converting libavcodec frame to mpv frame failed".
+
+It is now heard as ordinary stereo: what comes from the left of the film's
+middle on the left, from the right on the right, and from ahead, behind,
+above and below in both. It doesn't turn with the flat view. Music laid
+beside the field as a plain stereo pair ("head-locked") is mixed in.
+
+- **How:** the player reads the file through a stream of its own that
+  changes the few bytes in its header that say what the channels are, so
+  that mpv takes them as numbered ones, and a filter for that file mixes
+  them (`src/player/AmbisonicSound.h`). The file itself is never changed.
+- **Which:** Opus with channel mapping family 2 (WebM, Matroska, MP4, Ogg)
+  and 3 (all but MP4), and plain PCM with Google's "SA3D" box in MP4 and
+  QuickTime files; any whole order, up to 64 channels. AAC with that box was
+  always heard: its own header names speakers.
+- **The mix:** half of W with half of Y added at the left and taken away at
+  the right. A sound right at the left keeps its level there, one ahead is
+  6 dB down in each speaker, and the field alone can never clip.
+- **On a network drive** mpv reads some 50 s ahead of a film, but only 1 s
+  of one that comes through a stream of the player's, which then stood still
+  whenever the drive did for a moment. So the player looks at the drive as
+  mpv does (`localstreams::isOnNetworkDrive()`) and has as much read ahead.
+- **Where it can't be done** (family 3 in MP4, a film that is still being
+  downloaded, a damaged header), the film plays on and the player says "No
+  sound: this player can't decode the sound of ...". A sound file with only
+  such sound says that it can't be played.
+
+All of this is measured on made-up films, whose sound FFmpeg's and
+libopus's own encoders wrote by the published rules
+(`tests/data/make_ambisonic_sound.py`): no real one was at hand. Tones
+from the left, the right and ahead came out at 0.200, 0.200 and 0.100 of
+full scale where they should, and under 0.001 on the other side (up to 0.004
+in the family 3 sample, at its low bitrate).
+
 ## Limits
 
 - One eye only; no 3D. Either eye is the same scene a few centimetres
@@ -581,6 +622,8 @@ grey level of 255 on average (tests below).
 - Fisheye files are read as FFmpeg reads a fisheye (equidistant, the
   circle filling its half of the frame). A lens whose circle is smaller or
   off-centre shows a little magnified or shifted.
+- Sound that turns with the view in a headset is plain stereo here, and
+  stays where it is as the view turns.
 - The direction of the view isn't kept: each file, and each time V turns
   the view on, starts straight ahead.
 - The playlist's rows and the window's title don't say a file is VR; the
@@ -635,6 +678,11 @@ grey level of 255 on average (tests below).
   along its edge. `tst_window_size` (`aDragLooksRoundTheFlatVrView`): drags
   and clicks in the window, quick and slow, playing and paused.
 - `tst_open_size`: the size read ahead is the view's.
+- `tst_ambisonic_sound` (lite): what is changed in each kind of header, the
+  mix for each number of channels, and what is left alone. `tst_player`
+  (`soundThatTurnsWithTheViewIsHeardInStereo`,
+  `filmWhoseSoundNothingCanUseSaysSo`): the level of each tone on each side,
+  after a skip too, and the message.
 - By hand, on a computer with a graphics chip (`tests/formats/vr_file_again.py
   --app PATH/TO/VideoPlayer`, 5 to 15 s, not on CI): the view comes back in
   the window once the shader's file has been removed from the temporary folder.

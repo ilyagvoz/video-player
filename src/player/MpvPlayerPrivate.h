@@ -448,6 +448,9 @@ public:
     static QString audioOnlyCodec(const QVariantList &tracks);
     /// soundUndecodable() if no track of m_unplayedSound can be decoded.
     void sayIfSoundUndecodable();
+    /// The same once the file's picture is there, if there is a decoder for
+    /// its sound, and mpv said that this one failed, and has no sound of it.
+    void sayIfSoundUnusable();
     void startLengthEstimate(double claimed);
     void setDurationOverride(double seconds);
     /// Works out canSeek() and clockRuns() for this file again.
@@ -857,6 +860,11 @@ public:
     bool m_hevcVideo = false;        // its video track is HEVC (lookForKeyframeGap())
     QString m_soundCodec;            // its selected sound track's codec (useOggPageOffset())
     QVariantList m_unplayedSound;    // its tracks, if none of its sound played (sayIfSoundUndecodable())
+    // The files (m_fileGeneration) whose sound's decoder mpv said had failed,
+    // whose start is done, and that sayIfSoundUnusable() has asked about.
+    quint64 m_soundFailedFile = 0;
+    quint64 m_restartedFile = 0;
+    quint64 m_soundFailureSeen = 0;
     std::optional<QSet<QString>> m_decoderCodecs;   // mpv's decoders' codecs, once read
     QString m_audioOnlyCodec;        // its sound's codec, in a file without video (audioOnlyCodec())
     bool m_soundTimesFixed = false;  // read with its 14.4 sound's times put right (Ra144TimeFix.h)
