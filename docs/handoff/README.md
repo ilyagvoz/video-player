@@ -51,9 +51,14 @@ What was done, on which commit, what passed, what failed, what wasn't tested.
   the owner's go, and don't ask the owner to click, look or type ("On the
   owner's computers" in `CLAUDE.md`). An older handoff that does: do those
   steps yourself, and write "not checked" for what only a person can do.
-- The one exception is a step that can't be taken back, such as publishing a
+- One exception is a step that can't be taken back, such as publishing a
   release. There a handoff may have Claude ask the owner once, in its own
   session, and without their yes that step isn't done.
+- The other is a question of taste about the owner's own films, such as whether
+  they look sharp enough. That is no check of the app, so the rules in
+  `CLAUDE.md` about checks don't forbid it. There a handoff may have Claude ask
+  the owner once a session, and tell them what to press to see it. They may
+  always say "not now".
 
 ## Take it, answer it, close it
 
