@@ -119,6 +119,22 @@ QVector<FrameScan> brightFrames(const QRect &picture, int count, int firstSeed =
     QVERIFY2((actual) == (expected), qPrintable(QStringLiteral("%1, expected %2").arg(describe(actual), \
                                                                                       describe(expected))))
 
+// The film's own bars, or the black one row short at the top or the bottom:
+// next to the picture a bar's last row takes some of its colour as mpv makes
+// RGB of the frame, on a Mac enough for it to count as no black. The margin
+// cuts it all the same (kEdgeMargin).
+static bool sameTrim(const QMargins &found, const QMargins &bars)
+{
+    const auto fits = [](int is, int expected) { return is == expected || (expected > 0 && is == expected - 1); };
+    static_assert(kEdgeMargin >= 2);
+    return found.left() == bars.left() && found.right() == bars.right() && fits(found.top(), bars.top())
+           && fits(found.bottom(), bars.bottom());
+}
+
+#define COMPARE_TRIM(actual, expected)                                                                     \
+    QVERIFY2(sameTrim(actual, expected), qPrintable(QStringLiteral("%1, expected %2")                      \
+                                                        .arg(describe(actual), describe(expected))))
+
 class TestBlackBars : public QObject
 {
     Q_OBJECT
@@ -795,8 +811,8 @@ private slots:
         QCOMPARE(decided.count(), 1);
         const Decision d = decided.first().first().value<Decision>();
         qInfo("%s", qPrintable(d.why));
-        COMPARE_MARGINS(d.trim, first);
-        COMPARE_MARGINS(probe.decision().trim, last);
+        COMPARE_TRIM(d.trim, first);
+        COMPARE_TRIM(probe.decision().trim, last);
         QCOMPARE(revised.count(), first == last ? 0 : 1);
     }
 
@@ -868,7 +884,7 @@ private slots:
         probe.start(media("bars_short.mp4"), QSize(320, 180));
         QVERIFY(finished.wait(20000));
         QCOMPARE(decided.count(), 1);
-        COMPARE_MARGINS(probe.decision().trim, QMargins(0, 22 + kEdgeMargin, 0, 22 + kEdgeMargin));
+        COMPARE_TRIM(probe.decision().trim, QMargins(0, 22 + kEdgeMargin, 0, 22 + kEdgeMargin));
     }
 
     // bars_size_change.mkv's frames are 480x360 for 0.3 s, between two

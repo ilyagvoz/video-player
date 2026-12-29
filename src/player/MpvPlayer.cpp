@@ -7456,7 +7456,10 @@ void MpvPlayer::Private::writeVrFilterView(bool on, bool another)
         QVariantList filters = answers->filters.toList();
         filters.removeIf(vrview::isFlatViewEntry);
         if (on) {
-            const QString hwdec = answers->hwdec.toString();
+            // (A list in newer mpv, one text in older. Read as a text, a list
+            // is empty: the frames stayed on the graphics chip, FFmpeg's
+            // filter takes none from there, and mpv switched it off.)
+            const QString hwdec = answers->hwdec.toStringList().join(QLatin1Char(','));
             const QString copyBack = playback::copyBackHwdec(hwdec);
             if (!hwdec.isEmpty() && copyBack != hwdec)
                 q->setMpvProperty(QStringLiteral("file-local-options/hwdec"), copyBack);

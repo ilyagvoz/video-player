@@ -2651,6 +2651,9 @@ private slots:
         if (opening)
             connect(&player, &MpvPlayer::fileLoaded, &player, refuse, Qt::SingleShotConnection);
         player.pause();
+        // As the app asks for a hardware decoder; the filter needs its frames
+        // copied into memory, whether or not this computer has one.
+        player.setMpvProperty(QStringLiteral("hwdec"), QStringLiteral("auto-safe"));
         // Late: that the file opened in the view is known after its size.
         const bool late = when == QLatin1String("opening late");
         player.holdReadAnswersForTests(late);
@@ -2689,6 +2692,7 @@ private slots:
         QVERIFY(player.vrLook() == look);
         QVERIFY(shows(player, look));
         QCOMPARE(videoFilters(player), QStringLiteral("lavfi"));
+        QCOMPARE(player.getMpvProperty(QStringLiteral("hwdec")).toStringList(), QStringList{QStringLiteral("auto-copy-safe")});
         QTRY_COMPARE_WITH_TIMEOUT(shaders(player), 0, kTimeoutMs);
         QTRY_VERIFY_WITH_TIMEOUT(player.getMpvProperty(QStringLiteral("video-aspect-override")).toDouble() <= 0, kTimeoutMs);
         QCOMPARE(changed.count(), when == QLatin1String("off") ? 3 : 1);
@@ -11508,9 +11512,10 @@ private slots:
         const double length = player.duration();
         QTRY_VERIFY_WITH_TIMEOUT(!otherLoaded.isEmpty() && other.duration() > 0, kTimeoutMs);
         QVERIFY2(other.duration() < 10, qPrintable(QString::number(other.duration())));
-        player.seek(24.0);
+        // (Not close to the end: mpv reads up to 3 s ahead, and would know it all.)
+        player.seek(18.0);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
-        QVERIFY2(std::abs(player.position() - 24.0) < 0.15, qPrintable(QString::number(player.position())));
+        QVERIFY2(std::abs(player.position() - 18.0) < 0.15, qPrintable(QString::number(player.position())));
         player.seek(3.0);
         QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
         QVERIFY2(std::abs(player.position() - 3.0) < 0.15, qPrintable(QString::number(player.position())));
