@@ -2,8 +2,14 @@
 
 - For: Windows
 - From: Cloud
-- Status: open
+- Status: on hold
+- Why: a newer build of 0.9.0 takes the place of this one, and the page for it follows.
 - Commit: 57dbf64af86582c63d76e41ec800ed4ae9d7e068
+
+The build at this commit isn't to be installed or published. The next 0.9.0 for the PC
+is the newer build, and it comes with its own page. So start nothing below, even if a
+prompt names this page or the one on 0.8.0, and tell the owner that a newer build
+follows.
 
 **For the owner, until Claude says that it has ended (about an hour and a
 half):** leave the monitor plugged in and switched on, also if you walk away.
