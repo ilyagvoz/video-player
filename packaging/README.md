@@ -106,7 +106,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURE
       -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DMPV_DIR="$PWD/deps/macos/universal"
 cmake --build build
 cmake --install build --prefix "$PWD/stage" # VideoPlayer.app; macdeployqt copies Qt and libmpv in
-packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.8.0-macos.dmg --min-macos 13.0
+packaging/macos/make-dmg.sh stage dist/VideoPlayer-0.9.0-macos.dmg --min-macos 13.0
 ```
 
 `make-dmg.sh` names the app "Video Player.app", drops the Intel code from

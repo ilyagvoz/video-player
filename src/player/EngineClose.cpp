@@ -96,7 +96,7 @@ bool close(mpv_handle *mpv, std::unique_ptr<localstreams::OnLoad> onLoad,
         return true;
     }
     thread.detach();
-    qWarning("mpv: the player closes without waiting for its engine, which waits for a drive "
+    qWarning("mpv: the player goes on without waiting for its engine to close, which waits for a drive "
              "that doesn't answer (a network share whose server went silent?)");
     return false;
 }

@@ -63,6 +63,9 @@ public:
     void toggleMute();
     void fitWindowToVideo();
     void toggleVrView();
+    /// Does what V asked for before the file's picture showed, once it does.
+    /// (V pressed again before then took it back: toggleVrView().)
+    void toggleVrViewIfAsked();
     void dragVrView(const QMouseEvent *event);
     void showControls();
     void clearPlaylist();
@@ -244,6 +247,14 @@ public:
     /// replaced or cleared).
     void stopScans();
     void updateBusyCursor();
+    /// What was opened and has given nothing yet, not even whether it is
+    /// there: a folder being read, or files whose look at the disk is late
+    /// (classify()). If the disk is silent for kOpenWaitMs, that is said,
+    /// until it answers: on one that hangs, nothing else would tell.
+    const AddRequest *waitingToOpen() const;
+    void watchOpening();
+    void sayWaitingToOpen();
+    void endOpenWaitMessage();
     /// Says nothing could be played from `asked`; `oneFolder`: it is one
     /// folder (told by whoever looked at the disk, so the window doesn't).
     void reportNothingToPlay(SayWhen when, const QStringList &asked, bool oneFolder);
@@ -265,6 +276,9 @@ public:
     void sayOfFilm(SayWhen when, const QString &text, int ms, const QString &name = QString(),
                    const QString &shortText = QString());
     void sayVrViewOn(SayWhen when);
+    /// The film's pictures have shown that it is stored as `layout`, and not
+    /// as V showed it (VrFinder::decided()).
+    void correctVrView(const vrview::Layout &layout, const QSize &frame);
     void playCurrent();
     /// The current file, `path`, is in the cloud (iCloud, OneDrive) but not on
     /// this computer: stops what plays, has the system fetch it, says so on
@@ -332,6 +346,12 @@ public:
     /// change those: nothing is asked of mpv until the file is opened again.
     void onReadStopped(const QString &path, double at, qint64 readTo);
     void waitForDisk(bool tryNow = true);
+    /// The disk of the film that plays, or is to open, doesn't answer at all
+    /// (DiskHangs): that is said until it does. mpv waits for it, and plays
+    /// on from there by itself.
+    void onDiskHangs(const QString &path, double at, bool opened);
+    void endHangMessage();
+    QString stoppedAtText(const QString &name, double at) const;
     /// The film shown is one whose disk stopped: waited for, or no longer.
     bool keepsStoppedPlace() const;
     /// Where the film is: its own place, or mpv's.
@@ -408,6 +428,7 @@ public:
     /// A seek to `target` (s) now plays on from there: the list's last file
     /// played to its end and waits there, and `target` is before its end.
     bool playsOnFromTheEnd(double target) const;
+    bool mayMeetTheEnd(double target) const;
     /// Files opened are still to come: a folder (or many files) being read,
     /// or files kept until the video surface is ready.
     bool filesStillComing() const { return isReadingFolders() || !m_pending.empty(); }
@@ -447,6 +468,7 @@ public:
     QTimer *m_vrSizeWait = nullptr;
     quint64 m_vrSizeLoad = 0;        // the file V was pressed for (loadSerial())
     bool m_fitAfterVrSize = false;   // Fit was pressed while waiting
+    bool m_vrToggleAsked = false;    // V was pressed before the file's picture showed
     // V's choice, noted once mpv has said the size of the file's frames
     // (noteVrChoice()).
     vrview::Layout m_vrChoice;
@@ -456,6 +478,7 @@ public:
     QTimer *m_saveVolumeTimer;  // writes the volume once it settles
     QTimer *m_seekSettleTimer = nullptr;   // a burst of seek keys ended: land exactly
     QElapsedTimer m_seekKeyClock;          // since the last seek key
+    bool m_seekKeyBack = false;            // that one went back
     QGraphicsOpacityEffect *m_fadeEffect;
     QPropertyAnimation *m_fadeAnimation;
     bool m_controlsShown = true;
@@ -515,6 +538,12 @@ public:
     std::optional<ScanJob> m_scan;
     std::deque<AddRequest> m_queue;   // opens and drops waiting for it
     bool m_busyCursor = false;
+    QTimer *m_openWaitTimer = nullptr;   // sayWaitingToOpen(), while something is waited for:
+    quint64 m_openWaited = 0;            // ... that open (AddRequest::open); 0: none
+    int m_openWaitSteps = 0;             // what its reading had done at the last look (folderScanSteps()),
+    QElapsedTimer m_openWaitSilent;      // ... and since when no more
+    std::optional<bool> m_openWaitSaid;  // it was said; true: nothing has played since
+    QString m_openWaitMessage;           // while it shows
     // The list ran out while folders were still being read: the next file
     // found after the last one plays (and --exit-on-end waits for it).
     bool m_waitingForMore = false;
@@ -553,6 +582,7 @@ public:
     // waits for it to go on.
     quint64 m_goneCheck = 0;
     QString m_goneCheckPath;
+    QString m_hangMessage;      // onDiskHangs(), while it shows
     QString m_waitingMessage;   // onWaitingForDownload()'s note, while it shows
     QString m_vrMessage;        // sayVrViewOn()'s, until the view changes
     bool m_goneCheckWaits = false;
@@ -589,6 +619,7 @@ public:
     bool m_diskTryRuns = false;
     QElapsedTimer m_diskTrySince;
     bool m_loadPending = false;   // a file was asked for and hasn't loaded (nor ended) yet
+    double m_skippedAsItOpens = 0.0;   // how far skips asked meanwhile go from its start (seekBy())
     // The card of a file of sound alone (its name, "Audio") is what shows:
     // it stays up while the next file starts, with that file's name, until
     // that one turns out to have a picture (showSoundCard()).

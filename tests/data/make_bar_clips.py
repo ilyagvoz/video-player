@@ -63,7 +63,7 @@ clips a review of the trim made, which an earlier version cut):
                        a black wall, with film grain all over: black on all
                        four sides, the same picture in every frame
 
-and seven short clips, 320x180, 4 s at 10 frames a second, for the closer look
+and eight short clips, 320x180, 4 s at 10 frames a second, for the closer look
 at a clip with too few keyframes (src/player/BarProbe.h):
 
   bars_short.mp4       letterboxed (22 black rows above and below), with one
@@ -79,9 +79,10 @@ at a clip with too few keyframes (src/player/BarProbe.h):
                        they are enough for a trim at first, but none of
                        them shows the frames that fill the picture
   bars_short_slow.mp4  bars_short.mp4's 40 frames at one a second
-  bars_short_change_says_25.mkv  the same, but a single frame, which no other is
-                       made from, fills the frame; and the file says that
-                       it has 25 a second
+  bars_short_change_slow.mp4  the same, but a single frame, which no other is
+                       made from, fills the frame
+  bars_short_change_says_25.mkv  the same as that, but the file says that it
+                       has 25 a second
   bars_short_change_joined.ts  bars_short.mp4's film, then the one that reaches
                        up to the top, joined end to end: in the middle,
                        time jumps back to the start
@@ -312,11 +313,10 @@ write("bars_short.mp4", [short_film(i) for i in FOUR_S], fps=10, gop=40)
 write("bars_short_change.mp4", [short_film(i, 158) for i in FOUR_S], fps=10, gop=40, extra=("-bf", "0"))
 write("bars_short_change_5_keyframes.mp4", [short_film(i, 180) for i in FOUR_S], fps=10, gop=9)
 write("bars_short_slow.mp4", [short_film(i) for i in FOUR_S], fps=1, gop=40)
-write("slow.mp4", [short_film(i, 180, when=[23]) for i in FOUR_S], fps=1, gop=40)
-subprocess.run(["mkvmerge", "-q", "--deterministic", "8", "-o", "bars_short_change_says_25.mkv", "slow.mp4"],
+write("bars_short_change_slow.mp4", [short_film(i, 180, when=[23]) for i in FOUR_S], fps=1, gop=40)
+subprocess.run(["mkvmerge", "-q", "--deterministic", "8", "-o", "bars_short_change_says_25.mkv", "bars_short_change_slow.mp4"],
                check=True)
 subprocess.run(["mkvpropedit", "-q", "bars_short_change_says_25.mkv", "--edit", "track:v1",
                 "--set", "default-duration=40000000"], check=True)
-os.remove("slow.mp4")
 joined("bars_short_change_joined.ts", [short_film(i) for i in FOUR_S], [short_film(i, 158) for i in FOUR_S])
 write("bars_none_short_fade.mp4", [short_painting(i) for i in FOUR_S], fps=10, gop=40)

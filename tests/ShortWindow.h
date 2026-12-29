@@ -21,6 +21,9 @@
 // or drop on the playlist's fourth row ask for the height it needs
 // (roomForRows()).
 //
+// tst_hdr_colour starts short too, 300 px (24 December 2026): its picture has
+// to stay larger than its clips.
+//
 // The width stays the first start's (WindowSizer::kDefaultSize): the
 // control bar lays itself out by its width alone (ControlBar::
 // fitControlsToWidth), so it shows the same controls as before, and every

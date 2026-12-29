@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QString>
+
 #include <functional>
 
 /// Looks at a file on disk taken on a thread of their own, so that a drive
@@ -10,7 +12,8 @@
 /// how the app's own streams read it (LocalStreams.h), whether a file
 /// found cut short has grown since (MpvPlayer::lookForCutGrowth()), and
 /// how far apart an MPEG-TS file's HEVC keyframes are
-/// (MpvPlayer::lookForKeyframeGap()).
+/// (MpvPlayer::lookForKeyframeGap()), and whether its disk hangs
+/// (DiskHangs.h).
 ///
 /// On a network share whose server went silent such a look waits until
 /// the computer's share client gives up: 20 s to minutes. Nobody waits for
@@ -30,6 +33,11 @@ namespace disklooks {
 /// What `work` holds is let go of before the count goes down.
 void start(const char *name, std::function<void()> work);
 
+/// For `work`: waits until the folder of `path` gives its first entry, or
+/// says that it can't. mpv lists that folder as it opens the file, for
+/// subtitles beside it, and answers nothing until it has.
+void askFolderOf(const QString &path);
+
 /// The looks started that haven't ended yet.
 int stillRunning();
 
@@ -46,5 +54,6 @@ inline constexpr const char kPictureSizeName[] = "look:picture";
 inline constexpr const char kCutGrowthName[] = "look:grown";
 inline constexpr const char kKeyframesName[] = "look:keyframes";
 inline constexpr const char kStoppedReadName[] = "look:stopped";
+inline constexpr const char kHangingName[] = "look:hanging";
 
 } // namespace disklooks

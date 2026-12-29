@@ -1372,6 +1372,34 @@ private slots:
         QVERIFY(containercrop::videoCropForFilters({}).isEmpty());
     }
 
+    // What the renderer of the Windows and macOS builds says once it draws
+    // the flat view no more, as mpv's log has it, and what it says of other
+    // things (its words before the first of them, and a scaler's).
+    void theRenderersRefusalIsKnown_data()
+    {
+        QTest::addColumn<QByteArray>("prefix");
+        QTest::addColumn<QByteArray>("text");
+        QTest::addColumn<bool>("refuses");
+        const QByteArray renderer("libmpv_render/libplacebo");
+        QTest::newRow("the shader's code") << renderer << QByteArray("Failed executing hook, disabling\n") << true;
+        QTest::newRow("a drawing before it") << renderer << QByteArray("Failed dispatching shader prior to hook!\n") << true;
+        QTest::newRow("no kind of texture to draw it into")
+            << renderer << QByteArray("Found no renderable FBO format! Most features disabled\n") << true;
+        QTest::newRow("no texture to draw it into")
+            << renderer << QByteArray("Failed creating FBO texture! Disabling advanced rendering..\n") << true;
+        QTest::newRow("the planes together")
+            << renderer << QByteArray("Failed dispatching plane merging shader, disabling FBOs!\n") << true;
+        QTest::newRow("a pass, of whatever kind") << renderer << QByteArray("Failed creating pass\n") << false;
+        QTest::newRow("a scaler") << renderer << QByteArray("Failed dispatching scaler.. disabling\n") << false;
+        QTest::newRow("another module") << QByteArray("cplayer") << QByteArray("Failed executing hook, disabling\n") << false;
+    }
+    void theRenderersRefusalIsKnown()
+    {
+        QFETCH(QByteArray, prefix);
+        QFETCH(QByteArray, text);
+        QTEST(vrshader::saysItWontDraw(prefix.constData(), text.constData()), "refuses");
+    }
+
     // The shader's file for mpv's renderer (VrShader.h) lives in a
     // temporary folder, which a cleaner may empty while the player stays
     // open: each use finds it there again, the same, under a name not used

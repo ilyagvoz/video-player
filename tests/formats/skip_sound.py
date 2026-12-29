@@ -107,7 +107,9 @@ LAND_SLACK = 0.75
 # AMR-WB, LC3, DSS SP: a recording, or frames written byte by byte), FFmpeg's
 # synthesizers (SBaGen's binaural beat, the wave synth), and the ones made
 # loud at their start (loud_start), or whose sound ends early by design
-# (sound_ends), or that are chained from parts.
+# (sound_ends), or that are chained from parts. Opus ambisonics is mixed to
+# stereo by the app, so FFmpeg's own four channels are no measure for it
+# (tst_player's soundThatTurnsWithTheViewIsHeardInStereo has its skip).
 STEADY_NOT = ("MIDI (the app's synthesizer", "tracker music", "G.729", "AMR wideband", "LC3", "DSS SP", "binaural",
               "wave synth", "IAMF", "chained", "1.5 s + 1.5 s", "ambisonics")
 # What the app's log says of a file it can't skip through

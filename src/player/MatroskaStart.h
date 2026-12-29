@@ -35,8 +35,30 @@ namespace mkvstart {
 /// media. False for anything that isn't Matroska or WebM.
 bool startsLate(QIODevice &file);
 
-/// startsLate() on the file at `path`; false if it can't be read. Can take
+/// What a look at a Matroska or WebM file's start finds.
+struct Look {
+    /// startsLate().
+    bool late = false;
+    /// The first cluster is of unknown size (written live, as a stream is
+    /// recorded), and marks it with a number of 1 to 3 bytes: all their bits
+    /// set. mpv's reader takes the mark for a size, 127 for the one-byte mark
+    /// (ebml_read_length() in its demux/ebml.c, mpv 0.41 on), so each cluster
+    /// ended before its frames, and the file didn't open ("possibly
+    /// damaged"). FFmpeg and most recorders write the mark in 8 bytes, a
+    /// number so big that the file never reaches it. FFmpeg's reader knows
+    /// all of them, and reads such a file instead (LocalStreams.h,
+    /// Route::matroskaByLavf). Not set where the size mpv takes from the mark
+    /// is past the file's end: it reads that file right, as it does one whose
+    /// Segment alone is marked so.
+    bool sizesMisread = false;
+};
+/// Both, in one look, with startsLate()'s reads.
+Look look(QIODevice &file);
+
+/// look() on the file at `path`; nothing found if it can't be read. Can take
 /// as long as the drive does: never call it on the window's thread.
+Look lookAtFile(const QString &path);
+/// Its Look::late alone.
 bool startsLateFile(const QString &path);
 
 /// Whether a file of this name may be Matroska or WebM (.mkv .mk3d .mka

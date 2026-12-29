@@ -2,6 +2,7 @@
 
 #include "MediaFiles.h"
 #include "MediaSniff.h"
+#include "ScanSteps.h"
 
 #include <QDeadlineTimer>
 #include <QFileInfo>
@@ -35,6 +36,8 @@ std::condition_variable &liveChanged()
 }
 int g_live = 0;   // under liveLock()
 
+std::atomic<int> g_steps{0};   // folderScanSteps()
+
 // Whether the system lets no one in here read `folder`. Asked by reading it:
 // macOS says yes to a question about the permissions of a folder it guards
 // (Downloads, say, if the person refused the player), and then refuses.
@@ -55,6 +58,11 @@ QObject *lookPostbox()
 }
 
 } // namespace
+
+int folderScanSteps()
+{
+    return g_steps.load();
+}
 
 FolderScan::FolderScan(const QStringList &paths, Order order, int skip, QObject *parent)
     : QObject(parent)
@@ -167,7 +175,12 @@ void FolderScan::start()
         // touches `this` only to post to it, under the lock, and only until
         // stop() (which the destructor calls) has set `stop`. Anything
         // posted is dropped if the object is deleted before it arrives.
-        const auto keepGoing = [&shared] { return !shared->stopping.load(); };
+        const auto keepGoing = [&shared] {
+            if (shared->stopping.load())
+                return false;
+            ++g_steps;   // a disk that answers after the stop says nothing of the next scan's
+            return true;
+        };
         const auto post = [this, &shared](auto &&call) {
             const std::lock_guard<std::mutex> lock(shared->lock);
             if (!shared->stop)

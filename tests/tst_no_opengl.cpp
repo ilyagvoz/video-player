@@ -13,6 +13,7 @@
 // offscreen platform (Linux CI's) doesn't crash flushing a window it has no
 // OpenGL for. Sound goes nowhere (ao=null).
 
+#include "EveryTurn.h"
 #include "OwnSettings.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -30,7 +31,6 @@
 #include <QSignalSpy>
 #include <QTest>
 #include <QThread>
-#include <QTimer>
 
 #include <memory>
 
@@ -295,17 +295,13 @@ private slots:
 
         QSignalSpy reached(player, &MpvPlayer::reachedEnd);
         int offTheEnd = 0;
-        QTimer watch;
-        watch.setInterval(0);
-        connect(&watch, &QTimer::timeout, this, [&] { offTheEnd += !player->isAtEnd(); });
-        watch.start();
+        everyturn::Watch watch([&] { offTheEnd += !player->isAtEnd(); });
         lateReady();
         QTRY_COMPARE_WITH_TIMEOUT(player->getMpvProperty(QStringLiteral("vid")).toString(), QStringLiteral("1"), 10000);
         // mpv is not waited for to be at its end again: on a busy computer
         // it stays a frame short of it, its own eof-reached off (2 of 96
         // runs here, 12 at once on 2 busy cores).
-        QTest::qWait(2000);
-        watch.stop();
+        watch.wait(2000);
         QCOMPARE(loaded.count(), 1);
         QCOMPARE(endOfFile.count(), ends);
         QVERIFY(player->isAtEnd());
@@ -334,15 +330,11 @@ private slots:
 
         QSignalSpy reached(player, &MpvPlayer::reachedEnd);
         int offTheEnd = 0;
-        QTimer watch;
-        watch.setInterval(0);
-        connect(&watch, &QTimer::timeout, this, [&] { offTheEnd += !player->isAtEnd(); });
-        watch.start();
+        everyturn::Watch watch([&] { offTheEnd += !player->isAtEnd(); });
         emit video()->failed(QStringLiteral("OpenGL could not be started"));
         QTRY_VERIFY_WITH_TIMEOUT(!player->videoSize().isValid(), 10000);   // video off (vid=no)
         expectNoPictureCard();
-        QTest::qWait(1000);
-        watch.stop();
+        watch.wait(1000);
         QVERIFY(player->isAtEnd());
         QCOMPARE(offTheEnd, 0);
         QCOMPARE(reached.count(), 0);

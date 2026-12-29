@@ -1007,12 +1007,13 @@ CLIPS = [
     # Audio of today
     dict(name="audio_opus_71", dur=SOUND_SECONDS, file="audio_opus_71.opus", container="Ogg Opus", ac="Opus 7.1", kind="audio",
          args=asrc(dur=SOUND_SECONDS, layout="7.1") + ["-c:a", "libopus", "-b:a", "256k"]),
-    # Plays on no system yet: mpv takes no ambisonic channel layout ("Converting
-    # libavcodec frame to mpv frame failed", mpv 0.41 to its December 2026
-    # master), so the app must at least refuse it at once, with a message.
-    # When a newer mpv plays it, this clip fails: then make it a normal one.
+    # mpv takes no ambisonic channel layout ("Converting libavcodec frame to
+    # mpv frame failed", mpv 0.41 to its December 2026 master): the app reads
+    # it with other words for the channels and mixes them to stereo
+    # (src/player/AmbisonicSound.h). The tone is straight ahead: as loud in
+    # the first channel (all round) as in the fourth (front to back).
     dict(name="audio_opus_ambisonics", dur=SOUND_SECONDS, file="audio_opus_ambisonics.opus", container="Ogg Opus", ac="Opus ambisonics (first order, 360° video sound)", kind="audio",
-         expect="refused", args=asrc(dur=SOUND_SECONDS, layout="4.0") + ["-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
+         args=asrc(dur=SOUND_SECONDS, layout="mono") + ["-af", "pan=4.0|c0=c0|c3=c0", "-c:a", "libopus", "-b:a", "128k", "-mapping_family", "2"]),
     dict(name="audio_flac_mp4", dur=SOUND_SECONDS, file="audio_flac_mp4.m4a", container="MPEG-4 audio M4A", ac="FLAC in MP4", kind="audio",
          args=asrc(dur=SOUND_SECONDS) + ["-c:a", "flac", "-f", "mp4"]),
     # IAMF 5.1: each channel its own tone at its own level (samples/

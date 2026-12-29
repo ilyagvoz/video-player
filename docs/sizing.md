@@ -406,8 +406,9 @@ first, then fits the window to the picture that is left.
     names, which can be wrong; if the frames looked at then lie further
     apart than 10 a second allows, the bars stay.
   - Recordings joined end to end in a `.ts` or `.mpg` start their time again
-    in the middle. mpv takes the last one's length for the whole; the look
-    takes frames from every one of them.
+    in the middle. mpv takes one part's length for the whole (the longest's
+    in a `.ts`, the last one's in a `.mpg`); the look takes frames from every
+    one of them.
   - The trim is made from 10 of those frames, by the rules below, as if they
     were a film's keyframes. All the others can only make it smaller, or
     none: every one of them must be black in the bars too (but for dark

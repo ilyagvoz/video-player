@@ -3,7 +3,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
-#include <QVariantList>
+#include <QVariant>
 
 class QIODevice;
 

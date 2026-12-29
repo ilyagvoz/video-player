@@ -20,6 +20,8 @@
 # twice. MpvPlayer.h is the same in both: no #ifdef in it.
 # ---------------------------------------------------------------------------
 add_library(vp_core_parts OBJECT
+    player/AmbisonicSound.cpp
+    player/AmbisonicSound.h
     player/AmigaSound.cpp
     player/AmigaSound.h
     player/BarProbe.cpp
@@ -57,6 +59,8 @@ add_library(vp_core_parts OBJECT
     player/PlaybackPolicy.h
     player/Ra144TimeFix.cpp
     player/Ra144TimeFix.h
+    player/DiskHangs.cpp
+    player/DiskHangs.h
     player/ReadStops.cpp
     player/ReadStops.h
     player/RealAudio1.cpp
@@ -102,6 +106,7 @@ add_library(vp_core_parts OBJECT
     playlist/MediaSniff.h
     playlist/FolderScan.cpp
     playlist/FolderScan.h
+    playlist/ScanSteps.h
     playlist/MissingFiles.cpp
     playlist/MissingFiles.h
     instance/SingleInstance.cpp
@@ -113,8 +118,10 @@ add_library(vp_core_parts OBJECT
 # The look for black bars reads every pixel of a frame: compiled without
 # optimisation, it was more than half of tst_black_bars' work. So it is
 # optimised in a Debug build too (its assertions and debug information stay).
+# The look for VR in the pictures (VrView.cpp) likewise: it compares two
+# halves of a picture at many places, in every test that shows a wide one.
 if(NOT MSVC)
-    set_source_files_properties(sizing/BlackBars.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+    set_source_files_properties(sizing/BlackBars.cpp player/VrView.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 endif()
 target_include_directories(vp_core_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(vp_core_parts PUBLIC Qt6::Core Qt6::Gui Qt6::Network mpv::mpv)
@@ -332,3 +339,12 @@ vp_add_app_resources(VideoPlayer)
 # Windows: the manifest that says which Windows versions the app was made
 # for (cmake/WindowsManifest.cmake, resources/windows/VideoPlayer.manifest).
 vp_add_windows_manifest(VideoPlayer)
+
+# CI's build only (cmake/QtHeadersOnce.cmake). Not for the files that include
+# no QObject, nor for the two compiled with -O2, which can't use what was read
+# without it.
+vp_qt_headers(Core "QObject" Qt6::Core Qt6::Gui Qt6::Network)
+vp_use_qt_headers(Core vp_core_parts
+                  EXCEPT player/EndPlace.cpp sizing/NativePixels.cpp sizing/BlackBars.cpp player/VrView.cpp)
+vp_use_qt_headers(Core vp_core)   # and vp_core_test_hooks, of the same files
+vp_use_qt_headers(Core vp_ui EXCEPT ui/ComeForwardNone.cpp)

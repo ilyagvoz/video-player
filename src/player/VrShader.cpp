@@ -20,6 +20,8 @@ namespace vrshader {
 namespace {
 
 std::atomic<bool> g_rendererSimple{false};   // setRendererSimple()
+std::atomic<bool> g_refused{false};          // setRefused()
+std::atomic<bool> g_forTest{false};          // setForTest()
 
 // The parameters' names, also in the shader below.
 constexpr char kProjection[] = "vr_projection";
@@ -66,7 +68,9 @@ int numberOf(vrview::Projection projection)   // -1: not known
 // neighbours there as they are on the cube. So the pixels around a place near
 // a face's edge are looked up on the cube: past the edge, each is the one that
 // the next face has in that direction. (Read as they lie in the picture, they
-// would draw the cube's edges as lines through the view.)
+// would draw the cube's edges as lines through the view.) The outermost
+// pixels of a face keep their brightness only: their colour is mixed with
+// that of the face beside them in the picture, so it is taken from further in.
 constexpr char kShader[] = R"(//!PARAM vr_projection
 //!DESC 0: whole sphere, 1: half sphere, 2: fisheye, 3: cube, 4: cube even in angle, 5: the same, turned
 //!TYPE DYNAMIC int
@@ -222,7 +226,8 @@ vec2 vr_on_face(vec3 d, mat3 face, vec4 box)
 }
 
 // The pixel that the cube has where `pixel` would be if the face went on.
-vec2 vr_on_cube(vec2 pixel, mat3 face, vec4 box, vec2 eye)
+// `box`: the face's, then that of the face which has the pixel.
+vec2 vr_on_cube(vec2 pixel, mat3 face, inout vec4 box, vec2 eye)
 {
     vec2 at = (pixel + 0.5 - box.xy) / box.zw - 0.5;
     if (max(abs(at.x), abs(at.y)) <= 0.5)
@@ -252,6 +257,11 @@ vec4 hook()
     vec3 beside = vr_direction(HOOKED_pos + vec2(1.0 / target_size.x, 0.0));
     vec3 under = vr_direction(HOOKED_pos + vec2(0.0, 1.0 / target_size.y));
     bool cube = vr_projection > 2;
+    // A video has its colour at half its size, enlarged before this in the
+    // picture as it lies: so many pixels inside a face's edge have some of the
+    // colour of the face beside it there. YouTube's two repeated pixels keep
+    // most of it out.
+    float runs = vr_projection == 3 ? 3.0 : 1.0;
     mat3 face = mat3(1.0);
     vec4 box = vec4(0.0);
     vec2 place, right, below;
@@ -284,14 +294,26 @@ vec4 hook()
         float wy = vr_weight(abs(float(j) - place.y) / wide.y);
         for (int i = first.x; i <= last.x; i++) {
             // A whole sphere goes on at its other side.
+            vec2 inner = vec2(0.0);
+            bool within = true;
             vec2 at = vec2(vr_projection == 0 ? mod(float(i) + eye.x, eye.x) : clamp(float(i), 0.0, eye.x - 1.0), y);
             if (cube) {
-                at = vr_on_cube(vec2(i, j), face, box, eye);
-                if (turned)
+                vec4 on = box;
+                at = vr_on_cube(vec2(i, j), face, on, eye);
+                inner = clamp(at, ceil(on.xy - 0.5) + runs, floor(on.xy + on.zw - 0.5) - runs);
+                within = at == inner;
+                if (turned) {
                     at = vec2(at.y, eye.x - 1.0 - at.x);
+                    inner = vec2(inner.y, eye.x - 1.0 - inner.x);
+                }
             }
             float w = wy * vr_weight(abs(float(i) - place.x) / wide.x);
             vec4 pixel = HOOKED_tex((at + 0.5) / HOOKED_size);
+            if (!within) {
+                // Its own brightness, the colour of the nearest one inside.
+                vec4 clean = HOOKED_tex((inner + 0.5) / HOOKED_size);
+                pixel.rgb = clean.rgb + dot(pixel.rgb - clean.rgb, vec3(0.2126, 0.7152, 0.0722));
+            }
             sum += w * pixel;
             if (light > 0.0)
                 lit += w * linearize(pixel);
@@ -321,7 +343,7 @@ QByteArray shader()
 
 bool rendererHasIt()
 {
-    return mpv_client_api_version() >= MPV_MAKE_VERSION(2, 7) && !g_rendererSimple;
+    return (g_forTest || (mpv_client_api_version() >= MPV_MAKE_VERSION(2, 7) && !g_rendererSimple)) && !g_refused;
 }
 
 void setRendererSimple(bool simple)
@@ -329,10 +351,47 @@ void setRendererSimple(bool simple)
     g_rendererSimple = simple;
 }
 
+bool saysItWontDraw(const char *prefix, const char *text)
+{
+    // The renderer is libplacebo, whose own words these are (renderer.c,
+    // v7.387.0, that the Windows and macOS builds have): the first two as it
+    // turns a shader off, the others as it turns all of them off, for want
+    // of a texture to draw them into. Each once, as it does; then it leaves
+    // them out and says no more.
+    if (!std::strstr(prefix, "libplacebo"))
+        return false;
+    constexpr const char *kWords[] = {
+        "Failed executing hook, disabling",
+        "Failed dispatching shader prior to hook!",
+        "Found no renderable FBO format!",
+        "Failed creating FBO texture! Disabling advanced rendering",
+        "Failed dispatching plane merging shader, disabling FBOs!",
+    };
+    return std::any_of(std::begin(kWords), std::end(kWords),
+                       [text](const char *words) { return std::strstr(text, words) != nullptr; });
+}
+
+bool refused()
+{
+    return g_refused;
+}
+
+void setRefused(bool refused)
+{
+    g_refused = refused;
+}
+
+void setForTest(bool draws)
+{
+    g_forTest = draws;
+}
+
 bool usedBy(mpv_handle *client)
 {
     if (!rendererHasIt())
         return false;
+    if (g_forTest)
+        return !file().isEmpty();
     char *vo = mpv_get_property_string(client, "vo");
     char *simple = mpv_get_property_string(client, "gpu-dumb-mode");
     const bool renders = vo && std::strncmp(vo, "libmpv", 6) == 0 && !(simple && std::strcmp(simple, "yes") == 0);

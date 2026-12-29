@@ -2,7 +2,7 @@
 
 #include <QSet>
 #include <QString>
-#include <QVariantList>
+#include <QVariant>
 
 /// A sound track the engine can decode, when the one it would choose isn't.
 ///
@@ -32,6 +32,16 @@ namespace soundchoice {
 /// "decoder-list". A codec FFmpeg doesn't know at all has no name ("", or
 /// no "codec" entry): never.
 bool canDecode(const QVariantMap &track, const QSet<QString> &decoders);
+
+/// The sound track mpv would choose from `tracks` (its "track-list", as a
+/// list of maps, before it chooses), in the order told below; empty where
+/// there is none, or where a track belongs to a program.
+QVariantMap chosen(const QVariantList &tracks);
+
+/// Whether sound track `id` can be chosen for mpv though the viewer asks for
+/// languages (`asked`, mpv's "alang": none, or a list with commas): no other
+/// sound track has one of them that comes before this one's, or in its place.
+bool languageAllows(const QVariantList &tracks, qint64 id, const QString &asked);
 
 /// The id of the sound track to play in place of the one mpv would choose
 /// from `tracks` (its "track-list", as a list of maps, before it chooses),

@@ -65,6 +65,7 @@
 // nothing was measured, which is no pass.
 
 #include "OwnSettings.h"
+#include "ShortWindow.h"
 #include "Skip.h"
 #include "player/MpvPlayer.h"
 #include "player/MpvVideoWidget.h"
@@ -569,7 +570,14 @@ private:
         // VP_HDR_MPV="name=value;...": other settings of mpv's, to compare.
         for (const QString &setting : qEnvironmentVariable("VP_HDR_MPV").split(QLatin1Char(';'), Qt::SkipEmptyParts))
             player->setMpvProperty(setting.section(QLatin1Char('='), 0, 0), setting.section(QLatin1Char('='), 1));
-        m_window->showRestored();
+        // Shorter on Linux CI (ShortWindow.h): tone mapping is the most work
+        // a picture takes there, and the patches measure the same smaller.
+        if (shortwindow::height() > 0) {
+            shortwindow::apply(m_window.get());
+            m_window->show();
+        } else {
+            m_window->showRestored();
+        }
         QVERIFY(QTest::qWaitForWindowExposed(m_window.get()));
         m_video = m_window->findChild<MpvVideoWidget *>();
         QVERIFY(m_video);

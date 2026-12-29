@@ -28,10 +28,13 @@ struct Count
     /// FLAC or WavPack written to a pipe, whose length is how far mpv has
     /// read). Whether more of it is still to come can't be told from it.
     bool unstated = false;
+    /// The file is whole, but its header states a longer time than its sound
+    /// lasts (WMA): `seconds` is right, and nothing is missing.
+    bool misstated = false;
 };
 
 /// True for the formats (mpv's file-format) that count() knows: "flac",
-/// "ape", "wv", "tta", "aiff", "au", "dsf", "wav" and "aac".
+/// "ape", "wv", "tta", "aiff", "au", "dsf", "wav", "aac" and "asf".
 bool counts(const QString &format);
 
 /// The count for the file at `path`, of mpv's file-format `format`:
@@ -44,6 +47,10 @@ bool counts(const QString &format);
 /// - FLAC, WavPack: the last whole frame's own number, looked for from the
 ///   file's end (kTailBytes at most), less the first's.
 /// - Raw AAC: its frames, one by one, which reads the whole file.
+/// - WMA: where its last piece of sound ends, by the times in the file's last
+///   packets, for a whole file whose header states over a second more (cut
+///   from a longer song, its header kept): 0:59 for 7 s of sound. Nothing
+///   for one that a download or copy cut short, or with a picture.
 /// Nothing for other formats, a damaged file, or one it can't tell the
 /// length of. Asks `goOn` as it reads, at least at each 64 KB, and stops
 /// (nothing) when it says no. Call it off the GUI thread.

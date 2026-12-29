@@ -253,11 +253,15 @@ vp_add_test(tst_playlist)
 vp_add_test(tst_playback)   # decoder fallback and drawing-mode choices, no media needed
 vp_add_test(tst_sizing)     # window-size rules (docs/sizing.md), no display or media needed
 vp_add_test(tst_black_bars) # Fit's trim of bars burnt into the picture: the rules on made-up frames, then real clips, headless
+# SlowDrive.h's stand-in for a slow drive, compiled once for the six test
+# programs that it is linked into.
+add_library(vp_slow_drive OBJECT EXCLUDE_FROM_ALL SlowDrive.cpp)
+target_link_libraries(vp_slow_drive PRIVATE Qt6::Core)
 # Its drive that can't keep up with the closer look at a clip (SlowDrive.h:
 # calls that mpv's reach only if the program exports them). Linux only: the
 # test that uses it is built nowhere else.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(tst_black_bars PRIVATE SlowDrive.cpp)
+    target_sources(tst_black_bars PRIVATE $<TARGET_OBJECTS:vp_slow_drive>)
     set_target_properties(tst_black_bars PROPERTIES ENABLE_EXPORTS ON)
     target_link_libraries(tst_black_bars PRIVATE ${CMAKE_DL_LIBS})
 endif()
@@ -265,6 +269,7 @@ vp_add_test(tst_container_crop)   # crop flags in MP4/QuickTime and Matroska con
 vp_add_test(tst_vr_view)   # VR videos: which are, how laid out, the flat view's size and filter; no display or libmpv
 vp_add_test(tst_matroska_start)   # Matroska files that mpv would start late, no display or libmpv
 vp_add_test(tst_iamf_mix)   # IAMF surround sound joined from its sub-streams: layouts, tracks, the samples; no display or libmpv
+vp_add_test(tst_ambisonic_sound)   # sound that turns with the view: what is changed in a file's header, the mix to stereo; no display or libmpv
 vp_add_test(tst_ts_joins)   # MPEG-TS joined from pieces whose clocks start again, no display or libmpv
 vp_add_test(tst_single_instance)   # a later start hands its files to the running app
 vp_add_test(tst_startup_trace)   # copies of the app writing the start-up timing log at once keep every line
@@ -572,6 +577,22 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME late_starts_check
              COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/late_starts_test.py")
     set_tests_properties(late_starts_check PROPERTIES TIMEOUT 30)
+    # CI's moc (scripts/ci/moc.sh) reads less than the plain one: the same
+    # output, so no test function is left out of a program. Under a second.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET Qt6::moc)
+        add_test(NAME ci_moc_same_output
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_moc_test.py" $<TARGET_FILE:Qt6::moc>
+                         $<TARGET_PROPERTY:Qt6::Core,INTERFACE_INCLUDE_DIRECTORIES>
+                         $<TARGET_PROPERTY:Qt6::Test,INTERFACE_INCLUDE_DIRECTORIES>
+                 COMMAND_EXPAND_LISTS)
+        set_tests_properties(ci_moc_same_output PROPERTIES TIMEOUT 30)
+    endif()
+    # And its Qt headers read once (below) hide no missing #include.
+    if(VP_QT_HEADERS_ONCE)
+        add_test(NAME ci_qt_headers_hide_nothing
+                 COMMAND Python3::Interpreter -I "${CMAKE_CURRENT_SOURCE_DIR}/tools/qt_headers_once_test.py" "${CMAKE_BINARY_DIR}")
+        set_tests_properties(ci_qt_headers_hide_nothing PROPERTIES TIMEOUT 30)
+    endif()
     # Every file type the app offers (src/playlist/MediaFiles.cpp) has a
     # sample in the format check (tests/formats/offered_clips.py), or is named
     # there as one no free encoder makes: a type added to the Open dialog
@@ -699,7 +720,8 @@ if(VP_APP_QUIT_TEST)
     # fourth: only one of the app's looks at a file on the share is stuck
     # (src/player/DiskLooks.h), each kind in turn, one app run each: why a
     # file failed to open, a film's size, whether a file is gone, how the
-    # app's streams read it. The quit must end by the quick exit, not run
+    # app's streams read it, and what it was started with, before which it
+    # must have its window. The quit must end by the quick exit, not run
     # the rest of its teardown beside that look: a kind the app's end
     # doesn't count fails its row. About 3 s each, the fourth about 6 s.
     if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -720,7 +742,7 @@ if(VP_APP_QUIT_TEST)
         # Its proof is the quick exit's own line (without it the app ends at
         # once anyway, beside the stuck look); 3 s, as its last wait takes
         # 0.5 s of the 1 s of the others (0.57 s in all here, 1.7-2 s on a
-        # starved computer). Its five kinds in two tests, each kind in turn,
+        # starved computer). Its six kinds in two tests, each kind in turn,
         # one display each: in one test they took 6.5 s on CI, the last of
         # the run, while the other three quit checks beside it ended after
         # 1-3 s. Two tests end the run about 3 s sooner, and still no more
@@ -733,7 +755,8 @@ if(VP_APP_QUIT_TEST)
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-look-stuck")
         add_test(NAME app_quit_with_read_look_stuck
                  COMMAND ${vp_silent_app} --how quit --stuck look --limit 3
-                         --looks route,grown
+                         --looks route,grown,start
+                         --size-file "${VP_TEST_DATA_DIR}/clip_30s.mp4"
                          --route-file "${VP_TEST_DATA_DIR}/jpeg_160x90.mjpeg"
                          --grown-file "${VP_TEST_DATA_DIR}/clip_30s_sound.mkv"
                          --work "${CMAKE_CURRENT_BINARY_DIR}/app-quit-with-read-look-stuck")
@@ -859,9 +882,13 @@ if(VP_UI_TESTS)
         # draw, for every frame and every change to the controls
         # (ShortWindow.h). The window-size tests keep their sizes. tst_big_folder,
         # tst_open_files and tst_odd_names since 17 December 2026: 51.5 CPU-s
-        # to 37.7 for their five tests on 4 cores here.
+        # to 37.7 for their five tests on 4 cores here. tst_hdr_colour
+        # since 24 December 2026.
         if(VP_TEST_OWN_DISPLAY AND name MATCHES "^(tst_window|tst_seek|tst_access|tst_big_folder|tst_open_files|tst_odd_names|tst_cloud_files)$")
             string(APPEND env ";VP_TEST_WINDOW_HEIGHT=${VP_TEST_WINDOW_HEIGHT}")
+        elseif(VP_TEST_OWN_DISPLAY AND name STREQUAL "tst_hdr_colour" AND VP_TEST_WINDOW_HEIGHT GREATER 0)
+            # Its picture must stay larger than the clips' 320 x 180.
+            string(APPEND env ";VP_TEST_WINDOW_HEIGHT=300")
         endif()
         # The window-size tests make windows as large as the screen, dozens
         # of times. So theirs is 1280 x 800: the shape of the usual test
@@ -914,7 +941,7 @@ if(VP_UI_TESTS)
     # the C library's file calls defined in the test program itself, which
     # Qt's and mpv's calls reach only if the program exports them (Linux).
     foreach(name tst_big_folder tst_window_size tst_window tst_vanished_files)
-        target_sources(${name} PRIVATE SlowDrive.cpp)
+        target_sources(${name} PRIVATE $<TARGET_OBJECTS:vp_slow_drive>)
         if(name STREQUAL "tst_big_folder")
             target_sources(${name} PRIVATE DiskSyncs.cpp)   # the window's syncs to disk (DiskSyncs.h)
         endif()
@@ -929,7 +956,7 @@ if(VP_UI_TESTS)
     # LD_PRELOAD, so Linux only. About 15 s, mostly playing up to the byte
     # where the reads stop.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(tst_closing tst_closing.cpp SlowDrive.cpp)
+        add_executable(tst_closing tst_closing.cpp $<TARGET_OBJECTS:vp_slow_drive>)
         target_link_libraries(tst_closing PRIVATE vp_ui vp_core Qt6::Test ${CMAKE_DL_LIBS} ${VP_CRASH_REPORT})
         set_target_properties(tst_closing PROPERTIES ENABLE_EXPORTS ON)   # SlowDrive.h
         set_target_properties(tst_closing PROPERTIES AUTORCC ON)
@@ -1489,7 +1516,8 @@ endif()
 # every COST here and the window tests' shares (tests/shard-seconds.txt)
 # taken again from that week's times, the tests took 196-205 s on 3 cores
 # here, against main's 195-202 s (3 runs each).
-# 23 December: tst_vanished_files 99, not 70, and in three shares.
+# 23 December: tst_vanished_files 99, not 70, and in three shares;
+# tst_closing 22, not 14.
 set(vp_test_seconds
     tst_window 356 tst_window_size 380 tst_big_folder 189 tst_player 160
     tst_window_size_openbox 130 pc_kit_explorer_open 66
@@ -1500,7 +1528,7 @@ set(vp_test_seconds
     tst_window_size_at_1.25x 25 local_build_failure_causes 21
     generate_clips_stuck_ffmpeg 19 tst_window_size_openbox_monitors 18
     tst_access_keys_without_system 17
-    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 14
+    tst_access 16 tst_hdr_colour 14 tst_odd_names 14 tst_closing 22
     tst_no_opengl 60 play_lanes_stop 12 tst_window_size_small_1.5x 11
     tst_mixed_folder 21 sound_follows_output 10 measure_vr_check 9 tst_keep_awake 8
     tst_cloud_files 8 app_quit_during_count 6 display_launcher_start 6
@@ -1511,7 +1539,7 @@ set(vp_test_seconds
     tst_access_at_2x 4 app_quit_clean 4 tst_screens_at_1.5x 3
     tst_screens_at_1.75x 3 tst_single_instance 3 tst_open_size 3
     app_hevc_decodes 3 tst_sizing 2 mac_open_with_list 2
-    local_build_known_failures 7 local_build_replace_question 5
+    local_build_known_failures 24 local_build_replace_question 5
     local_build_open_player 15
     tst_window_size_small_1.75x 1
     tst_vr_view 11 wine_runs_keep_fonts 7 tst_ts_joins 6 app_mpv_log_race 4
@@ -1567,7 +1595,7 @@ endforeach()
 # here counts as busy.
 set(vp_light_tests
     local_build_failure_causes wine_checks_sync_give_up wine_checks_offered_types mac_finder_open
-    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check offered_types_have_samples display_launcher_start tst_keep_awake
+    generate_clips_stuck_ffmpeg play_clips_slow_answer play_lanes_stop late_starts_check ci_moc_same_output ci_qt_headers_hide_nothing offered_types_have_samples display_launcher_start tst_keep_awake
     tst_keep_awake_dbus tst_single_instance local_build_not_tested
     local_build_not_tested_pc measure_decoding_verdict measure_vr_check compare_vr_view_check pc_kit_line_cut
     windows_env_merge installer_file_types mac_bundle_libs mac_open_with_list
@@ -1747,5 +1775,21 @@ if(VP_SHORT_COMPILE_JOBS AND CMAKE_GENERATOR MATCHES "Ninja")
         if(TARGET ${name})
             set_property(TARGET ${name} PROPERTY JOB_POOL_COMPILE vp_long_compiles)
         endif()
+    endforeach()
+endif()
+
+# CI's build only (cmake/QtHeadersOnce.cmake): every test program includes
+# QTest, and those of the window QWidget.
+vp_qt_headers(Test "QObject;QTest" Qt6::Core Qt6::Gui Qt6::Network Qt6::Test)
+foreach(name tst_player tst_playlist tst_playback tst_sizing tst_black_bars tst_container_crop tst_vr_view
+             tst_matroska_start tst_iamf_mix tst_ambisonic_sound tst_ts_joins tst_single_instance tst_startup_trace)
+    vp_use_qt_headers(Test ${name})
+endforeach()
+if(VP_UI_TESTS)
+    vp_qt_headers(WindowTest "QObject;QTest;QWidget" Qt6::Core Qt6::Gui Qt6::Network Qt6::Test Qt6::Widgets Qt6::OpenGLWidgets)
+    foreach(name tst_window tst_window_size tst_big_folder tst_open_files tst_seek tst_screens tst_odd_names
+                 tst_access tst_mixed_folder tst_hdr_colour tst_vanished_files tst_closing
+                 tst_cloud_files tst_open_size tst_no_opengl tst_media_keys)
+        vp_use_qt_headers(WindowTest ${name} EXCEPT NoSystemMediaKeys.cpp DiskSyncs.cpp)
     endforeach()
 endif()

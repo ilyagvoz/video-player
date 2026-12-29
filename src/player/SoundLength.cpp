@@ -726,13 +726,187 @@ std::optional<Count> countAac(FileBytes &bytes, const GoOn &goOn)
     return c;
 }
 
+// ---- WMA (ASF): the times in its last packets --------------------------------
+
+// An object's 16-byte name (a GUID), as it lies in the file.
+bool isNamed(const uchar *p, const char (&name)[17])
+{
+    return std::memcmp(p, name, 16) == 0;
+}
+constexpr char kAsfHeader[17] = "\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C";
+constexpr char kAsfData[17] = "\x36\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C";
+constexpr char kAsfFile[17] = "\xA1\xDC\xAB\x8C\x47\xA9\xCF\x11\x8E\xE4\x00\xC0\x0C\x20\x53\x65";
+constexpr char kAsfStream[17] = "\x91\x07\xDC\xB7\xB7\xA9\xCF\x11\x8E\xE6\x00\xC0\x0C\x20\x53\x65";
+constexpr char kAsfFilm[17] = "\xC0\xEF\x19\xBC\x4D\x5B\xCF\x11\xA8\xFD\x00\x80\x5F\x5C\x44\x2B";
+constexpr char kAsfSound[17] = "\x40\x9E\x69\xF8\x4D\x5B\xCF\x11\xA8\xFD\x00\x80\x5F\x5C\x44\x2B";
+
+// A piece of sound's stream, start (ms, the header's preroll in it) and size.
+struct AsfPiece {
+    int stream;
+    qint64 at;
+    qint64 bytes;
+};
+
+// The pieces of sound that the packet `d` of `size` bytes holds or goes on
+// with. What a damaged one says past its end is left out.
+std::vector<AsfPiece> asfPieces(const uchar *d, qint64 size)
+{
+    std::vector<AsfPiece> pieces;
+    qint64 p = 0;
+    bool past = false;
+    // A number of 0, 1, 2 or 4 bytes, as two bits before it say.
+    const auto number = [&](int kind) -> qint64 {
+        const int n = kind == 3 ? 4 : kind;
+        if (past || n > size - p) {
+            past = true;
+            return 0;
+        }
+        p += n;
+        return qint64(littleEndian(d + p - n, n));
+    };
+    if (size > 1 && (d[0] & 0x80)) {
+        if ((d[0] & 0x60) == 0 && (d[0] & 0x0F) == 2 && (d[1] & 0x0F) == 2)
+            return pieces;       // parity of the packets before it: no sound
+        p = 1 + (d[0] & 0x0F);   // error correction
+    }
+    const int lengths = int(number(1)), fields = int(number(1));
+    const qint64 stated = number(lengths >> 5 & 3);
+    number(lengths >> 1 & 3);
+    const qint64 padding = number(lengths >> 3 & 3);
+    number(3);   // when it is sent, and for how long
+    number(2);
+    const qint64 end = (stated > 0 ? std::min(stated, size) : size) - padding;
+    const bool several = lengths & 1;
+    const int count = several ? int(number(1)) : 1;
+    for (int i = 0; i < (several ? count & 0x3F : 1) && !past; ++i) {
+        const int stream = int(number(1)) & 0x7F;
+        number(fields >> 4 & 3);
+        const qint64 offset = number(fields >> 2 & 3);
+        const qint64 extra = number(fields & 3);
+        if (extra == 1) {
+            // Several whole pieces, each behind its size: the first starts
+            // at `offset`, each next one a step later.
+            const qint64 step = number(1);
+            const qint64 all = several ? number(count >> 6) : end - p;
+            const qint64 stop = std::min(p + all, end);
+            for (qint64 at = offset; p < stop && !past; at += step) {
+                const qint64 bytes = number(1);
+                pieces.push_back({stream, at, bytes});
+                p += bytes;
+            }
+            continue;
+        }
+        if (extra >= 8 && extra <= end - p) {
+            const qint64 bytes = qint64(littleEndian(d + p, 4));
+            pieces.push_back({stream, qint64(littleEndian(d + p + 4, 4)), bytes});
+        }
+        p += extra;
+        const qint64 length = several ? number(count >> 6) : 0;
+        if (length > end - p)
+            break;
+        p += length;
+    }
+    return pieces;
+}
+
+std::optional<Count> countAsf(FileBytes &bytes, const GoOn &goOn)
+{
+    const uchar *h = bytes.at(0, 30);
+    if (!h || !isNamed(h, kAsfHeader))
+        return std::nullopt;
+    const quint64 headerBytes = littleEndian(h + 16, 8);
+    if (headerBytes < 30 || headerBytes > quint64(bytes.size()))
+        return std::nullopt;
+    double stated = 0;
+    qint64 preroll = 0, packet = 0;
+    std::array<double, 128> bytesPerSecond{};   // by the stream's number
+    qint64 pos = 30;
+    for (int i = 0; i < kMaxChunks && pos + 24 <= qint64(headerBytes); ++i) {
+        h = bytes.at(pos, 24);
+        if (!h || !told(goOn))
+            return std::nullopt;
+        const quint64 size = littleEndian(h + 16, 8);
+        if (size < 24 || size > headerBytes - quint64(pos))
+            return std::nullopt;
+        if (isNamed(h, kAsfFile) && size >= 104) {
+            if (!(h = bytes.at(pos, 104)))
+                return std::nullopt;
+            preroll = qint64(littleEndian(h + 80, 4));
+            stated = double(littleEndian(h + 64, 8)) / 1e7 - double(preroll) / 1000;
+            packet = qint64(littleEndian(h + 92, 4));
+            // A broadcast fills in no times; and packets of different sizes
+            // can't be found from the end.
+            if ((littleEndian(h + 88, 4) & 1) || packet != qint64(littleEndian(h + 96, 4)))
+                return std::nullopt;
+        } else if (isNamed(h, kAsfStream) && size >= 78 + 16) {
+            if (!(h = bytes.at(pos, 78 + 16)))
+                return std::nullopt;
+            if (!isNamed(h + 24, kAsfSound))
+                return std::nullopt;   // a film
+            bytesPerSecond[size_t(h[72] & 0x7F)] = double(littleEndian(h + 78 + 8, 4));
+        }
+        pos += qint64(size);
+    }
+    // A film whose picture's stream is described inside another part of the
+    // header (the header extension), not beside the others.
+    const qint64 looked = std::min(qint64(headerBytes), FileBytes::kWindow);
+    h = bytes.at(0, looked);
+    if (!h || std::search(h, h + looked, kAsfFilm, kAsfFilm + 16, [](uchar a, char b) { return a == uchar(b); })
+                  != h + looked)
+        return std::nullopt;
+    // The packets, all of them there.
+    h = bytes.at(qint64(headerBytes), 50);
+    if (!h || !isNamed(h, kAsfData) || packet < 16 || packet > FileBytes::kWindow || !(stated > 0))
+        return std::nullopt;
+    const qint64 first = qint64(headerBytes) + 50;
+    const quint64 packets = littleEndian(h + 40, 8);
+    if (packets == 0 || packets > quint64((bytes.size() - first) / packet))
+        return std::nullopt;
+    // Where its sound starts, by its first packets, and where the last piece
+    // ends, by its last: more than one, as a packet may hold no start of a
+    // piece, and streams take turns.
+    constexpr qint64 kPackets = 32;
+    std::optional<double> start, end;
+    const auto look = [&](qint64 index, bool last) {
+        const uchar *d = bytes.at(first + index * packet, packet);
+        if (!d || !told(goOn))
+            return false;
+        for (const AsfPiece &piece : asfPieces(d, packet)) {
+            const double rate = bytesPerSecond[size_t(piece.stream)];
+            if (rate <= 0)
+                continue;
+            const double at = double(piece.at - preroll) / 1000;
+            if (last)
+                end = std::max(end.value_or(at), at + double(piece.bytes) / rate);
+            else
+                start = std::min(start.value_or(at), at);
+        }
+        return true;
+    };
+    for (qint64 i = 0; i < std::min(kPackets, qint64(packets)) && !start; ++i) {
+        if (!look(i, false))
+            return std::nullopt;
+    }
+    for (qint64 i = std::max<qint64>(0, qint64(packets) - kPackets); i < qint64(packets); ++i) {
+        if (!look(i, true))
+            return std::nullopt;
+    }
+    if (!start || !end || *end <= *start || stated - (*end - *start) <= 1)
+        return std::nullopt;   // as its header says, near enough
+    Count c;
+    c.seconds = *end - *start;
+    c.misstated = true;
+    return c;
+}
+
 } // namespace
 
 bool counts(const QString &format)
 {
     static const QStringList kCounted{QStringLiteral("flac"), QStringLiteral("ape"), QStringLiteral("wv"),
                                       QStringLiteral("tta"),  QStringLiteral("aiff"), QStringLiteral("au"),
-                                      QStringLiteral("dsf"),  QStringLiteral("wav"), QStringLiteral("aac")};
+                                      QStringLiteral("dsf"),  QStringLiteral("wav"), QStringLiteral("aac"),
+                                      QStringLiteral("asf")};
     return kCounted.contains(format);
 }
 
@@ -749,6 +923,7 @@ std::optional<Count> count(const QString &format, const QString &path, const std
                                        : format == QLatin1String("aiff") ? countAiff(bytes, goOn)
                                        : format == QLatin1String("au")   ? countAu(bytes)
                                        : format == QLatin1String("dsf")  ? countDsf(bytes)
+                                       : format == QLatin1String("asf")  ? countAsf(bytes, goOn)
                                                                          : countAac(bytes, goOn);
     // Cut shorter meanwhile: no count of anything.
     return bytes.cutNow() ? std::nullopt : found;

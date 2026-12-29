@@ -4,8 +4,7 @@
 #include <QPointF>
 #include <QSize>
 #include <QString>
-#include <QVariantList>
-#include <QVariantMap>
+#include <QVariant>
 
 #include <optional>
 

@@ -49,6 +49,10 @@ jobs:
         pulseaudio pulseaudio-utils mold
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 200M
+      # For the Qt headers read once (cmake/QtHeadersOnce.cmake): ccache keeps
+      # nothing that uses such headers unless told that a macro or a date in
+      # them doesn't matter. The files that use them don't ask for either.
+      CCACHE_SLOPPINESS: pch_defines,time_macros
       # rcc writes each resource file's date into the code it makes, and a
       # checkout gives every file a new date, so the resource code of every
       # program missed the compiler cache on every run. A fixed date makes
@@ -105,14 +109,88 @@ jobs:
       # .deb files alone when they cover the packages (no 'apt-get update',
       # no download), else update and install as before, and then make the
       # snapshot. dpkg skips fsync (a throwaway machine).
+      #
+      # A pull request's run asks GitHub for main's newest compiler cache
+      # (below) meanwhile, about 2 s of waiting.
       - name: Install Qt 6, libmpv, Ninja, Xvfb, openbox, PulseAudio, ccache, mold
+        id: setup
         env:
           APT_SNAPSHOT: '1'
-        run: bash scripts/ci/apt-install.sh $APT_PACKAGES
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          bash scripts/ci/in-background.sh start main-ccache \
+            bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-clang18-
+          bash scripts/ci/apt-install.sh $APT_PACKAGES
+          bash scripts/ci/in-background.sh wait main-ccache
 
-      # "g1": objects built with -g1 (below). A cache of the earlier -g
-      # objects would only miss. Restored here and saved by the last step,
-      # also when a test failed or the tests reached their stop: with
+      # Configured beside the next steps, which mostly wait for downloads (the
+      # compiler caches), and waited for as the build begins: since 24 December
+      # 2026, 4 s of the job. With CCACHE_DISABLE: CMake's trial compiles leave
+      # alone the cache that is being unpacked.
+      #
+      # One Debug build for everything: Debug keeps the app's own asserts on,
+      # so app_quit_clean catches a crash or assert at exit, and the unit,
+      # sizing and window tests run in the same build.
+      # Linked with mold: the ~25 test programs and the app each link
+      # against the same large Debug libraries, which took GNU ld about 5 s of
+      # the build on 4 cores and mold about 1 s (the same programs, the same
+      # tests pass).
+      #
+      # The build is the part of the job that a change decides: a change to
+      # a header that many files include (MpvPlayer.h: 32 files) has the
+      # compiler cache miss 35-40 files, which took 33-60 s of the job on
+      # 13-14 December 2026, the 4 cores busy throughout. These cut that work:
+      # - -g1, not Debug's -g: line numbers and function names, which the
+      #   crash reports' backtraces use (tests/CrashReport.cpp, addr2line),
+      #   without the full description of every variable and type. GCC spent
+      #   12-13 % less time on the same files (a build with 38 misses: 33.5 s
+      #   to 29.5 s on 4 cores; a cold one 52 s to 45 s). Debug's asserts are
+      #   untouched: -g1 changes no code.
+      # - CMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF: each test's moc no longer waits
+      #   for the app's libraries to be built (CMake's default, for moc
+      #   inputs that a dependency generates; there are none here, no .ui or
+      #   generated headers), so the long test files start compiling at
+      #   once instead of after the libraries are linked.
+      # - Clang, not GCC, since 24 December 2026: the same files in about a
+      #   sixth less time (37 files, as #707's run compiled: 26.8-27.3 s
+      #   against 32.2-32.7 s on 4 cores here), and the tests as fast. Neither
+      #   is what the app is shipped with (MSVC, Apple's Clang); GCC still
+      #   builds it in formats.yml. By its number: the runner image has a few,
+      #   and the compiler cache is this one's (its key names it).
+      # - scripts/ci/moc.sh, a moc that reads less, with the same output: 4 s
+      #   of processor for a build's 58 files, not 11.
+      # - VP_QT_HEADERS_ONCE: Qt's most used headers are read once per build,
+      #   not once per file (cmake/QtHeadersOnce.cmake). With Clang and
+      #   moc.sh, a build of 48 files takes 22 s, not 41 s, on 4 cores here.
+      # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
+      #   once, so the five longest test files (tst_player.cpp 16-19 s on 4
+      #   cores, tst_window.cpp, tst_playlist.cpp, tst_window_size.cpp,
+      #   tst_big_folder.cpp) take Ninja's other 2 places as soon as their moc
+      #   is done. Ninja started them after every file of the app's libraries,
+      #   and tst_player.cpp was then compiled alone at the end, 3 cores idle.
+      #   Here, on 4 cores, 18 December 2026: a change to LocalStreams.h and
+      #   tst_player.cpp (19 files) 21.5-22.0 s to 18.0-18.3 s; #561's
+      #   change (70 steps) 25.7-25.9 s to 24.7-24.8 s; a build from nothing
+      #   69 s to 61 s.
+      - name: Start to configure (Debug, window test and app-quit test on)
+        run: |
+          bash scripts/ci/in-background.sh start configure env CCACHE_DISABLE=1 \
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_AUTOMOC_EXECUTABLE="$PWD/scripts/ci/moc.sh" \
+            -DVP_QT_HEADERS_ONCE=ON \
+            -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
+            -DVP_SHORT_COMPILE_JOBS=4 \
+            -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
+            -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=3 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold \
+            -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=mold
+
+      # "g1-clang18": objects built with -g1 by Clang 18 (above). A cache of
+      # another compiler's would only miss. Restored here and saved by the last
+      # step, also when a test failed or the tests reached their stop: with
       # actions/cache's own save, at the end of a job that passed, a failed
       # run on main saved nothing, so every run after it compiled again what
       # that run had compiled (64-72 s of the job, 14 December 2026).
@@ -129,28 +207,20 @@ jobs:
       # main's and its own (44 s), the 31 its own changes need. Not on its
       # first run (main's newest is the one restored then anyway) nor on a
       # re-run of the same commit (scripts/ci/main-ccache-key.sh).
-      - name: Find main's newest compiler cache (pull request)
-        id: main-ccache
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bash scripts/ci/main-ccache-key.sh ccache-linux-debug-g1-
-
       - name: Restore main's newest compiler cache (pull request)
-        if: steps.main-ccache.outputs.key != ''
+        if: steps.setup.outputs.key != ''
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ${{ steps.main-ccache.outputs.key }}
+          key: ${{ steps.setup.outputs.key }}
 
       - name: Restore compiler cache
         id: ccache
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: ccache-linux-debug-g1-${{ github.sha }}
-          restore-keys: ccache-linux-debug-g1-
+          key: ccache-linux-debug-g1-clang18-${{ github.sha }}
+          restore-keys: ccache-linux-debug-g1-clang18-
 
       # GitHub's caches are scoped: main reads only main's, never a pull
       # request's, so the first run on main after a merge found main's
@@ -182,51 +252,6 @@ jobs:
           echo "CCACHE_REMOTE_STORAGE=file:$RUNNER_TEMP/ccache-share" >> "$GITHUB_ENV"
           echo "CCACHE_RESHARE=true" >> "$GITHUB_ENV"
 
-      # One Debug build for everything: Debug keeps the app's own asserts on,
-      # so app_quit_clean catches a crash or assert at exit, and the unit,
-      # sizing and window tests run in the same build.
-      # Linked with mold: the ~25 test programs and the app each link
-      # against the same large Debug libraries, which took GNU ld about 5 s of
-      # the build on 4 cores and mold about 1 s (the same programs, the same
-      # tests pass).
-      #
-      # The build is the part of the job that a change decides: a change to
-      # a header that many files include (MpvPlayer.h: 32 files) has the
-      # compiler cache miss 35-40 files, which took 33-60 s of the job on
-      # 13-14 December 2026, the 4 cores busy throughout. Two settings cut
-      # that work:
-      # - -g1, not Debug's -g: line numbers and function names, which the
-      #   crash reports' backtraces use (tests/CrashReport.cpp, addr2line),
-      #   without the full description of every variable and type. GCC spent
-      #   12-13 % less time on the same files (a build with 38 misses: 33.5 s
-      #   to 29.5 s on 4 cores; a cold one 52 s to 45 s). Debug's asserts are
-      #   untouched: -g1 changes no code.
-      # - CMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF: each test's moc no longer waits
-      #   for the app's libraries to be built (CMake's default, for moc
-      #   inputs that a dependency generates; there are none here, no .ui or
-      #   generated headers), so the long test files start compiling at
-      #   once instead of after the libraries are linked.
-      # - VP_SHORT_COMPILE_JOBS=4: at most 4 of the other files compile at
-      #   once, so the five longest test files (tst_player.cpp 16-19 s on 4
-      #   cores, tst_window.cpp, tst_playlist.cpp, tst_window_size.cpp,
-      #   tst_big_folder.cpp) take Ninja's other 2 places as soon as their moc
-      #   is done. Ninja started them after every file of the app's libraries,
-      #   and tst_player.cpp was then compiled alone at the end, 3 cores idle.
-      #   Here, on 4 cores, 18 December 2026: a change to LocalStreams.h and
-      #   tst_player.cpp (19 files) 21.5-22.0 s to 18.0-18.3 s; #561's
-      #   change (70 steps) 25.7-25.9 s to 24.7-24.8 s; a build from nothing
-      #   69 s to 61 s.
-      - name: Configure (Debug, window test and app-quit test on)
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF \
-            -DVP_SHORT_COMPILE_JOBS=4 \
-            -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
-            -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=3 \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=mold \
-            -DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=mold
-
       # The compiler cache then keeps only what this build used. It is saved
       # after each run and restored whole, but its files keep their dates,
       # so ccache's own clean-up at CCACHE_MAXSIZE threw out first what was
@@ -237,6 +262,7 @@ jobs:
       # didn't use is older than the build, and goes.
       - name: Build
         run: |
+          bash scripts/ci/in-background.sh wait configure
           ccache --zero-stats
           build_start=$(date +%s)
           cmake --build build

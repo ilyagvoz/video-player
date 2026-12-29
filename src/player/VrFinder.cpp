@@ -325,6 +325,7 @@ EyesSeen eyesIn(const uchar *bgr0, int half, qsizetype bytesPerLine)
 namespace {
 QMutex g_spokenMutex;
 QSet<QString> g_spoken;   // files whose container says what the picture is
+QHash<QString, Layout> g_own;   // noteOwnLayout()
 struct Choice {
     QSize stored;
     Layout shown;
@@ -357,6 +358,21 @@ bool containerSpoke(const QString &path)
 {
     const QMutexLocker lock(&g_spokenMutex);
     return g_spoken.contains(spelled(path));
+}
+
+void noteOwnLayout(const QString &path, const Layout &own)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    if (own.isVr())
+        g_own.insert(spelled(path), own);
+    else
+        g_own.remove(spelled(path));
+}
+
+Layout ownLayout(const QString &path)
+{
+    const QMutexLocker lock(&g_spokenMutex);
+    return g_own.value(spelled(path));
 }
 
 void noteViewersChoice(const QString &path, const QSize &stored, const Layout &shown)
@@ -512,7 +528,7 @@ VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
     , m_player(player)
 {
     m_timer.setSingleShot(true);
-    connect(&m_timer, &QTimer::timeout, this, [this] { finish("it took too long"); });
+    connect(&m_timer, &QTimer::timeout, this, &VrFinder::timeIsUp);
     connect(player, &MpvPlayer::videoSizeChanged, this, &VrFinder::consider);
     connect(player, &MpvPlayer::videoSizeSettled, this, &VrFinder::consider);
     connect(player, &MpvPlayer::storedFrameSizeKnown, this, &VrFinder::consider);
@@ -521,7 +537,8 @@ VrFinder::VrFinder(MpvPlayer *player, QObject *parent)
         if (!on)
             return;
         m_viewed = m_player->fileGeneration();
-        close();
+        if (!m_late)
+            close();
     });
     // (Asked for, the look goes on: the last file's last picture stays.)
     connect(player, &MpvPlayer::endOfFile, this, [this] {
@@ -553,12 +570,20 @@ void VrFinder::consider()
     m_generation = m_player->fileGeneration();
     close();
     // A file to see flat that didn't open so is shown so now (one the flat
-    // view opens with is: LocalStreams.cpp).
-    if (vrview::Layout chosen; chose && vrview::viewersChoice(path, m_player->storedFrameSize(), &chosen)) {
-        if (chosen.isVr() && !m_player->isVrViewOn())
+    // view opens with is: LocalStreams.cpp). Its pictures are looked at
+    // again if that was a guess still (decided()).
+    vrview::Layout chosen;
+    const bool stands = chose && vrview::viewersChoice(path, m_player->storedFrameSize(), &chosen);
+    if (chosen.isVr()) {
+        if (!m_player->isVrViewOn())
             emit found(chosen);
+        lookOn(path);
         return;
     }
+    if (const auto known = m_known.constFind(path); known != m_known.cend() && known->cutShort)
+        m_known.erase(known);   // a guess is for the flat view it was made for
+    if (stands)
+        return;
     // Two square pictures side by side, give or take 2 %; from a disk; and
     // all of it here (a look at a file still in the cloud would fetch it).
     if (m_player->isVrViewOn() || frame.height() < m_leastHeight || !vrview::hasShape(frame, 2) || path.isEmpty()
@@ -609,62 +634,91 @@ bool picturesCanTell(const QSize &frame)
 
 bool VrFinder::flatView(vrview::Layout *layout)
 {
-    using namespace vrview;
     *layout = {};
-    // Another file is on its way: nothing is known of its frames yet. Or it
-    // has been in its flat view, which comes back as it was.
-    if (m_player->fileGeneration() != m_generation || !m_player->isVideoSizeSettled() || m_viewed == m_generation)
+    // What the file says itself comes before any guess. It opened as stored
+    // all the same: the viewer turned its flat view off the last time.
+    if (m_viewed != m_player->fileGeneration()) {
+        *layout = vrview::ownLayout(m_player->currentFile());
+        if (layout->isVr())
+            return true;
+    }
+    // Another file is on its way: nothing is known of its frames yet.
+    if (m_player->fileGeneration() != m_generation || !m_player->isVideoSizeSettled())
         return true;
     const QString path = m_player->currentFile();
-    const QSize frame = m_player->videoFrameSize();
-    *layout = forFlatView(path, frame);
-    const Layout byShape = forFlatView({}, frame);
-    // A "360" in its name on 16:9 frames: a whole sphere squeezed into them,
-    // or YouTube's cube map, for one eye or for two. Its pictures know better.
-    const bool a360 = hasShape(frame, 16.0 / 9)
-                      && (layout->projection == Projection::Equirect || layout->projection == Projection::EquiAngularCubemap);
-    // Where neither its name's own words nor its pictures say.
-    const Layout joined = *layout == byShape ? byJoined360(path, frame) : Layout();
-    const auto orJoined = [&] {
-        if (joined.isVr())
-            *layout = joined;
-        return true;
-    };
-    // By its name's tags (the viewer says that it is VR, so a bare number
-    // will do); or its shape says all there is to say.
-    if (fromFileName(path, frame, true).isVr())
-        return true;
-    if (!picturesCanTell(frame))
-        return orJoined();
-    // By its pictures.
-    if (const auto known = m_known.constFind(path); known != m_known.cend() && known->frame == frame) {
-        if (!known->asked.isVr())
-            return orJoined();
-        *layout = known->asked;
-        if (a360 && layout->stereo == Stereo::SideBySide)   // two eyes', but no VR180's
-            *layout = {Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0};
+    // It has been in its flat view, which comes back as it was.
+    if (m_viewed == m_generation) {
+        lookOn(path);
         return true;
     }
-    // Not looked at yet. A "360" or "180" in its name is enough, if it leaves
-    // no doubt, and a file that isn't all here isn't fetched for this.
-    if ((*layout != byShape && !a360) || path.isEmpty() || path.contains(QLatin1String("://"))
-        || cloudfiles::isCloudOnly(path))
-        return orJoined();
+    const QSize frame = m_player->videoFrameSize();
+    if (layoutKnown(path, frame, layout) || m_late)
+        return true;
+    // Not looked at yet, or not to the end. A file that isn't all here isn't
+    // fetched for this.
+    if (path.isEmpty() || path.contains(QLatin1String("://")) || cloudfiles::isCloudOnly(path))
+        return true;
     if (!m_mpv) {
         m_frame = frame;
         m_path = path;
         start(path);
         if (!m_mpv)
-            return orJoined();
+            return true;
     }
     m_asked = true;
     m_timer.start(m_longestAskedMs);
     return false;
 }
 
+// How the viewer's word that `path`, in frames of `frame`, is VR shows it:
+// by its name, by what its pictures showed, by its shape. False if they have
+// still to be looked at: then so without them.
+bool VrFinder::layoutKnown(const QString &path, const QSize &frame, vrview::Layout *layout) const
+{
+    using namespace vrview;
+    *layout = forFlatView(path, frame);
+    const Layout byShape = forFlatView({}, frame);
+    // A "360" in its name on 16:9 frames: a whole sphere squeezed into them,
+    // or YouTube's cube map, for one eye or for two. Its pictures know better.
+    const bool a360 = hasShape(frame, 16.0 / 9)
+                      && (layout->projection == Projection::Equirect || layout->projection == Projection::EquiAngularCubemap);
+    // By its name's tags (the viewer says that it is VR, so a bare number
+    // will do); or its shape says all there is to say.
+    const bool named = fromFileName(path, frame, true).isVr();
+    // Where neither its name's own words nor its pictures say.
+    const Layout joined = !named && *layout == byShape ? byJoined360(path, frame) : Layout();
+    const bool numbered = *layout != byShape && !a360;   // a "360" or "180" that leaves no doubt
+    if (joined.isVr())
+        *layout = joined;
+    if (named || !picturesCanTell(frame))
+        return true;
+    // By its pictures.
+    const auto known = m_known.constFind(path);
+    if (known == m_known.cend() || known->frame != frame)
+        return numbered;
+    if (known->asked.isVr()) {
+        *layout = known->asked;
+        if (a360 && layout->stereo == Stereo::SideBySide)   // two eyes', but no VR180's
+            *layout = {Projection::TurnedEquiAngularCubemap, Stereo::SideBySide, 0};
+    }
+    return !known->cutShort || numbered;
+}
+
 bool VrFinder::isAsked() const
 {
     return m_asked && m_player->fileGeneration() == m_generation;
+}
+
+// Looks (again) at the pictures of `path`, whose flat view is a guess.
+void VrFinder::lookOn(const QString &path)
+{
+    const auto known = m_known.constFind(path);
+    if (m_mpv || known == m_known.cend() || !known->cutShort || cloudfiles::isCloudOnly(path))
+        return;
+    m_frame = known->frame;
+    m_path = path;
+    start(path);
+    m_late = m_mpv;
 }
 
 void VrFinder::start(const QString &path)
@@ -715,7 +769,7 @@ void VrFinder::start(const QString &path)
 void VrFinder::close()
 {
     m_timer.stop();
-    m_asked = false;
+    m_asked = m_late = false;
     if (!m_mpv)
         return;
     mpv_handle *mpv = m_mpv;
@@ -807,12 +861,10 @@ void VrFinder::read(const mpv_event &event)
     m_seen.append(vrview::eyesIn(static_cast<const uchar *>(data->u.ba->data), kHalf, stride));
 }
 
-void VrFinder::finish(const char *why)
+// What the pictures looked at so far say: logged, and kept for `m_path`.
+// Returns the layout it is shown in by itself.
+vrview::Layout VrFinder::note(const char *why, bool cutShort)
 {
-    if (!m_mpv)
-        return;
-    const bool asked = m_asked;
-    close();
     const vrview::Layout shown = vrview::askedLayoutSeen(m_seen, m_frame);
     // Other shapes than 2:1 are looked at only when asked for.
     const vrview::Layout layout = vrview::hasShape(m_frame, 2) ? vrview::layoutSeen(m_seen, m_frame) : shown;
@@ -830,10 +882,55 @@ void VrFinder::finish(const char *why)
           layout.isVr() ? qPrintable(vrview::describe(layout)) : "no two eyes",
           shown.isVr() ? qPrintable(vrview::describe(shown)) : "not said",
           qPrintable(pictures.join(QStringLiteral(", "))), int(QDateTime::currentMSecsSinceEpoch() - m_startedMs), why);
+    // A guess stays one until more was seen than it was made from: not if
+    // the file couldn't be opened again, or its disk failed since.
+    const auto guess = m_known.constFind(m_path);
+    if (m_late && guess != m_known.cend() && guess->seen >= m_seen.size())
+        return layout;
     // Asked, what was seen has to do.
-    if (m_seen.size() >= 3 || asked)
-        m_known.insert(m_path, {m_frame, layout, shown});
-    if (m_player->fileGeneration() != m_generation || m_player->isVrViewOn())
+    if (m_seen.size() >= 3 || m_asked || m_late)
+        m_known.insert(m_path, {m_frame, layout, shown, cutShort, m_seen.size()});
+    return layout;
+}
+
+void VrFinder::timeIsUp()
+{
+    if (!isAsked()) {
+        finish("it took too long");
+        return;
+    }
+    // V is answered with what was seen so far, and the look goes on, unless
+    // the film is gone (the list was cleared, say).
+    note("it took too long", true);
+    if (m_player->isIdle()) {
+        close();
+    } else {
+        m_asked = false;
+        m_late = true;
+        const qint64 left = m_startedMs + kLongestMs - QDateTime::currentMSecsSinceEpoch();
+        m_timer.start(int(std::clamp<qint64>(left, 0, kLongestMs)));
+    }
+    emit answered();
+}
+
+void VrFinder::finish(const char *why)
+{
+    if (!m_mpv)
+        return;
+    vrview::Layout guess, now;
+    layoutKnown(m_path, m_frame, &guess);
+    const vrview::Layout layout = note(why, false);
+    layoutKnown(m_path, m_frame, &now);
+    const bool asked = m_asked, late = m_late;
+    close();
+    if (m_player->fileGeneration() != m_generation)
+        return;
+    if (late) {
+        if (now != guess)
+            emit decided(now, m_frame);
+        return;
+    }
+    if (m_player->isVrViewOn())
         return;
     if (asked)
         emit answered();

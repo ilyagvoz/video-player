@@ -25,7 +25,9 @@ class Watch;
 /// for it, which is all it takes when nothing is stuck, so the usual close
 /// is as before: everything is gone when close() returns. If it isn't done
 /// by then, it is left to finish on its own, and the app's exit doesn't wait
-/// for it (main.cpp: stillClosing(), then a quick exit).
+/// for it (main.cpp: stillClosing(), then a quick exit). So too an engine
+/// that can't let go of a film while the window stays open: another one
+/// takes its place (DiskHangs.h).
 namespace engineclose {
 
 /// How long close() waits by default before leaving the engine to finish
