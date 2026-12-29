@@ -27,11 +27,11 @@ package so the build takes either: `libmpv-2.dll`, `libmpv.dll.a` (MinGW),
 | Part | Version | Licence |
 |---|---|---|
 | mpv | the Mac's commit (0.42.0-248-g97f1d5071), `gpl` option on | GPL-2.0-or-later |
-| FFmpeg | 8.0 with Video Player's patches, no `--enable-gpl`; d3d11va and dxva2 hardware decoding | LGPL-2.1-or-later |
+| FFmpeg | 8.0.4 with Video Player's patches, no `--enable-gpl`; d3d11va and dxva2 hardware decoding | LGPL-2.1-or-later |
 | libplacebo | 7.387.0, OpenGL only (with glad: MIT and Apache-2.0; fast_float: MIT) | LGPL-2.1-or-later |
 | dav1d (AV1) | 1.5.1 | BSD-2-Clause |
-| libopenmpt (tracker music) | 0.8.10, with its bundled miniz 3.1.2 and stb_vorbis 1.22 | BSD-3-Clause; MIT; MIT or public domain |
-| libass, HarfBuzz, FreeType, FriBidi (subtitles) | 0.17.3, 10.4.0, 2.13.3, 1.0.16 | ISC, MIT, FTL, LGPL-2.1-or-later |
+| libopenmpt (tracker music) | 0.8.11, with its bundled miniz 3.1.2 and stb_vorbis 1.22 | BSD-3-Clause; MIT; MIT or public domain |
+| libass, HarfBuzz, FreeType, FriBidi (subtitles) | 0.17.5, 15.2.0, 2.15.0, 1.0.16 | ISC, MIT, FTL, LGPL-2.1-or-later |
 | zlib | 1.3.1 | Zlib |
 | ANGLE | EGL and KHR headers only | BSD-3-Clause, Apache-2.0 |
 | llvm-mingw's runtime code | LLVM 17.0.6's libc++, libc++abi, libunwind, compiler-rt built-ins; the mingw-w64 C runtime's start-up and helpers | Apache-2.0 WITH LLVM-exception, older code also NCSA and MIT (each library's own `LICENSE.TXT`); mingw-w64's runtime licence and others |

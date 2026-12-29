@@ -47,8 +47,8 @@ mkdir -p "$SRC"
 # tarballs lack the bundled submodules), pinned to the commit its tag names;
 # after a bump, put that commit there (git ls-remote --tags <repo> v<ver>,
 # the line ending in ^{}).
-FFMPEG_VER=8.0
-FFMPEG_SHA256=b2751fccb6cc4c77708113cd78b561059b6fa904b24162fa0be2d60273d27b8e
+FFMPEG_VER=8.0.4   # 8.0 has known security holes (CVE-2026-8461 among them)
+FFMPEG_SHA256=4ac09a40b68b0d5328c195b264ed92021d821bfc26dfba80c3be25c47aec2e3a
 # mpv comes from git, pinned to a commit, like libplacebo: the same mpv as
 # the Windows build's libmpv (mpv-winbuild-cmake, 2026-12-04), newer than
 # the 0.42.0 release. Its render API, which the app draws with, uses the
@@ -62,18 +62,18 @@ MPV_COMMIT=97f1d50712d2f1256a6a99a5031a91ba9804e65b
 # after a bump, its README says what to do with them).
 LIBPLACEBO_VER=7.387.0   # mpv needs 7.387 or newer
 LIBPLACEBO_COMMIT=275f7dea27924cdd34ab2e6c20e448b6bc4fab65   # tag v7.387.0
-LIBASS_VER=0.17.3
-LIBASS_SHA256=eae425da50f0015c21f7b3a9c7262a910f0218af469e22e2931462fed3c50959
-HARFBUZZ_VER=10.4.0
-HARFBUZZ_SHA256=480b6d25014169300669aa1fc39fb356c142d5028324ea52b3a27648b9beaad8
-FREETYPE_VER=2.13.3
-FREETYPE_SHA256=0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
+LIBASS_VER=0.17.5
+LIBASS_SHA256=2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc
+HARFBUZZ_VER=15.2.0
+HARFBUZZ_SHA256=e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb
+FREETYPE_VER=2.15.0
+FREETYPE_SHA256=93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
 FRIBIDI_VER=1.0.16
 FRIBIDI_SHA256=1b1cde5b235d40479e91be2f0e88a309e3214c8ab470ec8a2744d82a5a9ea05c
 DAV1D_VER=1.5.1
 DAV1D_SHA256=401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21
-LIBOPENMPT_VER=0.8.10   # the same release as in the Windows libmpv
-LIBOPENMPT_SHA256=976d259288c40cd285771f77d09eff3d02514511d5677ecfcfb53be5013317e2
+LIBOPENMPT_VER=0.8.11   # a security release; the Windows libmpv has 0.8.10 (no newer package is out)
+LIBOPENMPT_SHA256=8cb9e1952fa7dc362a31cce97a6c4586de22edf042de427121a8d4919d77e724
 # Ogg Vorbis, for libopenmpt alone: the sounds inside OggMod (.oxm) and MO3
 # modules. The same hashes as Homebrew's libogg and libvorbis formulas.
 LIBOGG_VER=1.3.6
@@ -335,7 +335,7 @@ build_freetype() {
     unpack "freetype-$FREETYPE_VER.tar.xz" freetype
     meson_build "$SRC/freetype" "$BUILD/freetype" \
         -Dbrotli=disabled -Dbzip2=disabled -Dharfbuzz=disabled -Dpng=disabled \
-        -Dzlib=system -Dtests=disabled
+        -Dzlib=system -Dhvf=disabled -Dtests=disabled
     stamp_set freetype "$id"
 }
 
@@ -356,6 +356,8 @@ build_harfbuzz() {
     meson_build "$SRC/harfbuzz" "$BUILD/harfbuzz" \
         -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
         -Dicu=disabled -Dgraphite2=disabled -Dchafa=disabled \
+        -Draster=disabled -Dvector=disabled -Dgpu=disabled -Dgpu_demo=disabled \
+        -Dsubset=disabled \
         -Dtests=disabled -Ddocs=disabled -Dutilities=disabled -Dintrospection=disabled
     stamp_set harfbuzz "$id"
 }

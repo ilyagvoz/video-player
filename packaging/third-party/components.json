@@ -23,9 +23,9 @@
     "id": "ffmpeg",
     "name": "FFmpeg",
     "what": "Audio and video decoding",
-    "version": "8.0",
+    "version": "8.0.4",
     "licence": "LGPL-2.1-or-later (built without --enable-gpl)",
-    "source": "https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz",
+    "source": "https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz",
     "platforms": [
       "macos",
       "windows-own"
@@ -40,7 +40,7 @@
     "note": "Built with two changes. In configure, the check for libopenmpt no longer adds \"-lstdc++\" (macOS has no such library; libopenmpt's pkg-config file names Apple's C++ library instead); packaging/macos/build-libmpv.sh makes this change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files are in Video Player's source code.",
     "for": {
       "windows-own": {
-        "source": "https://github.com/FFmpeg/FFmpeg (tag n8.0, commit 140fd653aed8cad774f991ba083e2d01e86420c7), the same source as https://ffmpeg.org/releases/ffmpeg-8.0.tar.xz",
+        "source": "https://github.com/FFmpeg/FFmpeg (tag n8.0.4, commit 254f19d922331abe208bd4f0b7df0fb0d493fd4a), the same source as https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz",
         "note": "Built with two changes. In configure, the check for libopenmpt no longer adds \"-lstdc++\" (the compiler's C++ library is libc++, which libopenmpt's pkg-config file names instead); packaging/windows/build-libmpv.sh makes this change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files are in Video Player's source code."
       }
     }
@@ -131,9 +131,9 @@
     "id": "libopenmpt",
     "name": "libopenmpt",
     "what": "Tracker music (MOD, S3M, XM, IT)",
-    "version": "0.8.10",
+    "version": "0.8.11",
     "licence": "BSD-3-Clause",
-    "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz",
+    "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.11+release.autotools.tar.gz",
     "platforms": [
       "macos",
       "windows-own"
@@ -145,7 +145,7 @@
     "common": [],
     "for": {
       "windows-own": {
-        "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.10, commit dc4ddcf682763d55c33dcf6c874a3153dea7b304)"
+        "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, commit d11e2f5b83686aba96e8d100fa25463ba819e5f7)"
       }
     }
   },
@@ -186,9 +186,9 @@
     "id": "libass",
     "name": "libass",
     "what": "Subtitle rendering",
-    "version": "0.17.3",
+    "version": "0.17.5",
     "licence": "ISC",
-    "source": "https://github.com/libass/libass/releases/download/0.17.3/libass-0.17.3.tar.xz",
+    "source": "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz",
     "platforms": [
       "macos",
       "windows-own"
@@ -203,9 +203,9 @@
     "id": "harfbuzz",
     "name": "HarfBuzz",
     "what": "Text shaping for subtitles",
-    "version": "10.4.0",
+    "version": "15.2.0",
     "licence": "MIT (Old MIT)",
-    "source": "https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz",
+    "source": "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",
     "platforms": [
       "macos",
       "windows-own"
@@ -220,9 +220,9 @@
     "id": "freetype",
     "name": "FreeType",
     "what": "Font rendering for subtitles",
-    "version": "2.13.3",
+    "version": "2.15.0",
     "licence": "FTL (FreeType License)",
-    "source": "https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz",
+    "source": "https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz",
     "platforms": [
       "macos",
       "windows-own"
@@ -235,10 +235,10 @@
       "freetype/pcf-README"
     ],
     "common": [],
-    "note": "Portions of this software are copyright (C) 2024 The FreeType Project (https://freetype.org). All rights reserved.",
+    "note": "Portions of this software are copyright (C) 2026 The FreeType Project (https://freetype.org). All rights reserved.",
     "for": {
       "windows-own": {
-        "source": "https://github.com/freetype/freetype (tag VER-2-13-3, commit 42608f77f20749dd6ddc9e0536788eaad70ea4b5)"
+        "source": "https://github.com/freetype/freetype (tag VER-2-15-0, commit 37515cf56ba3349656049edbed89ffc6f6466f2d)"
       }
     }
   },
@@ -279,9 +279,9 @@
     "id": "own-miniz",
     "name": "miniz (bundled in libopenmpt)",
     "what": "Unpacking of zlib-packed tracker music (Jazz Jackrabbit 2's .j2b)",
-    "version": "3.1.2, as in libopenmpt 0.8.10 (commit dc4ddcf682763d55c33dcf6c874a3153dea7b304, include/miniz)",
+    "version": "3.1.2, as in libopenmpt 0.8.11 (commit d11e2f5b83686aba96e8d100fa25463ba819e5f7, include/miniz)",
     "licence": "MIT",
-    "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.10, include/miniz), from https://github.com/richgel999/miniz",
+    "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, include/miniz), from https://github.com/richgel999/miniz",
     "platforms": [
       "windows-own"
     ],
@@ -296,9 +296,9 @@
     "id": "own-stb_vorbis",
     "name": "stb_vorbis (bundled in libopenmpt)",
     "what": "Ogg Vorbis samples inside tracker music (OggMod's .oxm)",
-    "version": "1.22 (commit 5a0bb8b1c1b1ca3f4e2485f4114c1c8ea021b781), as in libopenmpt 0.8.10 (include/stb_vorbis)",
+    "version": "1.22 (commit 5a0bb8b1c1b1ca3f4e2485f4114c1c8ea021b781), as in libopenmpt 0.8.11 (include/stb_vorbis)",
     "licence": "MIT OR Unlicense (public domain)",
-    "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.10, include/stb_vorbis), from https://github.com/nothings/stb",
+    "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, include/stb_vorbis), from https://github.com/nothings/stb",
     "platforms": [
       "windows-own"
     ],

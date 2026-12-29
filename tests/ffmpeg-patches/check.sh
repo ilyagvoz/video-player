@@ -37,7 +37,7 @@ sha="$(sed -n 's/^FFMPEG_SHA256=\([0-9a-f]*\).*/\1/p' "$mac")"
 [[ -n $ver && -n $sha ]] || { echo "error: no FFMPEG_VER or FFMPEG_SHA256 in $mac" >&2; exit 1; }
 # The commit of FFmpeg's tag n<ver> (git ls-remote https://github.com/FFmpeg/FFmpeg refs/tags/n<ver>).
 declare -A FFMPEG_TAG=(
-    [8.0]=140fd653aed8cad774f991ba083e2d01e86420c7
+    [8.0.4]=254f19d922331abe208bd4f0b7df0fb0d493fd4a
 )
 
 case "$work" in /|"$HOME"|"$root") echo "error: refusing to use $work as the work folder" >&2; exit 1 ;; esac

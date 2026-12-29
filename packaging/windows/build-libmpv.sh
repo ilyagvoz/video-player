@@ -113,10 +113,10 @@ LLVM_RUNTIMES="libcxx libcxxabi libunwind compiler-rt"
 tag_commit() {  # tag_commit <name> <version>
     local c
     case "$1-$2" in
-        ffmpeg-8.0)        c=140fd653aed8cad774f991ba083e2d01e86420c7 ;;  # FFmpeg/FFmpeg n8.0
+        ffmpeg-8.0.4)      c=254f19d922331abe208bd4f0b7df0fb0d493fd4a ;;  # FFmpeg/FFmpeg n8.0.4
         dav1d-1.5.1)       c=42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa ;;  # videolan/dav1d 1.5.1
-        freetype-2.13.3)   c=42608f77f20749dd6ddc9e0536788eaad70ea4b5 ;;  # freetype/freetype VER-2-13-3
-        libopenmpt-0.8.10) c=dc4ddcf682763d55c33dcf6c874a3153dea7b304 ;;  # OpenMPT/openmpt libopenmpt-0.8.10
+        freetype-2.15.0)   c=37515cf56ba3349656049edbed89ffc6f6466f2d ;;  # freetype/freetype VER-2-15-0
+        libopenmpt-0.8.11) c=d11e2f5b83686aba96e8d100fa25463ba819e5f7 ;;  # OpenMPT/openmpt libopenmpt-0.8.11
         *)                 c="" ;;
     esac
     [[ -n $c ]] || { echo "error: no commit pinned for $1 $2 (the Mac's version) in TAG_COMMIT of $0" >&2; exit 1; }
@@ -410,6 +410,7 @@ build_harfbuzz() {
     meson_build "$BUILD/src-harfbuzz" harfbuzz \
         -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled -Dcairo=disabled \
         -Dicu=disabled -Dgraphite2=disabled -Dchafa=disabled -Dgdi=disabled -Ddirectwrite=disabled \
+        -Draster=disabled -Dvector=disabled -Dgpu=disabled -Dgpu_demo=disabled -Dsubset=disabled \
         -Dtests=disabled -Ddocs=disabled -Dutilities=disabled -Dintrospection=disabled
 }
 build_libass() {   # subtitles; DirectWrite fonts on Windows (CoreText on the Mac)
