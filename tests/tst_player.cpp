@@ -6921,10 +6921,12 @@ private slots:
         player.pause();
         const double target = player.position() + 5.0;
         player.seekRelative(5.0, /*exact=*/true);
+        // The time first: mpv says the target from the jump's start on, so
+        // "not seeking" read before that could be from before the jump.
         const auto mpvLandedPaused = [&] {
             return player.getMpvProperty(QStringLiteral("pause")).toBool()
-                   && !player.getMpvProperty(QStringLiteral("seeking")).toBool()
-                   && std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - target) < 1.0;
+                   && std::abs(player.getMpvProperty(QStringLiteral("time-pos")).toDouble() - target) < 1.0
+                   && !player.getMpvProperty(QStringLiteral("seeking")).toBool();
         };
         QElapsedTimer held;
         held.start();
