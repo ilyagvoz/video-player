@@ -50,14 +50,14 @@ measured. If they are there, it is the player's fault, and fails as one.
 
 ### One renderer, two pictures
 
-mpv's gpu renderer (Linux and macOS builds) measures each frame's
+mpv's gpu renderer (Linux, and the macOS build before it moved to gpu-next) measures each frame's
 brightness and dims bright scenes (`hdr-compute-peak`), but only where
 OpenGL has compute shaders (OpenGL 4.3). Linux CI's software OpenGL has
 them. A Mac's OpenGL stops at 4.1 and has none, so mpv turns the
 measuring off there ("Disabling HDR peak computation" in its log), and the
 same clip comes out brighter and closer to the picture. Both pictures are
 right; the limits hold for both with room to spare. The Mac-like numbers
-were measured with mpv 0.42.0 (the macOS build's version) on OpenGL
+were measured with mpv 0.42.0 (the macOS build's version then) on OpenGL
 limited to 4.1 without compute shaders, not on a Mac.
 
 Measured in the window (HDR10 clip; the HLG clip is within 1 of each):
@@ -169,9 +169,8 @@ render API, which the app draws with, has gpu-next only from client API
 2.7 (mpv after 0.42, November 2026); mpv 0.42.0 and older render with gpu
 alone. So the macOS build moved from mpv 0.42.0 to the Windows build's mpv
 commit (`packaging/macos/build-libmpv.sh`): both builds now draw with
-gpu-next and show profile 5 right. FFmpeg (8.0) and libplacebo (7.387)
-stay as they were: FFmpeg's HEVC decoder hands mpv the metadata, and
-libplacebo 7.387 applies it.
+gpu-next and show profile 5 right. FFmpeg's HEVC decoder hands mpv the metadata, and libplacebo (7.387)
+applies it.
 
 Measured in the app's window, on the engines each installer bundles (built
 on Linux from the same sources), a profile 5 clip against the same picture

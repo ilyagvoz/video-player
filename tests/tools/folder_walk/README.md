@@ -49,7 +49,7 @@ On a desktop, `system` uses the real sound device, and its times hold.
 
 ## Why it is not part of CI
 
-The owner's rule: a workflow run stays within 4 minutes in all. CI already
+The owner's rule: a workflow run stays within 5 minutes in all. CI already
 takes about 2.5-3 minutes; this walk adds 1-2 minutes even trimmed (the
 folder, xdotool, the drag source, the walk), and its times on a shared
 runner say little. What it checks in logic (order, what is left out, bad
