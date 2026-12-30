@@ -140,6 +140,8 @@ Download the file for your computer from the
 [latest release](https://github.com/ilyagvoz/video-player/releases/latest):
 
 - **Windows 10/11 (64-bit)**: `VideoPlayer-<version>-windows-x64-setup.exe`.
+  (0.9.0 has no Windows installer yet: take
+  [the one of 0.6.0](https://github.com/ilyagvoz/video-player/releases/download/v0.6.0/VideoPlayer-0.6.0-windows-x64-setup.exe).)
   Run it. You get a Start menu shortcut, an optional desktop shortcut and an
   uninstaller, and the app appears in **Open with** for video and audio files
   without becoming the default app.
