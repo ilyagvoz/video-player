@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Video Player
+GenericName=Video Player
+Comment=Plays video and audio files
+Exec=VideoPlayer %F
+TryExec=VideoPlayer
+Icon=video-player
+Terminal=false
+Categories=AudioVideo;Video;Audio;Player;Qt;
+Keywords=video;movie;film;music;audio;player;VR;
+StartupNotify=true
+StartupWMClass=VideoPlayer
+MimeType=video/3gpp;video/3gpp2;video/annodex;video/avi;video/dv;video/mj2;video/mp2t;video/mp4;video/mpeg;video/ogg;video/quicktime;video/vnd.avi;video/vnd.radgamettools.bink;video/vnd.radgamettools.smacker;video/vnd.rn-realvideo;video/vnd.vivo;video/webm;video/x-flic;video/x-flv;video/x-javafx;video/x-m4v;video/x-matroska;video/x-matroska-3d;video/x-mjpeg;video/x-ms-asf;video/x-ms-wmv;video/x-msvideo;video/x-nsv;video/x-ogm+ogg;video/x-sgi-movie;video/x-theora+ogg;audio/AMR;audio/AMR-WB;audio/aac;audio/ac3;audio/annodex;audio/basic;audio/flac;audio/midi;audio/mp2;audio/mp4;audio/mpeg;audio/ogg;audio/usac;audio/vnd.dts;audio/vnd.dts.hd;audio/vnd.rn-realaudio;audio/vnd.wave;audio/x-aifc;audio/x-aiff;audio/x-ape;audio/x-dff;audio/x-dsf;audio/x-flac+ogg;audio/x-gsm;audio/x-it;audio/x-m4b;audio/x-m4r;audio/x-matroska;audio/x-mod;audio/x-mpegurl;audio/x-ms-wma;audio/x-musepack;audio/x-opus+ogg;audio/x-s3m;audio/x-scpls;audio/x-speex;audio/x-speex+ogg;audio/x-stm;audio/x-tak;audio/x-tta;audio/x-voc;audio/x-vorbis+ogg;audio/x-wav;audio/x-wavpack;audio/x-xm;application/annodex;application/mxf;application/ogg;application/vnd.apple.mpegurl;application/vnd.ms-asf;application/vnd.rn-realmedia;application/vnd.smaf;application/x-cue;application/x-shorten;

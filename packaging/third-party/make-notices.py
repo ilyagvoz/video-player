@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the third-party notices that ship with the installers.
 
-    packaging/third-party/make-notices.py           # rewrite both files
+    packaging/third-party/make-notices.py           # rewrite the files
     packaging/third-party/make-notices.py --check   # fail if they are stale
 
 Inputs, all beside this script:
@@ -19,12 +19,18 @@ Outputs, committed so that a review sees exactly what ships:
                                       build takes Video Player's own libmpv
                                       (packaging/windows/build-libmpv.sh;
                                       cmake/Mpv.cmake picks the file)
-Both are installed as THIRD-PARTY-NOTICES.txt (cmake/Packaging.cmake), and
-the app's Help menu opens them.
+  THIRD-PARTY-NOTICES-linux.txt    -> usr/bin/ inside the Linux AppImage,
+                                      where packaging/linux/collect-libs.py
+                                      adds part 4: the system libraries that
+                                      are in it, with their packages' own
+                                      copyright files
+Each is installed as THIRD-PARTY-NOTICES.txt (cmake/Packaging.cmake,
+packaging/linux/make-appimage.sh), and the app's Help menu opens it.
 
 --check also fails when the versions named here no longer match the build:
-the library versions in packaging/macos/build-libmpv.sh and the Windows libmpv
-package in scripts/ci/get-libmpv-windows.ps1. Bump them together. QT_VERSION
+the library versions in packaging/macos/build-libmpv.sh, the Windows libmpv
+package in scripts/ci/get-libmpv-windows.ps1 and what the scripts in
+packaging/linux pin. Bump them together. QT_VERSION
 below must also match the Qt that the installers are built with; they are
 built on the owner's own computers now (packaging/README.md), not in CI, so
 CI can no longer check it.
@@ -81,6 +87,15 @@ for _d in OWN_LLVM_RUNTIMES:
     OWN_TOOLCHAIN_VARS["own-" + _d] = ["LLVM_MINGW_TAG"]
     OWN_VERSION_VARS["own-" + _d] = ["LLVM_VER"]
 
+# What only the Linux AppImage has. Component id -> (script in packaging/linux,
+# the variables there whose values its version must name).
+LINUX_VERSION_VARS = {
+    "linux-libdrm": ("build-engine.sh", ["LIBDRM_VER"]),
+    "linux-libdisplay-info": ("build-engine.sh", ["LIBDISPLAY_INFO_VER"]),
+    "linux-nvcodec-headers": ("build-engine.sh", ["NVCODEC_VER", "NVCODEC_COMMIT"]),
+    "linux-appimage-runtime": ("make-appimage.sh", ["RUNTIME_VER"]),
+}
+
 QT_MODULES = {
     "macos": "Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network and Qt D-Bus "
              "(frameworks in Contents/Frameworks) and their plug-ins (Contents/PlugIns)",
@@ -88,6 +103,8 @@ QT_MODULES = {
                "(Qt6*.dll) and their plug-ins (plugins folder)",
 }
 QT_MODULES["windows-own"] = QT_MODULES["windows"]
+QT_MODULES["linux"] = ("Qt Core, Qt GUI, Qt Widgets, Qt OpenGL, Qt OpenGL Widgets, Qt SVG, Qt Network, Qt D-Bus, Qt "
+                       "Wayland Client and Qt XcbQpa (usr/lib/libQt6*.so.6) and their plug-ins (usr/plugins)")
 
 INTRO = {
     "macos": f"""
@@ -175,6 +192,35 @@ in the install folder, so they can be replaced with other builds of the same
 Qt version.
 """
 
+INTRO["linux"] = f"""
+Video Player for Linux is one file, an AppImage, that includes software
+written by others. This file lists each part, its licence and where its
+source code can be had (part 1), then the copyright notices and licence
+texts of each part (part 2), and the full texts of the licences that several
+parts share (part 3). Part 4 lists the libraries from Ubuntu's packages that
+the AppImage carries for systems without them. Paths below are inside the
+AppImage; running it with --appimage-extract takes its files out.
+
+The video engine is one library, usr/lib/libmpv.so.2: mpv, built together
+with FFmpeg, libplacebo, libass and the other libraries listed under "Video
+engine". mpv is built with its "gpl" option on (GNU General Public License,
+version 2 or later). The library also contains FreeType, used under the
+FreeType License, and glad code under the Apache License 2.0, which the GPL
+version 3 allows and version 2 does not, so this library as a whole is
+licensed under the GNU General Public License, version 3 or later. FFmpeg in
+it is built without its GPL parts (LGPL 2.1 or later).
+
+Each part of the video engine is built from the exact source release or git
+commit named below, checked by its SHA-256 checksum or git commit, by the
+script packaging/linux/build-engine.sh of Video Player's own source code. One
+change is made to FFmpeg, described under FFmpeg below.
+
+The user interface uses Qt {QT_VERSION}, under the GNU Lesser General Public
+License, version 3. Qt's libraries are built from its unmodified source
+(packaging/linux/build-qt.sh) and included as separate files in usr/lib, so
+they can be replaced with other builds of the same Qt version.
+"""
+
 MICROSOFT_FILES = """
 Microsoft redistributable files, included under the terms by which
 Microsoft licenses them for distribution with applications: the Visual C++
@@ -185,14 +231,19 @@ shader compiler (d3dcompiler_47.dll) and the DXIL signing library
 
 GROUP_TITLES = {
     "engine": {"macos": "Video engine (Contents/Frameworks/libmpv.2.dylib)",
-               "windows": "Video engine (libmpv-2.dll)"},
+               "windows": "Video engine (libmpv-2.dll)",
+               "linux": "Video engine (usr/lib/libmpv.so.2)"},
     "qt": {"macos": f"User interface: Qt {QT_VERSION} and the third-party code inside it",
-           "windows": f"User interface: Qt {QT_VERSION} and the third-party code inside it"},
+           "windows": f"User interface: Qt {QT_VERSION} and the third-party code inside it",
+           "linux": f"User interface: Qt {QT_VERSION} and the third-party code inside it"},
     "midi": {"macos": "MIDI music: the synthesizer (in the app) and its instrument sounds "
                       "(Contents/Resources/TimGM6mb.sf2)",
              "windows": "MIDI music: the synthesizer (in VideoPlayer.exe) and its instrument "
-                        "sounds (TimGM6mb.sf2)"},
+                        "sounds (TimGM6mb.sf2)",
+             "linux": "MIDI music: the synthesizer (in usr/bin/VideoPlayer) and its instrument "
+                      "sounds (usr/bin/TimGM6mb.sf2)"},
     "windows-files": {"windows": "Other files in the install folder"},
+    "linux-files": {"linux": "The AppImage file"},
 }
 for _titles in GROUP_TITLES.values():
     if "windows" in _titles:
@@ -234,7 +285,7 @@ def load():
         "licence": "LGPL-3.0-only",
         "source": f"https://download.qt.io/official_releases/qt/{QT_VERSION.rsplit('.', 1)[0]}/"
                   f"{QT_VERSION}/single/qt-everywhere-src-{QT_VERSION}.tar.xz",
-        "platforms": ["macos", "windows"], "texts": [], "common": ["LGPL-3.0", "GPL-3.0"],
+        "platforms": ["macos", "windows", "linux"], "texts": [], "common": ["LGPL-3.0", "GPL-3.0"],
     }
     return comps, qt_main, qt
 
@@ -257,7 +308,8 @@ def render(platform, comps, qt_main, qt_parts):
     mine = [for_platform(c, platform) for c in comps if in_platform(c, platform)]
     parts_here = [q for q in qt_parts if in_platform(q, platform)]
     out = []
-    title = f"Video Player for {'macOS' if platform == 'macos' else 'Windows'}: third-party software notices"
+    system = {"macos": "macOS", "linux": "Linux"}.get(platform, "Windows")
+    title = f"Video Player for {system}: third-party software notices"
     out += [RULE, title, RULE, INTRO[platform].strip("\n"), "", MIDI_INTRO.strip("\n"), ""]
 
     # Part 1: the list.
@@ -280,7 +332,7 @@ def render(platform, comps, qt_main, qt_parts):
             lines.append(wrap("Note:", c["note"]))
         return lines + [""]
 
-    for group in ("engine", "midi", "qt", "windows-files"):
+    for group in ("engine", "midi", "qt", "windows-files", "linux-files"):
         if platform not in GROUP_TITLES[group]:
             continue
         out += [GROUP_TITLES[group][platform], THIN, ""]
@@ -301,7 +353,7 @@ def render(platform, comps, qt_main, qt_parts):
     used_common = []
     ordered = [c for c in mine if c["group"] == "engine"] + \
               [c for c in mine if c["group"] == "midi"] + [qt_main] + parts_here + \
-              [c for c in mine if c["group"] == "windows-files"]
+              [c for c in mine if c["group"] in ("windows-files", "linux-files")]
     for c in ordered:
         name = c["name"] + (f" {c['version']}" if c.get("version") and not c["version"].startswith("as ") else "")
         out += [THIN, name, THIN, ""]
@@ -384,6 +436,16 @@ def check_versions(comps):
             if got != m.group(1):
                 problems.append(f"texts/own-{d}/LICENSE.TXT has SHA-256 {got}, "
                                 f"build-libmpv.sh pins {m.group(1)} (LLVM's file the package ships)")
+    for cid, (script, names) in LINUX_VERSION_VARS.items():
+        text = read(os.path.join(REPO, "packaging", "linux", script))
+        for var in names:
+            m = re.search(rf"^{var}=(\S+)", text, re.M)
+            if cid not in by_id or not m or m.group(1) not in by_id[cid]["version"]:
+                problems.append(f"{cid}: packaging/linux/{script} has {var}={m.group(1) if m else '?'}, "
+                                f"components.json says {by_id.get(cid, {}).get('version')!r}")
+    m = re.search(r"^QT_VERSION=(\S+)", read(os.path.join(REPO, "packaging", "linux", "build-qt.sh")), re.M)
+    if not m or m.group(1) != QT_VERSION:
+        problems.append(f"packaging/linux/build-qt.sh builds Qt {m.group(1) if m else '?'}, not {QT_VERSION}")
     ps1 = read(os.path.join(REPO, "scripts", "ci", "get-libmpv-windows.ps1"))
     m = re.search(r"^\$PinnedAsset\s*=\s*'([^']+)'", ps1, re.M)
     if not m or m.group(1) != WIN_LIBMPV_ASSET:
@@ -396,7 +458,7 @@ def main():
     check = "--check" in sys.argv[1:]
     comps, qt_main, qt_parts = load()
     problems = check_versions(comps)
-    for platform in ("macos", "windows", "windows-own"):
+    for platform in ("macos", "windows", "windows-own", "linux"):
         name = "windows-own-engine" if platform == "windows-own" else platform
         path = os.path.join(HERE, f"THIRD-PARTY-NOTICES-{name}.txt")
         text = render(platform, comps, qt_main, qt_parts)

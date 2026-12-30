@@ -8,7 +8,8 @@
     "source": "https://github.com/mpv-player/mpv (commit 97f1d50712d2f1256a6a99a5031a91ba9804e65b)",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -28,7 +29,8 @@
     "source": "https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -42,6 +44,10 @@
       "windows-own": {
         "source": "https://github.com/FFmpeg/FFmpeg (tag n8.0.4, commit 254f19d922331abe208bd4f0b7df0fb0d493fd4a), the same source as https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz",
         "note": "Built with two changes. In configure, the check for libopenmpt no longer adds \"-lstdc++\" (the compiler's C++ library is libc++, which libopenmpt's pkg-config file names instead); packaging/windows/build-libmpv.sh makes this change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch. Both files are in Video Player's source code."
+      },
+      "linux": {
+        "source": "https://github.com/FFmpeg/FFmpeg (tag n8.0.4, commit 254f19d922331abe208bd4f0b7df0fb0d493fd4a), the same source as https://ffmpeg.org/releases/ffmpeg-8.0.4.tar.xz",
+        "note": "Built with one change. In libavformat/dhav.c, the reader of Dahua .dav files starts each stream's time anew after a seek, so a skip lands at the right time; the change is packaging/ffmpeg-patches/0001-dhav-reset-time-after-seek.patch, in Video Player's source code."
       }
     }
   },
@@ -54,7 +60,8 @@
     "source": "https://code.videolan.org/videolan/libplacebo (tag v7.387.0)",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [],
@@ -64,6 +71,10 @@
     "note": "Built with three changes, taken from libplacebo's own later code (commits 2a5f6e49, 997068c6 and 6d11c1c3, December 2026): its shaders ask the size of a rectangle texture, and read a texel from one, in the way OpenGL defines for that kind of texture, so video decoded by the Mac's hardware is scaled as intended. Video Player's source code holds the changes, as the patches in its folder packaging/libplacebo-patches.",
     "for": {
       "windows-own": {
+        "source": "https://github.com/haasn/libplacebo (tag v7.387.0), the GitHub mirror of https://code.videolan.org/videolan/libplacebo",
+        "note": ""
+      },
+      "linux": {
         "source": "https://github.com/haasn/libplacebo (tag v7.387.0), the GitHub mirror of https://code.videolan.org/videolan/libplacebo",
         "note": ""
       }
@@ -78,7 +89,8 @@
     "source": "https://github.com/Dav1dde/glad",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -97,7 +109,8 @@
     "source": "https://github.com/fastfloat/fast_float",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -114,7 +127,8 @@
     "source": "https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -123,6 +137,9 @@
     "common": [],
     "for": {
       "windows-own": {
+        "source": "https://github.com/videolan/dav1d (tag 1.5.1, commit 42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa)"
+      },
+      "linux": {
         "source": "https://github.com/videolan/dav1d (tag 1.5.1, commit 42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa)"
       }
     }
@@ -136,7 +153,8 @@
     "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.11+release.autotools.tar.gz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -145,6 +163,9 @@
     "common": [],
     "for": {
       "windows-own": {
+        "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, commit d11e2f5b83686aba96e8d100fa25463ba819e5f7)"
+      },
+      "linux": {
         "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, commit d11e2f5b83686aba96e8d100fa25463ba819e5f7)"
       }
     }
@@ -191,7 +212,8 @@
     "source": "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -208,7 +230,8 @@
     "source": "https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -225,7 +248,8 @@
     "source": "https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -239,6 +263,9 @@
     "for": {
       "windows-own": {
         "source": "https://github.com/freetype/freetype (tag VER-2-15-0, commit 37515cf56ba3349656049edbed89ffc6f6466f2d)"
+      },
+      "linux": {
+        "source": "https://github.com/freetype/freetype (tag VER-2-15-0, commit 37515cf56ba3349656049edbed89ffc6f6466f2d)"
       }
     }
   },
@@ -251,7 +278,8 @@
     "source": "https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz",
     "platforms": [
       "macos",
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [],
@@ -267,7 +295,8 @@
     "licence": "Zlib",
     "source": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
     "platforms": [
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -283,7 +312,8 @@
     "licence": "MIT",
     "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, include/miniz), from https://github.com/richgel999/miniz",
     "platforms": [
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -300,7 +330,8 @@
     "licence": "MIT OR Unlicense (public domain)",
     "source": "https://github.com/OpenMPT/openmpt (tag libopenmpt-0.8.11, include/stb_vorbis), from https://github.com/nothings/stb",
     "platforms": [
-      "windows-own"
+      "windows-own",
+      "linux"
     ],
     "group": "engine",
     "texts": [
@@ -404,6 +435,54 @@
     "group": "engine",
     "texts": [
       "own-mingw-w64-runtime/COPYING.MinGW-w64-runtime.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "linux-libdrm",
+    "name": "libdrm",
+    "what": "Opening the graphics chip for VA-API hardware decoding",
+    "version": "2.4.120",
+    "licence": "MIT",
+    "source": "https://dri.freedesktop.org/libdrm/libdrm-2.4.120.tar.xz (taken from Ubuntu's copy of it, libdrm_2.4.120.orig.tar.xz)",
+    "platforms": [
+      "linux"
+    ],
+    "group": "engine",
+    "texts": [
+      "linux-libdrm/notices.txt"
+    ],
+    "common": []
+  },
+  {
+    "id": "linux-libdisplay-info",
+    "name": "libdisplay-info",
+    "what": "Reading what a display says of itself; mpv needs it beside libdrm",
+    "version": "0.1.1",
+    "licence": "MIT",
+    "source": "https://gitlab.freedesktop.org/emersion/libdisplay-info (tag 0.1.1; taken from Ubuntu's copy of it, libdisplay-info_0.1.1.orig.tar.gz)",
+    "platforms": [
+      "linux"
+    ],
+    "group": "engine",
+    "texts": [
+      "linux-libdisplay-info/LICENSE"
+    ],
+    "common": []
+  },
+  {
+    "id": "linux-nvcodec-headers",
+    "name": "nv-codec-headers",
+    "what": "NVIDIA hardware decoding",
+    "version": "12.1.14.1 (commit 7c8e7fc751f803c672b42c37d9199c8a4f98b327)",
+    "licence": "MIT",
+    "source": "https://github.com/FFmpeg/nv-codec-headers (tag n12.1.14.1)",
+    "platforms": [
+      "linux"
+    ],
+    "group": "engine",
+    "texts": [
+      "linux-nvcodec-headers/nvcodec-notice.txt"
     ],
     "common": []
   },
@@ -1874,7 +1953,8 @@
     "source": "https://github.com/schellingb/TinySoundFont (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "group": "midi",
     "texts": [
@@ -1891,7 +1971,8 @@
     "source": "https://github.com/schellingb/TinySoundFont (commit a3621a19c6504885cd9583e6e26c35bc954fc8ec)",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "group": "midi",
     "texts": [
@@ -1908,7 +1989,8 @@
     "source": "https://github.com/musescore/musescore-old/commit/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef (the SoundFont file is its own source: the installed TimGM6mb.sf2 is that file, unchanged)",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "group": "midi",
     "texts": [
@@ -1967,5 +2049,30 @@
       "win-icu/LICENSE"
     ],
     "common": []
+  },
+  {
+    "id": "linux-appimage-runtime",
+    "name": "AppImage runtime",
+    "what": "The start of the AppImage file itself, which opens the rest of it",
+    "version": "20251108",
+    "licence": "MIT; includes libfuse 3.15.0 (LGPL-2.1), squashfuse 0.5.2 (BSD-2-Clause), Zstandard (BSD-3-Clause), zlib (Zlib), mimalloc (MIT) and musl (MIT)",
+    "source": "https://github.com/AppImage/type2-runtime (release 20251108, whose scripts name each part and hold the change made to libfuse)",
+    "platforms": [
+      "linux"
+    ],
+    "group": "linux-files",
+    "texts": [
+      "linux-appimage-runtime/type2-runtime-LICENSE",
+      "linux-appimage-runtime/libfuse-LICENSE",
+      "linux-appimage-runtime/squashfuse-LICENSE",
+      "linux-appimage-runtime/zstd-LICENSE",
+      "own-zlib/LICENSE",
+      "linux-appimage-runtime/mimalloc-LICENSE",
+      "linux-appimage-runtime/musl-COPYRIGHT"
+    ],
+    "common": [
+      "LGPL-2.1"
+    ],
+    "note": "Used as the AppImage project publishes it (runtime-x86_64). The program that it opens is a separate file inside the AppImage; --appimage-extract takes all of them out."
   }
 ]

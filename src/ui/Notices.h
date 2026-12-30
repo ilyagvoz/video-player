@@ -10,8 +10,9 @@ class QWidget;
 namespace Notices {
 
 /// Where the installed app keeps the file: next to VideoPlayer.exe on
-/// Windows, in Contents/Resources of the app bundle on macOS. Empty on other
-/// systems, where the libraries come from the system's packages.
+/// Windows and in the Linux AppImage, in Contents/Resources of the app bundle
+/// on macOS. Empty for a build of the code on Linux, whose libraries come
+/// from the system's packages.
 QString installedPath();
 
 /// Shows the file in a dialog (or says where licences are found when this
