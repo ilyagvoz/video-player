@@ -332,8 +332,8 @@ PC and a real Mac:
 
 | macOS | How we know |
 |---|---|
-| 26 | Earlier CI runs installed the .dmg and played the sample files; from now on, the smoke test on the Mac it is built on |
-| 15 | Earlier CI runs installed the .dmg and played the sample files; not run any more (no macOS runners) |
+| 26 | The smoke test, on the Mac that each .dmg is built on |
+| 15 | An early version's .dmg was installed and played the sample files; not run since |
 | 13 and 14 | Not run. Every binary in the app (the app, Qt's frameworks and plugins, libmpv) records macOS 13.0 as its minimum (`macho-report.sh` checks this on every build), so macOS 13 and 14 load it. What this cannot rule out is a call to a newer system function that the code does not guard; that would show as a crash in one feature, not a failure to start. |
 | 12 and older | No: Qt 6.10 itself needs 13. |
 
