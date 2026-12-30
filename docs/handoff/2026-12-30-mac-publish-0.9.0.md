@@ -14,7 +14,7 @@ owner and a look at GitHub, and takes a few minutes. **It publishes and installs
 1. **Tell the owner this, word for word,** as soon as you have read this page, also if they
    asked you for something else:
 
-   > Two cards wait for you in your project in the Claude app, under Needs you. Please open them before anything new is installed or published.
+   > Please open the cards under Needs you in the Claude app, in your project called Cross-platform video player, before anything new is installed or published.
 
    It is only a message, so don't wait for an answer. Go on with what the owner asked you
    for, if anything, and then with step 2. You can't see the cards from the Mac. If the owner
