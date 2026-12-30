@@ -99,6 +99,7 @@ add_library(vp_core_parts OBJECT
     sizing/WindowMemory.h
     playlist/Playlist.cpp
     playlist/Playlist.h
+    playlist/PlainToolTip.h
     playlist/MediaFiles.cpp
     playlist/MediaFiles.h
     playlist/LeftOut.h
