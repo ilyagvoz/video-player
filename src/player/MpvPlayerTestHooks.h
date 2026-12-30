@@ -8,6 +8,7 @@
 // compiles all of those again (about 20 s of its 4-minute run).
 
 class MpvPlayer;
+class QString;
 
 namespace mpvtesthooks {
 
@@ -92,5 +93,10 @@ bool landingReadAsTargetLeft();
 /// target: as a landing short of it, which the player seeks again from
 /// further back (MpvPlayer::seekAgainIfEarly()). 0: none.
 void readNextTsLandingEarly(double seconds);
+
+/// Has mpv open `link` too, for all players, though it is of a kind the
+/// player doesn't open (playback::mayOpen()): a test's pipe ("fdclose://4").
+/// Empty: none, as in the app.
+void openLink(const QString &link);
 
 } // namespace mpvtesthooks

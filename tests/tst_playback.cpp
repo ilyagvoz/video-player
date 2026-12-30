@@ -694,6 +694,25 @@ private slots:
         QVERIFY(!a.contains(QStringLiteral("films")));   // no file names in the settings
     }
 
+    // What mpv may be given to open: files, and links to a file or a web
+    // stream, however they are written. Links of any other kind aren't
+    // opened, nor those of the player's own streams, nor what only looks
+    // like a web link.
+    void filesAndWebStreamsMayOpen()
+    {
+        for (const char *path : {"/films/a.mp4", "C:/films/a.mp4", "\\\\server\\share\\a.mp4", "a.mp4", "-", "",
+                                 "/films/http:/a.mp4", "/films/Part 1: The start.mkv", "av%3A//lavfi.mkv"})
+            QVERIFY2(playback::mayOpen(QString::fromUtf8(path)), path);
+        for (const char *scheme : {"file", "http", "https", "rtsp", "rtsps", "rtmp", "rtmps", "rtmpt", "rtmpe", "rtp", "srtp", "mms",
+                                   "mmsh", "mmst", "srt", "HTTP", "Https", "FILE"})
+            QVERIFY2(playback::mayOpen(QLatin1String(scheme) + QLatin1String("://example.com/live")), scheme);
+        QVERIFY(playback::mayOpen(QStringLiteral("https://example.com/watch?next=av://other")));
+        for (const char *scheme : {"av", "AV", "edl", "lavf", "ffmpeg", "memory", "archive", "fd", "vpwav", "VPWAV", "vpmidi",
+                                   "vplinknotopened", "ftp", "smb", "", " http", "\thttp", "%68ttp", "xhttp", "httpx",
+                                   "file:av", "file:http", "http:av", "http%"})
+            QVERIFY2(!playback::mayOpen(QLatin1String(scheme) + QLatin1String("://example.com/live")), scheme);
+    }
+
     // One file reached by another spelling of its path is still one file:
     // a damaged file opened through a link must not count as the second
     // failure. A copy is a second file (the Mac check relies on that).

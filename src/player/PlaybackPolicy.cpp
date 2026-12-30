@@ -1,6 +1,7 @@
 #include "PlaybackPolicy.h"
 
 #include <algorithm>
+#include <array>
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -26,6 +27,22 @@ QString hwdecOption()
 #else
     return QStringLiteral("auto-safe");
 #endif
+}
+
+bool mayOpen(const QString &path)
+{
+    const qsizetype end = path.indexOf(QLatin1String("://"));
+    if (end < 0)
+        return true;   // a file: mpv takes only a name with "://" for a link
+    // The whole of what stands before it, as mpv reads it: nothing is taken
+    // off (a space) or decoded ("%68ttp"), so what is let through here is
+    // what mpv finds there.
+    const QStringView scheme = QStringView(path).left(end);
+    constexpr std::array kOpened{"file",  "http",  "https", "rtsp", "rtsps", "rtmp", "rtmps",
+                                 "rtmpt", "rtmpe", "rtp",   "srtp", "mms",   "mmsh", "mmst", "srt"};
+    return std::any_of(kOpened.begin(), kOpened.end(), [scheme](const char *opened) {
+        return scheme.compare(QLatin1String(opened), Qt::CaseInsensitive) == 0;
+    });
 }
 
 QString copyBackHwdec(const QString &hwdec)
