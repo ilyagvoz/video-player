@@ -14,7 +14,7 @@ Download the installer for your computer from the
 - **Windows 10/11 (64-bit)**: `VideoPlayer-<version>-windows-x64-setup.exe`.
   Run it. You get a Start menu shortcut, an optional desktop shortcut and an
   uninstaller.
-  (0.9.0 has no Windows installer yet: take
+  (0.9.1 has no Windows installer yet: take
   [the one of 0.6.0](https://github.com/ilyagvoz/video-player/releases/download/v0.6.0/VideoPlayer-0.6.0-windows-x64-setup.exe).)
 - **macOS 13 or later, Apple Silicon (M1 or newer)**: `VideoPlayer-<version>-macos.dmg`.
   Open it and drag **Video Player** to **Applications**.
