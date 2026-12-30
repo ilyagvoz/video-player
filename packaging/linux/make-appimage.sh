@@ -65,12 +65,12 @@ pack() {
     # give the same AppImage. zstd, which starts faster than xz.
     rm -f "$WORK/app.squashfs" "$OUT"
     quiet "$WORK/squashfs.log" mksquashfs "$APP" "$WORK/app.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 \
-        -b 256K -all-time 0 -no-xattrs
+        -b 256K -no-xattrs
     cat "$DL/appimage-runtime-$RUNTIME_VER" "$WORK/app.squashfs" > "$OUT"
     chmod 755 "$OUT"
     ls -l "$OUT"
     (cd /out && sha256sum "$(basename "$OUT")")
 }
-step app build_app
+if [[ ${VP_STEPS-all} == all ]]; then step app build_app; fi   # VP_STEPS= keeps the app as last built
 step assemble assemble
 step pack pack

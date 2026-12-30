@@ -13,7 +13,12 @@ entries, all the way down) is one of three kinds:
   Qt, libmpv  in usr/lib, and always used from there;
   the rest    copied from the build container (Ubuntu 22.04's packages) to
               usr/lib/if-missing/<name>/<name>: used only on a computer that
-              hasn't got that library (launcher.c says why).
+              hasn't got that library (launcher.c says why). Libraries that
+              use each other's insides (FAMILIES) share a folder, and are
+              used together or not at all: the computer's libxkbcommon with
+              this libxkbcommon-x11 crashed. A library of a package's own,
+              which it looks for in a folder of its own (PulseAudio's
+              libpulsecommon), goes beside the one that needs it.
 
 It fails on a library that is nowhere, on one with an RPATH that points out
 of the AppDir, and when anything needs a newer C or C++ library than
@@ -41,6 +46,17 @@ MAX_GLIBC = (2, 35)          # Ubuntu 22.04, Debian 12, Fedora 36
 MAX_GLIBCXX = (3, 4, 30)     # GCC 12: the same ones
 SNAPSHOT = "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z"   # as in the Dockerfile
 DOC, SHARED = "/usr/share/doc", "/usr/share/common-licenses"
+# Built together, and with no promise that one works with another version's
+# other. Not here: libwayland-client with -cursor, and libX11 with -xcb, whose
+# seconds ask nothing private that ever changed. The graphics driver uses the
+# firsts, and an old one in place of the computer's own leaves it without OpenGL.
+FAMILIES = [
+    ("libxkbcommon.so.0", "libxkbcommon-x11.so.0"),
+    ("libva.so.2", "libva-drm.so.2"),
+    ("libvorbis.so.0", "libvorbisenc.so.2", "libvorbisfile.so.3"),
+    ("libbrotlicommon.so.1", "libbrotlidec.so.1", "libbrotlienc.so.1"),
+    ("libICE.so.6", "libSM.so.6"),
+]
 LENT = os.path.join("usr", "lib", "if-missing")
 
 
@@ -77,6 +93,11 @@ def system_libraries():
     return found
 
 
+def folder_of(name):
+    """The folder in if-missing that a library goes in."""
+    return next((f[0] for f in FAMILIES if name in f), name)
+
+
 def package_of(path):
     for p in (path, path.replace("/usr/lib/", "/lib/", 1)):
         r = subprocess.run(["dpkg", "-S", p], capture_output=True, text=True)
@@ -88,25 +109,35 @@ def package_of(path):
 
 def fill(app, qt):
     lib, system = os.path.join(app, "usr", "lib"), system_libraries()
-    lent = {}
+    lent, home = {}, {}   # home: a lent library's file here -> where it came from
     todo, seen = elves(app), set()
     while todo:
         path = todo.pop()
         if path in seen:
             continue
         seen.add(path)
-        for name in dynamic(path)[0]:
-            if name in EVERYWHERE or os.path.exists(os.path.join(lib, name)) or name in lent:
+        needed, rpath = dynamic(path)
+        for name in needed:
+            if name in EVERYWHERE or os.path.exists(os.path.join(lib, name)) or name in lent \
+                    or os.path.exists(os.path.join(os.path.dirname(path), name)):
                 continue
+            own = [os.path.join(d.replace("$ORIGIN", os.path.dirname(home[path])), name) for d in rpath] if path in home else []
+            own = [p for p in own if os.path.exists(p)]
             if os.path.exists(os.path.join(qt, name)):
                 to = os.path.join(lib, name)
                 shutil.copy2(os.path.realpath(os.path.join(qt, name)), to)
             elif name in system:
-                folder = os.path.join(app, LENT, name)
-                os.makedirs(folder)
+                folder = os.path.join(app, LENT, folder_of(name))
+                os.makedirs(folder, exist_ok=True)
                 to = os.path.join(folder, name)
                 shutil.copy2(system[name], to)
                 lent[name] = package_of(system[name])
+                home[to] = system[name]
+            elif own:
+                to = os.path.join(os.path.dirname(path), name)
+                shutil.copy2(os.path.realpath(own[0]), to)
+                lent[name] = package_of(own[0])
+                home[to] = own[0]
             else:
                 sys.exit(f"error: {os.path.relpath(path, app)} needs {name}, which is nowhere")
             os.chmod(to, 0o755)
@@ -129,8 +160,8 @@ def part4(lent):
     for name, (pkg, ver) in sorted(lent.items()):
         packages.setdefault((pkg, ver), []).append(name)
     out = ["", rule, "PART 4. LIBRARIES FROM UBUNTU 22.04'S PACKAGES", rule, "",
-           "These are in usr/lib/if-missing, each in a folder of its own, and are used only",
-           "on a computer that has no such library. They are unmodified copies from the",
+           "These are in usr/lib/if-missing, and each is used only on a computer that lacks",
+           "it, or one that it belongs with. They are unmodified copies from the",
            "packages named here. Each package's source code is published by Ubuntu:",
            f"{SNAPSHOT}/pool, and https://launchpad.net/ubuntu/+source/<source package>.", ""]
     texts, shared = [], set()
@@ -139,7 +170,7 @@ def part4(lent):
         out += [f"  {pkg} {ver} (source package {source})", f"    {', '.join(names)}"]
         with open(os.path.join(DOC, pkg, "copyright"), encoding="utf-8", errors="replace") as f:
             text = f.read().rstrip("\n")
-        shared |= set(re.findall(SHARED + r"/([A-Za-z]+(?:-[0-9]+(?:\.[0-9]+)?)?)", text))
+        shared |= set(re.findall(SHARED + r"/([A-Za-z0-9]+(?:[-.][A-Za-z0-9]+)*)", text))
         texts += [thin, f"{pkg} {ver}: its copyright file", thin, "", text, ""]
     out += [""] + texts
     for name in sorted(shared):
@@ -161,7 +192,8 @@ def check(app):
         for name in needed:
             if name in EVERYWHERE:
                 outside.add(name)
-            elif not os.path.exists(os.path.join(lib, name)) and not os.path.exists(os.path.join(app, LENT, name, name)):
+            elif not any(os.path.exists(p) for p in (os.path.join(lib, name), os.path.join(app, LENT, folder_of(name), name),
+                                                     os.path.join(os.path.dirname(path), name))):
                 problems.append(f"{rel}: needs {name}, which isn't in the AppImage")
         for kind, number in re.findall(r"\b(GLIBC|GLIBCXX)_([0-9.]+)", run("readelf", "-VW", path).split("Version needs", 1)[-1]):
             v = tuple(int(n) for n in number.split("."))

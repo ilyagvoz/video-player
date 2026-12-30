@@ -177,7 +177,7 @@ with nothing installed first and no administrator's rights.
 
 ```sh
 packaging/linux/build-appimage.sh --commit <the release's commit>
-packaging/linux/smoke-test.sh dist/VideoPlayer-0.9.0-linux-x86_64.AppImage
+packaging/linux/smoke-test.sh dist/VideoPlayer-0.10.0-linux-x86_64.AppImage
 ```
 
 It needs Docker on Linux x86-64. A session in the cloud has it: start the
@@ -200,7 +200,9 @@ What is in it:
   PulseAudio, ALSA and what they need), copied from Ubuntu 22.04. Each is
   used only on a computer that hasn't got it
   ([`linux/launcher.c`](linux/launcher.c)): a copy in place of the
-  computer's own would stop newer graphics drivers from loading.
+  computer's own can stop newer graphics drivers from loading. A few that
+  use each other's insides go together (`FAMILIES` in `collect-libs.py`): the
+  system's new libxkbcommon with an old libxkbcommon-x11 crashed at the start.
 - Not in it: the C library and the graphics driver's OpenGL, which are always
   the computer's own. [`linux/collect-libs.py`](linux/collect-libs.py) fails
   the build if anything else is missing, or needs a newer C or C++ library
@@ -211,9 +213,17 @@ digest, its packages by the day of Ubuntu's archive), each source by SHA-256
 or commit, and the AppImage project's runtime, the start of the file, by
 SHA-256.
 
+**Before a release, raise `SNAPSHOT`** in [`linux/Dockerfile`](linux/Dockerfile), and
+the same day in `linux/*.sh` and `linux/collect-libs.py`, to a recent day, so the
+libraries from Ubuntu have their latest security fixes.
+
 On a Wayland desktop the app runs through XWayland, because Wayland lets no
 program put its window where it was; without X11 it uses Wayland itself.
 `QT_QPA_PLATFORM=wayland` chooses Wayland.
+
+The format test plays its samples with the AppImage too: unpack it with
+`--appimage-extract` and name `squashfs-root/AppRun` as `--app`
+(`tests/formats/play_lanes.py`). Do so when the engine or a library changes.
 
 ## Releases
 
@@ -403,8 +413,9 @@ PC and a real Mac, the AppImage on clean systems in containers:
   plays to the end; when that Mac's `open` can't start the app with the
   run's own settings folder, it opens no file and says "not tested".
 - Linux ([`linux/smoke-test.sh`](linux/smoke-test.sh)): play sample files with
-  the AppImage in Docker containers, on bare Ubuntu 22.04, 24.04 and 26.04
-  and on whole Fedora, Arch and Debian desktops, on X11 and on Wayland
+  the AppImage in Docker containers, on bare Ubuntu 22.04, 24.04 and 26.04,
+  on one with only some of a desktop's libraries, and on whole Fedora, Arch
+  and Debian desktops, on X11 and on Wayland
   alone; check its notices, its window's class and where every library
   comes from. Not covered, for want of a real desktop: hardware decoding,
   sound on a real output, and mounting the file (the containers unpack it).

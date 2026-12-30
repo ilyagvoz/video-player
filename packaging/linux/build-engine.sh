@@ -96,7 +96,7 @@ build_libopenmpt() {
     grep -qE ' T tinfl_decompress$' <<< "$syms" || die "libopenmpt.a has no miniz (.j2b)"
     if grep -qE ' T mp3dec_' <<< "$syms"; then die "libopenmpt.a holds minimp3, which the notices don't list"; fi
     local pc="$PREFIX/lib/pkgconfig/libopenmpt.pc"
-    if grep -q '^Libs.private:' "$pc"; then sed -i 's/^Libs.private:.*/& -lstdc++/' "$pc"; else echo 'Libs.private: -lstdc++' >> "$pc"; fi
+    if grep -q '^Libs.private:' "$pc"; then sed -i 's/^Libs.private:.*/& -lstdc++ -lm/' "$pc"; else echo 'Libs.private: -lstdc++ -lm' >> "$pc"; fi
 }
 build_nvcodec() { quiet "$BUILD/nvcodec.log" make -C "$SRC/nv-codec-headers" PREFIX="$PREFIX" install; }
 build_ffmpeg() {

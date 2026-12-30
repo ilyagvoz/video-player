@@ -6,9 +6,12 @@
 #   packaging/linux/smoke-test.sh <AppImage> [SYSTEM...]
 #
 # SYSTEM is a row of `systems` below; the default is all of them, side by
-# side. Two kinds:
+# side. Three kinds:
 #   bare      Ubuntu with Mesa's OpenGL and a font and nothing else: the
 #             AppImage must lend it everything a desktop would have;
+#   half      Ubuntu 26.04 with FFmpeg's own libraries, which bring some of what
+#             a desktop has and not the rest: lent libraries and the
+#             system's newer ones must work side by side;
 #   desktops  Fedora, Arch and Debian with a whole desktop installed: the
 #             AppImage must get on with their own, newer libraries.
 #
@@ -38,6 +41,7 @@ systems() {
     echo "ubuntu-22.04|ubuntu:22.04|$x"
     echo "ubuntu-24.04|ubuntu:24.04|$x"
     echo "ubuntu-26.04|ubuntu:26.04|$x"
+    echo "half|ubuntu:26.04|$x ffmpeg"
     echo "fedora|linuxserver/webtop:fedora-xfce|"
     echo "arch|linuxserver/webtop:arch-xfce|"
     echo "debian|linuxserver/webtop:debian-xfce|"
@@ -53,6 +57,7 @@ inside() {
     bad() { echo "FAILED: $*"; failed=1; }
     . /etc/os-release; echo "== $PRETTY_NAME, $(ldd --version 2>&1 | head -n1)"
 
+    export DISPLAY=:77
     # The file itself, once, as a person without FUSE runs it.
     (cd /tmp && /app.AppImage --appimage-extract >/dev/null && mv squashfs-root app)
     local version; version="$(/app.AppImage --appimage-extract-and-run --version 2>&1 | tail -n1)" || bad "--version"
@@ -61,7 +66,7 @@ inside() {
     local notices; notices="$("$app" --notices-path 2>/dev/null)" || true
     if [[ ${VP_OLD_NOTICES:-} == 1 ]]; then notices=/tmp/app/usr/bin/THIRD-PARTY-NOTICES.txt; fi
     if [[ ! -f $notices ]]; then bad "the app doesn't find its notices (got: $notices)"
-    elif ! head -c "$(wc -c < /notices.txt)" "$notices" | cmp - /notices.txt; then bad "other notices than this checkout's"
+    elif [[ "$(head -c "$(wc -c < /notices.txt)" "$notices" | sha256sum)" != "$(sha256sum < /notices.txt)" ]]; then bad "other notices than this checkout's"
     elif ! grep -q '^PART 4\.' "$notices"; then bad "the notices have no part 4"; else echo "ok: notices"; fi
 
     play() {   # play <label> <media...>: to the end, exit 0, drawn through OpenGL
@@ -77,18 +82,18 @@ inside() {
             grep -q "^/tmp/app/usr/.*/$n\$" <<< "$libs" || bad "$label: $n didn't come from the AppImage"
         done
         local lent; lent="$(sed -n 's/.*has no \(.*\): using.*/\1/p' "$log" | sort | tr '\n' ' ')"
-        echo "ok: $label: $# files played; $own libraries of the AppImage's; lent: ${lent:-none}"
+        echo "ok: $label: $# files played; $own libraries from the AppImage; lent by the AppImage: ${lent:-none}"
     }
 
-    export DISPLAY=:77
     play x11 "${MEDIA[@]/#//media/}"
     grep -q 'libqxcb' /tmp/ld-x11.* || bad "x11: Qt didn't use its X11 plug-in"
     # A window left open, whose class the display's side reads.
     "$app" >/tmp/window.log 2>&1 & local p=$! i
     for i in $(seq 150); do [[ ! -s /display/class ]] || break; sleep 0.1; done
+    local class; class="$(cat /display/class 2>/dev/null || true)"
     kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
     local want; want="$(sed -n 's/^StartupWMClass=//p' /tmp/app/video-player.desktop)"
-    if grep -qF "\"$want\"" /display/class; then echo "ok: $(cat /display/class)"; else bad "the window's class is '$(cat /display/class)', not $want"; fi
+    if [[ $class == *"\"$want\""* ]]; then echo "ok: the window's class: $class"; else bad "the window's class is '$class', not $want"; fi
     unset DISPLAY
 
     export WAYLAND_DISPLAY=/display/wayland-vp
@@ -100,17 +105,15 @@ if [[ ${1:-} == --inside ]]; then inside; exit; fi
 
 # --------------------------------------------------- in the container with the display
 display() {   # an X server, a Wayland compositor, and the class of the first window left open
+    set +e   # looks again and again, mostly for nothing
     export XDG_RUNTIME_DIR=/display HOME=/tmp
     # No shared memory: the two containers have none in common.
-    Xvfb :77 -screen 0 1280x800x24 +extension GLX -extension MIT-SHM &
+    Xvfb :77 -screen 0 1280x800x24 +extension GLX -extension MIT-SHM -ac &
     weston --backend=headless-backend.so --socket=wayland-vp --idle-time=0 &
     export DISPLAY=:77
-    local id
-    while sleep 0.3; do
-        [[ ! -s /display/class ]] || continue
-        # Played files' windows come and go: only one that says it is empty-handed counts.
-        id="$(xwininfo -root -tree 2>/dev/null | sed -n 's/^ *\(0x[0-9a-f]*\) "Video Player": .*/\1/p' | head -n1)"
-        [[ -z $id ]] || xprop -id "$id" WM_CLASS 2>/dev/null | grep '"' > /display/class.new && mv /display/class.new /display/class
+    while sleep 0.3; do   # its line in the tree: "title": ("name" "class") size
+        xwininfo -root -tree 2>/dev/null | sed -n 's/^ *0x[0-9a-f]* "Video Player": \(("[^)]*)\).*/\1/p' > /display/class.new
+        [[ -s /display/class || ! -s /display/class.new ]] || mv /display/class.new /display/class
     done
 }
 if [[ ${1:-} == --display ]]; then display; exit; fi

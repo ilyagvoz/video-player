@@ -3,9 +3,10 @@
  *
  * Some libraries should be the computer's own, because they belong to its
  * graphics driver, its desktop or its fonts, or because the distribution
- * keeps them safe: the libraries in usr/lib/if-missing, one folder each. Most
- * desktops have them all. For each one that this computer hasn't got, the copy
- * in the AppImage is used, and only for that one: copies of the rest would
+ * keeps them safe: the libraries in usr/lib/if-missing. A folder there holds
+ * one library, or a few that only work with one another. Most desktops have
+ * them all. For a folder with a library that this computer hasn't got, the
+ * copies in it are used, and only those: copies of the rest would
  * stand in the way of the computer's own (an old libwayland-client breaks
  * newer graphics drivers; an old libva can't load a newer driver's decoder).
  */
@@ -33,6 +34,24 @@ static char *join(const char *a, const char *b, const char *c)
     return s;
 }
 
+/* A library in this folder that this computer hasn't got, or NULL. */
+static const char *missing_of(const char *folder)
+{
+    const char *missing = NULL;
+    DIR *dir = opendir(folder);
+    for (struct dirent *e; dir && !missing && (e = readdir(dir));) {
+        /* "libname.so" with no number after it is another one's own part. */
+        if (!strstr(e->d_name, ".so."))
+            continue;
+        /* Left open where it is found: soon this program is another one. */
+        if (!dlopen(e->d_name, RTLD_LAZY | RTLD_LOCAL))
+            missing = strdup(e->d_name);
+    }
+    if (dir)
+        closedir(dir);
+    return missing;
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -50,14 +69,13 @@ int main(int argc, char **argv)
     for (struct dirent *e; dir && (e = readdir(dir));) {
         if (e->d_name[0] == '.')
             continue;
-        /* Each folder has the name of the library in it. */
-        void *lib = dlopen(e->d_name, RTLD_LAZY | RTLD_LOCAL);
-        if (lib)
-            continue;   /* left open: soon this program is another one */
         char *folder = join(lent, "/", e->d_name);
+        const char *missing = missing_of(folder);
+        if (!missing)
+            continue;
         path = *path ? join(path, ":", folder) : folder;
         if (getenv("VP_LAUNCHER_LOG"))
-            fprintf(stderr, "Video Player: this computer has no %s: using the AppImage's\n", e->d_name);
+            fprintf(stderr, "Video Player: this computer has no %s: using the AppImage's\n", missing);
     }
     if (*path)
         setenv("LD_LIBRARY_PATH", path, 1);
