@@ -933,6 +933,13 @@ if(VP_UI_TESTS)
         target_link_libraries(tst_access PRIVATE "-framework AppKit")
     endif()
 
+    # tst_window's windows open without macOS's zoom (MacWindows.h).
+    if(APPLE)
+        target_sources(tst_window PRIVATE MacWindows.mm)
+        set_source_files_properties(MacWindows.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+        target_link_libraries(tst_window PRIVATE "-framework Foundation")
+    endif()
+
     # tst_big_folder's network drive that is slow to answer (SlowDrive.h),
     # tst_window_size's (Fit still looking for bars when the person
     # resizes), tst_window's (a film's file slow to close as it ends) and
