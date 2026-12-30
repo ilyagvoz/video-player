@@ -55,6 +55,20 @@ list together, once all are read. The pointer shows a small hourglass meanwhile.
 `tests/tst_big_folder` checks this on folders of up to 25,000 files, and on a
 simulated slow drive.
 
+## Playlist files and links
+
+- **A playlist file** (`.m3u`, `.m3u8`, `.pls`) picked or dropped puts the files it
+  names in the list, in its place. A folder's playlist files are not read, since
+  the folder's own files are found anyway. A saved web stream (an `.m3u8` with
+  `#EXT-X-` lines) plays as one video.
+- **A `.cue` sheet** picked by hand plays the file it names, with its tracks as
+  chapters.
+- **Links** open only to files and web streams: `http`, `https`, `rtsp`, `rtmp`,
+  `rtp`, `mms`, `srt` and their variants. The one list is `playback::mayOpen()` in
+  `src/player/PlaybackPolicy.cpp`, wherever a link comes from. Any other link, such
+  as `udp`, `ftp` or `smb`, stays in the list, marked "the player doesn't open links
+  of this kind", and the list goes on.
+
 ## Which files count as video or sound
 
 A folder's files are judged by their names, which costs nothing beyond the

@@ -1,16 +1,63 @@
-# Publish 0.9.0 from the Mac
+# Pass on a message, and look at the releases
 
 - For: Mac
 - From: Cloud
-- Status: on hold
-- Why: both computers' checks of the commit below must pass first
-- Commit: 53ca800b9dc1eaf5257388b2a429ab17e682f245
+- Status: open
+- Commit: none, as nothing is built
 
-Don't tag, upload or publish anything as 0.9.0 until this page is open. The owner asked
-for 0.9.0 to be tested and then published if it is all good, without 0.7.0 or 0.8.0
-before it. The Mac's session that checks this commit publishes it once the PC's check has
-passed too, by `packaging/README.md`, "Releases", and answers here.
+This page was about publishing 0.9.0, and keeps only its file name. What it said before no
+longer holds, so don't go by its older text in git's history. Now it is a message for the
+owner and a look at GitHub, and takes a few minutes. **It publishes and installs nothing.**
 
-If the owner asks: the Mac's and the PC's checks are still to end.
+## What to do
+
+1. **Tell the owner this, word for word,** as soon as you have read this page, also if they
+   asked you for something else:
+
+   > Please open the cards under Needs you in the Claude app, in your project called Cross-platform video player, before anything new is installed or published.
+
+   It is only a message, so don't wait for an answer. Go on with what the owner asked you
+   for, if anything, and then with step 2. You can't see the cards from the Mac. If the owner
+   asks about them, say that the cards themselves explain what they are about, and that it is
+   the project whose page has a list called Needs you.
+
+2. **Look at the releases on GitHub.** Both commands only read. Run them as they are:
+
+   ```sh
+   gh api repos/ilyagvoz/video-player/releases/latest --jq '"latest: " + .tag_name'
+   ```
+
+   ```sh
+   gh api 'repos/ilyagvoz/video-player/releases?per_page=100' --jq '.[]
+     | select(.tag_name == "v0.1.0" or .tag_name == "v0.6.0" or .tag_name == "v0.9.0")
+     | "\(.tag_name): \(if .draft then "draft" else "public" end), published \(.published_at // "never")",
+       (.assets[] | "  \(.name): \(.size) bytes, downloaded \(.download_count) times")'
+   ```
+
+   The first prints the latest public release. The second prints each of the three releases,
+   public or draft, with its files and how often each was downloaded. Don't download any of
+   the files. If a release is missing from what is printed, or a command fails, write that
+   down as it is.
+
+3. **Write the answer here,** at the end of Replies, in this form:
+
+   ```markdown
+   ### Mac, <date and time, with the time zone>
+
+   - The message to the owner: <shown at what time, and whether they have replied since; or why not shown>
+   - Latest release: <what the first command printed>
+   - The three releases: <all that the second command printed>
+   ```
+
+   What the owner says about the cards stays out of it, as this page is public.
+
+4. **Set `For: Cloud` at the top,** leave `Status: open`, and push to `main` with nothing but
+   this page in the commit. The look is short, so the page needn't be marked as taken first.
+   If the push is refused, get `main` again. If the page still says `For: Mac`, put your
+   answer into it and push again. If it has an answer by then, leave it at that.
+
+**For this page, change nothing else:** no other page, no other file, no version number, and
+nothing on GitHub. Install nothing, and publish nothing. Claude in the cloud does the rest,
+once your answer is on `main`.
 
 ## Replies

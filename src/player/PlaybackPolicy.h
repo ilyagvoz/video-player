@@ -36,6 +36,19 @@ QString hwdecOption();
 /// ("no", empty) and a copy mode already are returned as they are.
 QString copyBackHwdec(const QString &hwdec);
 
+/// Whether mpv is to open `path`: any file on a disk, and of links (whatever
+/// has "://" in it) those to a file or a web stream: file, http, https, rtsp,
+/// rtsps, rtmp, rtmps, rtmpt, rtmpe, rtp, srtp, mms, mmsh, mmst and srt, in
+/// capitals too.
+/// mpv knows other kinds, which are not for playing what a person opens, and
+/// the player has some of its own ("vpwav://", LocalStreams.h), which it alone
+/// makes: a link of those is not opened, wherever it came from (a playlist, a
+/// command line, a drop), and fails as one that can't be played
+/// (MpvPlayer::describeLoadError()). This is the one list of them, and
+/// MpvPlayer asks here for all it has mpv load. (The looks at a film's
+/// pictures with an mpv of their own, BarProbe and VrFinder, take no links.)
+bool mayOpen(const QString &path);
+
 /// How the app's log names mpv's `hwdec-current`: "software" for "no" or
 /// nothing, else "hardware (<mpv's name>)", e.g. "hardware (d3d11va-copy)".
 /// The app logs "[player] video decoder: <this>" once per file and decoder,

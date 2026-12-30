@@ -26,6 +26,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSurfaceFormat>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -990,6 +991,26 @@ private slots:
         QTRY_VERIFY(player->position() > 0.0);   // it plays
         QCOMPARE(pausedTold, 0);
         QVERIFY(!player->isPaused());
+    }
+
+    // A link of a kind the player doesn't open is not given to mpv ahead
+    // either; asked for, it fails with the reason, as any other.
+    void linkOfAnotherKindIsNotOpenedAhead()
+    {
+        MpvPlayer *player = m_window->player();
+        const QString link = QStringLiteral("av://lavfi:testsrc");
+        QSignalSpy failed(player, &MpvPlayer::loadFailed);
+        QVERIFY(player->preload(link));
+        QString given;   // what mpv was asked to open, once it has been
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !(given = player->getMpvProperty(QStringLiteral("playlist/0/filename")).toString()).isEmpty(), 5000);
+        QVERIFY2(given != link, qPrintable(given));
+        player->load(link);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 5000);
+        QCOMPARE(failed.first().at(0).toString(), link);
+        QVERIFY2(failed.first().at(1).toString().contains(QLatin1String("links of this kind")),
+                 qPrintable(failed.first().at(1).toString()));
+        QVERIFY(player->isIdle());
     }
 
     // A double-clicked file that can't be played, opened ahead: its

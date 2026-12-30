@@ -5,6 +5,16 @@
 - Status: open
 - Commit: 53ca800b9dc1eaf5257388b2a429ab17e682f245
 
+**Changed on 30 Dec 2026: 0.9.0 is published without this check.** The owner decided so,
+as the PC was off. The release is of this commit and holds the Mac's disk image only: its
+text says that Windows wasn't built or checked, and sends Windows users to 0.6.0. This
+page stays open, for the Windows installer: the PC checks this commit as written below
+once it is on, with this difference. **Leave step 8 out**: make no draft, and add
+nothing to the release, which is public. Where the page says "In the draft", write "left
+out", with the installer's size and SHA-256. Keep the installer in `~\VideoPlayer-0.9.0\`.
+With a PASS, Cloud adds it to the release and changes the text. Where the page below
+still says that 0.9.0 isn't published, this paragraph is right.
+
 This is the newer build that took the place of the one at `57dbf64`. Three things changed:
 the Mac's engine has newer FFmpeg, libass, FreeType, HarfBuzz and libopenmpt, for the
 security holes they close (the PC's ready-made `libmpv` is the same as before), a

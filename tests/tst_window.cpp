@@ -12,6 +12,9 @@
 #include "HoldMpv.h"
 #include "KeysActive.h"
 #include "LoadsSince.h"
+#ifdef Q_OS_MACOS
+#include "MacWindows.h"
+#endif
 #include "OwnSettings.h"
 #include "Skip.h"
 #include "ShortWindow.h"
@@ -902,6 +905,8 @@ private slots:
         format.setVersion(3, 2);
         format.setProfile(QSurfaceFormat::CoreProfile);
         QSurfaceFormat::setDefaultFormat(format);
+        // The pointer's place in a window is right from the start.
+        macwindows::openWithoutAnimation();
 #endif
         // Qt's own Open and Add windows on every system, which the tests
         // pick files in (FileDialogPerson): macOS's and Windows' own are
@@ -4097,6 +4102,27 @@ private slots:
         }
     }
 
+    // A link in a playlist of a kind the player doesn't open stays in the
+    // list, marked with the reason, and the list goes on to the next.
+    void aLinkThatIsNotOpenedIsMarkedAndTheListGoesOn()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString link = QStringLiteral("av://lavfi:testsrc");
+        const QString list = dir.filePath(QStringLiteral("films.m3u"));
+        {
+            QFile file(list);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#EXTM3U\n" + link.toUtf8() + "\n" + data("clip_160x90.mp4").toUtf8() + "\n");
+        }
+        m_window->openFiles({list});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("2 of 2 · clip_160x90.mp4"), 10000);
+        Playlist *files = m_window->playlist();
+        QCOMPARE(files->files(), QStringList({link, data("clip_160x90.mp4")}));
+        QVERIFY2(files->failureOf(link).contains(QStringLiteral("links of this kind")), qPrintable(files->failureOf(link)));
+        QVERIFY(files->failureOf(data("clip_160x90.mp4")).isEmpty());
+    }
+
     // An unfinished download can be zeros where its pictures should be, its
     // index whole. As the only file or a list's last, kept open at its end,
     // it stood there as "Audio", and nothing said that it can't be played.
@@ -6528,6 +6554,16 @@ private slots:
     // (the walk of 17 December).
     void seekBarTimeTipLeavesTheTimeAndNameClear()
     {
+        // The moves here are made up (QTest's, to a QWindow), and the
+        // system's own pointer stays where it is. Resting over the window, it
+        // could be reported there in the middle of the test, which took the
+        // tip away (macOS, 30 December 2026): so it waits in the screen's
+        // corner, and the player's window, which the test doesn't need, is
+        // gone before it moves.
+        m_window.reset();
+        const QPoint corner = QGuiApplication::primaryScreen()->availableGeometry().bottomRight() - QPoint(20, 20);
+        QCursor::setPos(corner);
+        QTRY_COMPARE(QCursor::pos(), corner);
         QWidget host;
         host.resize(1000, 300);
         auto *bar = new ControlBar(&host);
@@ -6545,6 +6581,7 @@ private slots:
         QTRY_VERIFY(time->isVisible() && name->isVisible());
         QWindow *window = host.windowHandle();
         QVERIFY(window);
+        QVERIFY(!host.frameGeometry().contains(QCursor::pos()));
         const auto tip = [] () -> QLabel * {
             for (QWidget *w : QApplication::topLevelWidgets()) {
                 auto *label = qobject_cast<QLabel *>(w);
@@ -8735,18 +8772,25 @@ private slots:
         // The first move comes by hand: QTest::mouseMove() makes none to
         // where the pointer already is (inputThatReachesThePictureWindowStillActs
         // leaves it on the first spot), and on a busy machine the controls
-        // have faded by now, from the file's start. Each check then waits
-        // until the window has its move, which the system hands on in its
-        // own time.
+        // have faded by now, from the file's start. The hand goes on until
+        // the window has a move: macOS counted the pointer as in this window
+        // half a second late when the test before had only just left full
+        // screen, and dropped the moves made until then (30 December 2026).
+        // Each check then waits until the window has its move, which the
+        // system hands on in its own time.
         QSignalSpy swapped(video, &MpvVideoWidget::frameSwapped);
         const MoveCount moves(m_window->windowHandle());
         for (int i = 0; i < 12; ++i) {
             const int movesBefore = moves.count;
             const QPoint to(m_window->width() / 2 + (i % 2) * 30, 60);
-            if (i == 0)
-                moveByHand(m_window.get(), to);
-            else
+            if (i == 0) {
+                QVERIFY(QTest::qWaitFor([&] {
+                    moveByHand(m_window.get(), to);
+                    return moves.count > movesBefore;
+                }, 5000));
+            } else {
                 QTest::mouseMove(m_window.get(), to);
+            }
             QTest::qWait(120);
             QVERIFY(QTest::qWaitFor([&] { return moves.count > movesBefore; }, 5000));
             QVERIFY(m_window->controls()->isVisible());

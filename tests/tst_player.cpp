@@ -2158,6 +2158,89 @@ private slots:
         QVERIFY2(goneReason.contains(QLatin1String("no longer there")), qPrintable(goneReason));
     }
 
+    // Of links, only those to a file or a web stream are given to mpv
+    // (playback::mayOpen()). One of another kind, wherever it came from,
+    // fails with the reason, and all else goes as with any other link that
+    // can't be played: the film before it ends, the failure is told once,
+    // later and not from inside load(), and what is asked for next plays.
+    void linksOfOtherKindsAreNotGivenToMpv()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString clip = media("clip_160x90.mp4");
+        const QString wav = dir.filePath(QStringLiteral("song.wav"));
+        QVERIFY(writeToneWav(wav, 3));
+
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        player.pause();
+        QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
+        QStringList events;
+        QString reason;
+        connect(&player, &MpvPlayer::loadFailed, this, [&](const QString &path, const QString &why) {
+            events.append(QStringLiteral("failed ") + path);
+            reason = why;
+        });
+        connect(&player, &MpvPlayer::endOfFile, this, [&](MpvPlayer::EndReason how, const QString &path) {
+            events.append(QStringLiteral("end %1 %2").arg(int(how)).arg(path));
+        });
+        // What mpv was asked to open last, read once it has been.
+        const auto given = [&] { return player.getMpvProperty(QStringLiteral("playlist/0/filename")).toString(); };
+        // From a film that plays: what was told, up to the failure's end.
+        const auto failsAfterAFilm = [&](const QString &link) {
+            loaded.clear();
+            player.load(clip);
+            if (!loaded.wait(kTimeoutMs))
+                return QStringList{QStringLiteral("the film didn't load")};
+            events.clear();
+            player.load(link);
+            const bool toldAtOnce = !events.isEmpty();
+            const QString last = QStringLiteral("end %1 %2").arg(int(MpvPlayer::EndReason::Error)).arg(link);
+            if (toldAtOnce || !QTest::qWaitFor([&] { return events.contains(last); }, kTimeoutMs))
+                return QStringList{QStringLiteral("told at once, or no failure")} + events;
+            QTest::qWait(50);   // nothing more is told
+            return events;
+        };
+        const auto asAnyOther = [&](const QString &link) {
+            return QStringList{QStringLiteral("end %1 %2").arg(int(MpvPlayer::EndReason::Stop)).arg(clip),
+                               QStringLiteral("failed ") + link,
+                               QStringLiteral("end %1 %2").arg(int(MpvPlayer::EndReason::Error)).arg(link)};
+        };
+
+        // A web link that nothing answers: mpv is asked for it, and says so.
+        const QString web = QStringLiteral("http://127.0.0.1:1/film.mp4");
+        QCOMPARE(failsAfterAFilm(web), asAnyOther(web));
+        QCOMPARE(given(), web);
+        const QString webReason = reason;
+
+        for (const QString &link :
+             {QStringLiteral("av://lavfi:testsrc"), QStringLiteral("AV://lavfi:testsrc"), QStringLiteral("edl://") + clip,
+              QStringLiteral("lavf://file:") + clip, QStringLiteral("memory://text"), QStringLiteral("archive://") + clip,
+              QStringLiteral("file:av://lavfi:testsrc"), wavfix::streamUrl(wav)}) {
+            QCOMPARE(failsAfterAFilm(link), asAnyOther(link));
+            QVERIFY2(given() != link && !given().isEmpty(), qPrintable(given()));
+            QVERIFY2(reason != webReason && reason.contains(QLatin1String("links of this kind")), qPrintable(reason));
+            QCOMPARE(reason, MpvPlayer::describeLoadError(link, MPV_ERROR_LOADING_FAILED));
+            QVERIFY(player.isIdle() && !player.isStarting());
+        }
+        // The next one asked for plays, as if nothing had been.
+        loaded.clear();
+        events.clear();
+        player.load(QUrl::fromLocalFile(clip).toString());
+        QVERIFY(loaded.wait(kTimeoutMs));
+        player.play();
+        QTRY_VERIFY_WITH_TIMEOUT(player.position() > 0.0, kTimeoutMs);
+        QVERIFY2(events.isEmpty(), qPrintable(events.join(QStringLiteral("; "))));
+        // One asked for and replaced at once takes nothing from the next.
+        loaded.clear();
+        player.load(QStringLiteral("av://lavfi:testsrc"));
+        player.load(clip);
+        QVERIFY(loaded.wait(kTimeoutMs));
+        QCOMPARE(loaded.last().first().toString(), clip);
+        QCOMPARE(given(), clip);
+        QVERIFY(!player.isIdle());
+    }
+
     // A playlist saved under a media name that names itself, or two that
     // name each other: mpv plays the file named in its place, finds a list
     // it has opened already, and stops it as an endless loop, said only in
@@ -7683,7 +7766,10 @@ private slots:
             QSignalSpy loaded(&player, &MpvPlayer::fileLoaded);
             QSignalSpy position(&player, &MpvPlayer::positionChanged);
             player.pause();
-            player.load(QStringLiteral("fdclose://%1").arg(fds[0]));
+            const QString pipe = QStringLiteral("fdclose://%1").arg(fds[0]);
+            mpvtesthooks::openLink(pipe);   // the player opens no such links
+            const auto undo = qScopeGuard([] { mpvtesthooks::openLink({}); });
+            player.load(pipe);
             QVERIFY(loaded.wait(kTimeoutMs));
             QTRY_VERIFY_WITH_TIMEOUT(player.isPaused() && !player.isSeeking(), kTimeoutMs);
             QTest::qWait(300);
