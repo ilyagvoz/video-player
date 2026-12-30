@@ -157,6 +157,11 @@ constexpr quint64 kLetGoReplyTag = quint64(1) << 43;
 // The reply to a new hr-seek-demuxer-offset (tellDemuxerOffset()): not looked at.
 constexpr quint64 kOffsetReply = quint64(1) << 44;
 
+// What mpv is given to open in place of a link of a kind that the player
+// doesn't open (playback::mayOpen()): no stream of anyone's, so its load
+// fails, as a copy-protected file's does (LocalStreams.cpp, kNotOpened).
+constexpr char kLinkNotOpened[] = "vplinknotopened://";
+
 // setReadDelayForTests().
 std::atomic<int> g_readDelayMs{0};
 
@@ -186,6 +191,8 @@ std::atomic<bool> g_queuedWaitsForADrop{false};
 std::atomic<bool> g_endLandingReadsTarget{false};
 // mpvtesthooks::readNextTsLandingEarly().
 std::atomic<double> g_tsLandingEarlyBy{0.0};
+// mpvtesthooks::openLink().
+QString g_linkOpenedInTests;
 // mpvtesthooks::refusedDrops(), wakesLeftAfterRefusedDrops().
 std::atomic<int> g_refusedDrops{0};
 std::atomic<int> g_wakesLeftAfterRefusedDrops{0};
@@ -769,6 +776,17 @@ bool isRawBluetoothSound(const QString &format)
     return format == QLatin1String("aptx") || format == QLatin1String("aptx_hd") || format == QLatin1String("sbc");
 }
 
+// A link of a kind the player doesn't open that a test asks for all the
+// same (mpvtesthooks::openLink()); in the app, none.
+bool openedInTests([[maybe_unused]] const QString &link)
+{
+#ifdef VP_TEST_HOOKS
+    return !g_linkOpenedInTests.isEmpty() && link == g_linkOpenedInTests;
+#else
+    return false;
+#endif
+}
+
 } // namespace
 
 MpvPlayer::Private::Private(MpvPlayer *player, Mode mode)
@@ -1350,6 +1368,11 @@ void mpvtesthooks::readNextTsLandingEarly(double seconds)
     g_tsLandingEarlyBy = std::max(0.0, seconds);
 }
 
+void mpvtesthooks::openLink(const QString &link)
+{
+    g_linkOpenedInTests = link;
+}
+
 void mpvtesthooks::resetRefusedDrops()
 {
     g_refusedDrops = 0;
@@ -1544,6 +1567,15 @@ void MpvPlayer::Private::unobserveProperties()
 
 QString MpvPlayer::Private::targetForMpv(const QString &path) const
 {
+    // Every loadfile's name comes from here, so a link that isn't to be
+    // opened never reaches mpv, whatever it came from. mpv gets a name in
+    // its place that nothing opens, and not nothing at all: the film before
+    // it then ends, and this one fails, as with any other link that can't
+    // be played, and what is counted of loads and stops stays right.
+    // (describeLoadError() says why. The app's own streams, below and in
+    // LocalStreams.h, are put in after this.)
+    if (!playback::mayOpen(path) && !openedInTests(path))
+        return QString::fromLatin1(kLinkNotOpened);
     // A MIDI file is notes, not sound: mpv gets the sound of those notes from
     // the app's synthesizer (MidiStream.h). Everything reported about it
     // still names `path`.
@@ -1986,6 +2018,8 @@ QString MpvPlayer::describeLoadError(const QString &path, int mpvError)
 
 QString MpvPlayer::Private::describeLoadError(const QString &path, int mpvError, const FileLook &look)
 {
+    if (!playback::mayOpen(path))
+        return tr("the player doesn't open links of this kind");
     if (look.asked) {
         if (!look.exists)
             return goneReason();

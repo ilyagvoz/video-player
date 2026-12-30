@@ -692,7 +692,7 @@ QString resolveEntry(const QString &folder, const QString &entry)
         return local.isEmpty() ? entry : QDir::cleanPath(local);
     }
     if (entry.contains(QLatin1String("://")))
-        return entry;   // a stream: mpv opens it
+        return entry;   // a stream: the player opens it, if it is of a kind it opens (playback::mayOpen())
 #ifndef Q_OS_WIN
     if (isWindowsAbsolute(entry))
         return entry;   // another computer's drive: reported as missing
