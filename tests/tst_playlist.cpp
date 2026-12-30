@@ -2,6 +2,7 @@
 #include "Skip.h"
 
 #include "player/CloudFiles.h"
+#include "player/PlaybackPolicy.h"
 #include "player/WindowsPaths.h"
 #include "playlist/FolderScan.h"
 #include "playlist/MediaFiles.h"
@@ -5352,6 +5353,64 @@ private slots:
         const QStringList patterns = media::mediaNamePatterns();
         for (const char *p : {"*.m3u", "*.m3u8", "*.pls", "*.cue"})
             QVERIFY2(patterns.contains(QLatin1String(p)), p);
+    }
+
+    // The links in a playlist, whichever kind of list names them, stay in
+    // the list as they were written, for the player to open or to say why it
+    // doesn't: only files and web streams open (playback::mayOpen()), and no
+    // way of writing another link makes it one of those.
+    void linksInAPlaylistOpenOnlyAsWebStreams()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const auto write = [&](const char *name, const QByteArray &bytes) {
+            QFile f(tmp.filePath(QLatin1String(name)));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(bytes);
+        };
+        const auto opened = [&](const char *name) {
+            QStringList links;
+            for (const QString &file : media::expandPaths({tmp.filePath(QLatin1String(name))})) {
+                if (playback::mayOpen(file))
+                    links.append(file);
+            }
+            return links;
+        };
+        const QStringList web{"http://radio.example/stream", "HTTPS://radio.example/a.m3u8", "rtsp://camera.example/1"};
+        write("web.m3u", "#EXTM3U\nhttp://radio.example/stream\n  HTTPS://radio.example/a.m3u8  \nrtsp://camera.example/1\n");
+        QCOMPARE(opened("web.m3u"), web);
+        write("web.pls", "[playlist]\nFile1=http://radio.example/stream\nFile2= HTTPS://radio.example/a.m3u8\n"
+                         "File3=rtsp://camera.example/1\n");
+        QCOMPARE(opened("web.pls"), web);
+
+        const QStringList others{"av://lavfi:testsrc", "AV://lavfi:testsrc", "edl://a.mp4", "lavf://http://radio.example/a",
+                                 "memory://text", "archive://a.zip", "vpwav://a.wav", "%61v://lavfi:testsrc"};
+        QByteArray m3u = "#EXTM3U\n", pls = "[playlist]\n";
+        for (qsizetype i = 0; i < others.size(); ++i) {
+            m3u += "  " + others.at(i).toUtf8() + "\n";
+            pls += "File" + QByteArray::number(i + 1) + "= " + others.at(i).toUtf8() + "\n";
+        }
+        write("others.m3u", m3u);
+        write("others.m3u8", m3u);
+        write("others.pls", pls);
+        write("list.m3u", "others.m3u\nothers.pls\n");   // a list of lists
+        for (const char *name : {"others.m3u", "others.m3u8", "others.pls", "list.m3u"}) {
+            const QStringList files = media::expandPaths({tmp.filePath(QLatin1String(name))});
+            QVERIFY2(files.size() >= others.size(), name);   // none dropped without a word
+            for (const QString &file : files) {
+                QVERIFY2(others.contains(file), qPrintable(file));
+                QVERIFY2(!playback::mayOpen(file), qPrintable(file));
+            }
+        }
+        // As a file's address, with its slashes written as they are or in
+        // code: a file of an odd name, if anything.
+        write("address.m3u", "file:av://lavfi:testsrc\nfile:av%3A%2F%2Flavfi:testsrc\nfile:///av://lavfi:testsrc\nav:\\\\lavfi:testsrc\n");
+        for (const QString &file : media::expandPaths({tmp.filePath(QStringLiteral("address.m3u"))}))
+            QVERIFY2(!file.contains(QLatin1String("://")) || !playback::mayOpen(file), qPrintable(file));
+        // A CUE sheet that names a link is the sheet alone.
+        write("disc.cue", "FILE \"av://lavfi:testsrc\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+        QCOMPARE(media::expandPaths({tmp.filePath(QStringLiteral("disc.cue"))}),
+                 QStringList({tmp.filePath(QStringLiteral("disc.cue"))}));
     }
 
     void playlistsInAFolderOrBesideTheirFilesAreNotReadTwice()

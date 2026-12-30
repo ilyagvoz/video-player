@@ -4102,6 +4102,27 @@ private slots:
         }
     }
 
+    // A link in a playlist of a kind the player doesn't open stays in the
+    // list, marked with the reason, and the list goes on to the next.
+    void aLinkThatIsNotOpenedIsMarkedAndTheListGoesOn()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString link = QStringLiteral("av://lavfi:testsrc");
+        const QString list = dir.filePath(QStringLiteral("films.m3u"));
+        {
+            QFile file(list);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("#EXTM3U\n" + link.toUtf8() + "\n" + data("clip_160x90.mp4").toUtf8() + "\n");
+        }
+        m_window->openFiles({list});
+        QTRY_COMPARE_WITH_TIMEOUT(m_window->controls()->nowPlaying(), QStringLiteral("2 of 2 · clip_160x90.mp4"), 10000);
+        Playlist *files = m_window->playlist();
+        QCOMPARE(files->files(), QStringList({link, data("clip_160x90.mp4")}));
+        QVERIFY2(files->failureOf(link).contains(QStringLiteral("links of this kind")), qPrintable(files->failureOf(link)));
+        QVERIFY(files->failureOf(data("clip_160x90.mp4")).isEmpty());
+    }
+
     // An unfinished download can be zeros where its pictures should be, its
     // index whole. As the only file or a list's last, kept open at its end,
     // it stood there as "Audio", and nothing said that it can't be played.
