@@ -155,6 +155,9 @@ public:
     /// leaveVrShader()).
     /// `another`: in place of a view that shows now (correctVrView()).
     void writeVrFilterView(bool on, bool another = false);
+    /// Before the filters or the decoder change, and mpv goes again to where
+    /// it is: how far it has read the file (ReadStops::filtersChange()).
+    void keepReadPlace();
     /// A line of mpv's log: if it says that the renderer won't draw the
     /// flat view (vrshader::saysItWontDraw()), the filter does from here on.
     void readRendererLine(const char *prefix, const char *text);

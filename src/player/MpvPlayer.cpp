@@ -2878,6 +2878,12 @@ void MpvPlayer::Private::onLeftHardwareDecoding()
     seekAgainAfterFallback();
 }
 
+void MpvPlayer::Private::keepReadPlace()
+{
+    const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
+    ReadStops::of(q)->filtersChange(place ? place->readTo : -1);
+}
+
 void MpvPlayer::Private::checkDecoderAfterFallback()
 {
     if (!m_mpv || m_position != m_fallbackAt)
@@ -2898,6 +2904,10 @@ void MpvPlayer::Private::checkDecoderAfterFallback()
     if (!q->getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool())
         return;
     qInfo("mpv: the decoder stood still after leaving hardware decoding: this file is decoded in software");
+    // At the change mpv goes again to where it is, and forgets how far it had
+    // read. Of a film whose disk was away while it was paused, that is what
+    // tells that it stopped there: the disk is back by now, and answers.
+    keepReadPlace();
     mpv_set_property_string(m_mpv, "file-local-options/hwdec", "no");
 }
 
@@ -7461,8 +7471,10 @@ void MpvPlayer::Private::writeVrFilterView(bool on, bool another)
             // filter takes none from there, and mpv switched it off.)
             const QString hwdec = answers->hwdec.toStringList().join(QLatin1Char(','));
             const QString copyBack = playback::copyBackHwdec(hwdec);
-            if (!hwdec.isEmpty() && copyBack != hwdec)
+            if (!hwdec.isEmpty() && copyBack != hwdec) {
+                keepReadPlace();   // before mpv goes again for it; writeVrFilters() may come too late
                 q->setMpvProperty(QStringLiteral("file-local-options/hwdec"), copyBack);
+            }
             filters.append(m_vrEntry);
         }
         // The view shown whole; off, as the file opened: its container's
@@ -7642,8 +7654,7 @@ bool MpvPlayer::Private::lookVrView(const vrview::Look &look)
 
 void MpvPlayer::Private::writeVrFilters(const QVariantList &filters)
 {
-    const std::optional<endplace::Place> place = m_endPlaces ? m_endPlaces->last(m_playingEntry) : std::nullopt;
-    ReadStops::of(q)->filtersChange(place ? place->readTo : -1);
+    keepReadPlace();
     q->setMpvProperty(QStringLiteral("file-local-options/vf"), filters);
     // mpv makes a new filter for each entry that changed (a turned view is
     // a new v360) and frees the one it replaces or takes away, with what it

@@ -75,7 +75,7 @@ public:
     }
     bool skipOpen() const { return m_skipOpen; }
     /// As a film's filters change (V, where the processor makes the flat VR
-    /// view), mpv goes again to where it is, `at`, for that picture, by itself
+    /// view), or its decoder (checkDecoderAfterFallback()), mpv goes again to where it is, `at`, for that picture, by itself
     /// or told to (showFrameAgain()): as a skip to there, for all of the above.
     /// `readTo`: how far it had read the file by then (EndPlace.h). Not known
     /// so soon after another change (V twice, the view turned by hand), it is
