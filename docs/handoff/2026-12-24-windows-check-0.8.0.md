@@ -9,10 +9,6 @@ checked instead, by the page in this folder whose name ends in
 `-windows-check-0.9.0.md`. This page stays only so that the owner's older prompt, which
 names it, still leads to the right check.
 
-**That page is on hold now,** as a newer build of 0.9.0 takes its place. Until the page
-for that build is here, start no check, neither of 0.9.0 nor of 0.8.0, even if a prompt
-sent you here, and tell the owner that a newer build follows.
-
 **For Claude on the PC, if a prompt sent you here:** you are right, and the owner needs no
 other prompt. Do that page in place of this one, from start to end, also if there
 are answers in it already. If it is marked as taken, or answered (`For: Cloud`), its step 1 says what

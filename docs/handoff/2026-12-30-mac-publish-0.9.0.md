@@ -3,14 +3,14 @@
 - For: Mac
 - From: Cloud
 - Status: on hold
-- Why: a newer build of 0.9.0 takes the place of the one at
-  57dbf64af86582c63d76e41ec800ed4ae9d7e068. This page is filled in when it is ready.
-- Commit: the newer build's, which follows
+- Why: both computers' checks of the commit below must pass first
+- Commit: 53ca800b9dc1eaf5257388b2a429ab17e682f245
 
-There is nothing to do here yet. Don't tag, upload or publish anything as 0.9.0 until
-this page is open and names a commit. That goes for the disk image that the Mac's
-check of 0.9.0 keeps, too. If the owner asks, tell them that a newer build follows.
+Don't tag, upload or publish anything as 0.9.0 until this page is open. The owner asked
+for 0.9.0 to be tested and then published if it is all good, without 0.7.0 or 0.8.0
+before it. The Mac's session that checks this commit publishes it once the PC's check has
+passed too, by `packaging/README.md`, "Releases", and answers here.
 
-The Mac's check of 0.9.0 isn't on hold. It ends and is answered as its own page says.
+If the owner asks: the Mac's and the PC's checks are still to end.
 
 ## Replies

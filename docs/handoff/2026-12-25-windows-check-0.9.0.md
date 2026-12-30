@@ -2,14 +2,17 @@
 
 - For: Windows
 - From: Cloud
-- Status: on hold
-- Why: a newer build of 0.9.0 takes the place of this one, and the page for it follows.
-- Commit: 57dbf64af86582c63d76e41ec800ed4ae9d7e068
+- Status: open
+- Commit: 53ca800b9dc1eaf5257388b2a429ab17e682f245
 
-The build at this commit isn't to be installed or published. The next 0.9.0 for the PC
-is the newer build, and it comes with its own page. So start nothing below, even if a
-prompt names this page or the one on 0.8.0, and tell the owner that a newer build
-follows.
+This is the newer build that took the place of the one at `57dbf64`. Three things changed:
+the Mac's engine has newer FFmpeg, libass, FreeType, HarfBuzz and libopenmpt, for the
+security holes they close (the PC's ready-made `libmpv` is the same as before), a
+VR film's flat view gets its picture again where the graphics chip refuses to draw it
+(seen with the Mac's newer mpv), and a film that is paused while its disk is pulled out
+and put back plays on where the hardware decoder gave up on the last, broken picture
+(seen on the Mac; the code is the PC's too). If an earlier prompt sent you here, go by this page as it
+is now.
 
 **For the owner, until Claude says that it has ended (about an hour and a
 half):** leave the monitor plugged in and switched on, also if you walk away.
@@ -100,7 +103,7 @@ run an hour each.
      `git status --porcelain --untracked-files=no` prints nothing in it, use it
      again (it has Qt already). First end the player that a run which was cut off may have left: step 5's
      `Get-Process` line, with this worktree's path. Then `git fetch origin main`,
-     `git checkout --detach 57dbf64af86582c63d76e41ec800ed4ae9d7e068`, and
+     `git checkout --detach 53ca800b9dc1eaf5257388b2a429ab17e682f245`, and
      `deps\venv\Scripts\python.exe tests\formats\hold_and_unplug.py --clean-up` and
      `deps\venv\Scripts\python.exe tests\formats\network_folder.py --clean-up`, which must
      each say `PASS`: an earlier run's test disk or network folder may still be in, and
@@ -436,7 +439,7 @@ run an hour each.
      `gh api "repos/ilyagvoz/video-player/releases?per_page=100" --jq '.[] | [.id, .tag_name, .draft, .target_commitish] | @tsv'`
    - No line says `v0.9.0`: create the draft, once. The command prints its number,
      ID below:
-     `gh api repos/ilyagvoz/video-player/releases -f tag_name=v0.9.0 -f target_commitish=57dbf64af86582c63d76e41ec800ed4ae9d7e068 -f "name=Video Player 0.9.0" -f "body=This release is being prepared." -F draft=true -F prerelease=false --jq .id`
+     `gh api repos/ilyagvoz/video-player/releases -f tag_name=v0.9.0 -f target_commitish=53ca800b9dc1eaf5257388b2a429ab17e682f245 -f "name=Video Player 0.9.0" -f "body=This release is being prepared." -F draft=true -F prerelease=false --jq .id`
    - One line says `v0.9.0`, `true` and the full commit above: use that draft, and
      its number is ID. Any other line with `v0.9.0`, or more than one: leave them
      all alone, upload nothing, and say so in the answer.
@@ -897,7 +900,7 @@ print("FAIL: " + "; ".join(faults + unchecked) if faults else "NOT CHECKED: " + 
 
 **PASS** (0.9.0 can be published, from the PC's side) needs all of these:
 
-- the summary says `PASS`, `Version: 0.9.0` and `57dbf64`, with PASS for
+- the summary says `PASS`, `Version: 0.9.0` and `53ca800`, with PASS for
   the smoke test, the window-size test and the install (a smoke test that you ran
   yourself, as step 3 says, counts for the first and the last);
 - step 4 says `Full test run: no new failures`,
