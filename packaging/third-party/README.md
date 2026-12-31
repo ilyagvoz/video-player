@@ -71,11 +71,38 @@ Then run `make-notices.py` and commit the result.
 
 ## What the licences mean for distributing the app
 
-The video engine is GPL as built on both systems, GPL 3 or later: on macOS
-mpv's `gpl` option is on (GPL 2 or later), and FreeType (FreeType License)
-and glad (Apache 2.0) can only be combined with it under GPL 3; on Windows
-the prebuilt libmpv's FFmpeg is built with `--enable-gpl --enable-version3`. An app that links it
+Video Player's own source code is under the MIT licence
+([`LICENSE`](../../LICENSE)), except for the few files from other projects
+that the [README](../../README.md#licences) lists. The MIT licence allows its
+code to be combined with GPL parts, so the source can be MIT while each
+download, with the video engine inside, is under the GPL as a whole.
+
+The video engine is GPL as built on all three systems, GPL 3 or later: on
+macOS and Linux mpv's `gpl` option is on (GPL 2 or later), and FreeType
+(FreeType License) and glad (Apache 2.0) can only be combined with it under
+GPL 3; on Windows the prebuilt libmpv's FFmpeg is built with
+`--enable-gpl --enable-version3`. An app that links it
 and is given to others has to be distributed under GPL-compatible terms,
 with its complete source code (the app's own code and these build scripts)
 available to those who receive it. Qt is used under the LGPL 3, as
 unmodified shared libraries.
+
+**Downloads without GPL parts** would need three changes, none of them made:
+
+- mpv built with `-Dgpl=false`, which makes it LGPL 2.1 or later. FFmpeg is
+  already built without its GPL parts on the Mac and Linux. What mpv leaves
+  out then (X11 windows of its own, DVD, audio CD and TV card input, JACK and
+  OSS sound; its `Copyright` file has the list) isn't turned on in
+  `packaging/macos/build-libmpv.sh` or `packaging/linux/build-engine.sh`.
+- On Windows, Video Player's own engine
+  ([`LIBMPV.md`](../windows/LIBMPV.md)), built that way, in place of the
+  ready-made package, whose FFmpeg is GPL.
+- Other instrument sounds than TimGM6mb (GPL 2), such as FluidR3 Mono (MIT),
+  which is about 18 MB larger ([`resources/soundfonts`](../../resources/soundfonts/README.md)).
+
+On Linux, the libraries from Ubuntu's packages that the AppImage carries (part
+4 of its notices) would have to be checked for GPL parts as well.
+
+The app's own part would then be MIT in the downloads too, but mpv, FFmpeg,
+libplacebo, FriBidi and Qt would stay under the LGPL, with its duties: their
+notices, their source, and a way to replace them.

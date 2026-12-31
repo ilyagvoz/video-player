@@ -165,7 +165,23 @@ test-only hooks; the app never links it (`src/CMakeLists.txt`).
 
 ## Licences
 
-The app is built on free software under the GNU GPL, the GNU LGPL and other
-licences. Each installer carries the full list, also shown in the app under
-**Third-Party Notices**. What they mean for passing the app on:
+**The source code** of Video Player is under the [MIT licence](LICENSE). A
+few files in this repository come from other projects and keep their own
+licences:
+
+| What | Licence |
+|---|---|
+| `resources/soundfonts/TimGM6mb.sf2`, the MIDI instrument sounds | GPL 2 |
+| `packaging/ffmpeg-patches/*.patch`, changes to FFmpeg | LGPL 2.1 or later, as FFmpeg |
+| `packaging/libplacebo-patches/*.patch`, changes to libplacebo | LGPL 2.1 or later, as libplacebo |
+| `mpvScaledSize()` and `mpvPlace()` in `src/sizing/WindowSizing.cpp`, adapted from mpv | LGPL 2.1 or later, as mpv's file |
+| The film grain values in `tests/libplacebo-patches/rect_check.c`, from libplacebo's tests | LGPL 2.1 or later, as libplacebo |
+| `src/third_party/tinysoundfont/`, the MIDI synthesizer | MIT and zlib |
+| `packaging/third-party/texts/`, other projects' licences and notices | each its own |
+
+**The downloads** are under the GNU GPL, version 3 or later, as a whole,
+because the video engine inside them (mpv with FFmpeg) is. You may use them
+for anything and pass them on; whoever passes them on must offer the source
+code too. Each download carries the full list of what is inside, also shown
+in the app under **Third-Party Notices**. More on both:
 [packaging/third-party/README.md](packaging/third-party/README.md).
