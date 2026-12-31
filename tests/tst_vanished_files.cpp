@@ -1000,6 +1000,49 @@ private slots:
         STEP(checkCalm(watch));
     }
 
+    // The last film of a list plays, V turns the flat view off, and the person
+    // skips at once, just as its disk stops: a note says that it stopped, at
+    // the place skipped to. mpv found nothing to play there and held the
+    // film's end, paused; the skip, asked for again from further back
+    // (MpvPlayer::Private::endSeek()), landed on the last picture mpv could
+    // still read, and the film stood there with no word, in about a third of
+    // these rounds.
+    void aSkipRightAfterVAsTheLastFilmsDiskStopsSaysSo()
+    {
+        if (!slowdrive::available())
+            QSKIP("reads that fail can't be had here (SlowDrive.h)");
+        STEP(newDir());
+        const QString film = m_dir->path() + QStringLiteral("/1 film.mkv");
+        QVERIFY(copy(QStringLiteral("clip_30s_sound.mkv"), film));
+        STEP(openWindow());
+        uitiming::setScaleForTests(0.01);
+        MpvPlayer *player = m_window->player();
+        // A little read at a time, as in driveGoesWhileAFilePlays().
+        player->setMpvProperty(QStringLiteral("stream-buffer-size"), QStringLiteral("4KiB"));
+        player->setMpvProperty(QStringLiteral("demuxer-readahead-secs"), 0.5);
+        const auto filters = [player] { return player->getMpvProperty(QStringLiteral("vf")).toList().size(); };
+        const vrview::Layout asSuggested;
+        for (int round = 0; round < 6; ++round) {
+            QSignalSpy loaded(player, &MpvPlayer::fileLoaded);
+            QSignalSpy stopped(ReadStops::of(player), &ReadStops::stopped);
+            m_window->openFiles({film});
+            QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty() && player->videoSize().isValid(), 8000);
+            QTRY_VERIFY_WITH_TIMEOUT(player->position() > 0.3, 8000);
+            QVERIFY(player->setVrView(true, asSuggested));
+            QTRY_COMPARE_WITH_TIMEOUT(filters(), 1, 5000);
+            QTest::qWait(100 + 7 * round);
+            QVERIFY(player->setVrView(false, asSuggested));
+            slowdrive::failReads(m_dir->path(), 16 * 1024);   // of 130 KB: a few seconds in
+            player->seek(20);
+            QVERIFY2(QTest::qWaitFor([&] { return !stopped.isEmpty(); }, 5000),
+                     qPrintable(QStringLiteral("round %1: it stands at %2 s").arg(round).arg(player->position())));
+            QCOMPARE(stopped.first().at(1).toDouble(), 20.0);
+            slowdrive::letGo();
+            player->stop();
+            QTest::qWait(100);   // the disk's tries of before, answered
+        }
+    }
+
     // A film is paused, its disk stops giving its data, and the person skips:
     // the film stays at the place skipped to, a note says why, and it opens
     // there again, paused, once the disk answers. It went to its end, 0:30 /

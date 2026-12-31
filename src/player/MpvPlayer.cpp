@@ -2857,7 +2857,7 @@ void MpvPlayer::Private::sendSeek(double target, bool exact)
     // picture is), so the picture always moves the way it was asked to.
     const QString flags = exact || fromFirstByte ? QStringLiteral("absolute+exact")
                                                  : QStringLiteral("absolute+keyframes");
-    m_sentSeekTarget = targetText;   // sent again as it was, if mpv loses it (seekAgainAfterFallback())
+    m_sentSeekTarget = targetText;   // sent again as it was, if mpv loses it (seekAgainAsSent())
     m_sentSeekFlags = flags;
     // Its playback-restart is the first one after mpv runs it
     // (MPV_EVENT_SEEK), once it has replied to this very command: one that
@@ -2909,7 +2909,7 @@ void MpvPlayer::Private::onLeftHardwareDecoding()
     // seek mpv runs then never lands: it is sent again.
     m_fallbackAt = m_position;
     m_fallbackCheck->start();
-    seekAgainAfterFallback();
+    seekAgainAsSent("mpv left hardware decoding as it made the seek");
 }
 
 void MpvPlayer::Private::keepReadPlace()
@@ -2924,7 +2924,7 @@ void MpvPlayer::Private::checkDecoderAfterFallback()
         return;   // gone, or decoding on
     // A paused file stands still anyway, and so does a seek's place until
     // it lands (one mpv ran as it left hardware decoding went again, from
-    // the start: seekAgainAfterFallback()): look again. Restarting the
+    // the start: seekAgainAsSent()): look again. Restarting the
     // decoder in the middle of a seek would lose what mpv sent it once
     // more, with no seek of mpv's own after it to read it again.
     if (m_paused || m_seeking) {
@@ -2945,16 +2945,18 @@ void MpvPlayer::Private::checkDecoderAfterFallback()
     mpv_set_property_string(m_mpv, "file-local-options/hwdec", "no");
 }
 
-void MpvPlayer::Private::seekAgainAfterFallback()
+void MpvPlayer::Private::seekAgainAsSent(const char *why)
 {
     // Only a seek that mpv runs now: one it hasn't run yet starts the
-    // decoder over when it runs, as every seek does.
+    // decoder and the filters over when it runs, as every seek does.
     if (!m_seeking || !m_seekTaken || m_seekNotRunYet || m_sentSeekTarget.isEmpty())
         return;
-    // mpv's new decoder gets none of what mpv sent the hardware one: the
-    // pictures it had decoded and not yet handed on (up to four held back
-    // by mpv itself, more by the decoder in a film with B-frames), the
-    // packets, and the file's end if mpv had sent that too. In a file cut
+    // For its filters see writeVrFilters(). As mpv leaves hardware decoding
+    // (onLeftHardwareDecoding()), its new decoder gets none of what mpv sent
+    // the hardware one: the pictures it had decoded and not yet handed on
+    // (up to four held back by mpv itself, more by the decoder in a film
+    // with B-frames), the packets, and the file's end if mpv had sent that
+    // too. In a file cut
     // short the broken frame is the last, and FFmpeg's decoder, which
     // decodes in several threads, reports it only as it is emptied at the
     // end: mpv has sent all of the file by then, its new decoder waits for
@@ -2973,8 +2975,8 @@ void MpvPlayer::Private::seekAgainAfterFallback()
     // it come all the same, is before that.
     ++m_seekSerial;
     m_seekTaken = false;
-    qCDebug(lcSeek, "[%05lld] #%llu sent again: %s %s (mpv left hardware decoding as it made the seek)",
-            seekLogClock(), m_seekSerial, qPrintable(m_sentSeekTarget), qPrintable(m_sentSeekFlags));
+    qCDebug(lcSeek, "[%05lld] #%llu sent again: %s %s (%s)", seekLogClock(), m_seekSerial,
+            qPrintable(m_sentSeekTarget), qPrintable(m_sentSeekFlags), why);
     growingmkv::wake(m_mpv);
     NodeBuilder node(QVariantList{QStringLiteral("seek"), m_sentSeekTarget, m_sentSeekFlags});
     if (mpv_command_node_async(m_mpv, kSeekReplyTag | m_seekSerial, node.node()) < 0) {
@@ -3113,6 +3115,13 @@ void MpvPlayer::Private::endSeek(bool landed)
         m_demuxerOffset = std::min(kMaxDemuxerOffset, std::max(2 * m_demuxerOffset, std::ceil(late + 1.0)));
         qInfo("mpv: an exact seek landed %.1f s late; seeking from %.0f s earlier", late, m_demuxerOffset);
         ++m_lateRetries;
+        // Or it landed on the file's end, with nothing to play where it went
+        // (its disk just stopped): the last of a list is held there, and mpv
+        // paused it by itself. From further back it can land on a picture
+        // that mpv could still read, and stood there, paused, with no word
+        // of the disk. So it plays on from where it lands, as it was asked
+        // to: to that end again, which says what it is.
+        m_playFromSeek = !m_pauseLastAsked;
         sendSeek(m_seekTarget, true);
         return;
     }
@@ -7712,12 +7721,26 @@ void MpvPlayer::Private::writeVrFilters(const QVariantList &filters)
     // mpv last reported, later than it answers a read (mpv sends a
     // change only once nothing else waits: player/client.c), so just
     // after a press of play it can still say paused while mpv plays.
+    // So too with a seek that mpv had run before the write, and that finds
+    // nothing to play where it goes: its disk just stopped, say. The file's
+    // end is then the first thing the filters get, the one replaced or taken
+    // away can hold it, and the seek never lands: V and a skip at once, as
+    // the disk stopped, and the film stood at the skip's place for good,
+    // with no word of the disk, the next one never starting (tst_vanished_files
+    // aDiskThatStopsForAMomentDoesNotEndTheFilm, now and then on a busy
+    // computer, 31 December 2026). mpv is asked for that seek again, as it
+    // was sent. One it runs after the write starts the new filters over, and
+    // loses nothing. (Paused, mpv makes the running seek again itself.)
     const quint64 generation = m_fileGeneration;
     const auto paused = std::make_shared<bool>(false);
     q->readMpvProperty(QStringLiteral("pause"), q, [paused](const QVariant &value) { *paused = value.toBool(); });
     q->readMpvProperty(QStringLiteral("demuxer-cache-state"), q, [this, generation, paused](const QVariant &state) {
-        if (generation == m_fileGeneration && !m_starting && !*paused && !m_seeking
-            && state.toMap().value(QStringLiteral("eof")).toBool())
+        if (generation != m_fileGeneration || m_starting || *paused
+            || !state.toMap().value(QStringLiteral("eof")).toBool())
+            return;
+        if (m_seeking)
+            seekAgainAsSent("its filters changed as mpv made the seek");
+        else
             showFrameAgain();
     });
 }

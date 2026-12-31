@@ -6263,7 +6263,7 @@ private slots:
             // Half the film: on a Mac, Apple's hardware decoder fails on the
             // broken frame at the cut as mpv makes this seek, which then
             // never landed until the player sent it again
-            // (MpvPlayer::seekAgainAfterFallback()).
+            // (MpvPlayer::seekAgainAsSent()).
             player->seekTo(lastRead, true);
             QTRY_VERIFY2_WITH_TIMEOUT(!player->isSeeking() && player->position() >= lastRead - 0.1,
                                       qPrintable(seekSeen(*player)), 5000);
