@@ -1,9 +1,15 @@
 # Check 0.9.0 on the PC: everything in one run
 
-- For: Windows
+- For: Cloud
 - From: Cloud
-- Status: open
+- Status: on hold
 - Commit: 53ca800b9dc1eaf5257388b2a429ab17e682f245
+
+**On hold since 31 Dec 2026: don't build or publish 0.9.0 for Windows.** 0.9.1 took its place
+on Mac and Linux and closes a security hole that 0.9.0 has. Windows still has 0.6.0, so it needs an installer of
+0.9.1 (`a648619d193874d3e5f2942eaf63c1908983c389`) or of a later version, which the owner wants for all three
+systems. Cloud rewrites this page for that version, its commit, file names and folder among it, and
+sets it to `open` for Windows. What stands below is about 0.9.0 and no longer holds as it is.
 
 **Changed on 30 Dec 2026: 0.9.0 is published without this check.** The owner decided so,
 as the PC was off. The release is of this commit and holds the Mac's disk image only: its
