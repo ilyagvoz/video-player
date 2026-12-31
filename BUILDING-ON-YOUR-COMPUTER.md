@@ -122,8 +122,7 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckT
    Player was installed for you) is the only place it is checked: on Linux, the
    Wine that Ubuntu ships (9.0 and 10.0) can't install a program for one
    user, so the Linux checks install it for all users instead (see
-   "Installers" in [BUILDING.md](BUILDING.md)). If the smoke test fails
-   with "Failed to expand shell folder constant", paste that line too.
+   "Installers" in [BUILDING.md](BUILDING.md)).
 2. Plug a laptop in, and leave the computer unlocked. The script asks
    Windows not to sleep or turn the screen off while it runs (a lock that
    your organisation forces may still happen). Once the player is built,
@@ -240,9 +239,8 @@ installs a test copy in a temporary folder, which it deletes.
   monitor, or it was off or locked, so its colours could not be measured.
   Switch it on, unlock the computer and run it again.
 - The full log is `dist/local-build-log.txt`, for when someone asks for it.
-- **SKIPPED** means the code doesn't have that test yet (for example, before
-  the window-size or format test is merged), or a tool for it is missing; the
-  line says which. It doesn't make the run fail.
+- **SKIPPED** means that a tool for that step is missing, or that you left the
+  step out; the line says which. It doesn't make the run fail.
 - On the Mac, under **Tests (ctest)** and **Window-size test on the desktop**,
   a line `not tested:` names each test that didn't run on this Mac and why
   (for example `tst_window`, which needs the keyboard's focus and runs on
@@ -276,14 +274,14 @@ installs a test copy in a temporary folder, which it deletes.
   first, second and third file, the decoder the app used and what the app
   noted: if the Mac's hardware decoder failed on the first two, the second
   says "remembered" and the third "hardware not tried". **SLOW** means the
-  second or third play took over 6 seconds: please paste the summary.
+  second or third play took over 6 seconds, which is worth looking into.
 - The line **4K decoding** says, for a 4K HEVC 10-bit video and a 4K AV1
   video, which decoder played it and how hard the processor worked (100% is
   one core busy all the time), first with the app's settings, then with
   hardware decoding turned off. With the graphics chip decoding, expect a
   "hardware" decoder, a small fraction of the processor use with it off, and
   no or few dropped frames. "software" for HEVC means the graphics chip
-  didn't take it: please paste the summary. (AV1 needs a recent chip: an
+  didn't take it, which is worth looking into. (AV1 needs a recent chip: an
   Apple M3 or newer, an NVIDIA RTX 30, AMD RX 6000 or Intel 11th-generation
   or newer; on older ones "software" for AV1 is normal.) The full table is in
   `dist/decoding-4k/decoding.md`. The same line then gives, for the two
@@ -300,7 +298,7 @@ installs a test copy in a temporary folder, which it deletes.
   takes about two and a half minutes. If FFmpeg can make only some clips,
   the line names the others as "not measured" and the check still passes.
   **FAIL: NOT MEASURED** means FFmpeg could make no clip, so nothing was
-  checked; the line gives FFmpeg's reason: please paste the summary.
+  checked; the line gives FFmpeg's reason.
 - The line **VR flat view: speed** plays an 8K VR180 clip the script makes
   itself (once, a few minutes; never one of your videos; on Windows without
   FFmpeg, with the app's own libmpv, so nothing more is installed) with the
@@ -334,9 +332,6 @@ powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -Branch
 Put the branch's name, as the pull request on GitHub shows it, in place of
 `BRANCH-NAME`.
 
-A branch that doesn't have the installer files yet is still built and tested;
-the installer steps then show SKIPPED.
-
 ## Other options
 
 | Mac | Windows | What it does |
@@ -352,18 +347,17 @@ To free the disk space later, delete the `deps`, `build`, `stage`, `work` and
 ## What the script does, for developers
 
 The scripts are `scripts/local/build-windows.ps1` and
-`scripts/local/build-macos.sh`. They run the same steps, tools and pins the
-Windows and macOS CI jobs ran before CI became Linux-only: Qt 6.10.1 through
-aqtinstall (as install-qt-action did), the checksum-pinned libmpv package
+`scripts/local/build-macos.sh`. They use pinned tools and sources: Qt 6.10.1
+through aqtinstall, the checksum-pinned libmpv package
 (`scripts/ci/get-libmpv-windows.ps1`) on Windows, libmpv built from pinned,
 checksummed sources by `packaging/macos/build-libmpv.sh` on the Mac,
 `cmake --install`, Inno Setup or `packaging/macos/make-dmg.sh`, and the
 installers' smoke tests (`packaging/windows/smoke-test.ps1`,
 `packaging/macos/smoke-test.sh`). They add the window-size test on the real
 desktop (`tst_window_size` with `VP_REQUIRE_PIXELS=1`), the format test
-(`tests/formats/`) when present, the 4K decoding check
+(`tests/formats/`), the 4K decoding check
 (`tests/formats/measure_decoding.py`) and the VR speed check
-(`tests/formats/measure_vr.py`) when present, and on the Mac the ProRes start-up timing
+(`tests/formats/measure_vr.py`), and on the Mac the ProRes start-up timing
 (`tests/data/prores_1s.mov`). Each script's header lists its steps; `--help`
 (Mac) or `Get-Help scripts\local\build-windows.ps1 -Detailed` (Windows) shows
 it. See [packaging/README.md](packaging/README.md) for what the installers

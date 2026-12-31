@@ -3,7 +3,7 @@
 `soak.py` plays a long mixed playlist through the real, running player the
 way a person does over an evening, and checks at every file change that
 nothing drifts, grows or gets stuck. It is run by hand (Linux, or a cloud
-session): a few hundred switches take 15-60 minutes, far past CI's 4-minute
+session): a few hundred switches take 15-60 minutes, far past CI's 5-minute
 budget. CI runs only its verdict's own test (`soak_test.py`, a fraction of a
 second), so the rules that judge a run can't quietly weaken.
 

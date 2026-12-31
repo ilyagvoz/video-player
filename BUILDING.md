@@ -6,7 +6,7 @@ Video Player is C++17 + Qt 6 (Widgets) + libmpv, built with CMake.
 |---|---|
 | CMake | 3.21 or newer |
 | C++ compiler | MSVC 2022, Apple Clang (Xcode 15+, or just its command line tools: Qt needs the Xcode app only to build Qt itself), GCC 11+ or Clang 14+ |
-| Qt | 6.4 or newer: Core, Gui, Widgets, OpenGL, OpenGLWidgets (Test for the tests). The Windows and macOS installers use 6.10.1 (macOS 26 needs 6.9.2 or newer). |
+| Qt | 6.4 or newer: Core, Gui, Network, Widgets, OpenGL, OpenGLWidgets (Test for the tests). The Windows and macOS installers use 6.10.1 (macOS 26 needs 6.9.2 or newer). |
 | libmpv | mpv 0.33 or newer (client API 1.108) |
 | Ninja | recommended generator on every OS |
 
@@ -111,123 +111,19 @@ build and run a lite set in seconds, or everything with `-Full` or `--full`.
 Docker) from a Mac or any machine with Docker, with the same arguments.
 [CLAUDE.md](CLAUDE.md) says when to use which.
 
-`ctest` runs four Qt Test programs. They need no display:
+The test programs are `tests/tst_*.cpp`, each with a comment at its top that says
+what it covers. `ctest` runs what the build was configured with:
 
-- `tst_player` drives the real libmpv headless (no window, no sound) on small
-  files in `tests/data`: loading, H.264/AAC/Opus decoding, the video size
-  (including rotated video), duration, pause, seek, volume, end of file and
-  errors for broken or missing files.
-- `tst_playlist`: the playlist (order, auto-advance, next/previous, insert,
-  remove, drag to reorder, the current entry through all of these) and
-  opening folders (media files only, natural order "2" before "10",
-  subfolders, hidden files, folder links that loop), the loose files of
-  a drop sorted by name while folders keep their place, and files added to
-  a list sorted biggest first taking their place by name among those of
-  their size, the current entry and the one after it unchanged.
-- `tst_sizing`: the window-size rules (docs/sizing.md) as pure functions:
-  the picture inside a kept window size, mpv's exact picture rectangle
-  (checked against the real mpv), the Fit button's bar-free size on many
-  screens and scalings, and the remembered placement after monitors change.
-- `tst_single_instance`: one window for all opens (`src/instance`): a later
-  start hands its files to the running app in order and is told to exit;
-  starts that race each other (Explorer starts the app once per selected
-  file) end with one window that gets every file; a lock or socket left by
-  a crash doesn't block the next start; a hung app doesn't stop a start;
-  a first start that is still building its window (seconds, on a slow PC)
-  answers the others at once, so they don't open windows of their own (for
-  its first 30 s only, so one stuck before its window stops taking files); a
-  start that gave up waiting never has its file played twice; a player run
-  by another user account is never handed files.
-- `installer_file_types` (Python): what the Windows installer script and
-  the macOS Info.plist register, generated as a Windows or macOS build
-  would (`cmake/FileTypes.cmake`): every format of the format test under
-  "Open with", no default app taken over, everything removed on uninstall.
-- `tst_keep_awake`: the screen stays on while a video plays and sleeps
-  again on pause, stop, the end, a failed file, sound alone and close
-  (`src/power`, [docs/keep-awake.md](docs/keep-awake.md)), on a real
-  headless player, plus the system's own record of the request on Windows
-  and macOS. On Linux `tst_keep_awake_dbus` checks the D-Bus screen-saver
-  calls against a stand-in on a bus of its own (needs `dbus-run-session`).
-- `tst_playback`: how a decoder and drawing mode are chosen
-  (`src/player/PlaybackPolicy.h`): the hardware-decoder failure detector on
-  the log GitHub's Mac produced, the remembered-codec list and its expiry,
-  software OpenGL detection, and that the options reach a real libmpv.
+| CMake option | Adds |
+|---|---|
+| (none) | The tests that need no display: the player on a real libmpv with no window and no sound (`tst_player`), the playlist, the window-size rules, the file types the installers register, and more |
+| `-DVP_UI_TESTS=ON` | The tests that drive the real window. They need a display and OpenGL. |
+| `-DVP_APP_QUIT_TEST=ON` | The app itself: it plays a clip and quits with code 0, also while it still counts a file's length, and on Linux with a stand-in network share that has gone silent (`tests/tools/`). Most useful in a Debug build, where Qt's asserts turn a teardown fault into a failure. |
+| `-DVP_TEST_OWN_DISPLAY=ON` (Linux) | A virtual display for each window test, so they can run side by side |
+| `-DVP_TEST_SHARDS=<n>` | Splits the long window tests into processes that share out their functions |
 
-With `-DVP_APP_QUIT_TEST=ON`, `ctest` also runs `app_quit_clean`: the app
-itself plays a short clip with `--exit-on-end` and must exit with code 0. It
-opens a real window, so it needs a display (on Linux, run ctest under
-`xvfb-run`), and it is most useful in a Debug build, where Qt's asserts turn a
-teardown fault into a failure. CI runs it that way in its Linux job. With
-Python 3 it also runs `app_quit_during_count` (`tests/tools/quit_during_count.py`):
-the app quits while it still counts an MP3's length in the background (the
-count made slow on purpose with `VP_TEST_COUNT_PAUSE_US`, 23 s in full) and
-must exit within 5 s of the file's end, saying it stopped the count. An app
-from before `VP_TEST_COUNT_PAUSE_US` (no "Length counts:" line) fails first
-as "too old for this step", not as a slow or broken quit. The Mac
-build script runs the same script on the app from its disk image, and the PC
-check kit has the same step.
-
-On Linux, with Python 3, it also runs `app_close_with_drive_silent`,
-`app_quit_with_drive_silent` and `app_quit_with_count_stuck`
-(`tests/tools/close_with_drive_silent.py`): the app's film, or the count of
-an MP3's length, stops getting answers from its drive, as when a network
-share's server goes silent, and closing the window, or quitting, must still
-end the app within 1 s, exit code 0, with the window's size saved. The silent
-drive is a stand-in, `tests/tools/silent_drive.cpp`, loaded with `LD_PRELOAD`:
-from a given byte on, reads of one file wait for ever.
-
-More drive the real window. They need a display and OpenGL, so they are
-built only with `-DVP_UI_TESTS=ON`:
-
-- `tst_window`: opening a folder, dropping files on the window and on the
-  playlist panel, the keyboard shortcuts, the seek bar and volume clicks, the
-  controls fading, deleting the playing item, the remembered volume, dropped
-  files in name order (also among files of one size dropped on a list that
-  plays, with no new start of the file playing), play/previous/next staying in narrow windows, the
-  About box and Qt's file dialog reading in light and dark mode (with the
-  app's stylesheet loaded), that loading files never resizes the window,
-  and the first-use fixes: the end of the list held on its last frame, the
-  "Play now" / "Add to playlist" drop halves, exact 5 s seeks, F / F11 /
-  Alt+Enter for fullscreen and W for Fit, "2 of 8 · name", the volume
-  message, and Undo after clearing the playlist.
-- `tst_window_size`: the window-size rules in the real window. Videos of
-  other sizes and shapes (4K, tiny, portrait, 2.39:1, rotated, tall-pixel
-  DVD, audio) never change the window, and mpv draws each picture exactly
-  where the rules say; the size and place the user gave the window, or the
-  one Fit gave it, come back after a restart; the Fit button (and W, and from
-  full screen) gives a window as large as the screen allows, and in the
-  pixels mpv drew there is no black row or column at any edge (solid-colour
-  clips, so a bar would show). Where mpv draws nothing (no usable OpenGL),
-  the pixel checks are skipped with a warning; set `VP_REQUIRE_PIXELS=1` to
-  make that a failure, as CI does.
-- `tst_open_files`: files from outside the window (`src/ui/ExternalOpen`):
-  macOS's open events from Finder, files a later start hands over, and the
-  launch's own files. Into an empty window they become the playlist:
-  several items, from one start or several, sorted as a drop is (by the
-  app's defaults the biggest file first, by name among files of one size,
-  as Explorer and Finder list them); one item plays as given. Into a
-  playing one they play at once after the current file; a later start
-  brings a minimised window back.
-- `tst_launch`: the built app program. Several files given at launch (as
-  Explorer gives the files dropped on the app's shortcut) play sorted as a
-  drop is, one file as given; a second start hands its files to the open
-  window and ends at once (relative paths too); several files opened
-  together from Explorer (one start each, all at once) become one list in
-  one window, with or without the player already open; a start after a
-  crash plays as normal.
-- `tst_closing` (Linux): closing the window while its film's reads wait on
-  a silent network share (the stand-in above): the window closes within 1 s,
-  also after Next, and with a look at newly opened files held on the share
-  (`SlowDrive.h`); the size the user gave it is still saved, and the
-  playback engine left to finish ends once the reads go on; with nothing
-  stuck, the engine is gone with the window, as before
-  (`src/player/EngineClose.h`).
-- `tst_seek`: how the picture follows the arrow keys (one press, held down),
-  a click on the seek bar and a drag of its handle, on a file whose
-  keyframes are 20 s apart: pictures show while a key is held or the handle
-  moves, every press counts and the last lands exactly, a click seeks once,
-  and the bar shows where a seek goes at once. With `VP_SEEK_FILES` it
-  measures any files instead ([docs/seeking.md](docs/seeking.md)).
+Where mpv draws nothing (no usable OpenGL), the window tests skip their pixel
+checks with a warning. `VP_REQUIRE_PIXELS=1` makes that a failure, as in CI.
 
 On Linux run them under a virtual display:
 
@@ -238,13 +134,11 @@ cmake --build build
 xvfb-run -a ctest --test-dir build --output-on-failure   # plain ctest on Windows/macOS
 ```
 
-Linux CI runs them faster, side by side, each window test on a virtual
-display of its own, and the two long window tests as two processes each
-that share out their test functions:
+Side by side, which is faster and what CI does:
 
 ```sh
 cmake -S . -B build -G Ninja -DVP_UI_TESTS=ON -DVP_APP_QUIT_TEST=ON \
-  -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=2
+  -DVP_TEST_OWN_DISPLAY=ON -DVP_TEST_SHARDS=3
 cmake --build build
 ctest --test-dir build --output-on-failure -j 12   # no xvfb-run: each test starts its own
 ```
@@ -334,16 +228,10 @@ turn the report off, leaving Qt's own.
 
 ## Continuous integration
 
-GitHub Actions runs Linux only, and each workflow run stays within 4
-minutes: `.github/workflows/ci.yml` is one Linux job that checks the notices,
-makes one Debug build and runs every test, including `app_quit_clean` and the
-window tests (`tst_window`, `tst_window_size`, with `VP_REQUIRE_PIXELS=1`) under
-`xvfb-run` with Mesa's software OpenGL. Qt and
-libmpv come from apt (Qt 6.4 on Ubuntu 24.04); apt packages and ccache
-are cached. No macOS or Windows runner is used: those builds, the installers
-and their smoke tests run on the owner's own computers
-([packaging/README.md](packaging/README.md)). [docs/ci.md](docs/ci.md) has
-the rule and the measured time of each step.
+GitHub Actions runs Linux only, each workflow run within 5 minutes. The Windows and
+macOS builds, the installers and their smoke tests run on the owner's own
+computers ([packaging/README.md](packaging/README.md)). [docs/ci.md](docs/ci.md)
+has the rule, and what each workflow proves.
 
 ## Installers
 
