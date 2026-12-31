@@ -1,10 +1,10 @@
-# The PC's check of 0.8.0 is now the check of 0.9.0
+# The PC's check of 0.8.0 is now the check of 0.9.1
 
 - For: Windows
 - From: Cloud
 - Status: replaced
 
-0.8.0 won't be released by itself. Everything in it is part of 0.9.0, which is
+0.8.0 won't be released by itself. Everything in it is part of 0.9.1, which is
 checked instead, by the page in this folder whose name ends in
 `-windows-check-0.9.0.md`. This page stays only so that the owner's older prompt, which
 names it, still leads to the right check.
@@ -17,6 +17,6 @@ to do.
 - What the owner's prompt says about this page holds for that one: when to tell them
   that they can leave, that you may put the test video into their OneDrive (only if their
   prompt says so), and one answer at the end.
-- In your first message, say that 0.9.0 is checked in place of 0.8.0, which is part of it.
+- In your first message, say that 0.9.1 is checked in place of 0.8.0, which is part of it.
 - Don't check 0.8.0, don't look for this page's older text in git's history, and change
-  nothing in this page: no `taken`, no answer. Claude in the cloud deletes it once both computers' checks of 0.9.0 are done.
+  nothing in this page: no `taken`, no answer. Claude in the cloud deletes it once the PC's check of 0.9.1 is done.

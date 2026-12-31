@@ -1,34 +1,24 @@
-# Check 0.9.0 on the PC: everything in one run
+# Build and check 0.9.1 on the PC, and add its installer to the release
 
-- For: Cloud
+- For: Windows
 - From: Cloud
-- Status: on hold
-- Commit: 53ca800b9dc1eaf5257388b2a429ab17e682f245
+- Status: open
+- Commit: a648619d193874d3e5f2942eaf63c1908983c389
 
-**On hold since 31 Dec 2026: don't build or publish 0.9.0 for Windows.** 0.9.1 took its place
-on Mac and Linux and closes a security hole that 0.9.0 has. Windows still has 0.6.0, so it needs an installer of
-0.9.1 (`a648619d193874d3e5f2942eaf63c1908983c389`) or of a later version, which the owner wants for all three
-systems. Cloud rewrites this page for that version, its commit, file names and folder among it, and
-sets it to `open` for Windows. What stands below is about 0.9.0 and no longer holds as it is.
+**This page is about 0.9.1 now, and keeps only its file name** (written anew on 31 Dec 2026).
+0.9.0 isn't built for Windows any more. What this page said about it before no longer
+holds, so don't go by its older text in git's history. If an earlier prompt sent you here, also one that
+names 0.8.0 or 0.9.0, go by this page as it is now.
 
-**Changed on 30 Dec 2026: 0.9.0 is published without this check.** The owner decided so,
-as the PC was off. The release is of this commit and holds the Mac's disk image only: its
-text says that Windows wasn't built or checked, and sends Windows users to 0.6.0. This
-page stays open, for the Windows installer: the PC checks this commit as written below
-once it is on, with this difference. **Leave step 8 out**: make no draft, and add
-nothing to the release, which is public. Where the page says "In the draft", write "left
-out", with the installer's size and SHA-256. Keep the installer in `~\VideoPlayer-0.9.0\`.
-With a PASS, Cloud adds it to the release and changes the text. Where the page below
-still says that 0.9.0 isn't published, this paragraph is right.
+0.9.1 is public, with the Mac's disk image and the Linux file:
+https://github.com/ilyagvoz/video-player/releases/tag/v0.9.1. Its installer for Windows is
+missing, because the PC was off, and Windows users are still sent to 0.6.0. The PC builds that
+installer from the release's own commit, checks it, and, with a PASS, adds it to that release (step 8).
 
-This is the newer build that took the place of the one at `57dbf64`. Three things changed:
-the Mac's engine has newer FFmpeg, libass, FreeType, HarfBuzz and libopenmpt, for the
-security holes they close (the PC's ready-made `libmpv` is the same as before), a
-VR film's flat view gets its picture again where the graphics chip refuses to draw it
-(seen with the Mac's newer mpv), and a film that is paused while its disk is pulled out
-and put back plays on where the hardware decoder gave up on the last, broken picture
-(seen on the Mac; the code is the PC's too). If an earlier prompt sent you here, go by this page as it
-is now.
+0.9.1 is 0.9.0 with one change: links in playlists, and links given in any other way, open only if
+they are to files or web streams (its text is `docs/release-notes/0.9.1.md` on `main`; the script
+`lists.py`, step 4, looks at it). What was new in 0.8.0 and 0.9.0 has never
+run on a real PC, so the rest of the check is about that. The PC's ready-made `libmpv` is still the one of 0.6.0's time.
 
 **For the owner, until Claude says that it has ended (about an hour and a
 half):** leave the monitor plugged in and switched on, also if you walk away.
@@ -47,9 +37,10 @@ it runs a command. It may not ask at all. If it does:
 - **What the questions are likely to be about:** `git`, for copies of the code in
   this project's `work` folder and to push the answer; `powershell`, for the
   project's own `build-windows.ps1` and `test.ps1` and for this page's scripts in
-  `work\check-0.9.0-scripts`; `python.exe`, for the project's own test scripts;
-  the folder `VideoPlayer-0.9.0` in your home folder; the test video in OneDrive;
-  and `gh api`, for a draft of the release on GitHub, which isn't public.
+  `work\check-0.9.1-scripts`; `python.exe`, for the project's own test scripts;
+  the folder `VideoPlayer-0.9.1` in your home folder; the test video in OneDrive;
+  and `gh release upload` and `gh release edit`, which add the installer and its
+  lines to the public release of 0.9.1, only after a PASS.
 - **"Yes, and don't ask again for ..." covers more than this check.** It is saved for
   this project, for later sessions too, until you take it out with `/permissions`.
   It allows every command that fits the words it shows, and `*` stands for
@@ -65,20 +56,20 @@ it runs a command. It may not ask at all. If it does:
   that switches to another mode is for the whole session, and not a one-time yes:
   this check doesn't need it.
 
-**For Claude on the PC:** this is the only run planned for 0.9.0, so it has two
+**For Claude on the PC:** this is the only run planned for 0.9.1, so it has two
 rules of its own. **Prove the screen first** (step 2): the first two runs of
 0.7.0 were lost because there was none. **And finish the rest first:** a fault
 stops only what needs the thing that broke. Go on with every other step, and
 report all of it in one answer. Build exactly the commit above, not a newer
-`main`. Publish nothing of 0.9.0, and make no tag for it. 0.8.0 is part of it, and isn't
-released by itself: what was new there has never run on a real PC or Mac either.
-By the owner's decision (30 Dec 2026), 0.7.0 is skipped as well, and 0.9.0 is published
-once both computers have passed it.
+`main`, whose version is a later one already. The release and its tag are there: make neither.
+`CLAUDE.md` ("Ownership") lets you publish without asking, and the owner said on
+31 Dec 2026 that 0.9.1 is to be published, and that this is done automatically from now on. So step 8 needs no
+further yes. It needs the PASS.
 
 ## What to do
 
 Rules: change no code and no setting of the PC, and install no tools; push
-nothing but this file, and change nothing else on GitHub but step 8's draft. Only
+nothing but this file and step 8's lines, and change nothing else on GitHub but what step 8 adds. Only
 clips that the project makes: never open, list or name the owner's own videos.
 Never close a Video Player you didn't start. Leave the `~\VideoPlayer-...\`
 folders of other versions as they are. Never change Claude Code's own permissions
@@ -97,9 +88,9 @@ run an hour each.
    Claude window still working on it? If yes, change nothing and stop: two runs would spoil each
    other. If no, that run was cut off: go on at once, whatever its age, and don't mark it again.
    **If it says `For: Cloud`,** it is answered, so don't check again: do only what is left of
-   step 8 (if the verdict is PASS and `In the draft` says `not yet`) and step 10, tell the owner the verdict, and stop.
+   step 8 (if the verdict is PASS and `In the release` says `not yet`) and step 10, tell the owner the verdict, and stop.
    Do this, and the answer (step 9), in a
-   small temporary worktree of `origin/main`: `work\handoff-0.9.0` in the owner's
+   small temporary worktree of `origin/main`: `work\handoff-0.9.1` in the owner's
    clone, where git ignores `work\`. Keep it until step 10. If an earlier run left
    it, first `git fetch origin main`, then `git status --porcelain` and
    `git log --oneline origin/main..HEAD` in it. If both print nothing, use it:
@@ -107,19 +98,19 @@ run an hour each.
    was never pushed. **Is it a whole one?** That is: it stands in this very file, is about the commit above, says
    PASS or FAIL, and has every point of step 9. Then don't check again.
    Commit it if it isn't yet, `git rebase origin/main` and `git push origin HEAD:main` there, do step 8 if the
-   verdict is PASS and the installer isn't in the draft yet, do step 10,
+   verdict is PASS and the installer isn't in the release yet, do step 10,
    and tell the owner the verdict. If it can't be pushed now either, `git rebase --abort`, tell them
    where it is, and stop. In any other case: leave that worktree as it is, also in step 10, and take
-   `work\handoff-0.9.0-2` in the same way (then `-3`). Put that older answer above
+   `work\handoff-0.9.1-2` in the same way (then `-3`). Put that older answer above
    yours, marked as such, if this file doesn't have it yet.
    Don't do it in the clone's own files, nor in step 2's worktree.
 2. **Look at what can stop everything**, before anything long.
-   - **The worktree.** If `work\check-0.9.0` (from an earlier run),
+   - **The worktree.** If `work\check-0.9.1` (from an earlier run), `work\check-0.9.0`,
      `work\check-0.8.0` or `work\check-0.7.0b` is still there and
      `git status --porcelain --untracked-files=no` prints nothing in it, use it
      again (it has Qt already). First end the player that a run which was cut off may have left: step 5's
      `Get-Process` line, with this worktree's path. Then `git fetch origin main`,
-     `git checkout --detach 53ca800b9dc1eaf5257388b2a429ab17e682f245`, and
+     `git checkout --detach a648619d193874d3e5f2942eaf63c1908983c389`, and
      `deps\venv\Scripts\python.exe tests\formats\hold_and_unplug.py --clean-up` and
      `deps\venv\Scripts\python.exe tests\formats\network_folder.py --clean-up`, which must
      each say `PASS`: an earlier run's test disk or network folder may still be in, and
@@ -127,9 +118,9 @@ run an hour each.
      If it has no `build\bin\VideoPlayer.exe`, a run was cut off in it, maybe while Qt was being fetched: delete
      `deps\Qt` in that worktree, by its full path, and nothing else. Step 3 fetches it again.
      If there is no such worktree, or any of this fails, leave it as it is and make a new
-     temporary worktree of that commit, `work\check-0.9.0` in the owner's clone (with `-2` after it, if that
+     temporary worktree of that commit, `work\check-0.9.1` in the owner's clone (with `-2` after it, if that
      name is taken). `git rev-parse HEAD` must print the commit above. That worktree
-     has no copy of this page, and still has the old one on 0.8.0, marked as open: it no longer
+     has an older copy of this page, about 0.9.0, marked as open: it no longer
      counts. Read this page only in step 1's worktree.
    - **Tools and disk space:**
      `powershell -ExecutionPolicy Bypass -File scripts\local\build-windows.ps1 -CheckTools`
@@ -137,10 +128,10 @@ run an hour each.
      least 10 GB for the worktree's drive (`(Get-PSDrive C).Free / 1GB` for
      another look). The same for the drive of `$env:TEMP`: 1 GB.
    - **The screen.** Save all scripts of this page now, so that none has to be
-     saved once the owner has left: the five under "The five scripts", step 7's
+     saved once the owner has left: the six under "The six scripts", step 7's
      three blocks as `.ps1` files with the worktree's full path where they say
      `<worktree>`, and `installer.cmd` (under "If a test failed"). Their folder is
-     `work\check-0.9.0-scripts` in the owner's clone; `<folder>` below is its full path.
+     `work\check-0.9.1-scripts` in the owner's clone; `<folder>` below is its full path.
      Delete a `screen.log` that an earlier run left there. Start the
      watcher. It also asks Windows to
      keep the screen on, through all the steps; that ends with it and changes no
@@ -150,7 +141,7 @@ run an hour each.
      Then `powershell -ExecutionPolicy Bypass -File "<folder>\colour.ps1"`: a coloured
      square changes its colour four times, and the script reads it back from the
      screen. It should say `4 of 4 colours came back from the screen`.
-   - **An older `$HOME\VideoPlayer-0.9.0`.** If it exists already, add
+   - **An older `$HOME\VideoPlayer-0.9.1`.** If it exists already, add
      `-OLD-do-not-publish` to its name (and the time, if that name is taken). If the
      prompt allows step 7, do its look (i) now. From here on, save files of your own
      only in `<folder>`. In step 1's worktree, change only this file.
@@ -215,14 +206,14 @@ run an hour each.
      it stays open. Then go on with the other steps, and look again before step
      8. If it is still open, look for up to two hours more. Once it is closed,
      run both with:
-     `powershell -ExecutionPolicy Bypass -Command "& .\packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.9.0-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4,tests\data\tone.opus,tests\data\rotated_90.mp4,tests\data\tune.mid -Upgrade '$env:LOCALAPPDATA\Programs\Video Player'"`
+     `powershell -ExecutionPolicy Bypass -Command "& .\packaging\windows\smoke-test.ps1 -Installer dist\VideoPlayer-0.9.1-windows-x64-setup.exe -Media tests\data\clip_160x90.mp4,tests\data\tone.opus,tests\data\rotated_90.mp4,tests\data\tune.mid -Upgrade '$env:LOCALAPPDATA\Programs\Video Player'"`
      Good: its last line starts with `ok: this build is installed in`. Put that line
      in the answer. If Video Player stays open: NOT FINISHED, `For: Windows`.
    - **Keep the installer** whenever this run made one, also if a later check
      failed:
-     `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.9.0" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.9.0-windows-x64-setup.exe "$HOME\VideoPlayer-0.9.0\"`
+     `New-Item -ItemType Directory -Force "$HOME\VideoPlayer-0.9.1" | Out-Null; Copy-Item -Force dist\VideoPlayer-0.9.1-windows-x64-setup.exe "$HOME\VideoPlayer-0.9.1\"`
      then the copy's size and SHA-256:
-     `(Get-Item "$HOME\VideoPlayer-0.9.0\VideoPlayer-0.9.0-windows-x64-setup.exe").Length; (Get-FileHash -Algorithm SHA256 "$HOME\VideoPlayer-0.9.0\VideoPlayer-0.9.0-windows-x64-setup.exe").Hash`
+     `(Get-Item "$HOME\VideoPlayer-0.9.1\VideoPlayer-0.9.1-windows-x64-setup.exe").Length; (Get-FileHash -Algorithm SHA256 "$HOME\VideoPlayer-0.9.1\VideoPlayer-0.9.1-windows-x64-setup.exe").Hash`
 4. **The full test run**, on step 3's build, in the background. A release needs it
    on its own commit, and step 3 leaves `tst_window` out:
    `powershell -ExecutionPolicy Bypass -File scripts\local\test.ps1 -NoBuild -Full`
@@ -231,7 +222,7 @@ run an hour each.
    passed alone`: both count as failed (see "If a test failed").
    It took 1032 s for 0.7.0. `tst_window` and `tst_window_size` have more to do
    now: passed, failed and skipped together were 230 and 160 then, and are about
-   254 and 176 now. The skipped ones need Linux; there were 18 and 35.
+   255 and 176 now. The skipped ones need Linux; there were 18 and 35.
    **Then look at two things.** First: does this graphics chip still draw the flat VR view? The
    player now hands the view to the processor when a chip refuses it, and must not do
    that here:
@@ -255,6 +246,18 @@ run an hour each.
    A test of the same thing,
    `seekBackFromTheListsEndPlays` in `tst_window`, may fail for a reason of its own: see
    "If a test failed".
+   **Then playlists**, in the real player, whatever the tests said (about a minute; windows open and
+   close, without sound). `lists.py`, below, writes playlists of its own (`.m3u`, `.m3u8`, `.pls`, and
+   a list inside a list). Those with links of kinds that the player doesn't open must be refused link by link,
+   and the film after them must play. Ordinary lists, of files and of web streams from a small
+   server that only this PC can reach, must play whole:
+   `deps\venv\Scripts\python.exe "<folder>\lists.py" --app stage\VideoPlayer.exe`
+   Good: ten lines with `good`, then `PASS`. It passed so with 0.9.1 on Linux, and has never run
+   on a real PC. `FAIL` is a fault: run it once more, and give both. `NOT CHECKED`: run it once
+   more. No such line: as in step 5. If Windows asks whether Python may use the network, that
+   isn't needed, as the server is for this PC alone: leave the question, and write that it came.
+   The tests of the same thing must have passed in the full run too: give their lines.
+   `Select-String -Path build\test-logs\*.txt -Pattern 'filesAndWebStreamsMayOpen|linksInAPlaylistOpenOnlyAsWebStreams|linksOfOtherKindsAreNotGivenToMpv|linkOfAnotherKindIsNotOpenedAhead|aLinkThatIsNotOpenedIsMarkedAndTheListGoesOn' | ForEach-Object Line`
 5. **The flat VR view**, three scripts, one after the other, in the background, with
    nothing else running. They play the project's own clips in windows of their
    own, without sound. The last line of each is its verdict: `PASS`, `FAIL: <why>`
@@ -446,32 +449,51 @@ run an hour each.
       ```
       If the folder won't go, write "empty folder vp-cloud-check left in
       OneDrive", and force nothing. Leave OneDrive's recycle bin alone.
-8. **Put the installer into a draft release**, only if the verdict (below) is PASS.
-   A draft isn't public. Never publish it, and touch no other release: the old
-   draft `v0.5.0` stays as it is, and so does `v0.7.0`. The file is the copy in `~\VideoPlayer-0.9.0\`.
-   **First do step 9 and push it**, with `In the draft: not yet`, so that nothing here can
+8. **Add the installer to the public release**, only if the verdict (below) is PASS.
+   The file is the copy in `~\VideoPlayer-0.9.1\`. Touch no other release or draft, never replace a
+   file that is there, and never move the tag.
+   **First do step 9 and push it**, with `In the release: not yet`, so that nothing here can
    hold the answer back. After this step, correct that line and push once more.
-   - Look at the releases:
-     `gh api "repos/ilyagvoz/video-player/releases?per_page=100" --jq '.[] | [.id, .tag_name, .draft, .target_commitish] | @tsv'`
-   - No line says `v0.9.0`: create the draft, once. The command prints its number,
-     ID below:
-     `gh api repos/ilyagvoz/video-player/releases -f tag_name=v0.9.0 -f target_commitish=53ca800b9dc1eaf5257388b2a429ab17e682f245 -f "name=Video Player 0.9.0" -f "body=This release is being prepared." -F draft=true -F prerelease=false --jq .id`
-   - One line says `v0.9.0`, `true` and the full commit above: use that draft, and
-     its number is ID. Any other line with `v0.9.0`, or more than one: leave them
-     all alone, upload nothing, and say so in the answer.
-   - Upload, once, with the longest time limit you have (not if the draft already
-     holds a file of that name: then only compare it, as below):
-     `gh api -X POST "https://uploads.github.com/repos/ilyagvoz/video-player/releases/ID/assets?name=VideoPlayer-0.9.0-windows-x64-setup.exe" -H "Content-Type: application/octet-stream" --input "$HOME\VideoPlayer-0.9.0\VideoPlayer-0.9.0-windows-x64-setup.exe" --jq '[.name, .size, .state] | @tsv'`
-   - See what GitHub holds now:
-     `gh api repos/ilyagvoz/video-player/releases/ID --jq '.html_url, .draft, .target_commitish, (.assets[] | [.name, .size, .state, .digest] | @tsv)'`
-     It must still be a draft (`true`) of the commit above, and the installer must be
-     `uploaded`, with your file's size and SHA-256 (large or small letters are the
-     same).
 
-   If any of this fails, or `gh` is missing or not signed in, don't try again or
-   another way, and delete nothing. After a failed create or upload, only look
-   once at what GitHub holds. The verdict stays PASS, and the installer stays in
-   its folder.
+   i. **Look at the release:**
+      `gh api repos/ilyagvoz/video-player/releases/tags/v0.9.1 --jq '.html_url, .draft, .target_commitish, (.assets[] | [.name, .size, .state, .digest] | @tsv)'`
+      and `git ls-remote origin refs/tags/v0.9.1`. It must be public (`false`), both must name the
+      commit above, and it must hold no installer yet. If it holds one of that name with your
+      file's size and SHA-256, an earlier run added it: go on with ii, and leave the
+      upload out. Anything else: upload nothing, and say so in the answer.
+   ii. **Write the lines**, in step 1's worktree on the newest `origin/main`, and commit them without
+      pushing yet. In `docs/release-notes/0.9.1.md`:
+      - Under "Download", the whole **Windows 10/11** point becomes:
+        ``- **Windows 10/11 (64-bit):** `VideoPlayer-0.9.1-windows-x64-setup.exe` below. Run it. It replaces an older Video Player in place and keeps your settings. Installing for you alone needs no administrator's approval; installing for all users asks for one.``
+      - The sentence that begins with `The app still has no Apple signature` becomes: `The app still has no Apple or
+        Microsoft signature, so the first launch needs one extra step, as before. On Windows, when it says
+        "Windows protected your PC", click **More info**, then **Run anyway**.` What follows, about
+        macOS, stays.
+      - Under "Checked for this release", the **Windows** point says in two to four plain sentences what this run
+        showed, no more: that the installer attached here was built on a real Windows PC from this
+        release's own commit; whether every automatic test passed, or which failed by chance; that it was
+        installed over the copy that was there and played sample files; and what `lists.py` showed, in
+        the words of the **Mac** and **Linux** points. Then a point **Not checked on Windows**, with what was
+        left out or came out as NOT CHECKED.
+      - Under "SHA-256", one more point in the form of the others, with the installer's name and its SHA-256
+        in small letters.
+
+      In `README.md`, under "Install", take out the sentence in brackets that says that 0.9.1 has no Windows installer yet.
+      Change nothing else in the two files. If one of these places isn't there, or
+      says something else by now, leave it, and say so in the answer.
+   iii. **Upload, once,** with the longest time limit you have:
+      `gh release upload v0.9.1 "$HOME\VideoPlayer-0.9.1\VideoPlayer-0.9.1-windows-x64-setup.exe" --repo ilyagvoz/video-player`
+      Then i's first command again: the installer must be `uploaded`, with your file's size and
+      SHA-256 (large or small letters are the same).
+   iv. **Only then the text:** push ii's commit (as in step 9), and give the release the same text:
+      `gh release edit v0.9.1 --repo ilyagvoz/video-player --notes-file docs\release-notes\0.9.1.md`
+      `gh api repos/ilyagvoz/video-player/releases/tags/v0.9.1 --jq .body` must now show the new Windows lines.
+
+   If the upload fails, or `gh` is missing or not signed in, don't try
+   another way, and delete nothing. Only look once at what GitHub holds, take back ii's commit
+   (`git reset --hard origin/main` in step 1's worktree, once `git log --oneline origin/main..HEAD` shows that commit alone),
+   and write what happened. If GitHub then shows a file of that name that isn't yours whole, write that
+   first in the answer: Cloud must know at once. The verdict stays PASS, and the installer stays in its folder.
 9. **Answer below**, once (but for step 8's line), with everything, in step 1's worktree (before you write,
    `git fetch origin main` and `git checkout --detach origin/main` there), `Status: open`, and `For:` as "The
    verdict" says (`~` for the home folder, `<user>` for a user name, `<OneDrive>`
@@ -481,8 +503,8 @@ run an hour each.
    worktree, and say in your last message that the answer isn't pushed, and where it is.
    - first the verdict, then one line for each fault, the worst first;
    - `Installer kept: yes`, with its name, size and SHA-256, or `no` and why;
-   - `In the draft: yes`, with the draft's address and number, and the size and
-     SHA-256 that GitHub shows; or `no`, and what happened, word for word;
+   - `In the release: yes`, with the size and SHA-256 that GitHub shows, and whether its text
+     has the new lines; or `no`, and what happened, word for word;
    - step 2: the disk space, what `colour.ps1` said, the first and last line of
      `screen.log`, and those between them that don't end in `ok` (of many alike,
      the first and the last);
@@ -492,8 +514,8 @@ run an hour each.
    - step 4: everything the script printed (`~` here too), the `Totals` line of
      `build\test-logs\tst_window.txt`, the line of
      `aShaderTheChipRefusesGivesWayToTheFilter`, the lines of `tst_vanished_files.txt`, and all
-     that `left.py` printed; or "not run", and why;
-   - steps 5 and 6: all the lines that the five scripts printed, with what
+     that `left.py` and `lists.py` printed, with the lines of the tests about links; or "not run", and why;
+   - steps 5 and 6: all the lines that their five scripts printed, with what
      both `--clean-up` runs said, and the screen's size and scale (the line `Screen ...,
      scaling ...` of `build\window-size-output.txt` or, if step 3 stopped before
      that, of `build\test-logs\tst_window_size.txt`);
@@ -609,7 +631,7 @@ crashed, ran out of time or `(ended early)`, whatever these runs say.
   fault. But if one of the four still says `False`, do only step 4: that player
   can't start.
 
-### The five scripts
+### The six scripts
 
 `screen.ps1`, the watcher. It writes a line every 10 seconds until there is a file
 `screen.stop` beside it, or for 7 hours:
@@ -756,6 +778,92 @@ finally:
     run.end()
     shutil.rmtree(box, ignore_errors=True)
 print(f"FAIL: {bad} of {args.rounds} times{' (' + why + ')' if why else ''}" if bad else f"NOT CHECKED: {why}" if why else "PASS")
+```
+
+`lists.py`, for the end of step 4:
+
+```python
+"""Playlists in the player itself: links of the kinds it doesn't open are refused
+and the next film plays, while lists of files and of web streams play whole. Run
+from the top folder of the code. Its own clips, lists, settings and window, and a
+small web server that only this PC can reach; no sound."""
+import argparse, functools, http.server, os, pathlib, re, shutil, subprocess, sys, tempfile, threading
+
+p = argparse.ArgumentParser()
+p.add_argument("--app", required=True)
+args = p.parse_args()
+box = pathlib.Path(tempfile.mkdtemp(prefix="vplists-"))
+films = box / "films"   # what the web server shows, and the lists name
+films.mkdir()
+for name in ("clip_160x90.mp4", "tone.opus"):
+    shutil.copy(os.path.join("tests", "data", name), films)
+LINKS = ("av://lavfi:testsrc", "AV://lavfi:testsrc", "udp://127.0.0.1:9/a", "ftp://127.0.0.1:9/a.mp4", "smb://127.0.0.1/a/a.mp4")
+faults = []
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+def m3u(*entries):
+    return "#EXTM3U\n" + "".join(e + "\n" for e in entries)
+
+
+def pls(*entries):
+    return "[playlist]\n" + "".join(f"File{n}={e}\n" for n, e in enumerate(entries, 1)) + f"NumberOfEntries={len(entries)}\n"
+
+
+def look(what, opened, refused, played):
+    """Opens `opened`; so many links must be refused and so many files play."""
+    env = dict(os.environ, QT_FORCE_STDERR_LOGGING="1", VP_NO_SYSTEM_MEDIA_KEYS="1", VP_MPV_LOG="info",
+               VP_SETTINGS_DIR=str(box / "settings"))
+    late = ""
+    with open(box / "app.log", "wb") as log:
+        run = subprocess.Popen([args.app, "--new-instance", "--exit-on-end", "--mpv-option", "ao=null", opened],
+                               stdout=log, stderr=subprocess.STDOUT, env=env)
+        try:
+            run.wait(90)
+        except subprocess.TimeoutExpired:
+            run.kill()
+            run.wait()
+            late = ", still open after 90 s"
+    text = (box / "app.log").read_text("utf-8", "replace")
+    started, failed = len(re.findall(r"^Playing \d+/\d+: ", text, re.M)), len(re.findall(r"^Can't play ", text, re.M))
+    no, yes = text.count("the player doesn't open links of this kind"), started - failed
+    whole = "End of the list: " + ("a file failed to play" if refused else "every file played to its end") in text
+    good = whole and not late and no == failed == refused and yes == played and ("VO: [libmpv] 160x90" in text) == (played > 0)
+    print(f"  {what}: {'good' if good else 'WRONG'}: {no} of {refused} links refused, {yes} of {played} files played, "
+          f"exit code {run.returncode}{late}", flush=True)
+    if not good:
+        faults.append(what)
+        print("    " + "\n    ".join(text.replace(str(box), "<box>").splitlines()[-15:]), flush=True)
+
+
+try:
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(films)))
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    site = f"http://127.0.0.1:{web.server_address[1]}"
+    film, song = str(films / "clip_160x90.mp4"), str(films / "tone.opus")
+    lists = (("refused, m3u", "r.m3u", m3u(*LINKS, film), len(LINKS), 1),
+             ("refused, m3u8", "r.m3u8", m3u(*LINKS, film), len(LINKS), 1),
+             ("refused, pls", "r.pls", pls(*LINKS, film), len(LINKS), 1),
+             ("refused, a list in a list", "outer.m3u", m3u("r.pls"), len(LINKS), 1),
+             ("files, m3u", "f.m3u", m3u("films/clip_160x90.mp4", song), 0, 2),
+             ("files, m3u8", "f.m3u8", m3u(pathlib.Path(film).as_uri(), song), 0, 2),
+             ("files, pls", "f.pls", pls(song, film), 0, 2),
+             ("web streams, m3u", "w.m3u", m3u(site + "/clip_160x90.mp4", site + "/tone.opus"), 0, 2),
+             ("web streams, pls", "w.pls", pls(site + "/tone.opus", site + "/clip_160x90.mp4"), 0, 2))
+    for what, name, text, refused, played in lists:
+        (box / name).write_text(text, "utf-8")
+        look(what, str(box / name), refused, played)
+    look("refused, on the command line", LINKS[0], 1, 0)
+except OSError as e:
+    print(f"NOT CHECKED: a file, the web server or the player could not be used ({e})")
+    sys.exit(2)
+finally:
+    shutil.rmtree(box, ignore_errors=True)
+print("FAIL: " + "; ".join(faults) if faults else "PASS")
 ```
 
 `cube.py`, step 5's third script:
@@ -914,15 +1022,15 @@ print("FAIL: " + "; ".join(faults + unchecked) if faults else "NOT CHECKED: " + 
 
 ## The verdict
 
-**PASS** (0.9.0 can be published, from the PC's side) needs all of these:
+**PASS** (the installer can go into the release) needs all of these:
 
-- the summary says `PASS`, `Version: 0.9.0` and `53ca800`, with PASS for
+- the summary says `PASS`, `Version: 0.9.1` and `a648619`, with PASS for
   the smoke test, the window-size test and the install (a smoke test that you ran
   yourself, as step 3 says, counts for the first and the last);
 - step 4 says `Full test run: no new failures`,
   `aShaderTheChipRefusesGivesWayToTheFilter` passed in it (or failed there by chance, as
-  below; a `SKIP` is a FAIL), and `left.py` says `PASS` or `NOT
-  CHECKED`;
+  below; a `SKIP` is a FAIL), `left.py` says `PASS` or `NOT
+  CHECKED`, and `lists.py` says `PASS`;
 - step 5: `vr_file_again.py` and `compare_vr_view.py` say `PASS`, and `cube.py` says
   `PASS` or `NOT CHECKED`. If `compare_vr_view.py` says `NOT
   CHECKED` in both runs, and in the second only because the view before loses frames
@@ -947,7 +1055,7 @@ draws the view with the filter; steps 7 and
 
 If `cube.py` says `the graphics chip refused the drawing`, that is no FAIL: the player then makes the
 picture with the processor, as it should. Write "PASS, but the graphics chip refused the cube view", with the
-line, and Cloud decides what follows.
+line, leave step 8 out, and Cloud decides what follows.
 
 Anything else that failed makes it a **FAIL**, also if the screen was lost as well:
 Cloud fixes it, so change nothing here. If nothing failed but something above
