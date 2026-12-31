@@ -1324,7 +1324,7 @@ private slots:
     // (on the Mac, VideoToolbox at the end of a film cut short, in the last
     // second before the cut): the decoder mpv goes on with gets none of what
     // mpv sent the one that failed, and the seek never landed
-    // (MpvPlayer::seekAgainAfterFallback()). mpv is asked for it
+    // (MpvPlayer::seekAgainAsSent()). mpv is asked for it
     // again, makes it once more, and it lands where it was asked to. No
     // hardware decoder here: the player is told what mpv's log would say
     // (leaveHardwareDecodingForTests()), and mpv's word that the seek landed
@@ -1395,6 +1395,56 @@ private slots:
         QVERIFY2(player.position() >= target - 0.1 && player.position() < 14.9,
                  qPrintable(QString::number(player.position())));
         QCOMPARE(player.currentFile(), path);
+        QCOMPARE(seeks(), 2);
+    }
+
+    // The flat view turned as mpv makes a seek, in a file mpv has read to
+    // its end: the filter that the turn replaces can hold that end, and the
+    // seek never landed (MpvPlayer::Private::writeVrFilters();
+    // tst_vanished_files aDiskThatStopsForAMomentDoesNotEndTheFilm shows it
+    // now and then). mpv is asked for the seek again. Its word that the
+    // seek landed is held here, as if mpv had lost it, as above.
+    void aSeekMpvRunsAsTheViewTurnsIsMadeAgain()
+    {
+        MpvPlayer player(MpvPlayer::Mode::Headless);
+        showLog(player);
+        // Each frame shows 0.44 s, as in aTurnedViewStillEnds(): mpv makes
+        // no seek of its own for the new filter.
+        player.setMpvProperty(QStringLiteral("speed"), 0.45);
+        player.load(media("vrmeta_hemi_sbs.mp4"));
+        QTRY_VERIFY_WITH_TIMEOUT(player.isVrViewOn() && player.duration() > 1.9, kTimeoutMs);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isStarting() && player.position() > 0, kTimeoutMs);
+        const auto readToItsEnd = [&] {
+            return player.getMpvProperty(QStringLiteral("demuxer-cache-state")).toMap().value(QStringLiteral("eof")).toBool();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(readToItsEnd(), kTimeoutMs);
+        // The seeks mpv makes, counted by a client of the test's own.
+        mpv_handle *watch = mpv_create_client(player.handle(), "test-seeks");
+        QVERIFY(watch);
+        const auto unwatch = qScopeGuard([&] { mpv_destroy(watch); });
+        int seeksMade = 0;
+        const auto seeks = [&] {
+            for (const mpv_event *event = mpv_wait_event(watch, 0); event->event_id != MPV_EVENT_NONE;
+                 event = mpv_wait_event(watch, 0)) {
+                if (event->event_id == MPV_EVENT_SEEK)
+                    ++seeksMade;
+            }
+            return seeksMade;
+        };
+
+        player.holdPlaybackRestartsForTests(true);
+        auto unhold = qScopeGuard([&] { player.holdPlaybackRestartsForTests(false); });
+        player.seekTo(0.4, true);
+        QTRY_COMPARE_WITH_TIMEOUT(seeks(), 1, kTimeoutMs);   // mpv makes it
+        QTRY_VERIFY_WITH_TIMEOUT(readToItsEnd(), kTimeoutMs);
+        QVERIFY(player.isSeeking());
+        QVERIFY(player.turnVrView(10, 0));
+        // (Within a second: checkSeekIgnored() then ends the seek.)
+        QTRY_VERIFY2_WITH_TIMEOUT(seeks() == 2, "the seek wasn't asked for again", 900);
+        unhold.dismiss();
+        player.holdPlaybackRestartsForTests(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isSeeking(), kTimeoutMs);
+        QVERIFY2(player.position() >= 0.3 && player.position() < 1.3, qPrintable(QString::number(player.position())));
         QCOMPARE(seeks(), 2);
     }
 

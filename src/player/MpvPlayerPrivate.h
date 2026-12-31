@@ -522,9 +522,10 @@ public:
     void checkDecoderAfterFallback();
     /// mpv's log says that it left hardware decoding for the next decoder.
     void onLeftHardwareDecoding();
-    /// mpv leaves hardware decoding: a seek it runs now is sent again, as
-    /// it was sent (m_sentSeekTarget), or it may never land.
-    void seekAgainAfterFallback();
+    /// mpv leaves hardware decoding, or has its filters changed: a seek it
+    /// runs now is sent again, as it was sent (m_sentSeekTarget), or it may
+    /// never land. `why`: for the log.
+    void seekAgainAsSent(const char *why);
     void resetSeeking();
     /// mpv's time, `v` seconds (its time-pos): position() and positionChanged().
     void applyTimePos(double v);
