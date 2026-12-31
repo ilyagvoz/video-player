@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks what the Windows and macOS installers register for opening files.
+"""Checks what the Windows and macOS installers and the Linux AppImage register
+for opening files.
 
 Writes the Inno Setup script and Info.plist exactly as a Windows or macOS
 build does (cmake/FileTypes.cmake in script mode), then checks:
@@ -32,7 +33,13 @@ build does (cmake/FileTypes.cmake in script mode), then checks:
       macOS) alone, at rank "None", so the app is never a folder's default
       app;
     - each type the file declares is video or audio and is listed.
-  Both, and the Open dialog
+  Linux (packaging/linux/video-player.desktop)
+    - it opens several files at once (%F) and names only types that a file of
+      an offered type can have: no pictures, documents or folders;
+    - where this computer has the desktops' own list of types
+      (shared-mime-info), every offered type that the list knows as video or
+      audio is named.
+  Both installers, and the Open dialog
     - the installers register exactly the types the Open dialog offers and
       folders are read for (src/playlist/MediaFiles.cpp: mediaExtensions(),
       the playlists and .cue): none missing, none more;
@@ -405,6 +412,28 @@ def check_macos(plist_text, exts):
     return by_ext | by_uti
 
 
+def check_linux(exts, globs="/usr/share/mime/globs2"):
+    text = open(os.path.join(REPO, "packaging", "linux", "video-player.desktop"), encoding="utf-8").read()
+    keys = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    check(keys.get("Exec", "").endswith("%F"), "Linux: several files open together (Exec=... %F)", keys.get("Exec", "none"))
+    named = [m for m in keys.get("MimeType", "").split(";") if m]
+    check(len(named) == len(set(named)), "Linux: no type is named twice")
+    odd = [m for m in named if not re.match(r"(video|audio)/|application/(annodex|mxf|ogg|vnd\.apple\.mpegurl|vnd\.ms-asf|"
+                                            r"vnd\.rn-realmedia|vnd\.smaf|x-cue|x-shorten)$", m)]
+    check(not odd, "Linux: names video, audio and playlist types alone", " ".join(odd))
+    if not os.path.exists(globs):
+        print("     not checked: the types' own list (shared-mime-info) isn't here")
+        return
+    of_ext = {}
+    for line in open(globs, encoding="utf-8"):
+        m = re.match(r"\d+:([^:]+):\*\.([^:*?\[]+)$", line.strip().removesuffix(":cs"))
+        if m and m.group(2).lower() in exts:
+            of_ext.setdefault(m.group(1), set()).add(m.group(2).lower())
+    missing = sorted(f"{t} ({', '.join(sorted(e))})" for t, e in of_ext.items()
+                     if t.startswith(("video/", "audio/")) and t not in named)
+    check(not missing, f"Linux: names every offered type ({len(named)})", "not named: " + "; ".join(missing))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cmake", default="cmake")
@@ -424,6 +453,7 @@ def main():
           "not offered: " + " ".join(sorted(fmt - offered)))
     check_windows(iss, offered)
     mac_exts = check_macos(plist, offered) or set()
+    check_linux(offered)
 
     win_exts = {m.lower() for m in re.findall(r'Subkey: "Software\\Classes\\\.([^\\"]+)\\OpenWithProgids"', iss)}
     for label, registered in (("Windows", win_exts), ("macOS", mac_exts)):

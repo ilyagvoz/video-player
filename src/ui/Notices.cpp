@@ -22,8 +22,10 @@ QString installedPath()
 #elif defined(Q_OS_MACOS)
     return QDir::cleanPath(appDir.filePath(QStringLiteral("../Resources/THIRD-PARTY-NOTICES.txt")));
 #else
-    Q_UNUSED(appDir);
-    return {};
+    // In the AppImage (packaging/linux) it is beside the program. A build
+    // with the distribution's own Qt and libmpv has none.
+    const QString path = appDir.filePath(QStringLiteral("THIRD-PARTY-NOTICES.txt"));
+    return QFileInfo::exists(path) ? path : QString();
 #endif
 }
 

@@ -8,7 +8,8 @@
     "source": "https://github.com/adobe-type-tools/agl-aglfn",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/aglfn.txt"
@@ -23,7 +24,8 @@
     "source": "http://www.freetype.org",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/grayraster.txt"
@@ -38,7 +40,8 @@
     "source": "https://github.com/apache/tika/tree/main/tika-core/src/main/resources/org/apache/tika/mime",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/tika-mimetypes.txt"
@@ -53,7 +56,8 @@
     "source": "https://blake2.net/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/blake2.txt"
@@ -96,7 +100,8 @@
     "source": "https://zlib.net/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/zlib.txt"
@@ -111,7 +116,8 @@
     "source": "http://robertpenner.com/easing/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/easing.txt"
@@ -126,7 +132,8 @@
     "source": "https://github.com/google/double-conversion",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/doubleconversion.txt"
@@ -141,7 +148,8 @@
     "source": "https://github.com/google/emoji-segmenter",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/emoji-segmenter.txt"
@@ -155,7 +163,8 @@
     "licence": "MIT",
     "source": "",
     "platforms": [
-      "macos"
+      "macos",
+      "linux"
     ],
     "texts": [
       "qt/forkfd.txt"
@@ -230,7 +239,8 @@
     "source": "http://harfbuzz.org",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/harfbuzz-ng.txt"
@@ -244,7 +254,8 @@
     "licence": "AFL-2.1 OR GPL-2.0-or-later",
     "source": "https://www.freedesktop.org/wiki/Software/dbus/",
     "platforms": [
-      "macos"
+      "macos",
+      "linux"
     ],
     "texts": [
       "qt/libdbus-1-headers.txt"
@@ -259,7 +270,8 @@
     "source": "http://libjpeg-turbo.virtualgl.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/libjpeg.txt"
@@ -274,7 +286,8 @@
     "source": "http://www.libpng.org/pub/png/libpng.html",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/libpng.txt"
@@ -289,7 +302,8 @@
     "source": "https://github.com/rockdaboot/libpsl",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/libpsl.txt"
@@ -304,7 +318,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/md4.txt"
@@ -319,7 +334,8 @@
     "source": "https://github.com/mity/md4c",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/md4c.txt"
@@ -334,7 +350,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/md5.txt"
@@ -363,7 +380,8 @@
     "source": "https://www.khronos.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/opengl-es2-headers.txt"
@@ -378,7 +396,8 @@
     "source": "https://www.khronos.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/opengl-headers.txt"
@@ -393,7 +412,8 @@
     "source": "http://www.pcre.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/pcre2.txt"
@@ -408,7 +428,8 @@
     "source": "http://www.pcre.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/pcre2-sljit.txt"
@@ -451,7 +472,8 @@
     "source": "http://www.dominik-reichl.de/projects/csha1/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/sha1.txt"
@@ -466,7 +488,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/sha3_endian.txt"
@@ -481,7 +504,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/sha3_keccak.txt"
@@ -496,7 +520,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/rfc6234.txt"
@@ -511,7 +536,8 @@
     "source": "https://131002.net/siphash/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/siphash.txt"
@@ -526,7 +552,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/smooth-scaling-algorithm.txt"
@@ -541,7 +568,8 @@
     "source": "http://www.color.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/icc-srgb-color-profile.txt"
@@ -556,7 +584,8 @@
     "source": "http://publicsuffix.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/psl-data.txt"
@@ -571,7 +600,8 @@
     "source": "https://github.com/intel/tinycbor",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/tinycbor.txt"
@@ -586,7 +616,8 @@
     "source": "https://github.com/TartanLlama/expected/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/tlexpected.txt"
@@ -601,7 +632,8 @@
     "source": "https://www.unicode.org/ucd/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/unicode-character-database.txt"
@@ -616,7 +648,8 @@
     "source": "https://cldr.unicode.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/unicode-cldr.txt"
@@ -631,7 +664,8 @@
     "source": "https://www.khronos.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/vulkan-xml-spec.txt"
@@ -646,10 +680,305 @@
     "source": "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/vulkanmemoryallocator.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-color-management-protocol",
+    "name": "Wayland Color Management Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "experimental v4",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-color-management-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-xdg-dialog-v1",
+    "name": "Wayland Dialog Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/xdg-dialog-v1.txt"
+    ]
+  },
+  {
+    "id": "qt-fractional-scale-v1",
+    "name": "Wayland Fractional Scale Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/fractional-scale-v1.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-fullscreen-protocol",
+    "name": "Wayland Fullscreen Shell Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "unstable v1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-fullscreen-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-appmenu",
+    "name": "Wayland KDE DBus Menu Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "1",
+    "licence": "LGPL-2.1-or-later",
+    "source": "https://kde.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/appmenu.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-pointer-gestures-protocol",
+    "name": "Wayland Pointer Gestures Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "unstable v1, version 2",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-pointer-gestures-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-pointer-warp-protocol",
+    "name": "Wayland Pointer Warp Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "version 1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-pointer-warp-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-primary-selection-protocol",
+    "name": "Wayland Primary Selection Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-primary-selection-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-protocol",
+    "name": "Wayland Protocol",
+    "what": "Used in the Qt Wayland Compositor, and the Qt Wayland platform plugin.",
+    "version": "1.23.0",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-tablet-protocol",
+    "name": "Wayland Tablet Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "unstable v2, version 1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-tablet-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-text-input-unstable-v3",
+    "name": "Wayland Text Input Protocol",
+    "what": "Used in the Qt Wayland Compositor, and the Qt Wayland platform plugin.",
+    "version": "unstable v3",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-text-input-unstable-v3.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-text-input-unstable-v1",
+    "name": "Wayland Text Input Protocol v1",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "unstable v1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-text-input-unstable-v1.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-text-input-unstable-v2",
+    "name": "Wayland Text Input Protocol v2",
+    "what": "Used in the Qt Wayland Compositor, and the Qt Wayland platform plugin.",
+    "version": "unstable v2",
+    "licence": "HPND",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-text-input-unstable-v2.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-viewporter-protocol",
+    "name": "Wayland Viewporter Protocol",
+    "what": "Used in the Qt Wayland Compositor API.",
+    "version": "1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-viewporter-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-xdg-foreign-unstable-v2",
+    "name": "Wayland XDG Foreign Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/xdg-foreign-unstable-v2.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-xdg-output-protocol",
+    "name": "Wayland XDG Output Protocol",
+    "what": "Used in the Qt Wayland Compositor API, and the Qt Wayland platform plugin.",
+    "version": "unstable v1, version 3",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-xdg-output-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-xdg-shell-protocol",
+    "name": "Wayland XDG Shell Protocol",
+    "what": "Used in the Qt Wayland Compositor, and the Qt Wayland platform plugin.",
+    "version": "1.18",
+    "licence": "MIT",
+    "source": "https://gitlab.freedesktop.org/wayland/wayland-protocols/",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-xdg-shell-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-xdg-system-bell-protocol",
+    "name": "Wayland XDG System Bell Protocol",
+    "what": "Used in the Qt Wayland Compositor, and the Qt Wayland platform plugin.",
+    "version": "1.18",
+    "licence": "MIT",
+    "source": "https://gitlab.freedesktop.org/wayland/wayland-protocols/",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-xdg-system-bell-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-xdg-activation",
+    "name": "Wayland xdg-activation Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "unstable v1, version 1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-xdg-activation.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-xdg-decoration-protocol",
+    "name": "Wayland xdg-decoration Protocol",
+    "what": "Used in the Qt Wayland Compositor API, and the Qt Wayland platform plugin.",
+    "version": "unstable v1, version 1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-xdg-decoration-protocol.txt"
+    ]
+  },
+  {
+    "id": "qt-wayland-xdg-toplevel-icon-protocol",
+    "name": "Wayland xdg-toplevel-icon Protocol",
+    "what": "Used in the Qt Wayland Compositor API, and the Qt Wayland platform plugin.",
+    "version": "version 1",
+    "licence": "MIT",
+    "source": "https://wayland.freedesktop.org",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wayland-xdg-toplevel-icon-protocol.txt"
     ]
   },
   {
@@ -661,7 +990,8 @@
     "source": "https://webgradients.com/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/webgradients.txt"
@@ -682,6 +1012,20 @@
     ]
   },
   {
+    "id": "qt-wlr-data-control-unstable-v1-protocol",
+    "name": "Wlr Data Control Unstable V1 Protocol",
+    "what": "Used in the Qt Wayland platform plugin.",
+    "version": "2",
+    "licence": "MIT",
+    "source": "https://gitlab.freedesktop.org/wlroots/wlr-protocols/",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/wlr-data-control-unstable-v1-protocol.txt"
+    ]
+  },
+  {
     "id": "qt-xserverhelper",
     "name": "X Server helper",
     "what": "Used in Qt GUI (QRegion).",
@@ -690,10 +1034,25 @@
     "source": "https://www.x.org/",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/xserverhelper.txt"
+    ]
+  },
+  {
+    "id": "qt-xcb-xinput",
+    "name": "XCB-XInput",
+    "what": "Used in XCB platform plugin if xcb-xinput was not present on the system  during Qt configuration or -bundled-xcb-xinput switch was used.",
+    "version": "",
+    "licence": "MIT",
+    "source": "https://xcb.freedesktop.org/",
+    "platforms": [
+      "linux"
+    ],
+    "texts": [
+      "qt/xcb-xinput.txt"
     ]
   },
   {
@@ -705,7 +1064,8 @@
     "source": "",
     "platforms": [
       "macos",
-      "windows"
+      "windows",
+      "linux"
     ],
     "texts": [
       "qt/xsvg.txt"

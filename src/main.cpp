@@ -201,6 +201,10 @@ int main(int argc, char *argv[])
     if (QFile::exists(QStringLiteral(":/icons/app.png")))
         QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.png")));
 #endif
+    // Linux: which menu entry the window belongs to
+    // (packaging/linux/video-player.desktop), for its icon and name in the
+    // desktop's dock. Nothing elsewhere.
+    QApplication::setDesktopFileName(QStringLiteral("video-player"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Plays video and audio files."));

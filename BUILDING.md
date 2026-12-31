@@ -99,7 +99,9 @@ ctest --test-dir build --output-on-failure
 ./build/bin/VideoPlayer video.mp4
 ```
 
-Linux is built for quick checks; Windows and macOS are the targets.
+This build uses the distribution's Qt and libmpv, and is for work on the code.
+The Linux download is built another way, with its own:
+[packaging/README.md](packaging/README.md#linux).
 
 ## Tests
 
