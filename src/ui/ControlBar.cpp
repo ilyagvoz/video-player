@@ -1,5 +1,6 @@
 #include "ControlBar.h"
 
+#include "playlist/PlainToolTip.h"
 #include "ui/Accessibility.h"
 #include "ui/Icons.h"
 #include "ui/JumpSlider.h"
@@ -50,6 +51,18 @@ constexpr QMargins kWholeMessagePadding(10, 6, 10, 6);
 QString shortcutText(const QString &key)
 {
     return QKeySequence(key).toString(QKeySequence::NativeText);
+}
+
+// The whole of what `label` may have to cut short, as its tooltip. A screen
+// reader reads the tooltip out as what describes the label: where that had
+// to be written as HTML (plainToolTip()), it is given the text itself.
+void showWhole(QLabel *label, const QString &text)
+{
+    const QString tip = plainToolTip(text);
+    label->setToolTip(tip);
+    const QString spoken = tip == text ? QString() : text;
+    if (label->accessibleDescription() != spoken)
+        label->setAccessibleDescription(spoken);
 }
 
 } // namespace
@@ -636,7 +649,7 @@ void ControlBar::setNowPlaying(const QString &text, const QString &name)
 {
     m_nowPlayingText = text;
     m_nowPlayingName = name;
-    m_nowPlaying->setToolTip(text);
+    showWhole(m_nowPlaying, text);
     // The room the label needs may have changed ("9 of 12" to "10 of 12",
     // or a list loaded into an empty window): weigh the volume slider
     // again now, not at the next resize.
@@ -654,7 +667,7 @@ void ControlBar::updateInfo()
     const QString name = shortMessage ? m_shown.name : QString();
     const bool message = !text.isEmpty();
     m_undo->setVisible(!m_undoText.isEmpty());
-    m_message->setToolTip(text);
+    showWhole(m_message, text);
     const QString shortText = shortMessage ? m_shown.shortText : QString();
     // Room for the message: what it needs, up to kMessageRoom. A message with
     // a short form asks only for that (the volume's: the time stays as long

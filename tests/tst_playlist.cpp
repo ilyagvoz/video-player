@@ -26,6 +26,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocument>
 #include <QScopeGuard>
 #include <QUrl>
 #include <cmath>
@@ -390,6 +391,40 @@ private slots:
         QVERIFY(data.count() >= 2);   // the old and the new current row repaint
         QVERIFY(!p.data(p.index(0), Playlist::IsCurrentRole).toBool());
         QVERIFY(p.data(p.index(2), Playlist::IsCurrentRole).toBool());
+    }
+
+    // Names and links with what looks like HTML in them: the tooltip spells
+    // them out as they are, line for line, and shows and fetches nothing
+    // they speak of. Other names' tooltips are the plain text.
+    void toolTipsShowNamesAsTheyAre()
+    {
+        // What a tooltip shows of `tip`, as Qt draws it.
+        const auto shown = [](const QString &tip) {
+            if (!Qt::mightBeRichText(tip))
+                return tip;
+            QTextDocument text;
+            text.setHtml(tip);
+            return text.toPlainText();
+        };
+        for (const char *name : {"/m/<b>Live</b> in Rome.mkv", "/m/<img src=\"cover.png\">.mkv", "/m/<h1>.mkv",
+                                 "https://example.com/<a href=\"x\">a</a>  &amp; b.mp4", "/m/A &lt;b> B.mkv",
+                                 "/m/<i>two  spaces</i>/  <b>.mkv"}) {
+            const QString path = QString::fromUtf8(name);
+            Playlist p;
+            p.setFiles({path});
+            const auto tip = [&p] { return p.data(p.index(0), Qt::ToolTipRole).toString(); };
+            QCOMPARE(shown(tip()), QDir::toNativeSeparators(path));
+            QVERIFY2(!tip().contains(QLatin1String("<img")), qPrintable(tip()));
+            p.setFailed(path, "the file is empty (0 bytes)");
+            QCOMPARE(shown(tip()), QDir::toNativeSeparators(path) + "\nCan't play: the file is empty (0 bytes)");
+            // The list itself and a screen reader have the name as it is.
+            QVERIFY2(path.endsWith(p.data(p.index(0)).toString()), qPrintable(p.data(p.index(0)).toString()));
+        }
+        for (const char *name : {"/m/Tom & Jerry.mkv", "/m/1 < 2.mkv", "/m/a <3 b.mkv", "/m/Q&A \"x\" 'y'.mkv", "/m/Ünï ✨.mkv"}) {
+            Playlist p;
+            p.setFiles({QString::fromUtf8(name)});
+            QCOMPARE(p.data(p.index(0), Qt::ToolTipRole).toString(), QDir::toNativeSeparators(QString::fromUtf8(name)));
+        }
     }
 
     void unplayableFileIsMarkedUntilItPlays()
