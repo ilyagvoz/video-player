@@ -1,17 +1,22 @@
 # Installers
 
-Both installers are built and smoke-tested on the owner's own computers, a
+A release has three downloads: for Windows, for macOS and for Linux. The first
+two are built and smoke-tested on the owner's own computers, a
 Windows PC and a Mac, with the steps below. One command on each runs all of
-them: [BUILDING-ON-YOUR-COMPUTER.md](../BUILDING-ON-YOUR-COMPUTER.md). GitHub Actions runs Linux checks
-only, never a Windows or macOS runner ([docs/ci.md](../docs/ci.md)).
+them: [BUILDING-ON-YOUR-COMPUTER.md](../BUILDING-ON-YOUR-COMPUTER.md). The Linux one is
+built in Docker by Claude in the cloud ([Linux](#linux) below). GitHub Actions builds none of
+them: it runs Linux checks only, never a Windows or macOS runner, and never
+for more than 5 minutes ([docs/ci.md](../docs/ci.md)).
 
 | File | What it is |
 |---|---|
 | `VideoPlayer-<version>-windows-x64-setup.exe` | for Windows 10 and 11 (x64; also runs on Windows 11 on Arm through its x64 emulation) |
 | `VideoPlayer-<version>-macos.dmg` | for macOS 13 Ventura and later, Apple Silicon Macs (M1 or newer) |
+| `VideoPlayer-<version>-linux-x86_64.AppImage` | for Linux on 64-bit Intel or AMD, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) |
 | `macos-bundle-report.txt` | what is inside the Mac app and the oldest macOS each part needs (the output of `make-dmg.sh`) |
+| `linux-bundle-report.txt` | what is inside the AppImage and what it needs of the system (the output of `linux/collect-libs.py`) |
 
-Neither installer is signed, so the first launch needs one extra click; see
+No download is signed, so the first launch needs one extra click; see
 [First launch](#first-launch) below.
 
 ## Windows
@@ -165,15 +170,76 @@ no default taken over, and on Windows that the uninstaller removes it all.
 On a Mac, the smoke test asks Launch Services itself
 ([`macos/open-with-test.py`](macos/open-with-test.py)).
 
+## Linux
+
+One file, an AppImage: it runs on any distribution with glibc 2.35 or later,
+with nothing installed first and no administrator's rights.
+
+```sh
+packaging/linux/build-appimage.sh --commit <the release's commit>
+packaging/linux/smoke-test.sh dist/VideoPlayer-0.10.0-linux-x86_64.AppImage
+```
+
+It needs Docker on Linux x86-64. A session in the cloud has it: start the
+service first (`dockerd &`), and name the network's own certificate
+in `VP_PROXY_CA` if its proxy has one. The first build takes about an hour
+on 4 cores (Qt and the video engine, which are kept for later builds). It isn't
+built in GitHub Actions, where a run may take 5 minutes.
+
+What is in it:
+
+- **The video engine**, `libmpv.so.2`
+  ([`linux/build-engine.sh`](linux/build-engine.sh)): FFmpeg, mpv, libplacebo,
+  libass and the rest at the Mac's versions, with Video Player's FFmpeg
+  patches, in one library. The versions are read from the Mac's and the
+  Windows engine's scripts, so a security fix made there is in the next
+  Linux build too, whatever FFmpeg the distribution has.
+- **Qt**, built from its source at the version of the other two
+  ([`linux/build-qt.sh`](linux/build-qt.sh)), for X11 and Wayland.
+- **Libraries that belong to the system** (X11, Wayland, fontconfig, VA-API,
+  PulseAudio, ALSA and what they need), copied from Ubuntu 22.04. Each is
+  used only on a computer that hasn't got it
+  ([`linux/launcher.c`](linux/launcher.c)): a copy in place of the
+  computer's own can stop newer graphics drivers from loading. A few that
+  use each other's insides go together (`FAMILIES` in `collect-libs.py`): the
+  system's new libxkbcommon with an old libxkbcommon-x11 crashed at the start.
+- Not in it: the C library and the graphics driver's OpenGL, which are always
+  the computer's own. [`linux/collect-libs.py`](linux/collect-libs.py) fails
+  the build if anything else is missing, or needs a newer C or C++ library
+  than Ubuntu 22.04's.
+
+Everything it is built from is pinned: the build container (Ubuntu's image by
+digest, its packages by the day of Ubuntu's archive), each source by SHA-256
+or commit, and the AppImage project's runtime, the start of the file, by
+SHA-256.
+
+**Before a release, raise `SNAPSHOT`** in [`linux/Dockerfile`](linux/Dockerfile), and
+the same day in `linux/*.sh` and `linux/collect-libs.py`, to a recent day, so the
+libraries from Ubuntu have their latest security fixes.
+
+On a Wayland desktop the app runs through XWayland, because Wayland lets no
+program put its window where it was; without X11 it uses Wayland itself.
+`QT_QPA_PLATFORM=wayland` chooses Wayland.
+
+The format test plays its samples with the AppImage too: unpack it with
+`--appimage-extract` and name `squashfs-root/AppRun` as `--app`
+(`tests/formats/play_lanes.py`). Do so when the engine or a library changes.
+
 ## Releases
+
+**A release is for all three systems: Windows, macOS and Linux** (the owner,
+30 Dec 2026: "we should always ship all three"). Build and check all three from
+the release's commit. If one can't be made (Windows couldn't for 0.9.0 and 0.9.1), the
+notes name the missing system in **Download** and in **Checked for this
+release**, and its file, built from the same commit, is added once it can be.
 
 A release is a tag `v<version>` on `main`, the version being `project(VERSION)`
 in the top `CMakeLists.txt` of the release's commit, and a GitHub release of that tag with the
-installers built from it on the owner's computers (GitHub Actions builds
-none). Before tagging: `scripts/local/test.sh --full` (or `test.ps1 -Full`)
-and the format test pass on that commit. Then attach the installers (not
+installers built from it on the owner's computers and the AppImage built from it
+in the cloud (GitHub Actions builds none). Before tagging: `scripts/local/test.sh --full` (or `test.ps1 -Full`)
+and the format test pass on that commit. Then attach the three files (not
 `macos-bundle-report.txt`, which names folders on the computer that built
-it), with their SHA-256 in the notes. Each release's notes are written
+it, nor `linux-bundle-report.txt`), with their SHA-256 in the notes. Each release's notes are written
 ahead in `docs/release-notes/<version>.md`.
 
 Take the installers that the check of the release's commit kept in
@@ -183,13 +249,13 @@ their top saying that the version isn't released yet goes first: the whole file
 becomes the release's text.
 
 A release is put together as a draft, which only this repository's writers see,
-and is published once both installers are proved to be in it. The PC may have
-made the draft already, with its installer. On the Mac, from an up-to-date
+and is published once all three files are proved to be in it. The PC or the cloud
+may have made the draft already, with its file. On the Mac, from an up-to-date
 `main` (whose own version is already the next one):
 
 1. **The release's values**: its version, its checked commit in full, and the
-   installer's size and SHA-256 from the PC's answer (in small letters), not from
-   GitHub. The commands below use them: run them all in this one shell, or, where
+   size and SHA-256 of the Windows installer and the AppImage from the PC's and
+   the cloud's answers (in small letters), not from GitHub. The commands below use them: run them all in this one shell, or, where
    each command gets a new shell (as in Claude Code), with this block before each.
 
    ```sh
@@ -197,8 +263,11 @@ made the draft already, with its installer. On the Mac, from an up-to-date
    commit=0123456789abcdef0123456789abcdef01234567
    exe_size=12345678
    exe_sum=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+   app_size=12345678
+   app_sum=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
    notes=docs/release-notes/$version.md
    exe=VideoPlayer-$version-windows-x64-setup.exe
+   app=VideoPlayer-$version-linux-x86_64.AppImage
    dmg=~/VideoPlayer-$version/VideoPlayer-$version-macos.dmg
    dmg_size=$(wc -c < "$dmg" | tr -d ' ')
    dmg_sum=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
@@ -237,12 +306,20 @@ made the draft already, with its installer. On the Mac, from an up-to-date
    once `Get-FileHash` gives the SHA-256 in the notes for it too (it prints
    capitals; large or small letters are the same).
 
+   If the AppImage isn't in the draft, the session that built it adds it, or,
+   where GitHub refuses it that (a cloud session's proxy may), leaves it to
+   the Mac: `gh release upload "v$version" "$app"`, once its `shasum -a 256` is
+   the SHA-256 in the notes.
+
 4. **Publish**, only if GitHub holds one release with this tag, still a draft of
-   the checked commit, and in it exactly the two files, whole; if the tag itself
-   isn't there yet; and if the notes are finished and name both files' SHA-256:
+   the checked commit, and in it exactly the three files, whole; if the tag itself
+   isn't there yet; and if the notes are finished and name each file's SHA-256.
+   Where a release goes out without one of them, take that file's line out of
+   `want`, and its `grep`:
 
    ```sh
    want=$(printf '%s\n' "true $commit" \
+       "$app $app_size uploaded sha256:$app_sum" \
        "VideoPlayer-$version-macos.dmg $dmg_size uploaded sha256:$dmg_sum" \
        "$exe $exe_size uploaded sha256:$exe_sum")
    have=$(gh api "repos/{owner}/{repo}/releases?per_page=100" --jq ".[]
@@ -253,6 +330,7 @@ made the draft already, with its installer. On the Mac, from an up-to-date
    if [ "$have" = "$want" ] &&
        tags=$(git ls-remote origin "refs/tags/v${version:?}") && [ -z "$tags" ] &&
        grep -F "${dmg_sum:?}" "$notes" && grep -F "${exe_sum:?}" "$notes" &&
+       grep -F "${app_sum:?}" "$notes" &&
        ! grep -Ei "to be written|isn't released yet" "$notes"
    then
        gh release edit "v$version" --draft=false --target "$commit" \
@@ -271,6 +349,12 @@ made the draft already, with its installer. On the Mac, from an up-to-date
    git ls-remote origin "refs/tags/v$version"
    gh api "repos/{owner}/{repo}/releases/latest" --jq .tag_name
    ```
+
+**A file that comes after the release is out** (a system that had to wait): add
+it to the published release with `gh release upload "v$version" <file>`, once its
+SHA-256 is in the notes, then put the notes there too:
+`gh release edit "v$version" --notes-file "$notes"`. Never replace a file that is
+already there.
 
 Without `--target`, GitHub tags the newest `main`. Publishing a draft with
 `gh api` instead of `gh release edit` needs its tag said again
@@ -291,10 +375,11 @@ what is merged from then on gather.
 The source code is under the MIT licence, the downloads under the GPL 3 or
 later as a whole ([README](../README.md#licences)).
 
-Each installer carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's
-Resources on macOS, next to `VideoPlayer.exe` on Windows), shown by the app
+Each download carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's
+Resources on macOS, next to `VideoPlayer.exe` on Windows, in `usr/bin` inside the
+AppImage), shown by the app
 under **Help > Third-Party Notices** on macOS and in the right-click menu
-on Windows: every library inside, its licence and
+on Windows and Linux: every library inside, its licence and
 source, and the licence texts. How it is made and kept up to date:
 [`third-party/README.md`](third-party/README.md).
 
@@ -306,8 +391,8 @@ earlier build's output folder.
 
 ## Smoke tests
 
-Both installers are tested the way a person would use them, on a real Windows
-PC and a real Mac:
+The installers are tested the way a person would use them, on a real Windows
+PC and a real Mac, the AppImage on clean systems in containers:
 
 - Windows ([`windows/smoke-test.ps1`](windows/smoke-test.ps1)): silent
   install for the current user, check the "Open with" entries and that no
@@ -330,6 +415,13 @@ PC and a real Mac:
   log caught by `--stdout`/`--stderr`. It fails unless the file arrives and
   plays to the end; when that Mac's `open` can't start the app with the
   run's own settings folder, it opens no file and says "not tested".
+- Linux ([`linux/smoke-test.sh`](linux/smoke-test.sh)): play sample files with
+  the AppImage in Docker containers, on bare Ubuntu 22.04, 24.04 and 26.04,
+  on one with only some of a desktop's libraries, and on whole Fedora, Arch
+  and Debian desktops, on X11 and on Wayland
+  alone; check its notices, its window's class and where every library
+  comes from. Not covered, for want of a real desktop: hardware decoding,
+  sound on a real output, and mounting the file (the containers unpack it).
 
 ## Which macOS versions it runs on
 
@@ -347,6 +439,10 @@ the app's OpenGL renderer and the sound through an audio output. On a
 machine without a GPU, the Windows test uses Qt's software OpenGL.
 
 ## First launch
+
+**Linux.** The file must be allowed to run once: right-click it >
+**Properties** > **Executable as Program**, or `chmod +x`. There is no other
+warning.
 
 The installers are not signed, because signing costs money (Windows: a code
 signing certificate; macOS: the Apple Developer Program, about 99 USD a

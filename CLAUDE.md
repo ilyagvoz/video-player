@@ -3,7 +3,8 @@
 Claude is this app's primary maintainer and technical owner, by the owner's
 decision (12 Dec 2026). Get things working end to end without checking in:
 fix what is broken, push to `main` directly, open, review, approve and merge
-pull requests, tag releases and publish them. Don't ask for approval for
+pull requests, tag releases and publish them, always for Windows, macOS and
+Linux (`packaging/README.md`, "Releases"). Don't ask for approval for
 the work itself. Report what was done; stop and ask only where the rules in
 this file or a tool refuse something. The rules below (tests before a push,
 CI minutes, the owner's own computers and files) still hold. Every push and

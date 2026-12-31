@@ -24,32 +24,43 @@ ROOT = os.path.dirname(HERE)
 # Attribution id -> platforms. The parts compiled into the Qt libraries and
 # plugins that windeployqt / macdeployqt put in the installers (Core, Gui,
 # Widgets, OpenGL, OpenGLWidgets, Svg, Network (the app's single-instance
-# hand-off), and DBus on macOS,
+# hand-off), and DBus on macOS and Linux,
 # plus the platform, style, image-format, icon-engine and TLS plugins).
-BOTH = ["macos", "windows"]
+ALL = ["macos", "windows", "linux"]
 QT_PARTS = {
     # Qt Core
-    "blake2": BOTH, "doubleconversion": BOTH, "easing": BOTH, "forkfd": ["macos"],
-    "md4": BOTH, "md5": BOTH, "pcre2": BOTH, "pcre2-sljit": BOTH, "rfc6234": BOTH,
-    "sha1": BOTH, "sha3_endian": BOTH, "sha3_keccak": BOTH, "siphash": BOTH,
-    "tinycbor": BOTH, "zlib": BOTH, "tlexpected": BOTH, "tika-mimetypes": BOTH,
-    "unicode-character-database": BOTH, "unicode-cldr": BOTH,
+    "blake2": ALL, "doubleconversion": ALL, "easing": ALL, "forkfd": ["macos", "linux"],
+    "md4": ALL, "md5": ALL, "pcre2": ALL, "pcre2-sljit": ALL, "rfc6234": ALL,
+    "sha1": ALL, "sha3_endian": ALL, "sha3_keccak": ALL, "siphash": ALL,
+    "tinycbor": ALL, "zlib": ALL, "tlexpected": ALL, "tika-mimetypes": ALL,
+    "unicode-character-database": ALL, "unicode-cldr": ALL,
     "qeventdispatcher_cf": ["macos"],
     # Qt GUI and its plugins
-    "freetype": BOTH, "freetype-zlib": BOTH, "freetype-bdf": BOTH, "freetype-pcf": BOTH,
-    "harfbuzz-ng": BOTH, "emoji-segmenter": BOTH, "icc-srgb-color-profile": BOTH,
-    "libjpeg": BOTH, "libpng": BOTH, "md4c": BOTH, "pixman": ["macos"],
-    "opengl-headers": BOTH, "opengl-es2-headers": BOTH, "grayraster": BOTH,
-    "smooth-scaling-algorithm": BOTH, "xserverhelper": BOTH, "aglfn": BOTH,
-    "vulkan-xml-spec": BOTH, "webgradients": BOTH, "vulkanmemoryallocator": BOTH,
+    # (On Linux, Qt uses the system's FreeType.)
+    **dict.fromkeys(("freetype", "freetype-zlib", "freetype-bdf", "freetype-pcf"), ["macos", "windows"]),
+    "harfbuzz-ng": ALL, "emoji-segmenter": ALL, "icc-srgb-color-profile": ALL,
+    "libjpeg": ALL, "libpng": ALL, "md4c": ALL, "pixman": ["macos"],
+    "opengl-headers": ALL, "opengl-es2-headers": ALL, "grayraster": ALL,
+    "smooth-scaling-algorithm": ALL, "xserverhelper": ALL, "aglfn": ALL,
+    "vulkan-xml-spec": ALL, "webgradients": ALL, "vulkanmemoryallocator": ALL,
     "d3d12memoryallocator": ["windows"], "rhi-miniengine-d3d12-mipmap": ["windows"],
     "wintab": ["windows"], "cocoa-platform-plugin": ["macos"],
     # Qt Network (the app uses it since its single-instance hand-off) and
-    # Qt D-Bus (macOS bundle only)
-    "libpsl": BOTH, "psl-data": BOTH,
-    "libdbus-1-headers": ["macos"],
+    # Qt D-Bus (macOS and Linux)
+    "libpsl": ALL, "psl-data": ALL,
+    "libdbus-1-headers": ["macos", "linux"],
+    # Qt GUI's window systems on Linux: X11 and Wayland
+    "xcb-xinput": ["linux"],
+    **dict.fromkeys((
+        "appmenu", "fractional-scale-v1", "wayland-color-management-protocol", "wayland-fullscreen-protocol",
+        "wayland-pointer-gestures-protocol", "wayland-pointer-warp-protocol", "wayland-primary-selection-protocol",
+        "wayland-protocol", "wayland-tablet-protocol", "wayland-text-input-unstable-v1",
+        "wayland-text-input-unstable-v2", "wayland-text-input-unstable-v3", "wayland-viewporter-protocol",
+        "wayland-xdg-activation", "wayland-xdg-decoration-protocol", "wayland-xdg-output-protocol",
+        "wayland-xdg-shell-protocol", "wayland-xdg-system-bell-protocol", "wayland-xdg-toplevel-icon-protocol",
+        "wlr-data-control-unstable-v1-protocol", "xdg-dialog-v1", "xdg-foreign-unstable-v2"), ["linux"]),
     # Qt SVG
-    "xsvg": BOTH,
+    "xsvg": ALL,
 }
 
 

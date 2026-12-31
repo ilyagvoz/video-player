@@ -37,6 +37,7 @@
 #include "ui/WindowSizer.h"
 
 #include <QAbstractButton>
+#include <QAccessible>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
@@ -73,6 +74,7 @@
 #include <QStandardPaths>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QTextLayout>
 #include <QThread>
 #include <QTest>
@@ -5092,6 +5094,50 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(bar->message(), longOne, 2500);
         QTRY_VERIFY_WITH_TIMEOUT(bar->message().isEmpty(), uitiming::ms(ControlBar::kMessageMs) + 1000);
         m_window->setVolumeLevel(100);
+    }
+
+    // What plays and what the bar says, with a name in it that looks like
+    // HTML: their tooltips spell it out as it is, on as many lines and as
+    // wide as any other name's, and a screen reader is given the text.
+    void toolTipsOfTheBarShowNamesAsTheyAre()
+    {
+        ControlBar *bar = m_window->controls();
+        auto *playing = m_window->findChild<QLabel *>(QStringLiteral("NowPlayingLabel"));
+        auto *message = m_window->findChild<QLabel *>(QStringLiteral("MessageLabel"));
+        QVERIFY(playing && message);
+        const auto described = [](QLabel *label) {
+            return QAccessible::queryAccessibleInterface(label)->text(QAccessible::Description);
+        };
+        // The size of the tooltip's own label for `tip` (QToolTip).
+        const auto sizeShown = [](const QString &tip) {
+            QLabel label(tip);
+            label.setWordWrap(Qt::mightBeRichText(tip));   // as Qt's does
+            return label.sizeHint();
+        };
+        const QString name = QStringLiteral("<b>Live</b> <img src=\"cover.png\"> ") + QString(12, QLatin1Char('x'))
+                             + QStringLiteral(" and a long, long name to be read on one line.mkv");
+        const QString text = QStringLiteral("2 of 3 · ") + name;
+        bar->setNowPlaying(text, name);
+        bar->showMessage(QStringLiteral("Can't play %1: it is damaged").arg(name), 60000, name);
+        for (QLabel *label : {playing, message}) {
+            const QString whole = label == playing ? text : bar->message();
+            QTextDocument shown;
+            shown.setHtml(label->toolTip());
+            QCOMPARE(shown.toPlainText(), whole);
+            QVERIFY2(!label->toolTip().contains(QLatin1String("<img")), qPrintable(label->toolTip()));
+            QCOMPARE(described(label), whole);
+            QLabel plain(whole);
+            plain.setTextFormat(Qt::PlainText);
+            const QSize asPlain = plain.sizeHint(), asShown = sizeShown(label->toolTip());
+            QVERIFY2(std::abs(asShown.width() - asPlain.width()) <= 4 && std::abs(asShown.height() - asPlain.height()) <= 4,
+                     qPrintable(QStringLiteral("%1x%2, as plain text %3x%4")
+                                    .arg(asShown.width()).arg(asShown.height()).arg(asPlain.width()).arg(asPlain.height())));
+        }
+        // An ordinary name's are the text, as ever.
+        bar->setNowPlaying(QStringLiteral("1 of 1 · Tom & Jerry.mkv"), QStringLiteral("Tom & Jerry.mkv"));
+        QCOMPARE(playing->toolTip(), QStringLiteral("1 of 1 · Tom & Jerry.mkv"));
+        QCOMPARE(described(playing), playing->toolTip());
+        bar->endMessage(bar->message());
     }
 
     void addedMessageKeepsItsWordsInANarrowBar()

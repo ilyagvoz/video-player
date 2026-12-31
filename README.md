@@ -1,14 +1,14 @@
 # Video Player
 
-A simple desktop video player for **Windows and macOS**. It plays practically any
-video or audio file, keeps its window the size you give it, and has no settings to
-learn. Built with Qt 6 and libmpv (mpv's engine, on FFmpeg).
+A simple desktop video player for **Windows, macOS and Linux**. It plays practically
+any video or audio file, keeps its window the size you give it, and has no settings
+to learn. Built with Qt 6 and libmpv (mpv's engine, on FFmpeg).
 
 ![The player with its playlist open](docs/screenshot.png)
 
 ## Install
 
-Download the installer for your computer from the
+Download the file for your computer from the
 [latest release](https://github.com/ilyagvoz/video-player/releases/latest):
 
 - **Windows 10/11 (64-bit)**: `VideoPlayer-<version>-windows-x64-setup.exe`.
@@ -18,12 +18,22 @@ Download the installer for your computer from the
   [the one of 0.6.0](https://github.com/ilyagvoz/video-player/releases/download/v0.6.0/VideoPlayer-0.6.0-windows-x64-setup.exe).)
 - **macOS 13 or later, Apple Silicon (M1 or newer)**: `VideoPlayer-<version>-macos.dmg`.
   Open it and drag **Video Player** to **Applications**.
+- **Linux, 64-bit Intel or AMD, from 2022 or later (such as Ubuntu 22.04,
+  Debian 12, Fedora 36, or newer)**: `VideoPlayer-<version>-linux-x86_64.AppImage`.
+  This one file is the whole app: keep it where you like, and delete it to
+  remove the app. Allow it to run once (right-click it > **Properties** >
+  **Executable as Program**, or `chmod +x` in a terminal), then double-click
+  it. It doesn't put itself in the applications menu or in **Open With**: a
+  tool such as Gear Lever or AppImageLauncher does that. If it says that it
+  can't mount, start it with `--appimage-extract-and-run`.
 
-The app appears in **Open with** for video and audio files. It never makes itself
-the default app.
+If a release has no file for your system yet, its notes say so.
 
-The installers are not signed (signing costs money), so the first launch needs one
-extra step:
+On Windows and macOS the app appears in **Open with** for video and audio files. It
+never makes itself the default app.
+
+The Windows and Mac installers are not signed (signing costs money), so the first
+launch needs one extra step:
 
 - **Windows**: on "Windows protected your PC", click **More info**, then
   **Run anyway**.
@@ -146,7 +156,7 @@ All documents are listed in [docs/README.md](docs/README.md).
 | `src/third_party/`, `resources/soundfonts/` | The MIDI synthesizer and its instrument sounds |
 | `tests/` | Qt Test programs, sample media and the format check |
 | `scripts/` | `local/` (tests and installers on your own computer), `ci/` (GitHub's helpers), `wine/` (the Windows build tried on Linux), `timing/`, `design/` |
-| `packaging/` | The installers, the Mac's own libmpv build, fixes to FFmpeg and libplacebo, and the third-party notices |
+| `packaging/` | The installers and the Linux AppImage, the Mac's and the AppImage's own libmpv builds, fixes to FFmpeg and libplacebo, and the third-party notices |
 
 `src/player`, `src/sizing`, `src/playlist`, `src/instance` and `src/power` build into
 `vp_core`, which has no widgets, so tests link it without a display. The widgets
