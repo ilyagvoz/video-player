@@ -69,3 +69,8 @@ the script names), or let GitHub run it on the bump's pull request:
   the notices and this check; otherwise refresh them;
 - if a fault no longer shows with its patch taken out, libplacebo fixed it
   itself: the check says so; drop that patch.
+
+## Licence
+
+The patches change libplacebo, so they are under its licence, the GNU LGPL 2.1 or
+later, not the MIT licence of the rest of this repository.

@@ -43,3 +43,8 @@ it). Then run `bash tests/ffmpeg-patches/check.sh`:
 - if the fault no longer shows with a patch taken out, FFmpeg fixed it
   itself: the check says so; drop the patch, its row here, its line in the
   notices and its part of the check.
+
+## Licence
+
+The patches change FFmpeg, so they are under its licence, the GNU LGPL 2.1 or
+later, not the MIT licence of the rest of this repository.

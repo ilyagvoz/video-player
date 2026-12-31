@@ -288,6 +288,9 @@ what is merged from then on gather.
 
 ## Licences and third-party notices
 
+The source code is under the MIT licence, the downloads under the GPL 3 or
+later as a whole ([README](../README.md#licences)).
+
 Each installer carries `THIRD-PARTY-NOTICES.txt` (in the app bundle's
 Resources on macOS, next to `VideoPlayer.exe` on Windows), shown by the app
 under **Help > Third-Party Notices** on macOS and in the right-click menu

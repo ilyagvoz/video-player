@@ -205,6 +205,9 @@ static const struct check_case cases[] = {
       {YUV420, 320, 180}, 640, 360, &pl_filter_lanczos, &pl_filter_lanczos, true },
 };
 
+// These values are libplacebo's own test grain (src/tests/utils.h), under the
+// GNU Lesser General Public License, version 2.1 or later, not the MIT licence
+// of the rest of this file.
 static const struct pl_av1_grain_data av1_grain = {
     .num_points_y = 6,
     .points_y = {{0, 4}, {27, 33}, {54, 55}, {67, 61}, {108, 71}, {255, 72}},
