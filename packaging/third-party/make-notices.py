@@ -257,6 +257,15 @@ data file under the GNU General Public License, version 2, that the app
 reads at run time.
 """
 
+OWN_INTRO = """
+Video Player's own source code is under the MIT licence, below, except for a
+few files from other projects that its README lists:
+https://github.com/ilyagvoz/video-player#licences. This download as a whole,
+with the video engine in it, is under the GNU General Public License, version
+3 or later. Its source code is at https://github.com/ilyagvoz/video-player,
+and that of each part where part 1 says.
+"""
+
 RULE = "=" * 78
 THIN = "-" * 78
 
@@ -311,6 +320,7 @@ def render(platform, comps, qt_main, qt_parts):
     system = {"macos": "macOS", "linux": "Linux"}.get(platform, "Windows")
     title = f"Video Player for {system}: third-party software notices"
     out += [RULE, title, RULE, INTRO[platform].strip("\n"), "", MIDI_INTRO.strip("\n"), ""]
+    out += [OWN_INTRO.strip("\n"), "", read(os.path.join(REPO, "LICENSE")).strip("\n"), ""]
 
     # Part 1: the list.
     out += [RULE, "PART 1. WHAT IS INCLUDED", RULE, ""]

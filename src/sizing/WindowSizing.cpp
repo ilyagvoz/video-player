@@ -175,6 +175,12 @@ namespace {
 // aspect_calc_panscan() from mpv's video/out/aspect.c with panscan 0,
 // unscaled off and monitor_par 1. mpv computes in float and truncates; the
 // named float locals keep every step rounded to float, as in mpv's build.
+//
+// Licence: mpvScaledSize() and mpvPlace() are adapted from that file, part of
+// mpv, and stay under its licence, the GNU Lesser General Public License,
+// version 2.1 or later (packaging/third-party/texts/common/LGPL-2.1.txt), not
+// the MIT licence of the rest of this file. mpv: https://mpv.io, its authors
+// in its git history.
 QSize mpvScaledSize(int dw, int dh, int sourceHeight, int winW, int winH)
 {
     int fwidth = winW;
@@ -193,8 +199,9 @@ QSize mpvScaledSize(int dw, int dh, int sourceHeight, int winW, int winH)
     return {fwidth, fheight};
 }
 
-// src_dst_split_scaling() along one axis with zoom 0, scale 1, pan 0, align
-// centre, recenter off: returns [start, end) clipped to [0, size).
+// mpv's src_dst_split_scaling() (same file, same licence) along one axis with
+// zoom 0, scale 1, pan 0, align centre, recenter off: returns [start, end)
+// clipped to [0, size).
 std::pair<int, int> mpvPlace(int size, int scaled)
 {
     scaled = std::max(scaled, 1);
